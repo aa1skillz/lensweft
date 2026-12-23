@@ -586,8 +586,8 @@ fn stage_csv_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         assert!(focus.is_rendered(w) && focus.is_focused(w));
         let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
         let caption = match s.locale {
-            Locale::En => "Table → · Target: local variable · DataTable",
-            Locale::Vi => "Bảng → · Đích: biến cục bộ · DataTable",
+            Locale::En => "Table → · Saves to a workflow variable · DataTable",
+            Locale::Vi => "Bảng → · Lưu vào biến của quy trình · DataTable",
         };
         assert!(
             tree["nodes"].as_object().unwrap().values().any(|node| {
@@ -1623,14 +1623,14 @@ fn stored_binding_labels_keep_direction_and_scope_in_both_languages() {
         (
             Locale::En,
             "From workflow input",
-            "Target: local variable",
-            "Target: workflow output",
+            "Saves to a workflow variable",
+            "Saves to a workflow result",
         ),
         (
             Locale::Vi,
             "Từ đầu vào quy trình",
-            "Đích: biến cục bộ",
-            "Đích: đầu ra quy trình",
+            "Lưu vào biến của quy trình",
+            "Lưu vào kết quả của quy trình",
         ),
     ] {
         assert_eq!(
@@ -1827,10 +1827,9 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
         );
         click(cx, "ea-support-disclosure");
         for selector in [
-            "ea-support-catalog",
-            "ea-support-authoring",
-            "ea-support-backend",
-            "ea-support-simulation",
+            "ea-support-action",
+            "ea-support-step",
+            "ea-support-effect",
             "ea-support-run",
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
@@ -2508,7 +2507,7 @@ fn r6_sanitize_single_keeps_typed_mode_drafts_and_commits_one_field(cx: &mut Tes
             node.bindings().inputs["text"].clone()
         })
     };
-    for selector in ["ea-support-authoring", "ea-support-backend"] {
+    for selector in ["ea-support-effect", "ea-support-run"] {
         assert!(
             cx.debug_bounds(selector).is_none(),
             "EA01 disclosures unchanged"

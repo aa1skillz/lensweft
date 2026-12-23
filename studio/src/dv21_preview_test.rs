@@ -16,12 +16,11 @@ use std::{
     path::Path,
 };
 
-const AXES: [(&str, Msg); 5] = [
-    ("ea-support-catalog", Msg::EaCatalogDefined),
-    ("ea-support-authoring", Msg::EaAuthoringScoped),
-    ("ea-support-backend", Msg::EaBackendPortableOnly),
-    ("ea-support-simulation", Msg::EaSimulationNotEnabled),
-    ("ea-support-run", Msg::EaRunNeedsPreflight),
+const AXES: [&str; 4] = [
+    "ea-support-action",
+    "ea-support-step",
+    "ea-support-effect",
+    "ea-support-run",
 ];
 
 fn id(name: &str) -> Id {
@@ -209,7 +208,7 @@ fn reveal_support_toggle(cx: &mut VisualTestContext) {
 }
 
 fn open_support(cx: &mut VisualTestContext) {
-    for (axis, _) in AXES {
+    for axis in AXES {
         assert!(
             cx.debug_bounds(axis).is_none(),
             "passive details initially collapsed: {axis}"
@@ -224,7 +223,7 @@ fn close_support(cx: &mut VisualTestContext) {
     // Native keyboard activation of the same focused disclosure.
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    for (axis, _) in AXES {
+    for axis in AXES {
         assert!(
             cx.debug_bounds(axis).is_none(),
             "passive details collapse: {axis}"
@@ -237,14 +236,18 @@ fn axes(cx: &mut VisualTestContext, locale: Locale) {
     assert!(cx.debug_bounds("properties-role-heading-0").is_some());
     open_support(cx);
     let viewport = bounds(cx, "properties-scroll");
-    for (axis, label) in AXES {
+    for axis in AXES {
         let row = bounds(cx, axis);
         assert!(row.size.height > px(0.), "{axis} laid out");
         assert!(row.left() >= viewport.left() && row.left() < viewport.right());
-        let rendered_copy = locale.label(label);
-        assert!(!rendered_copy.is_empty());
-        eprintln!("DV21 axis {axis}: {rendered_copy} bounds={row:?}");
+        eprintln!("DV21 axis {axis} bounds={row:?}");
     }
+    // Exact identity stays reachable behind the plain words.
+    assert!(a11y_has(
+        cx,
+        locale.label(Msg::Source("Workflow revision", "Bản sửa quy trình"))
+    ));
+    assert!(a11y_has(cx, "text.trim"));
     close_support(cx);
     // Context is only authoring: no execution detail, command, or forced floating host.
     for unavailable in [
@@ -516,7 +519,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
         });
         cx.run_until_parked();
     };
-    for (selector, message) in AXES {
+    for selector in AXES {
         let before = bounds(cx, selector);
         if before.top() < viewport.top() {
             wheel(cx, viewport.top() - before.top() + px(2.));
@@ -533,8 +536,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
             "{selector} {row:?} outside Properties viewport {viewport:?}"
         );
         eprintln!(
-            "DV21-COMPACT {selector} locale=vi theme=dark size=352x320 bounds={row:?} viewport={viewport:?} ({})",
-            Locale::Vi.label(message)
+            "DV21-COMPACT {selector} locale=vi theme=dark size=352x320 bounds={row:?} viewport={viewport:?}"
         );
     }
     close_support(cx);

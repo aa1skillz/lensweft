@@ -527,6 +527,8 @@ pub struct Studio {
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
+    library_runnable_only: bool,
+    library_runnable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
     library_families: library::Families,
@@ -928,6 +930,8 @@ impl Studio {
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
             library_authorable_focus: cx.focus_handle().tab_stop(true),
+            library_runnable_only: false,
+            library_runnable_focus: cx.focus_handle().tab_stop(true),
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()
                 .results("")
@@ -3288,8 +3292,7 @@ impl Studio {
             && self
                 .dedicated_step_properties(draft, action, theme, cx)
                 .is_none()
-            && let Some(panel) =
-                self.saved_step_properties(draft, execution_status(action, self.locale), theme, cx)
+            && let Some(panel) = self.saved_step_properties(draft, theme, cx)
         {
             panel
         } else if let Some(node) = draft.selected_node() {
@@ -3298,8 +3301,7 @@ impl Studio {
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
-                } => crate::catalog::registered_entry(action.id(), action.version())
-                    .map(|entry| (entry, execution_status(action, locale))),
+                } => crate::catalog::registered_entry(action.id(), action.version()),
                 _ => None,
             };
             let (label, value) = match node {
@@ -3411,19 +3413,27 @@ impl Studio {
                 .p_3()
                 .gap_2()
                 .child(match registered {
-                    Some((entry, status)) => self.step_heading(draft, entry, status, theme, cx),
+                    Some(entry) => self.step_heading(draft, entry, theme, cx),
                     None => div()
                         .flex()
-                        .items_start()
+                        .flex_col()
                         .gap_2()
-                        .child(node_icon(node).glyph(theme.accent))
+                        .min_w_0()
                         .child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(draft.localized_title(node, locale).to_owned()),
-                        ),
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(node_icon(node).glyph(theme.accent))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(draft.localized_title(node, locale).to_owned()),
+                                ),
+                        )
+                        .child(library::RunSupport::of_node(node).line(theme, locale)),
                 })
                 .child(
                     div()
@@ -3478,6 +3488,7 @@ impl Studio {
                         )
                     },
                 )
+                .children(self.properties_support_disclosure(draft, theme, cx))
         } else {
             self.flow_summary(draft, theme, cx)
         };
@@ -3695,9 +3706,9 @@ impl Studio {
         };
         let loop_detail;
         let detail = match node {
-            Node::Action { action, .. } if binding_entry(action).is_some() => {
-                self.locale.label(Msg::EditingOnly)
-            }
+            Node::Action { action, .. } if binding_entry(action).is_some() => self
+                .locale
+                .label(library::RunSupport::of_node(node).short()),
             Node::If { condition, .. } => self.locale.label(if *condition {
                 Msg::FlowConditionTrue
             } else {

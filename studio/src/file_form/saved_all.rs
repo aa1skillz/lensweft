@@ -357,7 +357,6 @@ impl Studio {
     pub(crate) fn saved_step_properties(
         &self,
         draft: &Draft,
-        status: &'static str,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -387,7 +386,7 @@ impl Studio {
             .gap_2()
             .p_3()
             .min_w_0()
-            .child(self.step_heading(draft, entry, status, theme, cx));
+            .child(self.step_heading(draft, entry, theme, cx));
         let mut previous = None;
         for (i, field) in entry.fields().enumerate() {
             let group = properties_sections::Kind::from_role(&field.role);
@@ -466,7 +465,11 @@ impl Studio {
                     })),
             );
         }
-        Some(panel.child(self.edit_all_button(entry, theme, cx)))
+        Some(
+            panel
+                .child(self.edit_all_button(entry, theme, cx))
+                .children(self.properties_support_disclosure(draft, theme, cx)),
+        )
     }
 }
 

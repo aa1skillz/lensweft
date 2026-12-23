@@ -432,8 +432,8 @@ fn date_destination_discloses_scope_and_preserves_exact_imported_id_en(cx: &mut 
     date_destination_scope(
         cx,
         Locale::En,
-        "{Calendar · date_local} · Target: local variable",
-        "{Calendar · date_out} · Target: workflow output",
+        "{Calendar · date_local} · Saves to a workflow variable",
+        "{Calendar · date_out} · Saves to a workflow result",
     );
 }
 
@@ -442,8 +442,8 @@ fn date_destination_discloses_scope_and_preserves_exact_imported_id_vi(cx: &mut 
     date_destination_scope(
         cx,
         Locale::Vi,
-        "{Calendar · date_local} · Đích: biến cục bộ",
-        "{Calendar · date_out} · Đích: đầu ra quy trình",
+        "{Calendar · date_local} · Lưu vào biến của quy trình",
+        "{Calendar · date_out} · Lưu vào kết quả của quy trình",
     );
 }
 
