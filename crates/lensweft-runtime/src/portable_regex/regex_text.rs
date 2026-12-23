@@ -3,7 +3,7 @@
 use crate::portable_text::{Error, MAX_TEXT_BYTES};
 use regex::RegexBuilder;
 
-pub(super) const MAX_PATTERN_BYTES: usize = 1024;
+pub(crate) const MAX_PATTERN_BYTES: usize = 1024;
 const MAX_MATCHES: usize = 256;
 // Additional compilation and cache ceilings bound pathological syntax/size
 // without silently truncating any result or introducing a different grammar.

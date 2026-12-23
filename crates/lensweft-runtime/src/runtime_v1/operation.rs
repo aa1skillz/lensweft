@@ -1,0 +1,503 @@
+//! The uniform in-memory operation contract. Only the coordinator can inspect
+//! the workflow, prove definite assignment, charge or publish a result batch.
+use super::{
+    date_derived::DateDerivedV1,
+    extract_json::ExtractJsonV2,
+    join_text::JoinTextV1,
+    list_text::ListTextV1,
+    registry::{self, Family},
+    set_scalar::SetScalarV2,
+    set_text::SetTextV1,
+    structured::{MemoryStructured, StructuredOutput},
+    text_compare::MemoryTextCompare,
+    text_index::TextIndexV1,
+    text_transform::TextTransform,
+    Budget, Failure, Value,
+};
+use crate::portable_date::{
+    runtime_v1::{
+        add::DateAddV1,
+        parse_format::{DateFormatV1, DateParseV1},
+        DateBoundaryV1,
+    },
+    Error as DateError,
+};
+use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
+use lensweft_editor::{scalar_ops::ScalarOperation, Action, Date, Id, Input, Scalar, Variable};
+use std::collections::HashMap;
+
+pub(super) enum Binding<'a> {
+    Literal(&'a str),
+    Reference(&'a Id),
+}
+
+pub(super) enum TextInputs {
+    Text(MemoryText),
+    Structured(MemoryStructured),
+    Compare(MemoryTextCompare),
+    Transform(TextTransform),
+}
+
+impl TextInputs {
+    fn input_keys(&self) -> &'static [&'static str] {
+        match self {
+            Self::Text(operation) => operation.input_keys(),
+            Self::Structured(operation) => operation.input_keys(),
+            Self::Compare(operation) => operation.input_keys(),
+            Self::Transform(operation) => operation.input_keys(),
+        }
+    }
+
+    fn output(&self) -> (&'static str, Scalar) {
+        match self {
+            Self::Text(operation) => (operation.output_key(), Scalar::Text),
+            Self::Structured(operation) => (operation.output_key(), operation.output_type()),
+            Self::Compare(_) => ("result", Scalar::Boolean),
+            Self::Transform(operation) => operation.output(),
+        }
+    }
+
+    fn evaluate(
+        &self,
+        inputs: &[&str],
+        check: impl Fn() -> Result<(), TextError>,
+    ) -> Result<(Value, usize), Failure> {
+        match self {
+            Self::Text(operation) => {
+                let text = operation.execute(inputs, check)?;
+                let size = text.len();
+                Ok((Value::Text(text), size))
+            }
+            Self::Compare(operation) => Ok((Value::Boolean(operation.execute(inputs, check)?), 1)),
+            Self::Transform(operation) => Ok(operation.execute(inputs, check)?),
+            Self::Structured(operation) => {
+                let result = operation.execute(inputs, &check)?;
+                let size = result.payload_bytes()?;
+                // Even empty list parts consume resources; the portable
+                // adapter also strictly bounds the count and input bytes.
+                let size = match &result {
+                    StructuredOutput::ListText(parts) => {
+                        size.checked_add(parts.len()).ok_or(Failure::Limit)?
+                    }
+                    StructuredOutput::Json(_) => size,
+                };
+                check()?;
+                let value = match result {
+                    StructuredOutput::Json(value) => Value::Json(value),
+                    StructuredOutput::ListText(value) => Value::ListText(value),
+                };
+                Ok((value, size))
+            }
+        }
+    }
+}
+
+pub(super) enum DateOperation<'a> {
+    Boundary(DateBoundaryV1<'a>),
+    Add(DateAddV1<'a>),
+}
+
+impl<'a> DateOperation<'a> {
+    fn admit(
+        action: &'a Action,
+        variables: &HashMap<&Id, &'a Variable>,
+    ) -> Result<Self, DateError> {
+        match (action.id(), action.version()) {
+            ("date.boundary", 1) => Ok(Self::Boundary(DateBoundaryV1::admit(action, variables)?)),
+            ("date.add", 1) => Ok(Self::Add(DateAddV1::admit(action, variables)?)),
+            _ => Err(DateError::Unsupported),
+        }
+    }
+
+    fn workflow_input(&self) -> Option<&'a Id> {
+        match self {
+            Self::Boundary(operation) => operation.workflow_input(),
+            Self::Add(operation) => operation.workflow_input(),
+        }
+    }
+
+    fn evaluate(
+        &self,
+        host: &HashMap<Id, Value>,
+        check: impl Fn() -> Result<(), DateError>,
+    ) -> Result<(&'a Id, Date), DateError> {
+        let read = |id: &Id| match host.get(id) {
+            Some(Value::Date(date)) => Ok(*date),
+            _ => Err(DateError::InvalidBinding),
+        };
+        match self {
+            Self::Boundary(operation) => {
+                let prepared = operation.prepare(read, &check)?;
+                Ok((prepared.destination(), prepared.evaluate(check)?))
+            }
+            Self::Add(operation) => {
+                let prepared = operation.prepare(read, &check)?;
+                Ok((prepared.destination(), prepared.evaluate(check)?))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ScalarInput<'a> {
+    Integer(i64),
+    Boolean(bool),
+    Operator(&'a str),
+    Reference(&'a Id, Scalar),
+}
+enum ResolvedScalar<'a> {
+    Integer(i64),
+    Boolean(bool),
+    Operator(&'a str),
+}
+
+impl<'a> ScalarInput<'a> {
+    fn resolve(
+        &self,
+        host: &HashMap<Id, Value>,
+        values: &HashMap<Id, Value>,
+    ) -> Result<ResolvedScalar<'a>, Failure> {
+        Ok(match *self {
+            Self::Integer(value) => ResolvedScalar::Integer(value),
+            Self::Boolean(value) => ResolvedScalar::Boolean(value),
+            Self::Operator(value) => ResolvedScalar::Operator(value),
+            Self::Reference(id, _) => match values.get(id).or_else(|| host.get(id)) {
+                Some(Value::Integer(value)) => ResolvedScalar::Integer(*value),
+                Some(Value::Boolean(value)) => ResolvedScalar::Boolean(*value),
+                _ => return Err(Failure::MissingValue),
+            },
+        })
+    }
+}
+
+fn evaluate_scalar(
+    operation: ScalarOperation,
+    inputs: &[ResolvedScalar<'_>],
+) -> Result<(Value, usize), Failure> {
+    use ResolvedScalar::{Boolean, Integer, Operator};
+    // The Editor's exact approved operation defines operand order and arity.
+    // Integer-only checked kernels share one publication boundary; no coercion.
+    if operation.output_integer() {
+        let mut operands = [0_i64; 3];
+        if inputs.len() != operation.input_keys().len() || inputs.len() > operands.len() {
+            return Err(Failure::InvalidBinding);
+        }
+        for (slot, input) in operands.iter_mut().zip(inputs) {
+            let Integer(value) = input else {
+                return Err(Failure::InvalidBinding);
+            };
+            *slot = *value;
+        }
+        let value = operation
+            .checked_integer_operands(&operands[..inputs.len()])
+            .ok_or(Failure::InvalidBinding)?;
+        return Ok((Value::Integer(value), 8));
+    }
+    match inputs {
+        [Integer(left), Integer(right), Operator(op)] => {
+            let value = operation
+                .compare(*left, *right, op)
+                .ok_or(Failure::InvalidBinding)?;
+            Ok((Value::Boolean(value), 1))
+        }
+        [Boolean(left), Boolean(right)] => {
+            let value = operation
+                .boolean(*left, Some(*right))
+                .ok_or(Failure::InvalidBinding)?;
+            Ok((Value::Boolean(value), 1))
+        }
+        [Boolean(value)] => {
+            let value = operation
+                .boolean(*value, None)
+                .ok_or(Failure::InvalidBinding)?;
+            Ok((Value::Boolean(value), 1))
+        }
+        _ => Err(Failure::InvalidBinding),
+    }
+}
+
+pub(super) enum PureOperation<'a> {
+    Set(SetScalarV2<'a>),
+    Extract(ExtractJsonV2<'a>),
+    Join(JoinTextV1<'a>),
+    ListText(ListTextV1<'a>),
+    ParseDate(DateParseV1<'a>),
+    FormatDate(DateFormatV1<'a>),
+    TextIndex(TextIndexV1<'a>),
+    SetText(SetTextV1<'a>),
+    Date(DateOperation<'a>, &'a Id),
+    Derived(DateDerivedV1<'a>),
+    Scalar(ScalarOperation, Vec<ScalarInput<'a>>, &'a Id),
+    Text(TextInputs, Vec<Binding<'a>>, &'a Id),
+}
+
+impl<'a> PureOperation<'a> {
+    pub(super) fn admit(
+        action: &'a Action,
+        variables: &HashMap<&Id, &'a Variable>,
+    ) -> Result<Self, Failure> {
+        let Action::Catalog(node) = action else {
+            return Err(Failure::UnsupportedAction);
+        };
+        let (id, version) = (action.id(), action.version());
+        let bindings = node.bindings();
+        let destination = |key: &str| bindings.outputs.get(key).ok_or(Failure::InvalidBinding);
+        let family = registry::resolve(id, version).ok_or(Failure::UnsupportedAction)?;
+        Ok(match family {
+            Family::SetText => Self::SetText(SetTextV1::admit(action, variables)?),
+            Family::SetScalar => Self::Set(SetScalarV2::admit(action, variables)?),
+            Family::Extract => Self::Extract(ExtractJsonV2::admit(action)?),
+            Family::Join => Self::Join(JoinTextV1::admit(action)?),
+            Family::List => Self::ListText(ListTextV1::admit(action)?),
+            Family::TextIndex => Self::TextIndex(TextIndexV1::admit(action)?),
+            Family::DateParse => Self::ParseDate(DateParseV1::admit(action, variables)?),
+            Family::DateFormat => Self::FormatDate(DateFormatV1::admit(action, variables)?),
+            Family::DateDerived => Self::Derived(DateDerivedV1::admit(action)?),
+            Family::Date => Self::Date(
+                DateOperation::admit(action, variables)?,
+                destination("date")?,
+            ),
+            Family::Scalar => {
+                let op = ScalarOperation::from_identity(id, version)
+                    .ok_or(Failure::UnsupportedAction)?;
+                let mut inputs = Vec::with_capacity(op.input_keys().len());
+                for &key in op.input_keys() {
+                    let input = match bindings.inputs.get(key) {
+                        Some(Input::Integer(n)) if op.integer_input(key) => {
+                            ScalarInput::Integer(*n)
+                        }
+                        Some(Input::Boolean(b)) if op.boolean_input(key) => {
+                            ScalarInput::Boolean(*b)
+                        }
+                        Some(Input::Text(s))
+                            if key == "operator" && op == ScalarOperation::Compare =>
+                        {
+                            ScalarInput::Operator(s)
+                        }
+                        Some(Input::Variable(source)) if op.integer_input(key) => {
+                            ScalarInput::Reference(source, Scalar::Integer)
+                        }
+                        Some(Input::Variable(source)) if op.boolean_input(key) => {
+                            ScalarInput::Reference(source, Scalar::Boolean)
+                        }
+                        _ => return Err(Failure::InvalidBinding),
+                    };
+                    inputs.push(input);
+                }
+                Self::Scalar(op, inputs, destination("result")?)
+            }
+            Family::Text => Self::text(
+                TextInputs::Text(MemoryText::resolve(id, version)?),
+                bindings,
+            )?,
+            Family::Structured => Self::text(
+                TextInputs::Structured(MemoryStructured::resolve(id, version)?),
+                bindings,
+            )?,
+            Family::Compare => Self::text(
+                TextInputs::Compare(MemoryTextCompare::resolve(id, version)?),
+                bindings,
+            )?,
+            Family::Transform => Self::text(
+                TextInputs::Transform(TextTransform::resolve(id, version)?),
+                bindings,
+            )?,
+        })
+    }
+
+    fn text(op: TextInputs, bindings: &'a lensweft_editor::Bindings) -> Result<Self, Failure> {
+        let keys = op.input_keys();
+        if bindings.inputs.len() != keys.len() || bindings.outputs.len() != 1 {
+            return Err(Failure::InvalidBinding);
+        }
+        let destination = bindings
+            .outputs
+            .get(op.output().0)
+            .ok_or(Failure::InvalidBinding)?;
+        let mut inputs = Vec::with_capacity(keys.len());
+        for &key in keys {
+            let value = bindings.inputs.get(key).ok_or(Failure::InvalidBinding)?;
+            match (&op, key, value) {
+                (TextInputs::Compare(_), "operator", Input::Text(operator)) => {
+                    MemoryTextCompare::validate_operator(operator)?
+                }
+                (TextInputs::Compare(_), "operator", _) => return Err(Failure::InvalidBinding),
+                (TextInputs::Transform(transform), field, Input::Text(setting))
+                    if field != "text" =>
+                {
+                    transform.validate_setting(setting)?
+                }
+                (TextInputs::Transform(_), field, _) if field != "text" => {
+                    return Err(Failure::InvalidBinding)
+                }
+                _ => {}
+            }
+            inputs.push(match value {
+                Input::Text(text) if text.len() > MAX_TEXT_BYTES => return Err(Failure::Limit),
+                Input::Text(text) if key == "from" && text.is_empty() => {
+                    return Err(Failure::EmptyPattern)
+                }
+                Input::Text(text) => Binding::Literal(text),
+                Input::Variable(id) => Binding::Reference(id),
+                _ => return Err(Failure::InvalidBinding),
+            });
+        }
+        Ok(Self::Text(op, inputs, destination))
+    }
+
+    pub(super) fn references(&self) -> Vec<(&'a Id, Scalar)> {
+        let mut refs = Vec::new();
+        match self {
+            Self::SetText(_) => {}
+            Self::Set(a) => refs.extend(a.source().map(|id| (id, a.kind()))),
+            Self::Extract(a) => refs.extend(a.source_id().map(|id| (id, Scalar::Json))),
+            Self::Join(a) => {
+                refs.push((a.parts_id(), Scalar::List));
+                refs.extend(a.delimiter_id().map(|id| (id, Scalar::Text)));
+            }
+            Self::ListText(a) => {
+                refs.push((a.parts_id(), Scalar::List));
+                refs.extend(a.scalar_refs());
+            }
+            Self::TextIndex(a) => refs.extend(a.references()),
+            Self::ParseDate(a) => refs.extend(a.workflow_inputs().map(|id| (id, Scalar::Text))),
+            Self::FormatDate(a) => refs.extend(a.workflow_inputs().map(|id| (id, Scalar::Text))),
+            Self::Date(a, _) => refs.extend(a.workflow_input().map(|id| (id, Scalar::Date))),
+            Self::Derived(a) => refs.extend(a.references().map(|id| (id, Scalar::Date))),
+            Self::Scalar(_, inputs, _) => {
+                for input in inputs {
+                    if let ScalarInput::Reference(id, ty) = input {
+                        refs.push((*id, *ty));
+                    }
+                }
+            }
+            Self::Text(_, inputs, _) => {
+                for input in inputs {
+                    if let Binding::Reference(id) = input {
+                        refs.push((*id, Scalar::Text));
+                    }
+                }
+            }
+        }
+        refs
+    }
+
+    pub(super) fn outputs(&self) -> Vec<(&'a Id, Scalar)> {
+        vec![match self {
+            Self::SetText(a) => (a.destination(), Scalar::Text),
+            Self::Set(a) => (a.destination(), a.kind()),
+            Self::Extract(a) => (a.destination(), Scalar::Json),
+            Self::Join(a) => (a.destination(), Scalar::Text),
+            Self::ListText(a) => (a.destination(), a.output_type()),
+            Self::TextIndex(a) => (a.destination(), a.output_type()),
+            Self::ParseDate(a) => (a.destination(), Scalar::Date),
+            Self::FormatDate(a) => (a.destination(), Scalar::Text),
+            Self::Date(_, id) => (*id, Scalar::Date),
+            Self::Derived(a) => return a.outputs().to_vec(),
+            Self::Scalar(op, _, id) => (
+                *id,
+                if op.output_integer() {
+                    Scalar::Integer
+                } else {
+                    Scalar::Boolean
+                },
+            ),
+            Self::Text(op, _, id) => (*id, op.output().1),
+        }]
+    }
+
+    pub(super) fn evaluate(
+        &self,
+        host: &HashMap<Id, Value>,
+        values: &HashMap<Id, Value>,
+        budget: &Budget<'_>,
+    ) -> Result<(Vec<Value>, usize), Failure> {
+        let text_check = || budget.poll().map_err(TextError::Wait);
+        let date_check = || budget.poll().map_err(DateError::Wait);
+        let single = |(value, bytes)| Ok((vec![value], bytes));
+        let read_text = |id: &Id| match host.get(id) {
+            Some(Value::Text(text)) => Ok(text.as_str()),
+            _ => Err(DateError::InvalidBinding),
+        };
+        let value = match self {
+            Self::SetText(a) => Value::Text(a.evaluate(text_check)?),
+            Self::ListText(a) => return single(a.evaluate(host, values, text_check)?),
+            Self::Date(a, destination) => {
+                let (resolved, date) = a.evaluate(host, date_check)?;
+                if resolved != *destination {
+                    return Err(Failure::InvalidBinding);
+                }
+                Value::Date(date)
+            }
+            Self::Derived(a) => return a.evaluate(host, values),
+            Self::Scalar(op, inputs, _) => {
+                let resolved = inputs
+                    .iter()
+                    .map(|i| i.resolve(host, values))
+                    .collect::<Result<Vec<_>, _>>()?;
+                return single(evaluate_scalar(*op, &resolved)?);
+            }
+            Self::Text(op, inputs, _) => {
+                let inputs = inputs
+                    .iter()
+                    .map(|source| match source {
+                        Binding::Literal(text) => Ok(*text),
+                        Binding::Reference(id) => match values.get(*id).or_else(|| host.get(*id)) {
+                            Some(Value::Text(text)) => Ok(text.as_str()),
+                            _ => Err(Failure::MissingValue),
+                        },
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+
+                return single(op.evaluate(&inputs, text_check)?);
+            }
+            Self::Set(a) => {
+                let source = a
+                    .source()
+                    .map(|id| {
+                        values
+                            .get(id)
+                            .or_else(|| host.get(id))
+                            .ok_or(Failure::MissingValue)
+                    })
+                    .transpose()?;
+                a.evaluate(source, text_check)?
+            }
+            Self::Extract(a) => {
+                let source = a
+                    .source_id()
+                    .map(|id| match values.get(id) {
+                        Some(Value::Json(v)) => Ok(v),
+                        _ => Err(Failure::MissingValue),
+                    })
+                    .transpose()?;
+                Value::Json(a.execute(source, text_check)?)
+            }
+            Self::Join(a) => {
+                let Some(Value::ListText(parts)) = values.get(a.parts_id()) else {
+                    return Err(Failure::MissingValue);
+                };
+                let delimiter = a
+                    .delimiter_id()
+                    .map(|id| match values.get(id).or_else(|| host.get(id)) {
+                        Some(Value::Text(v)) => Ok(v.as_str()),
+                        _ => Err(Failure::MissingValue),
+                    })
+                    .transpose()?;
+                Value::Text(a.execute(parts, delimiter, text_check)?)
+            }
+            Self::ParseDate(a) => Value::Date(a.evaluate(read_text, date_check)?),
+            Self::FormatDate(a) => Value::Text(a.evaluate(read_text, date_check)?),
+            Self::TextIndex(a) => {
+                budget.check()?;
+                a.evaluate(host, values)?
+            }
+        };
+        let size = match &value {
+            Value::Json(v) => v.as_value().to_string().len(),
+            _ => value.host_bytes().ok_or(Failure::InvalidBinding)?,
+        };
+
+        single((value, size))
+    }
+}
