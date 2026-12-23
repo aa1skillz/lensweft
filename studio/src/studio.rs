@@ -2983,12 +2983,9 @@ impl Studio {
                         .child(self.locale.label(Msg::MessageNewline)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .flex_wrap()
+                    crate::ui::dialog::footer()
                         .child(
-                            button(theme, "cancel-message")
+                            crate::ui::dialog::secondary(theme, button(theme, "cancel-message"))
                                 .debug_selector(|| "cancel-message".into())
                                 .track_focus(&edit.cancel)
                                 .key_context("PickerCancel")
@@ -2999,7 +2996,7 @@ impl Studio {
                                 }),
                         )
                         .child(
-                            button(theme, "apply-message")
+                            crate::ui::dialog::primary(theme, button(theme, "apply-message"))
                                 .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
                                 .key_context("MessageApply")
@@ -4714,13 +4711,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_2()
+                ui::dialog::footer()
                     .px_3()
                     .py_2()
                     .border_t_1()
@@ -4733,7 +4724,7 @@ impl Studio {
                         |footer, back| footer.child(back),
                     )
                     .child(
-                        button(theme, "cancel-insert")
+                        crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                             .debug_selector(|| "cancel-insert".into())
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
@@ -4753,31 +4744,33 @@ impl Studio {
                             })),
                     )
                     .when_some(sort, |footer, sort| {
-                        footer.child(self.native_sort_submit_button(picker, sort, theme, cx))
+                        footer.child(crate::ui::dialog::primary(
+                            theme,
+                            self.native_sort_submit_button(picker, sort, theme, cx),
+                        ))
                     })
                     .when_some(predicate, |footer, predicate| {
-                        footer.child(
+                        footer.child(crate::ui::dialog::primary(
+                            theme,
                             self.native_predicate_submit_button(picker, predicate, theme, cx),
-                        )
+                        ))
                     })
                     .when(
                         !searching && sort.is_none() && predicate.is_none(),
                         |footer| {
                             footer.child(
-                                button_base(theme, "commit-insert")
-                                    .focus_visible(move |style| theme.primary_focus_ring(style))
-                                    .debug_selector(|| "commit-insert".into())
-                                    .key_context("PickerCommit")
-                                    .track_focus(&picker.submit)
-                                    .px_3()
-                                    .aria_label(commit.clone())
-                                    .bg(rgb(PRIMARY))
-                                    .text_color(rgb(PRIMARY_TEXT))
-                                    .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                    .child(commit)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(Submit), cx)
-                                    }),
+                                crate::ui::dialog::primary(
+                                    theme,
+                                    button_base(theme, "commit-insert"),
+                                )
+                                .debug_selector(|| "commit-insert".into())
+                                .key_context("PickerCommit")
+                                .track_focus(&picker.submit)
+                                .aria_label(commit.clone())
+                                .child(commit)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Submit), cx)
+                                }),
                             )
                         },
                     ),

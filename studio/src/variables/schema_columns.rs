@@ -709,15 +709,20 @@ impl Studio {
             .when(active == Some(i), |button| button.bg(rgb(theme.selection)))
         });
         let footer = |key: &str, tag: Msg, focus: &FocusHandle, action: SchemaAction| {
-            schema_button(
+            let button = schema_button(
                 theme,
                 key.into(),
                 focus,
                 locale.label(tag).to_owned(),
                 &editor.token,
-                action,
+                action.clone(),
                 cx,
-            )
+            );
+            match action {
+                SchemaAction::Cancel => crate::ui::dialog::secondary(theme, button),
+                SchemaAction::Apply => crate::ui::dialog::primary(theme, button),
+                _ => button,
+            }
         };
         let dialog = div()
             .id("define-columns-dialog")
@@ -863,12 +868,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .justify_end()
+                crate::ui::dialog::footer()
                     .when(editor.rows.len() < MAX_SESSION_SCHEMA_COLUMNS, |row| {
                         row.child(footer("schema-add", ADD, &editor.add, SchemaAction::Add))
                     })

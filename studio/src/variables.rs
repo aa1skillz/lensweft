@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     input::TextInput,
-    style::{PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
+    style::{Theme, metrics},
 };
 
 const LOCAL_TYPES: [Scalar; 6] = [
@@ -3111,14 +3111,9 @@ impl Studio {
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .child(
-                        button(theme, "cancel-variable")
+                        crate::ui::dialog::secondary(theme, button(theme, "cancel-variable"))
                             .debug_selector(|| "cancel-variable".into())
                             .track_focus(&form.cancel)
                             .aria_label(cancel)
@@ -3148,15 +3143,10 @@ impl Studio {
                     })
                     .when(parked.is_none(), |footer| {
                         footer.child(
-                            button_base(theme, "add-variable")
-                                .focus_visible(move |style| theme.primary_focus_ring(style))
+                            crate::ui::dialog::primary(theme, button_base(theme, "add-variable"))
                                 .debug_selector(|| "add-variable".into())
                                 .track_focus(&form.add)
                                 .aria_label(add)
-                                .px_3()
-                                .bg(rgb(PRIMARY))
-                                .text_color(rgb(PRIMARY_TEXT))
-                                .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
                                 .child(add)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.add_variable(window, cx);

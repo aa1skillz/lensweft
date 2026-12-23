@@ -3461,11 +3461,7 @@ impl Studio {
                     })),
             )
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .px_4()
                     .py_2()
                     .border_t_1()

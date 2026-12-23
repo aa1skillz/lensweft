@@ -626,12 +626,9 @@ impl Studio {
     ) -> Div {
         let cancel_pin = state.pin.clone();
         let apply_pin = state.pin.clone();
-        div()
-            .flex()
-            .gap_2()
-            .flex_wrap()
+        crate::ui::dialog::footer()
             .child(
-                button(theme, "cancel-message")
+                crate::ui::dialog::secondary(theme, button(theme, "cancel-message"))
                     .debug_selector(|| "cancel-message".into())
                     .track_focus(&edit.cancel)
                     .key_context("PickerCancel")
@@ -644,7 +641,7 @@ impl Studio {
                     })),
             )
             .child(
-                button(theme, "apply-message")
+                crate::ui::dialog::primary(theme, button(theme, "apply-message"))
                     .debug_selector(|| "apply-message".into())
                     .track_focus(&edit.apply)
                     // Use the native button's focus-generation check and pinned click.

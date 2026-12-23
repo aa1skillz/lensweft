@@ -139,13 +139,7 @@ impl Studio {
             .gap_1()
             .px_3()
             .py_1();
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap_2()
-            .flex_none()
-            .p_3();
+        let footer = crate::ui::dialog::footer().p_3();
         let footer = if let Some(preview) = preview {
             for (index, (id, mode, label)) in [
                 (
@@ -188,13 +182,16 @@ impl Studio {
                 );
             footer
                 .child(
-                    control(
-                        "run-preview-cancel",
-                        PREVIEW_CANCEL,
-                        locale.label(Msg::Cancel),
-                        None,
-                        false,
-                        Role::Button,
+                    crate::ui::dialog::secondary(
+                        theme,
+                        control(
+                            "run-preview-cancel",
+                            PREVIEW_CANCEL,
+                            locale.label(Msg::Cancel),
+                            None,
+                            false,
+                            Role::Button,
+                        ),
                     )
                     .when(!in_lab, |d| {
                         d.aria_description(advice_paging_hint)
@@ -262,22 +259,6 @@ impl Studio {
                         .child(locale.label(self.preference_access().notice())),
                 );
             footer
-                .child(control(
-                    "run-setting-cancel",
-                    CANCEL,
-                    locale.label(Msg::Cancel),
-                    None,
-                    false,
-                    Role::Button,
-                ))
-                .child(control(
-                    "run-setting-apply",
-                    APPLY,
-                    locale.label(Msg::Apply),
-                    None,
-                    true,
-                    Role::Button,
-                ))
                 .when_some(settings.execution_back(), |d, to| {
                     d.flex_wrap().child(self.workspace_back_button(
                         to,
@@ -286,6 +267,28 @@ impl Studio {
                         cx,
                     ))
                 })
+                .child(crate::ui::dialog::secondary(
+                    theme,
+                    control(
+                        "run-setting-cancel",
+                        CANCEL,
+                        locale.label(Msg::Cancel),
+                        None,
+                        false,
+                        Role::Button,
+                    ),
+                ))
+                .child(crate::ui::dialog::primary(
+                    theme,
+                    control(
+                        "run-setting-apply",
+                        APPLY,
+                        locale.label(Msg::Apply),
+                        None,
+                        true,
+                        Role::Button,
+                    ),
+                ))
         };
 
         dialog_shell(
