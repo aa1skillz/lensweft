@@ -1,4 +1,4 @@
-//! Private, session-only Define Columns attachment. No Factory or generic reopen.
+//! Session-only Define Columns attachment and native table Properties.
 use std::rc::Rc;
 
 use lensweft_editor::Id;
@@ -8,6 +8,8 @@ use super::{DraftPin, Studio};
 
 #[path = "tabular_authoring/define_columns.rs"]
 pub(super) mod define_columns;
+#[path = "tabular_authoring/saved.rs"]
+pub(super) mod saved;
 
 pub(super) struct AttachedTabularMetadata {
     pub(super) pin: DraftPin,
@@ -36,4 +38,30 @@ impl Studio {
             .ok()
             .map(|schema| schema.columns().len())
     }
+}
+
+// Number before the caption so even long identical captions remain
+// distinguishable when the row truncates. Only the exact reference is stored.
+pub(super) fn text_choices(
+    proof: &lensweft_editor::workflow::column_identity::AuthenticatedSchema<'_>,
+    locale: crate::catalog::Locale,
+) -> Option<
+    Vec<(
+        lensweft_editor::workflow::column_identity::ColumnRef,
+        String,
+    )>,
+> {
+    let choices = proof.text_column_choices().ok()?;
+    Some(
+        choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| {
+                (
+                    choice.reference().clone(),
+                    format!("{} · {}", locale.quantity(index + 1), choice.caption()),
+                )
+            })
+            .collect(),
+    )
 }

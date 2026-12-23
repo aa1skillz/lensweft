@@ -524,7 +524,7 @@ impl From<serde_json::Error> for WorkflowError {
 pub fn open(path: impl AsRef<Path>) -> Result<OpenedWorkflow, WorkflowError> {
     let path = absolute_destination(path.as_ref())?;
     let bytes = read_regular(&path)?;
-    decode_owned(bytes, Some(path))
+    decode_owned(bytes, Some(path), false)
 }
 
 /// Import workflow bytes without a save path. Call Save As to create a draft file.
@@ -532,10 +532,14 @@ pub fn decode(bytes: &[u8]) -> Result<OpenedWorkflow, WorkflowError> {
     if bytes.len() > MAX_WORKFLOW_BYTES {
         return Err(WorkflowError::TooLarge);
     }
-    decode_owned(bytes.to_vec(), None)
+    decode_owned(bytes.to_vec(), None, false)
 }
 
-fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow, WorkflowError> {
+fn decode_owned(
+    bytes: Vec<u8>,
+    path: Option<PathBuf>,
+    table_forms: bool,
+) -> Result<OpenedWorkflow, WorkflowError> {
     let document = json::parse_workflow(&bytes)?;
     let version = document
         .get("schema_version")
@@ -546,7 +550,7 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
         .ok_or(WorkflowError::Invalid("expected a positive schema_version"))?;
 
     let reason = if version.as_u64() == Some(SCHEMA_VERSION) {
-        match v1::project(&document) {
+        match v1::project(&document, table_forms) {
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {
                     editor,

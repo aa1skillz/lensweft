@@ -378,6 +378,17 @@ impl WorkflowDocument {
         body: Vec<Node>,
         variables: Vec<Variable>,
     ) -> Result<Self, EditError> {
+        Self::from_projected(id, revision, body, variables, false)
+    }
+
+    // Only the private v1 projection can opt into the closed table forms.
+    fn from_projected(
+        id: Id,
+        revision: u64,
+        body: Vec<Node>,
+        variables: Vec<Variable>,
+        table_forms: bool,
+    ) -> Result<Self, EditError> {
         let by_id: HashMap<_, _> = variables
             .iter()
             .enumerate()
@@ -399,12 +410,12 @@ impl WorkflowDocument {
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
             if let Node::Action { action, .. } = node {
-                // Proof-gated tabular nodes enter only through their exact native draft transaction.
-                if action.id() == workflow::sort_binding::SORT_ID
-                    || workflow::tabular_successor_requires_active_route(
-                        action.id(),
-                        action.version(),
-                    )
+                if !table_forms
+                    && (action.id() == workflow::sort_binding::SORT_ID
+                        || workflow::tabular_successor_requires_active_route(
+                            action.id(),
+                            action.version(),
+                        ))
                 {
                     return Err(EditError::InvalidBinding);
                 }

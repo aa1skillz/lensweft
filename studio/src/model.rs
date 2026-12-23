@@ -123,7 +123,7 @@ pub enum Document {
 
 impl Document {
     pub fn open(path: PathBuf) -> Result<Self, WorkflowError> {
-        match workflow::open(&path)? {
+        match workflow::column_identity::saved::open_for_authoring(&path)? {
             OpenedWorkflow::Editable(workflow) => {
                 Ok(Self::Editable(Box::new(Draft::new(workflow))))
             }

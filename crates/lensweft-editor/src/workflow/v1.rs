@@ -160,7 +160,7 @@ impl Metadata {
     }
 }
 
-pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
+pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSession, Metadata)> {
     let root = object(value)?;
     let workflow_id = id(required(root, "workflow_id")?)?;
     let name = text(required(root, "name")?)?;
@@ -197,12 +197,13 @@ pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
         .map(project_variable)
         .collect::<Projection<Vec<_>>>()?;
     let mut metadata = Metadata::new(name.to_owned());
-    let body = project_body(body, &mut metadata.nodes)?;
-    let document = WorkflowDocument::with_variables(workflow_id, revision, body, variables)
-        .map_err(|error| match error {
-            crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
-            _ => ProjectionError::Unsupported("variable type or scope"),
-        })?;
+    let body = project_body(body, &mut metadata.nodes, table_forms)?;
+    let document =
+        WorkflowDocument::from_projected(workflow_id, revision, body, variables, table_forms)
+            .map_err(|error| match error {
+                crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
+                _ => ProjectionError::Unsupported("variable type or scope"),
+            })?;
     let orientation = validate_layout(layout, document.body())?;
     metadata.layout = layout.clone();
     let mut editor = EditorSession::new(document);
@@ -210,13 +211,21 @@ pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
     Ok((editor, metadata))
 }
 
-fn project_body(body: &[Value], metadata: &mut HashMap<Id, Object>) -> Projection<Vec<Node>> {
+fn project_body(
+    body: &[Value],
+    metadata: &mut HashMap<Id, Object>,
+    table_forms: bool,
+) -> Projection<Vec<Node>> {
     body.iter()
-        .map(|wire| project_node(wire, metadata))
+        .map(|wire| project_node(wire, metadata, table_forms))
         .collect()
 }
 
-fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection<Node> {
+fn project_node(
+    value: &Value,
+    metadata: &mut HashMap<Id, Object>,
+    table_forms: bool,
+) -> Projection<Node> {
     let node = object(value)?;
     let id = id(required(node, "id")?)?;
     let mut extra = Object::new();
@@ -263,6 +272,15 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 .ok_or(ProjectionError::Unsupported("action version"))?;
             lensweft_catalog::resolve(action, Some(version))
                 .map_err(|_| ProjectionError::Unsupported("action ID or version"))?;
+            if table_forms
+                && version == 1
+                && (action == super::sort_binding::SORT_ID
+                    || super::tabular_successor_requires_active_route(action, version))
+            {
+                let action = super::column_identity::saved::project(action, inputs, outputs)
+                    .ok_or(ProjectionError::Unsupported("table configuration"))?;
+                return Ok(Node::Action { id, action });
+            }
             if action == super::sort_binding::SORT_ID {
                 return Err(ProjectionError::Unsupported("Sort requires live provider"));
             }
@@ -384,7 +402,7 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 id,
                 items: self::id(required(node, "items")?)?,
                 item: self::id(required(node, "item")?)?,
-                body: project_body(array(required(node, "body")?)?, metadata)?,
+                body: project_body(array(required(node, "body")?)?, metadata, table_forms)?,
             })
         }
         "if" => {
@@ -408,8 +426,8 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 return Ok(Node::If {
                     id,
                     condition: boolean_literal(condition)?,
-                    then_body: project_body(then_body, metadata)?,
-                    else_body: project_body(else_body, metadata)?,
+                    then_body: project_body(then_body, metadata, table_forms)?,
+                    else_body: project_body(else_body, metadata, table_forms)?,
                 });
             };
             if unsigned_integer(version)?.as_str() != "2" {
@@ -418,8 +436,8 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
             Ok(Node::IfV2 {
                 id,
                 condition: project_if_v2_condition(condition)?,
-                then_body: project_body(then_body, metadata)?,
-                else_body: project_body(else_body, metadata)?,
+                then_body: project_body(then_body, metadata, table_forms)?,
+                else_body: project_body(else_body, metadata, table_forms)?,
             })
         }
         _ => Err(ProjectionError::Unsupported("node kind")),
@@ -826,7 +844,7 @@ fn encode_body(
         .collect()
 }
 
-fn encode_bindings(action: &Action) -> (Value, Value) {
+pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
     match action {
         Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
         Action::Catalog(node) => {
@@ -845,11 +863,15 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::Duration(duration) => {
                             typed_literal("Duration", duration.as_number())
                         }
-                        // The closed Join transaction validates keys as the catalog's List.
-                        // Cold decode still retains the unsupported Join wire read-only.
+                        // Closed table transactions validate keys as a catalog List.
+                        // No key list grants live schema authority.
                         Input::Json(literal)
-                            if node.id == super::group_join::join::ID
-                                && node.version == 1
+                            if matches!(
+                                node.id,
+                                super::group_join::join::ID
+                                    | super::group_join::group::ID
+                                    | super::deduplicate_binding::ID
+                            ) && node.version == 1
                                 && key == "keys" =>
                         {
                             typed_literal("List", literal.as_value())

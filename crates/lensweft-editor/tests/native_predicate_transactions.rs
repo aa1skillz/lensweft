@@ -633,3 +633,164 @@ fn native_predicate_refuses_same_visit_lease_substitution_and_wrong_session() {
         .unwrap();
     assert_eq!(f.draft.editor().undo_depth(), before.2 + 1);
 }
+
+#[test]
+fn saved_filter_and_validate_reconfigure_only_current_native_keys_once() {
+    use lensweft_editor::workflow::column_identity::authoring_provider::{
+        PredicateSavedStage, SavedTableTarget,
+    };
+    for operation in [Filter, Validate] {
+        let mut f = Fixture::new();
+        let mut original = f.install();
+        let visit = original
+            .begin_predicate_visit(&f.draft, &f.session, operation, &f.source)
+            .unwrap();
+        let lease = original
+            .predicate_lease(&f.draft, &f.session, &visit)
+            .unwrap();
+        let old_keys: Vec<_> = original
+            .predicate_schema(&f.draft, &f.session, &visit, &lease)
+            .unwrap()
+            .text_column_choices()
+            .unwrap()
+            .iter()
+            .map(|choice| choice.reference().clone())
+            .collect();
+        let slot = f.middle();
+        let targets = if operation == Filter {
+            filter_targets(&f.valid)
+        } else {
+            validate_targets(&f.valid, &f.errors)
+        };
+        let inserted = stage(
+            &f,
+            &original,
+            &visit,
+            &lease,
+            slot.clone(),
+            id("saved"),
+            targets,
+        )
+        .unwrap();
+        original
+            .apply_predicate(&mut f.draft, &f.session, &visit, &lease, &slot, inserted)
+            .unwrap();
+        let before = snapshot(&f.draft);
+        let before_graph = graph(&f.draft);
+        let target = SavedTableTarget {
+            workflow: slot.workflow,
+            revision: f.draft.editor().document().revision(),
+            node_id: id("saved"),
+        };
+        drop(original);
+        let mut owner = f.install();
+        let visit = owner
+            .begin_predicate_visit(&f.draft, &f.session, operation, &f.source)
+            .unwrap();
+        let lease = owner.predicate_lease(&f.draft, &f.session, &visit).unwrap();
+        let keys: Vec<_> = owner
+            .predicate_schema(&f.draft, &f.session, &visit, &lease)
+            .unwrap()
+            .text_column_choices()
+            .unwrap()
+            .iter()
+            .map(|choice| choice.reference().clone())
+            .collect();
+        assert_ne!(keys, old_keys);
+        let prepare = |owner: &NativeSortSchemaAttachment,
+                       visit: &PredicateConsumerVisit,
+                       lease: &PredicateSchemaLease,
+                       keys: &[lensweft_editor::workflow::column_identity::ColumnRef],
+                       alias: bool| {
+            let clauses = [PredicateColumnClause {
+                column: &keys[0],
+                operator: PredicateOperator::Eq,
+                text: "  mới  ",
+            }];
+            let targets = if operation == Filter {
+                filter_targets(if alias { &f.source } else { &f.errors })
+            } else {
+                validate_targets(&f.errors, if alias { &f.errors } else { &f.valid })
+            };
+            owner.stage_saved_predicate_controls(
+                &f.draft,
+                &f.session,
+                visit,
+                lease,
+                PredicateSavedStage {
+                    target: target.clone(),
+                    targets,
+                    clauses: &clauses,
+                },
+            )
+        };
+        assert!(prepare(&owner, &visit, &lease, &old_keys, false).is_err());
+        assert!(prepare(&owner, &visit, &lease, &keys, true).is_err());
+        let cancelled = prepare(&owner, &visit, &lease, &keys, false).unwrap();
+        assert!(owner.revoke_predicate_visit(&visit));
+        // The cancelled Stage cannot be resurrected by another visit.
+        let visit = owner
+            .begin_predicate_visit(&f.draft, &f.session, operation, &f.source)
+            .unwrap();
+        let lease = owner.predicate_lease(&f.draft, &f.session, &visit).unwrap();
+        let bad = prepare(&owner, &visit, &lease, &keys, false).unwrap();
+        let ready = prepare(&owner, &visit, &lease, &keys, false).unwrap();
+        let second_lease = owner.predicate_lease(&f.draft, &f.session, &visit).unwrap();
+        assert!(owner
+            .apply_saved_predicate_controls(
+                &mut f.draft,
+                &f.session,
+                &visit,
+                &lease,
+                &target,
+                cancelled
+            )
+            .is_err());
+        assert!(owner
+            .apply_saved_predicate_controls(
+                &mut f.draft,
+                &f.session,
+                &visit,
+                &second_lease,
+                &target,
+                bad
+            )
+            .is_err());
+        assert_untouched(&f.draft, &before);
+        owner
+            .apply_saved_predicate_controls(
+                &mut f.draft,
+                &f.session,
+                &visit,
+                &lease,
+                &target,
+                ready,
+            )
+            .unwrap();
+        assert_eq!(f.draft.editor().undo_depth(), before.2 + 1);
+        assert_eq!(f.draft.editor().document().body().len(), 3);
+        let bytes: Value = serde_json::from_slice(&f.draft.to_bytes().unwrap()).unwrap();
+        let step = &bytes["body"][1];
+        assert_eq!(step["id"], "saved");
+        let (field, outputs) = if operation == Filter {
+            ("condition", json!({"table":f.errors.as_str()}))
+        } else {
+            (
+                "schema",
+                json!({"valid":f.errors.as_str(),"errors":f.valid.as_str()}),
+            )
+        };
+        assert_eq!(step["outputs"], outputs);
+        let rule = &step["inputs"][field]["value"]["value"]["all"][0];
+        assert_eq!(rule["op"], "eq");
+        assert_eq!(rule["text"], "  mới  ");
+        assert_eq!(rule["column"]["table_id"], f.source.as_str());
+        cold_is_lossless(&f.draft);
+        assert!(owner
+            .predicate_schema(&f.draft, &f.session, &visit, &lease)
+            .is_err());
+        f.draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(f.draft.editor().undo_depth(), before.2);
+        assert_eq!(graph(&f.draft), before_graph);
+    }
+}
