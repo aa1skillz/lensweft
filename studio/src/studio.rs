@@ -754,11 +754,17 @@ impl Studio {
             .detach();
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
             .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            this.disk_check = Rc::new(());
+        // Initial activation is not a return from another application. Only
+        // probe after a real loss of focus, once per inactive interval.
+        let returning = Cell::new(false);
+        cx.observe_window_activation(window, move |this, window, cx| {
             if window.is_window_active() {
-                this.check_disk(window, cx);
+                if returning.replace(false) {
+                    this.check_disk(window, cx);
+                }
             } else {
+                returning.set(true);
+                this.disk_check = Rc::new(());
                 this.cancel_navigation();
                 this.cancel_resize();
                 cx.notify();
