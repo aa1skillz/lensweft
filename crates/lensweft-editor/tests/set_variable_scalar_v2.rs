@@ -2,7 +2,7 @@
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, WorkflowDraft},
     Action, Binding, Bindings, Change, Command, EditError, EditorSession, Id, Input, InsertionSlot,
-    Node, Scalar, Scope, Variable, WorkflowDocument,
+    Node, Scalar, Scope, Variable, WorkflowDocument, SET_VARIABLE_TEXT_MAX_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -230,4 +230,94 @@ fn typed_prior_producer_and_both_branches_are_required_and_atomic() {
     .unwrap();
     let saved = flow.to_bytes().unwrap();
     assert_eq!(reopen(&saved).to_bytes().unwrap(), saved);
+}
+
+const OVER: EditError = EditError::TextLimit { max_bytes: 8192 };
+
+fn saved_over_limit(text: &str) -> Vec<u8> {
+    let draft = draft(vec![node("step", Input::Text("@text@".into()), "text_out")]).unwrap();
+    let wire = String::from_utf8(draft.to_bytes().unwrap()).unwrap();
+    assert_eq!(wire.matches("@text@").count(), 1);
+    wire.replace("@text@", text).into_bytes()
+}
+
+fn change(draft: &WorkflowDraft, change: Change) -> Command {
+    let doc = draft.editor().document();
+    Command::SetBinding {
+        workflow: doc.id().clone(),
+        revision: doc.revision(),
+        node_id: id("step"),
+        binding: Binding::Field {
+            action: "var.set".into(),
+            version: 2,
+            change,
+        },
+    }
+}
+
+fn value(text: &str) -> Change {
+    Change::Input {
+        key: "value".into(),
+        value: Some(Input::Text(text.into())),
+    }
+}
+
+#[test]
+fn a_new_text_over_the_run_limit_is_refused_with_the_limit_named() {
+    assert_eq!(SET_VARIABLE_TEXT_MAX_BYTES, 8192);
+    // Bytes, not characters: two bytes each.
+    for (fits, over) in [
+        ("x".repeat(8192), "x".repeat(8193)),
+        ("é".repeat(4096), "é".repeat(4097)),
+    ] {
+        assert_eq!(
+            candidate(Input::Text(over.clone()), "text_out").unwrap_err(),
+            OVER
+        );
+        let mut draft = draft(vec![]).unwrap();
+        let action = candidate(Input::Text(fits.clone()), "text_out").unwrap();
+        insert(&mut draft, "step", action).unwrap();
+        let before = draft.to_bytes().unwrap();
+        let edit = change(&draft, value(&over));
+        assert_eq!(draft.dispatch(edit).unwrap_err(), OVER);
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().undo_depth(), 1);
+    }
+}
+
+#[test]
+fn a_saved_text_over_the_run_limit_opens_without_loss_and_can_be_repaired() {
+    let long = "x".repeat(8193);
+    let wire = saved_over_limit(&long);
+    let mut draft = reopen(&wire);
+    assert_eq!(draft.to_bytes().unwrap(), wire);
+
+    // Another field of the same step can change around the stored text.
+    let edit = change(
+        &draft,
+        Change::Output {
+            key: "value".into(),
+            value: Some(id("text_local")),
+        },
+    );
+    draft.dispatch(edit).unwrap();
+    let moved = self::wire(&draft);
+    assert_eq!(moved["body"][0]["inputs"]["value"]["value"]["value"], long);
+    assert_eq!(moved["body"][0]["outputs"]["value"], "text_local");
+
+    // Different over-limit text, and a copy of the stored step, are new literals.
+    let other = change(&draft, value(&"y".repeat(8193)));
+    assert_eq!(draft.dispatch(other).unwrap_err(), OVER);
+    let Node::Action { action, .. } = &draft.editor().document().body()[0] else {
+        panic!("one saved action")
+    };
+    let copy = action.clone();
+    assert_eq!(insert(&mut draft, "copy", copy).unwrap_err(), OVER);
+
+    let shorter = change(&draft, value("short"));
+    draft.dispatch(shorter).unwrap();
+    assert_eq!(
+        self::wire(&draft)["body"][0]["inputs"]["value"]["value"]["value"],
+        "short"
+    );
 }

@@ -1,6 +1,6 @@
 //! Owner-approved data.extract_json@2 closed JSON Pointer profile. V1
 //! remains opaque Text and does not pass through this evaluator.
-use super::{JsonError, JsonLiteral, JsonValue};
+use super::{JsonLiteral, JsonValue};
 use serde_json::Value;
 
 const MAX_POINTER_BYTES: usize = 1024;
@@ -93,12 +93,9 @@ impl JsonPointer {
                 _ => return Err(PointerError::TypeMismatch),
             };
         }
-        // Reuse canonical duplicate-aware, bounded JSON representation and
-        // preserve number spelling, including integer values beyond f64.
-        JsonValue::parse(&value.to_string()).map_err(|error| match error {
-            JsonError::TooLarge | JsonError::TooDeep => PointerError::TooLarge,
-            JsonError::Invalid => PointerError::InvalidValue,
-        })
+        // Part of an already checked source, so never larger or deeper than it.
+        // Writing it out again could be: `1e5` is written as `1e+5`.
+        Ok(JsonValue(value.clone()))
     }
 }
 

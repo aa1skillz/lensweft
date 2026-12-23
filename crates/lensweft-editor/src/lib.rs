@@ -20,7 +20,8 @@ pub use action::{
     set_variable_scalar_type, set_variable_text_fields, system_choose_file_authoring_fields,
     system_choose_folder_authoring_field, Bindings, CatalogAction, Change, Input, Scalar, Scope,
     TextField, Variable, EXCEL_READ_FILE_ID, FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
-    SET_VARIABLE_SCALAR_VERSION, SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID,
+    SET_VARIABLE_SCALAR_VERSION, SET_VARIABLE_TEXT_MAX_BYTES, SYSTEM_CHOOSE_FILE_ID,
+    SYSTEM_CHOOSE_FOLDER_ID,
 };
 pub use date::Date;
 pub use if_v2::{IfV2Condition, IfV2Target};
@@ -339,9 +340,16 @@ pub enum EditError {
     InvalidVariableName,
     DuplicateNode(Id),
     WrongWorkflow,
-    StaleRevision { expected: u64, actual: u64 },
+    StaleRevision {
+        expected: u64,
+        actual: u64,
+    },
     InvalidScope,
     InvalidBinding,
+    /// A new Text literal is longer than one run value may be, in UTF-8 bytes.
+    TextLimit {
+        max_bytes: usize,
+    },
     ExcelSession(workflow::excel_session_lifecycle::ExcelSessionIssue),
     InvalidAnchors,
     NothingToUndo,
@@ -1214,6 +1222,7 @@ impl EditorSession {
         if incomplete {
             return Err(EditError::InvalidBinding);
         }
+        action.check_set_text(None)?;
         if let Some(local) = &variable {
             self.validate_new_local(local)?;
             if node_id == local.id

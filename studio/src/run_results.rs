@@ -1174,6 +1174,16 @@ fn native_report_details(
             "Set a non-empty Find value in Replace.",
             "Nhập giá trị Tìm không trống cho Replace.",
         )),
+        NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
+            locale,
+            "Clear Timezone in the rejected step. This run cannot apply a timezone.",
+            "Xoá Timezone ở bước bị từ chối. Lượt chạy này chưa áp dụng được múi giờ.",
+        )),
+        NativeTerminal::Rejected(Failure::UnsupportedOption("locale")) => Some(label(
+            locale,
+            "Clear Locale in the rejected step. This run cannot apply a locale.",
+            "Xoá Locale ở bước bị từ chối. Lượt chạy này chưa áp dụng được locale.",
+        )),
         NativeTerminal::Rejected(Failure::Limit) | NativeTerminal::Failed(Failure::Limit) => {
             Some(label(
                 locale,

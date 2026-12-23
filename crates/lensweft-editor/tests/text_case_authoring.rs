@@ -259,14 +259,26 @@ fn exact_case_refuses_modes_alias_limits_forward_branch_and_integer_scope() {
         serde_json::from_slice::<serde_json::Value>(&stored).unwrap(),
         serde_json::from_slice::<serde_json::Value>(&candidate).unwrap()
     );
-    assert!(insert(
+    assert_eq!(
+        insert(
+            &mut reopened,
+            vec![],
+            Some("if"),
+            "case",
+            case(Input::Variable(id("input")), literal(), "count").unwrap()
+        ),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(reopened.to_bytes().unwrap(), stored);
+    // The same step into a Text output is accepted: only the type was wrong.
+    insert(
         &mut reopened,
         vec![],
         Some("if"),
         "case",
-        case(Input::Variable(id("input")), literal(), "count").unwrap()
+        case(Input::Variable(id("input")), literal(), "cased").unwrap(),
     )
-    .is_err());
-    assert_eq!(reopened.to_bytes().unwrap(), stored);
+    .unwrap();
+    assert_ne!(reopened.to_bytes().unwrap(), stored);
     assert!(Action::catalog("text.length", 1, Bindings::default()).is_err());
 }

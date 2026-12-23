@@ -107,3 +107,93 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
         });
     }
 }
+
+#[gpui::test]
+fn refused_date_option_names_the_field_to_clear(app: &mut TestAppContext) {
+    use lensweft_editor::{Bindings, Date, Input, Scalar, Scope, Variable};
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |v: &str| Id::new(v).unwrap();
+    for (locale, action, option, value, output, ty, message) in [
+        (
+            Locale::En,
+            "date.parse",
+            "timezone",
+            ("text", Input::Text("2024-02-29".into())),
+            "date",
+            Scalar::Date,
+            "Clear Timezone in the rejected step.",
+        ),
+        (
+            Locale::Vi,
+            "date.format",
+            "locale",
+            ("value", Input::Date(Date::from_wire("2024-02-29").unwrap())),
+            "text",
+            Scalar::Text,
+            "Xoá Locale ở bước bị từ chối.",
+        ),
+    ] {
+        let action = Action::catalog(
+            action,
+            1,
+            Bindings {
+                inputs: [
+                    (value.0.into(), value.1),
+                    ("format".into(), Input::Text("yyyy-MM-dd".into())),
+                    (option.into(), Input::Text("vi-VN".into())),
+                ]
+                .into(),
+                outputs: [(output.into(), id("result"))].into(),
+            },
+        )
+        .unwrap();
+        let result = Variable {
+            id: id("result"),
+            name: "Result".into(),
+            scope: Scope::Output,
+            ty,
+        };
+        let body = vec![Node::Action {
+            id: id("dated"),
+            action,
+        }];
+        let doc = WorkflowDocument::with_variables(id("option"), 0, body, vec![result]).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Option", EditorSession::new(doc)));
+        let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(1440.), px(900.)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            w.activate_window();
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        test.run_until_parked();
+        test.simulate_keystrokes("ctrl-f5");
+        test.run_until_parked();
+        let point = test.debug_bounds("runtime-v1-submit").unwrap().center();
+        test.simulate_click(point, Default::default());
+        for _ in 0..16 {
+            test.executor().advance_clock(Duration::from_millis(20));
+            test.run_until_parked();
+            if test.debug_bounds("run-results-reading").is_some() {
+                break;
+            }
+        }
+        test.update(|w, c| {
+            let panel = studio.read(c).in_memory.as_ref().unwrap();
+            let report = panel.active.as_ref().unwrap().report.as_ref().unwrap();
+            assert_eq!(
+                report.terminal,
+                runtime_v1::Terminal::Rejected(runtime_v1::Failure::UnsupportedOption(option))
+            );
+            assert_eq!(report.rejected_node, Some(id("dated")));
+            let ax = w.debug_a11y_tree_json().unwrap();
+            assert!(ax.contains(message), "{ax}");
+        });
+    }
+}

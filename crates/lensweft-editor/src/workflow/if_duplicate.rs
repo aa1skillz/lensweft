@@ -65,7 +65,7 @@ impl WorkflowDraft {
             .to_bytes()
             .map_err(|error| DuplicateIfV2Error::Draft(wire_refusal(error)))?;
         let wire = json::parse_workflow(&current)
-            .map_err(|error| DuplicateIfV2Error::Draft(wire_refusal(error)))?;
+            .map_err(|error| DuplicateIfV2Error::Draft(wire_refusal(error.into_workflow())))?;
         let source_wire = wire
             .get("body")
             .and_then(Value::as_array)
