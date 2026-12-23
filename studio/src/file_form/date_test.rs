@@ -844,6 +844,7 @@ fn date_boundary_month_choice_waits_for_one_complete_native_gesture(cx: &mut Tes
         original["body"]
     );
     click(cx, "file-edit-1");
+    full_form(cx);
     assert_eq!(selected(cx), Some(MonthBoundary::Start));
     click(cx, "date-boundary-choice");
     assert_eq!(selected(cx), Some(MonthBoundary::End));
