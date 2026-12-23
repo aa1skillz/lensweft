@@ -820,6 +820,17 @@ fn rotation_steps_b_to_d(
             }
         }
     }
+    if std::env::var("LW_MUTANT").as_deref() == Ok("M8") {
+        // Test-lab mutant: ten extra durable writes (4 KiB written and flushed each) beside the store.
+        if let Some(p) = db.path() {
+            use std::io::Write;
+            let mut f = fs::File::create(format!("{p}.m8")).unwrap();
+            for i in 0..10u8 {
+                f.write_all(&[i; 4096]).unwrap();
+                f.sync_all().unwrap();
+            }
+        }
+    }
     // Step B.
     let cb = checkpoint_with_reader(db, fault == LineageFault::ReaderAtB)?;
     r.frames += cb.checkpointed.max(0);

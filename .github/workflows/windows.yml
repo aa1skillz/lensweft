@@ -2,7 +2,8 @@ name: Windows development build
 # M7 NEGATIVE CONTROL ON HOSTED WINDOWS (branch-only copy of windows.yml for one manual dispatch; never merged).
 # HEAD = WAL-C v3 (tree 605db964) + the test-lab mutant switches (LW_MUTANT, off unless set) + this file.
 # M7 adds ten extra flushes of the database file inside the rotation (more durable work). The run measures how
-# often the v3 durable guard catches it on real hosted storage; the unmutated runs are the control.
+# often the v3 durable guard catches it on real hosted storage. M8 adds ten 4 KiB writes, each flushed, beside
+# the store (real added durable work). The unmutated runs are the control.
 on:
   workflow_dispatch:
   workflow_call:
@@ -23,7 +24,7 @@ env:
 
 jobs:
   windows:
-    name: M7 negative control (expected to be caught)
+    name: M7 and M8 negative controls
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -54,19 +55,19 @@ jobs:
           cargo test -q -p lensweft-queue --locked --test format5_r8_walreader --no-run || exit 1
           echo "variant,i,exit" > m7/runs.csv
           for i in $(seq 1 15); do
-            for v in M7 control; do
-              m=; [ "$v" = M7 ] && m=M7
+            for v in M7 M8 control; do
+              m=; [ "$v" != control ] && m=$v
               LW_MUTANT=$m F4D_R8_WR_OUT="$out/$v.measure.txt" cargo test -q -p lensweft-queue --locked \
                 --test format5_r8_walreader -- --exact "$SHORT_TEST" > "m7/$v.$i.log" 2>&1
               echo "$v,$i,$?" >> m7/runs.csv
             done
           done
           cat m7/runs.csv
-          for v in M7 control; do echo "### $v"; grep '^durable_min' "m7/$v.measure.txt"; done
+          for v in M7 M8 control; do echo "### $v"; grep '^durable_min' "m7/$v.measure.txt"; done
           python3 -I - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import csv
           rows = list(csv.DictReader(open("m7/runs.csv")))
-          for v in ("M7", "control"):
+          for v in ("M7", "M8", "control"):
               r = [x for x in rows if x["variant"] == v]
               print(f"- {v}: {sum(x['exit'] != '0' for x in r)}/{len(r)} runs failed")
           PY
