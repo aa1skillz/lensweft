@@ -1700,6 +1700,10 @@ impl Studio {
         else {
             return;
         };
+        if picker.typed_if.focus[0].is_rendered(window) {
+            window.focus(&picker.typed_if.focus[0], cx);
+            return;
+        }
         let Some(entry) = picker.available(cx) else {
             return;
         };
@@ -2027,7 +2031,9 @@ impl Studio {
                         .into_iter()
                         .filter(|e| e.can_insert())
                     {
-                        controls.push(picker.result_focus(entry).clone());
+                        if !picker.typed_if.focus[0].is_rendered(window) {
+                            controls.push(picker.result_focus(entry).clone());
+                        }
                     }
                     if picker_result_paging::scrollable_passive_results(&picker.search_results(cx))
                         && picker.passive_results.is_rendered(window)

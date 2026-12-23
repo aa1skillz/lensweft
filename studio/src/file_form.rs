@@ -1806,6 +1806,16 @@ impl Row {
             Msg::BindingUnavailable
         } else if self.field.ty == FieldType::Boolean {
             Msg::NoBoolean
+        } else if self.field.ty == FieldType::Integer {
+            Msg::Source(
+                "No writable Integer variable",
+                "Không có biến Integer có thể ghi",
+            )
+        } else if self.field.ty == FieldType::Any {
+            Msg::Source(
+                "No writable scalar variable",
+                "Không có biến vô hướng có thể ghi",
+            )
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
         } else if self.field.ty == FieldType::List {
@@ -1862,6 +1872,10 @@ impl Row {
                             Msg::FormVariable
                         } else if self.field.ty == FieldType::Boolean {
                             Msg::SelectBoolean
+                        } else if self.field.ty == FieldType::Integer {
+                            Msg::Source("Choose an Integer destination", "Chọn biến Integer đích")
+                        } else if self.field.ty == FieldType::Any {
+                            Msg::Source("Choose a scalar destination", "Chọn biến vô hướng đích")
                         } else if self.field.ty == FieldType::DataTable {
                             Msg::SelectTable
                         } else if self.field.ty == FieldType::List {
@@ -8183,10 +8197,9 @@ impl Studio {
             let format_values_enter = filter.target == SavedFilterTarget::FormatValues
                 && saved_format_values::field_for_entry(form.entry)
                     .is_some_and(|field| std::ptr::eq(field, row.field));
-            let exact_result_enter = json_output_enter
-                || worksheet_enter
-                || format_values_enter
-                || filter.supports_r4_browse();
+            let browse_keys = filter.supports_r4_browse();
+            let exact_result_enter =
+                json_output_enter || worksheet_enter || format_values_enter || browse_keys;
             let keyboard_target = target.clone();
             let keyboard_focus = focus.clone();
             let keyboard_query_paint = query_paint.clone();
@@ -8207,16 +8220,15 @@ impl Studio {
                     })
                     .child(content)
                     .when(exact_result_enter, |button| {
-                        button.aria_keyshortcuts("Enter").on_key_down(cx.listener(
+                        button.aria_keyshortcuts(if browse_keys { "Enter Space" } else { "Enter" }).on_key_down(cx.listener(
                             move |this, event: &gpui::KeyDownEvent, w, c| {
-                                if !matches!(event.keystroke.key.as_str(),"enter"|"space")
+                                if (event.keystroke.key != "enter" && !(browse_keys && event.keystroke.key == "space"))
                                     || event.keystroke.modifiers != gpui::Modifiers::default()
                                     || !keyboard_focus.is_focused(w)
                                 {
                                     return;
                                 }
-                                // Enter stages only the exact saved binding; Space
-                                // release and the distinct Apply control keep their routes.
+                                // Browse keys only stage this binding. Apply is separate.
                                 w.prevent_default();
                                 c.stop_propagation();
                                 if !event.is_held && w.is_window_active() {

@@ -83,12 +83,33 @@ impl Row {
             };
             self.input = LiteralEditor::pure(f, prior_input, theme, locale, cx);
         }
+        let dynamic = f.ty == FieldType::Any;
         let earlier = if output {
             vec![]
+        } else if dynamic {
+            // Each query excludes its destination. Two distinct destinations
+            // cover every possible source without a document walk per pair.
+            let mut ids = Vec::new();
+            for ty in [Scalar::Text, Scalar::Integer, Scalar::Boolean] {
+                for destination in vars
+                    .iter()
+                    .filter(|v| v.ty == ty && v.scope != Scope::Input)
+                    .take(2)
+                {
+                    if let Ok(sources) =
+                        draft
+                            .editor()
+                            .prior_produced_scalar_sources(target, ty, &destination.id)
+                    {
+                        ids.extend(sources);
+                    }
+                }
+            }
+            ids
         } else {
             prior(draft, target, entry, f)
         };
-        let dynamic = f.ty == FieldType::Any;
+        let earlier: std::collections::HashSet<_> = earlier.into_iter().collect();
         self.choices = vars
             .iter()
             .filter(|var| {
@@ -99,27 +120,14 @@ impl Row {
                     if output {
                         return var.scope != Scope::Input;
                     }
-                    if var.scope == Scope::Input {
-                        return true;
-                    }
-                    return vars
-                        .iter()
-                        .filter(|other| {
-                            other.scope != Scope::Input && other.ty == var.ty && other.id != var.id
-                        })
-                        .any(|other| {
-                            draft
-                                .editor()
-                                .prior_produced_scalar_sources(target, var.ty, &other.id)
-                                .is_ok_and(|ids| ids.contains(&&var.id))
-                        });
+                    return var.scope == Scope::Input || earlier.contains(&var.id);
                 }
                 if matches!(f.choices, lensweft_catalog::Choices::Known(_))
                     || (entry.id == "data.extract_json" && f.key == "path")
                 {
                     return false;
                 }
-                earlier.contains(&&var.id)
+                earlier.contains(&var.id)
                     || (f.role != FieldRole::VariableInput && var.validate_reference(f).is_ok())
             })
             .map(|var| {
@@ -193,9 +201,7 @@ impl BindingForm {
             return Ok(change);
         };
         let field = row.field;
-        if self.entry.id == "var.set"
-            && let Input::Text(raw) = value
-        {
+        if self.entry.id == "var.set" {
             let output = self
                 .rows
                 .iter()
@@ -209,12 +215,23 @@ impl BindingForm {
                     } if self.editing() => a.bindings().outputs.get("value"),
                     _ => None,
                 });
-            let dest = draft
-                .document()
-                .variables()
-                .iter()
-                .find(|v| Some(&v.id) == output);
-            let value = match dest.map(|v| v.ty) {
+            let Some(output) = output else {
+                return Ok(change);
+            };
+            let variables = draft.document().variables();
+            let Input::Text(raw) = value else {
+                let mut bindings = Bindings::default();
+                bindings.inputs.insert(key.clone(), value.clone());
+                bindings.outputs.insert("value".into(), output.clone());
+                lensweft_editor::set_variable_scalar_type(&bindings, variables).map_err(|_| {
+                    locale.label(Msg::Source(
+                        "Choose a different variable of the destination type.",
+                        "Chọn một biến khác có cùng kiểu với biến đích.",
+                    ))
+                })?;
+                return Ok(change);
+            };
+            let value = match variables.iter().find(|v| &v.id == output).map(|v| v.ty) {
                 Some(Scalar::Boolean) => Input::Boolean(raw.parse().map_err(|_| {
                     locale.label(Msg::Source("Enter true or false.", "Nhập true hoặc false."))
                 })?),
@@ -252,11 +269,47 @@ impl BindingForm {
                 ))
             })?;
         }
-        if self.entry.id.starts_with("list.") && matches!(value,Input::Integer(n) if *n < 0) {
-            return Err(locale.label(Msg::Source(
-                "Enter zero or a positive integer.",
-                "Nhập số 0 hoặc số nguyên dương.",
-            )));
+        if self.entry.id.starts_with("list.") {
+            use lensweft_editor::list_text::{MAX_LIST_TEXT_BYTES, MAX_LIST_TEXT_PARTS};
+            let limit = MAX_LIST_TEXT_PARTS as i64;
+            match value {
+                Input::Integer(n)
+                    if !(0..=limit).contains(n) || (key == "index" && *n == limit) =>
+                {
+                    return Err(locale.label(if key == "index" {
+                        Msg::Source("Use an index from 0 to 255.", "Nhập chỉ số từ 0 đến 255.")
+                    } else {
+                        Msg::Source(
+                            "Enter an integer from 0 to 256.",
+                            "Nhập số nguyên từ 0 đến 256.",
+                        )
+                    }));
+                }
+                Input::Integer(count) if key == "count" => {
+                    if let Some(Ok(Change::Input {
+                        value: Some(Input::Integer(start)),
+                        ..
+                    })) = self
+                        .rows
+                        .iter()
+                        .find(|r| r.field.key == "start")
+                        .map(|r| r.change(locale, cx))
+                        && start > limit - count
+                    {
+                        return Err(locale.label(Msg::Source(
+                            "Start plus count must be at most 256.",
+                            "Tổng vị trí bắt đầu và số lượng không được vượt quá 256.",
+                        )));
+                    }
+                }
+                Input::Text(text) if text.len() > MAX_LIST_TEXT_BYTES => {
+                    return Err(locale.label(Msg::Source(
+                        "Use at most 8192 UTF-8 bytes.",
+                        "Nhập tối đa 8192 byte UTF-8.",
+                    )));
+                }
+                _ => {}
+            }
         }
         Ok(change)
     }
