@@ -132,11 +132,7 @@ def receipt_rows(group, receipt, source):
         key = row["key"]
         require(key not in rows, f"{group}: duplicate harness {key}")
         package, kind, name = key.split(":")
-        known, owner = policy.INVENTORY["packages"].get(package, "foundation"), row["group"]
-        if package == "lensweft-studio":
-            known = "studio"
-        if (package, kind, name) == ("lensweft-queue", "test", "format5_oracle"):
-            known = "oracle"
+        known, owner = policy.harness_group(package, kind, name), row["group"]
         require(owner == known and (owner == "studio") == (group == "studio"), f"{group}: wrong owner of {key}")
         selected = group in {owner, "baseline"}
         require(row["status"] == ("passed" if selected else "excluded"), f"{group}: missing execution of {key}")
@@ -152,6 +148,21 @@ def receipt_rows(group, receipt, source):
             if owner == "oracle":
                 require(set(policy.INVENTORY["f4_oracle"]["tests"]) <= names - ignored,
                         "required Oracle cases missing")
+        compare_inventory = owner in policy.QUEUE_GROUPS and group in policy.QUEUE_GROUPS | {"baseline"}
+        require(("queue_cases" in row) == compare_inventory, f"{group}: missing or unexpected Queue listing for {key}")
+        require(("queue_binary" in row) == compare_inventory, f"{group}: missing or unexpected Queue binary for {key}")
+        if compare_inventory:
+            require(is_digest(row["queue_binary"]), f"{group}: invalid Queue executable digest for {key}")
+        if compare_inventory:
+            listing = row["queue_cases"]
+            require(isinstance(listing, list) and listing == sorted(listing)
+                    and len({name for name, _ in listing}) == len(listing)
+                    and all(isinstance(name, str) and name and status in ("ok", "ignored")
+                            for name, status in listing), f"{group}: invalid Queue listing for {key}")
+            require({name for name, status in listing if status == "ignored"}
+                    == set(policy.INVENTORY["ignored"].get(key, [])), f"{key}: Queue listing ignored inventory differs")
+            if selected:
+                require(listing == sorted(row["cases"]), f"{group}: Queue listing/results differ for {key}")
         rows[key] = row
     require(rows and any(row["status"] == "passed" and any(status == "ok" for _, status in row["cases"])
                          for row in rows.values()), f"{group}: no executed cases")
@@ -168,10 +179,48 @@ def target_floor(workspace):
             for target in metadata["targets"] if target["test"]}
 
 
-def coverage(expected, receipts, source, root_floor, studio_floor):
+def is_digest(value):
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+def coverage(expected, receipts, source, root_floor, studio_floor, pinned_build=None):
     groups = set(expected["required"]) & (policy.ROOT_GROUPS | {"baseline", "studio"})
     require(set(receipts) == groups, "receipt set differs from required test jobs")
     groups_rows = {group: receipt_rows(group, receipts[group], source) for group in groups}
+    if groups & policy.QUEUE_GROUPS:
+        require(set(policy.QUEUE_SHARDS) <= groups, "required Queue cohort omitted a shard")
+        require(("oracle" in groups) == expected["oracle_present"], "required Queue cohort Oracle mismatch")
+    shared_inputs = None
+    queue_inventory = None
+    queue_binaries = None
+    for group, rows in sorted(groups_rows.items()):
+        if group == "studio":
+            continue
+        inputs = receipts[group]["build_inputs"]
+        require(isinstance(inputs, dict) and set(inputs) == {"lock", "toolchain", "rustc", "cargo", "command", "codegen_env"},
+                f"{group}: incomplete shared build identity")
+        require(all(is_digest(inputs[field]) for field in ("lock", "toolchain")),
+                f"{group}: invalid shared build digest")
+        require(inputs["command"] == ["cargo", "test", "--locked", "--workspace"]
+                and all(isinstance(inputs[field], str) and inputs[field] for field in ("rustc", "cargo"))
+                and isinstance(inputs["codegen_env"], dict)
+                and set(inputs["codegen_env"]) == set(policy.CODEGEN_ENV)
+                and all(is_digest(value) for value in inputs["codegen_env"].values()),
+                f"{group}: invalid shared build inputs")
+        if shared_inputs is None:
+            shared_inputs = inputs
+        require(shared_inputs == inputs, f"{group}: shared lock, toolchain, or Cargo configuration differs")
+        if pinned_build is not None:
+            require(all(inputs[key] == value for key, value in pinned_build.items()),
+                    f"{group}: lock or toolchain digest differs from gate checkout")
+        if group in policy.QUEUE_GROUPS | {"baseline"}:
+            listing = {key: row["queue_cases"] for key, row in rows.items() if "queue_cases" in row}
+            binaries = {key: row["queue_binary"] for key, row in rows.items() if "queue_binary" in row}
+            if queue_inventory is None:
+                queue_inventory = listing
+                queue_binaries = binaries
+            require(queue_inventory == listing, f"{group}: Queue/Oracle case inventory differs")
+            require(queue_binaries == binaries, f"{group}: Queue/Oracle executable bytes differ")
     if "studio" in groups:
         require(studio_floor <= groups_rows["studio"].keys(), "Studio receipt omitted a Cargo test target")
     partition = {}
@@ -238,7 +287,13 @@ def actions_jobs():
 
 
 def load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    def unique(pairs):
+        obj = {}
+        for key, value in pairs:
+            require(key not in obj, f"duplicate JSON field in {path.name}: {key}")
+            obj[key] = value
+        return obj
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
 
 
 def verify_base_tip(expected, base_ref, tip):
@@ -276,8 +331,13 @@ def main():
         for path in artifacts.glob(f"{prefix}*-{attempt}"):
             name = path.name[len(prefix):-(len(attempt) + 1)]
             receipts[name] = load(path / "coverage.json")
+        pinned_build = {
+            key: policy.committed_sha256(filename)
+            for key, filename in (("lock", "Cargo.lock"), ("toolchain", "rust-toolchain.toml"))
+        }
         output["coverage"] = coverage(expected, receipts, source, target_floor(policy.ROOT),
-                                      target_floor(policy.ROOT / "studio") if "studio" in required else set())
+                                      target_floor(policy.ROOT / "studio") if "studio" in required else set(),
+                                      pinned_build)
         run_head = bind_identity(expected, source, actions_run())
         output["metrics"] = job_timings(actions_jobs(), required, source, run_head)
         output["verdict"] = "PASS"
