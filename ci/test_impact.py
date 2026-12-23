@@ -55,6 +55,14 @@ class Classifier(unittest.TestCase):
             self.assertIn("native_uia", cls(p)[0])
     def test_studio_only(self):
         self.assertEqual(cls("studio/src/model.rs")[:2], (BASE | {"studio"}, "targeted"))
+    def test_dependabot_config_is_baseline_only(self):
+        # dependabot.yml only shapes future update proposals; it cannot change PR checks.
+        self.assertEqual(cls(".github/dependabot.yml"), (BASE, "targeted", ["docs-allowlist"], 0))
+        self.assertEqual(cls(".github/dependabot.yml", "ci/impact.py")[1], "full")
+    def test_other_github_paths_stay_full(self):
+        for p in (".github/workflows/ci-v2.yml", ".github/actions/x/action.yml", ".github/CODEOWNERS",
+                  ".github/dependabot.yaml", ".github/sub/dependabot.yml", ".github/workflows/dependabot.yml"):
+            self.assertEqual(cls(p)[:2], (ALL, "full"), p)
     def test_root_config_full(self):
         for p in ("Cargo.lock", "Cargo.toml", "rust-toolchain.toml", ".github/workflows/windows.yml", "ci/impact.py", "reliability/reference/test_reliability.py"):
             self.assertEqual(cls(p)[1], "full", p)
