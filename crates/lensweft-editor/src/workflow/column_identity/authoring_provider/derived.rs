@@ -266,13 +266,20 @@ impl NativeSortSchemaAttachment {
         let mut changed = false;
         let mut written: HashMap<Id, Written> = HashMap::new();
         for node in nodes {
-            let source_is = |what: fn(&Follows) -> bool| {
-                ["table", "left", "right"]
-                    .iter()
-                    .filter_map(|key| self.follows.get(variable(node, key)?))
-                    .any(what)
-            };
-            let (open, told) = (source_is(|f| f.open), source_is(|f| f.told));
+            let (mut open, mut told) = (false, false);
+            for key in ["table", "left", "right"] {
+                let Some(source) = variable(node, key) else {
+                    continue;
+                };
+                match self.follows.get(source) {
+                    Some(follows) => {
+                        open |= follows.open;
+                        told |= follows.told;
+                    }
+                    // The keys of a Group have their saved names then.
+                    None => told |= !self.authority.issuer.tables.contains_key(source),
+                }
+            }
             for (table, columns) in self.authority.issuer.step_columns(node) {
                 let joined =
                     node.id == join::ID && node.bindings.outputs.get("table") == Some(&table);

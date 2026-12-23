@@ -396,6 +396,15 @@ struct Known {
     told: bool,
 }
 
+fn spec(name: &str) -> ColumnSpec {
+    ColumnSpec {
+        caption: name.into(),
+        kind: Scalar::Text,
+        nullable: false,
+        available: true,
+    }
+}
+
 struct World {
     seed: u64,
     steps: Vec<Step>,
@@ -616,6 +625,37 @@ impl World {
 
     fn define(&mut self, random: &mut Random) {
         let table = random.pick(&INPUTS);
+        if self.columns.is_none() && random.one_in(2) {
+            // The user begins with a definition. The names of the workflow
+            // are not taken in, until a form asks for them.
+            let mut names = NAMES.to_vec();
+            names.truncate(1 + random.below(NAMES.len()));
+            self.done.push(format!("begin with {table} {names:?}"));
+            let columns = names.iter().map(|name| spec(name)).collect();
+            let request = self
+                .draft
+                .stage_native_sort_define(&self.session, &id(table), columns)
+                .unwrap();
+            let (columns, _) = self
+                .draft
+                .apply_native_sort_define(&self.session, request)
+                .unwrap();
+            self.columns = Some(columns);
+            let names = names.into_iter().map(Into::into).collect();
+            self.defined.insert(table.into(), names);
+            // The rows that a Join leaves over have columns of their own.
+            let joins = self.steps.iter().filter(|step| step.kind == "data.join");
+            let below: HashSet<_> = joins
+                .map(|step| step.outputs[1].as_str())
+                .chain([table])
+                .flat_map(|table| self.below(table))
+                .collect();
+            for (other, known) in self.known() {
+                let mine = below.contains(&other);
+                assert!(mine || known.told, "{other}: {}", self.context());
+            }
+            return;
+        }
         let before = self.look(None);
         let known = self.known();
         let old = known.get(table).cloned();
@@ -682,12 +722,6 @@ impl World {
     fn change(&mut self, table: &str, names: &[String]) {
         let document = self.draft.editor().document();
         let columns = self.columns.as_mut().unwrap();
-        let spec = |name: &String| ColumnSpec {
-            caption: name.clone(),
-            kind: Scalar::Text,
-            nullable: false,
-            available: true,
-        };
         let change = match columns.describe_schema(document, &self.session, &id(table)) {
             Ok(schema) => {
                 let mut live: Vec<_> = schema.columns().iter().collect();
@@ -705,7 +739,7 @@ impl World {
                     expected: schema.revision().clone(),
                 }
             }
-            Err(_) => SchemaChange::Define(names.iter().map(spec).collect()),
+            Err(_) => SchemaChange::Define(names.iter().map(|name| spec(name)).collect()),
         };
         columns
             .change_described_schema(document, &self.session, &id(table), change)
