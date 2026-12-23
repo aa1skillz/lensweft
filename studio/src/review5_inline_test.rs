@@ -171,6 +171,137 @@ fn review5_releasing_enter_does_not_reopen_the_field(cx: &mut TestAppContext) {
     }
 }
 
+/// Each control answers one click from a closed field, and the same click must
+/// also work from an open one.
+fn one_click(cx: &mut TestAppContext, selector: &'static str, done: fn(&Studio) -> bool) {
+    let (studio, cx) = setup(cx);
+    for open in [false, true] {
+        mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+        if open {
+            click_row(&studio, cx, 0);
+            replace(cx, "typed");
+        }
+        press(cx, selector);
+        settle(cx);
+        if open {
+            assert_eq!(typed(&studio, cx), json!("typed"));
+        }
+        assert!(
+            studio.read_with(cx, |s, _| done(s)),
+            "{selector}, field open: {open}"
+        );
+    }
+}
+
+#[gpui::test]
+fn review5_one_click_on_focus_mode_from_an_open_field(cx: &mut TestAppContext) {
+    one_click(cx, "view.focus", |s| s.workbench.focus);
+}
+
+#[gpui::test]
+fn review5_one_click_on_check_from_an_open_field(cx: &mut TestAppContext) {
+    one_click(cx, "draft.test", |s| s.test_panel.is_some());
+}
+
+#[gpui::test]
+fn review5_one_click_on_the_file_menu_from_an_open_field(cx: &mut TestAppContext) {
+    one_click(cx, "file-trigger", |s| s.menu.is_some());
+}
+
+#[gpui::test]
+fn review5_one_click_on_a_gap_or_library_row_adds_after_the_saved_step(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    for library in [true, false] {
+        for open in [false, true] {
+            mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+            settle(cx);
+            if library {
+                studio.update_in(cx, |s, w, c| w.focus(&s.library_search.focus_handle(c), c));
+                cx.simulate_input("text.trim");
+                settle(cx);
+            }
+            if open {
+                click_row(&studio, cx, 0);
+                replace(cx, "typed");
+            }
+            let at = if library {
+                cx.debug_bounds("library-text.trim").unwrap().center()
+            } else {
+                studio.read_with(cx, |s, _| {
+                    let key = s
+                        .document
+                        .editable()
+                        .unwrap()
+                        .target_after_selection()
+                        .key();
+                    s.canvas_controls.borrow()[&key].bounds.get().center()
+                })
+            };
+            cx.simulate_click(at, Default::default());
+            settle(cx);
+            if open {
+                assert_eq!(typed(&studio, cx), json!("typed"));
+            }
+            assert!(
+                studio.read_with(cx, |s, _| s.picker.is_some()) && !open_at(cx, 0),
+                "library: {library}, field open: {open}"
+            );
+            keys(cx, "escape");
+        }
+    }
+}
+
+#[gpui::test]
+fn review5_a_loop_name_is_saved_once_by_a_press_elsewhere(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+    let mut wire: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+    wire["variables"] = json!([
+        {"id":"parts","name":"Parts","scope":"local","type":"List"},
+        {"id":"part","name":"Part","scope":"local","type":"Text"},
+    ]);
+    wire["body"] = json!([
+        step(
+            "split",
+            "text.split",
+            json!({"text": text("a,b"), "delimiter": text(",")}),
+            json!({"parts":"parts"}),
+        ),
+        {"kind":"for_each","id":"each","items":"parts","item":"part","body":[]},
+    ]);
+    let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("synthetic workflow")
+    };
+    let mut draft = Draft::new(workflow);
+    draft.selected = Some(Id::new("each").unwrap());
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        c.notify();
+    });
+    settle(cx);
+    let start = snapshot(&studio, cx);
+    let name = |cx: &mut VisualTestContext| {
+        let wire: Value = serde_json::from_slice(&snapshot(&studio, cx).0).unwrap();
+        wire["variables"][1]["name"].clone()
+    };
+    press(cx, "loop-item-name");
+    // A name in use is refused and changes nothing.
+    replace(cx, "Parts");
+    keys(cx, "enter");
+    assert_eq!(snapshot(&studio, cx), start);
+    assert!(cx.debug_bounds("field-inline-error-1").is_some());
+    replace(cx, "Piece");
+    press(cx, "loop-items");
+    settle(cx);
+    assert_eq!(name(cx), json!("Piece"));
+    assert_eq!(depth(&studio, cx), start.1 + 1);
+    assert!(cx.debug_bounds("field-inline-0").is_some());
+    keys(cx, "escape ctrl-z");
+    assert_eq!(name(cx), json!("Part"));
+    assert_eq!(depth(&studio, cx), start.1);
+}
+
 /// The painted reason lies inside what Properties shows.
 fn reason_visible(cx: &mut VisualTestContext, slot: usize) -> bool {
     let clip = cx.debug_bounds("properties-scroll").unwrap();
@@ -257,9 +388,7 @@ fn review5_focus_mode_and_view_changes_commit_once(cx: &mut TestAppContext) {
         settle(cx);
         assert!(closed(&studio, cx), "{shortcut}");
         assert_eq!(typed(&studio, cx), json!("kept"), "{shortcut}");
-        // A layout change may be one undo of its own.
-        let layout = usize::from(shortcut == "alt-2");
-        assert_eq!(depth(&studio, cx), start + 1 + layout, "{shortcut}");
+        assert_eq!(depth(&studio, cx), start + 1, "{shortcut}");
         if shortcut == "ctrl-alt-f" {
             keys(cx, shortcut);
         }
