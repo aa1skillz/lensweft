@@ -1734,14 +1734,6 @@ pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
 }
 
 impl Entry {
-    pub(crate) fn row_selector(&self, prefix: &str) -> String {
-        if self.version > 1 && registered_entry(self.id, 1).is_some() {
-            format!("{prefix}-{}@{}", self.id, self.version)
-        } else {
-            format!("{prefix}-{}", self.id)
-        }
-    }
-
     pub fn fields(&self) -> impl Iterator<Item = &'static Field> {
         let fields = match resolve(self.id, Some(self.version)).map(|e| &e.kind) {
             Ok(Kind::Action(action)) => action.fields,
