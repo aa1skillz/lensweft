@@ -49,15 +49,20 @@ Useful targeted filters: `action_factory` (Factory unit and wiring tests), `file
 
 ## Integration and the CI gate
 
+`ci-v2.yml` is the PR and push entry; its `CI V2 Qualification Evidence` gate is the only required check on `main`. Profiles, shards and receipts are described in [ci/v2/README.md](../../ci/v2/README.md).
+
 | Job | Workflow | Proves |
 |---|---|---|
-| `plan` | `ci.yml` | Which jobs the changed paths require (`ci/impact.py` with `ci/impact_rules.json`); selection can widen, never silently narrow. |
-| `selftest` | `ci.yml` | `actionlint` over workflows and the CI policy unit and negative tests. |
+| `plan` | `ci-v2.yml` | Which jobs the changed paths require (`ci/v2/policy.py`); selection can widen, never silently narrow. |
+| `selftest` | `ci-v2.yml` | `actionlint` over workflows and the CI policy unit and negative tests. |
 | `reference` | `reference.yml` | Portable reliability specification and queue rollback checks (Linux). |
-| `windows`, `fixture` | `windows.yml` | Workspace format, Clippy, tests and the Windows x64 journal build; synthetic WinForms fixture. |
+| `windows`, `fixture` | `windows.yml` | Windows format, Clippy and the Windows x64 journal build; synthetic WinForms fixture. |
 | `studio` | `windows-studio.yml` | Studio format, GPUI tests, release build, PE inspection and package assembly (hosted Windows Server). |
 | `native_uia` | `native-uia.yml` | Hosted native UIA emergency-stop and recovery bundles; runs only when the plan selects it. |
-| `Required CI Gate` | `ci.yml` | Evaluates the real results for the tested merge commit and rejects a stale merge base. |
+| `foundation`, `journal`, `runtime`, `queue_1`-`queue_3`, `oracle`, `baseline` | `ci-v2-rust.yml` | Root workspace tests in parallel groups, with case inventories and executable receipts; `baseline` runs the unsplit suite where the profile includes it. |
+| `CI V2 Qualification Evidence` | `ci-v2.yml` | Rechecks the plan, rejects a stale base, and requires every selected job and receipt for the tested merge commit. |
+
+`ci.yml` (Legacy CI with `Required CI Gate`) now runs only on manual dispatch and is the fallback if CI V2 has to be rolled back.
 
 A green gate is an engineering signal, never a gate verdict, and never interactive Windows 11 or Office evidence. A PR head result does not by itself prove integration with the latest `main`; acceptance binds to the tested merge commit and tree. See the [Definition of Done](../governance/QUALITY_GATES.md#definition-of-done) for how to report each level.
 
