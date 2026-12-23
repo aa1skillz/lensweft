@@ -521,11 +521,7 @@ impl Summary {
             .flex()
             .flex_col()
             .min_w_0()
-            .child(run_rows::heading(
-                theme,
-                msg("Steps", "Các bước"),
-                Some(msg("no timing reported", "không có thời gian")),
-            ))
+            .child(run_rows::heading(theme, msg("Steps", "Các bước"), None))
             .when(self.truncated, |group| {
                 group.child(msg("Showing the first 256 steps", "Hiện 256 bước đầu tiên"))
             })

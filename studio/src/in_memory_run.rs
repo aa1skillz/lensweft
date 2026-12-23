@@ -2313,8 +2313,6 @@ impl Studio {
                     .h(px(if narrow_head { 56. } else { 44. }))
                     .min_w_0()
                     .px_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
                     .child(
                         div()
                             .id("run-dock-head-primary")
@@ -2706,8 +2704,8 @@ impl Studio {
             msg("Stop requested", "Đã yêu cầu dừng")
         } else if active.is_some() {
             msg(
-                "Checking and running the captured draft",
-                "Đang kiểm tra và chạy bản nháp đã chụp",
+                "Checking the workflow, then running it",
+                "Đang kiểm tra rồi chạy quy trình",
             )
         } else {
             // The dock heading already says that values stay in this run.
@@ -2748,6 +2746,11 @@ impl Studio {
                 history_focus.clone(),
             ));
         }
+        let ready_to_run = active.is_none()
+            && setup_history.is_none()
+            && info.is_empty()
+            && panel.inputs.is_empty()
+            && file_count == 0;
         // A live run has no text field, so its keys may scroll the steps.
         let live_scroll = panel.setup_scroll.clone();
         let order: Vec<_> = input_focus
@@ -2875,6 +2878,15 @@ impl Studio {
                     })
                     .when(!info.is_empty(), |body| {
                         body.child(div().id("runtime-v1-status").role(Role::Status).child(info))
+                    })
+                    .when(ready_to_run, |body| {
+                        body.child(run_rows::note(
+                            theme,
+                            msg(
+                                "Nothing to fill in. Press Run to start.",
+                                "Không cần nhập gì thêm. Nhấn Chạy để bắt đầu.",
+                            ),
+                        ))
                     })
                     .when_some(setup_history, |body, history| {
                         body.child(

@@ -586,8 +586,8 @@ fn stage_csv_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         assert!(focus.is_rendered(w) && focus.is_focused(w));
         let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
         let caption = match s.locale {
-            Locale::En => "Table → · Saves to a workflow variable · DataTable",
-            Locale::Vi => "Bảng → · Lưu vào biến của quy trình · DataTable",
+            Locale::En => "Table result · Saves to a workflow variable · DataTable",
+            Locale::Vi => "Bảng kết quả · Lưu vào biến của quy trình · DataTable",
         };
         assert!(
             tree["nodes"].as_object().unwrap().values().any(|node| {
@@ -716,12 +716,12 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
         (
             Locale::En,
             "Choose a Text destination.",
-            "Text → · No destination · activate to create one",
+            "Text result · No destination · activate to create one",
         ),
         (
             Locale::Vi,
             "Chọn biến đích kiểu Text.",
-            "Văn bản → · Chưa có biến đích · chọn để tạo biến",
+            "Văn bản kết quả · Chưa có biến đích · chọn để tạo biến",
         ),
     ] {
         let OpenedWorkflow::Editable(workflow) =

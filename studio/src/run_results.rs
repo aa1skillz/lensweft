@@ -1109,7 +1109,7 @@ fn unavailable_debugger_controls(locale: Locale, theme: Theme) -> Stateful<Div> 
                 .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
                 .aria_label(format!("{title} · {reason}")).aria_description(reason)
                 .text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION))
-                .border_1().border_color(rgb(theme.control_outline)).rounded(px(metrics::CONTROL_RADIUS))
+                .bg(rgb(theme.hover)).rounded(px(metrics::CONTROL_RADIUS)).cursor_not_allowed()
                 .min_h(px(24.)).px_2().flex().items_center().child(title)
         })))
         .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(label(locale,
@@ -1429,7 +1429,7 @@ fn native_report_details(
         .child(run_rows::heading(
             theme,
             label(locale, "Outputs", "Đầu ra"),
-            Some(label(locale, "declaration order", "thứ tự khai báo")),
+            None,
         ));
     if report.terminal == NativeTerminal::Succeeded && !report.outputs.is_empty() {
         let reveal = native.outputs_visible && native.stop == StopProgress::Unrequested;

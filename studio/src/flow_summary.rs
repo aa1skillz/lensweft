@@ -130,7 +130,7 @@ impl Studio {
                                 .debug_selector(move||if scope==Scope::Input{"r4-flow-inputs".into()}else{"r4-flow-outputs".into()})
                                 .role(Role::Heading).aria_level(3).aria_label(heading.clone()).font_weight(FontWeight::SEMIBOLD).child(heading))
                             .when(total==0,|d|d.child(div().text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION))
-                                .child(locale.label(Msg::Source("None declared","Chưa khai báo")))))
+                                .child(locale.label(Msg::Source("None yet","Chưa có")))))
                             .children(draft.document().variables().iter().filter(move|v|v.scope==scope).take(MAX_ROWS).map(move|v|{
                                 let kind=variables::type_label(v.ty);
                                 let full=format!("{} · {kind} · {}",v.name,v.id.as_str());

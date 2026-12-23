@@ -458,7 +458,10 @@ impl Studio {
         let revision = draft.document().revision();
         let source = draft.selected.clone()?;
         let pin = Rc::new(DraftPin::current(self)?);
-        let label = format!("Data Lens · {field_label}");
+        let label = format!(
+            "{} · {field_label}",
+            self.locale.label(Msg::Source("Where used", "Nơi sử dụng"))
+        );
         let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
             if !pin.matches(this)
                 || this.blocked(c)
@@ -2765,8 +2768,8 @@ impl Studio {
             Msg::Source("Data Lens · Selected field", "Data Lens · Trường đã chọn")
         } else if expanded {
             Msg::Source(
-                "Data Lens · Authored uses",
-                "Data Lens · Nơi sử dụng đã khai báo",
+                "Data Lens · Everywhere it is used",
+                "Data Lens · Mọi nơi sử dụng",
             )
         } else {
             Msg::Source("Data Lens · Where used", "Data Lens · Nơi sử dụng")
@@ -2810,13 +2813,13 @@ impl Studio {
         );
         let caption = self.locale.label(if lens.branch_only() {
             Msg::Source(
-                "Supported draft fields · This branch",
-                "Trường hỗ trợ · Nhánh này",
+                "Fields that use it · This branch",
+                "Trường đang dùng · Nhánh này",
             )
         } else {
             Msg::Source(
-                "Supported draft fields · All branches",
-                "Trường hỗ trợ · Mọi nhánh",
+                "Fields that use it · All branches",
+                "Trường đang dùng · Mọi nhánh",
             )
         });
         let paged = panel.has_usage_pages();
@@ -3298,8 +3301,8 @@ impl Studio {
                     )
                     .when_some(self.paired_field_for_panel(panel), |footer, offered| {
                         let label = self.locale.label(Msg::Source(
-                            "Paired field uses",
-                            "Nơi dùng trường ghép",
+                            "Other field",
+                            "Trường còn lại",
                         ));
                         let painted = panel.pair_button.clone();
                         footer.child(

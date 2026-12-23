@@ -253,7 +253,7 @@ impl Studio {
                 .when(rows.is_empty(), |list| {
                     list.child(run_rows::note(
                         theme,
-                        locale.label(Msg::Source("None declared", "Chưa khai báo")),
+                        locale.label(Msg::Source("None yet", "Chưa có")),
                     ))
                 })
                 .children(rows.into_iter().take(ROWS).map(|row| {

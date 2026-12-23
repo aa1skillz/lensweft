@@ -904,10 +904,9 @@ impl Studio {
             .is_some_and(|(open, selected)| {
                 selected == &node && self.properties_support_matches(open, selected)
             });
-        let caption = self.locale.label(Msg::Source(
-            "Action support details",
-            "Chi tiết hỗ trợ hành động",
-        ));
+        let caption = self
+            .locale
+            .label(Msg::Source("About this action", "Về hành động này"));
         let keyboard_pin = pin.clone();
         let keyboard_node = node.clone();
         let dismiss_pin = pin.clone();
@@ -10261,7 +10260,8 @@ impl Studio {
         }
         // Keep the existing field/Edit All traversal before optional inspection.
         panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
-            self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
+            let name = field_anatomy::caption(field, label(field, locale), locale);
+            self.binding_lens_button(draft, entry, i, name, theme, cx)
         }));
         panel = panel.children(self.properties_support_disclosure(draft, theme, cx));
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {

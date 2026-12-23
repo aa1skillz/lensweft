@@ -107,8 +107,6 @@ pub(super) fn row(
         .min_h(px(ROW))
         .gap_2()
         .px_2()
-        .border_b_1()
-        .border_color(rgb(theme.border))
 }
 
 pub(super) struct ValueRow {
@@ -148,7 +146,7 @@ impl ValueRow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.caption),
             )
-            .child(badge(theme, self.kind, theme.muted))
+            .child(note(theme, self.kind).flex_none())
             .child(
                 div()
                     .flex_1()
@@ -157,6 +155,9 @@ impl ValueRow {
                     .child(self.value),
             )
             .children(self.size)
-            .child(badge(theme, state, tone))
+            // A visible value already says it is available. The state stays in the name.
+            .when(tone != theme.success, |row| {
+                row.child(badge(theme, state, tone))
+            })
     }
 }
