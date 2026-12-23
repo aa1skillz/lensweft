@@ -2645,6 +2645,7 @@ impl Studio {
                                         .debug_selector(move || {
                                             format!("runtime-v1-error-{stable}")
                                         })
+                                        .id(format!("run-error-{}", input.id.as_str()))
                                         .role(Role::Status)
                                         .aria_label(format!("{} · {error}", input.name))
                                         .text_color(rgb(theme.danger))
