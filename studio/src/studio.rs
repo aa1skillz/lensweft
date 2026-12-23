@@ -4870,10 +4870,16 @@ impl Studio {
                         ))
                     })
                     .when_some(picker.join.as_ref(), |footer, join| {
-                        footer.child(self.join_submit(picker, join, theme, cx))
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.join_submit(picker, join, theme, cx),
+                        ))
                     })
                     .when_some(grouping, |footer, grouping| {
-                        footer.child(self.native_grouping_submit(picker, grouping, theme, cx))
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.native_grouping_submit(picker, grouping, theme, cx),
+                        ))
                     })
                     .when(
                         !searching && !picker.authorizing_tabular_insert(),

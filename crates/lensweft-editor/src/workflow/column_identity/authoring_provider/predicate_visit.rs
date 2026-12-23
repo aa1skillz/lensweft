@@ -15,9 +15,7 @@ use crate::workflow::{
     },
     v1, DraftEditError, WorkflowDraft, WorkflowError,
 };
-use crate::{
-    Action, Bindings, CatalogAction, EditError, Id, InsertionSlot, UndoEntry,
-};
+use crate::{Action, Bindings, CatalogAction, EditError, Id, InsertionSlot, UndoEntry};
 mod grouping;
 pub use grouping::{
     GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
