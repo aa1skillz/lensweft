@@ -15,7 +15,11 @@ use crate::workflow::{
     },
     v1, DraftEditError, WorkflowDraft, WorkflowError,
 };
-use crate::{Action, Bindings, Branch, CatalogAction, EditError, Id, InsertionSlot, Node};
+use crate::{
+    Action, Bindings, Branch, CatalogAction, EditError, Id, InsertionSlot, Node, UndoEntry,
+};
+mod saved;
+pub use saved::{PredicateSavedStage, SavedTableTarget, StagedSavedPredicate};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePredicateOperation {
@@ -192,50 +196,8 @@ impl NativeSortSchemaAttachment {
         request: PredicateStage<'_>,
     ) -> Result<StagedPredicate, PredicateApplyIssue> {
         let proof = self.predicate_schema(draft, session, visit, lease)?;
-        let reference =
-            MetadataReference::from_live(&proof).map_err(|_| MetadataError::InvalidIdentity)?;
-        let document = draft.editor.document();
         check_gap(draft, &request.slot, &request.node_id)?;
-
-        let prepared = match (visit.operation, request.targets) {
-            (
-                NativePredicateOperation::Filter,
-                PredicateTargets::Filter {
-                    fields,
-                    destination,
-                },
-            ) => Prepared::Filter(
-                prepare_filter_form(
-                    fields,
-                    document,
-                    &visit.source,
-                    destination,
-                    &reference,
-                    Some(&proof),
-                    request.clauses,
-                )
-                .map_err(PredicateApplyIssue::Binding)?,
-            ),
-            (
-                NativePredicateOperation::Validate,
-                PredicateTargets::Validate {
-                    fields,
-                    destinations,
-                },
-            ) => Prepared::Validate(
-                prepare_validate_form(
-                    fields,
-                    document,
-                    &visit.source,
-                    destinations,
-                    &reference,
-                    Some(&proof),
-                    request.clauses,
-                )
-                .map_err(PredicateApplyIssue::Binding)?,
-            ),
-            _ => return Err(PredicateApplyIssue::OperationMismatch),
-        };
+        let prepared = prepare_predicate(draft, visit, &proof, request.targets, request.clauses)?;
         Ok(StagedPredicate {
             visit: Rc::downgrade(&visit.live),
             lease: Rc::downgrade(&lease.identity),
@@ -269,28 +231,11 @@ impl NativeSortSchemaAttachment {
             .check_target(&staged.slot.workflow, staged.slot.revision)?;
         let (id, bindings) = {
             let proof = self.predicate_schema(draft, session, visit, lease)?;
-            let document = draft.editor.document();
-            match (visit.operation, &staged.prepared) {
-                (NativePredicateOperation::Filter, Prepared::Filter(form)) => (
-                    FILTER_ID,
-                    form.review(document, Some(&proof))
-                        .map_err(PredicateApplyIssue::Binding)?
-                        .bindings()
-                        .clone(),
-                ),
-                (NativePredicateOperation::Validate, Prepared::Validate(form)) => (
-                    VALIDATE_ID,
-                    form.review(document, Some(&proof))
-                        .map_err(PredicateApplyIssue::Binding)?
-                        .bindings()
-                        .clone(),
-                ),
-                _ => return Err(PredicateApplyIssue::OperationMismatch),
-            }
+            review_predicate(draft, visit, &proof, &staged.prepared)?
         };
         apply_tabular_stage(draft, staged.slot, staged.node_id, id, bindings)
             .map_err(PredicateApplyIssue::Edit)?;
-        self.invalidate_sort_visits();
+        self.finish_tabular_edit(draft);
         Ok(())
     }
 
@@ -369,4 +314,162 @@ pub(super) fn apply_tabular_stage(
                 DraftEditError::Edit(error)
             }
         })
+}
+
+fn prepare_predicate(
+    draft: &WorkflowDraft,
+    visit: &PredicateConsumerVisit,
+    proof: &AuthenticatedSchema<'_>,
+    targets: PredicateTargets<'_>,
+    clauses: &[PredicateColumnClause<'_>],
+) -> Result<Prepared, PredicateApplyIssue> {
+    let reference =
+        MetadataReference::from_live(proof).map_err(|_| MetadataError::InvalidIdentity)?;
+    let document = draft.editor.document();
+
+    let prepared = match (visit.operation, targets) {
+        (
+            NativePredicateOperation::Filter,
+            PredicateTargets::Filter {
+                fields,
+                destination,
+            },
+        ) => Prepared::Filter(
+            prepare_filter_form(
+                fields,
+                document,
+                &visit.source,
+                destination,
+                &reference,
+                Some(proof),
+                clauses,
+            )
+            .map_err(PredicateApplyIssue::Binding)?,
+        ),
+        (
+            NativePredicateOperation::Validate,
+            PredicateTargets::Validate {
+                fields,
+                destinations,
+            },
+        ) => Prepared::Validate(
+            prepare_validate_form(
+                fields,
+                document,
+                &visit.source,
+                destinations,
+                &reference,
+                Some(proof),
+                clauses,
+            )
+            .map_err(PredicateApplyIssue::Binding)?,
+        ),
+        _ => return Err(PredicateApplyIssue::OperationMismatch),
+    };
+    Ok(prepared)
+}
+
+fn review_predicate(
+    draft: &WorkflowDraft,
+    visit: &PredicateConsumerVisit,
+    proof: &AuthenticatedSchema<'_>,
+    prepared: &Prepared,
+) -> Result<(&'static str, Bindings), PredicateApplyIssue> {
+    Ok({
+        let document = draft.editor.document();
+        match (visit.operation, prepared) {
+            (NativePredicateOperation::Filter, Prepared::Filter(form)) => (
+                FILTER_ID,
+                form.review(document, Some(proof))
+                    .map_err(PredicateApplyIssue::Binding)?
+                    .bindings()
+                    .clone(),
+            ),
+            (NativePredicateOperation::Validate, Prepared::Validate(form)) => (
+                VALIDATE_ID,
+                form.review(document, Some(proof))
+                    .map_err(PredicateApplyIssue::Binding)?
+                    .bindings()
+                    .clone(),
+            ),
+            _ => return Err(PredicateApplyIssue::OperationMismatch),
+        }
+    })
+}
+
+fn replace_saved_tabular(
+    draft: &mut WorkflowDraft,
+    workflow: &Id,
+    expected_revision: u64,
+    node_id: Id,
+    incumbent: Action,
+    id: &'static str,
+    bindings: Bindings,
+) -> Result<bool, DraftEditError> {
+    // Existing detached Editor transaction and history entry, identical to
+    // ordinary SetBinding's publication but with operation-bound admission.
+    let action = Action::Catalog(Box::new(CatalogAction {
+        id,
+        version: 1,
+        bindings,
+        sort_columns: None,
+    }));
+    replace_saved_action(
+        draft,
+        workflow,
+        expected_revision,
+        node_id,
+        incumbent,
+        action,
+    )
+}
+
+pub(super) fn replace_saved_action(
+    draft: &mut WorkflowDraft,
+    workflow: &Id,
+    expected_revision: u64,
+    node_id: Id,
+    incumbent: Action,
+    action: Action,
+) -> Result<bool, DraftEditError> {
+    let changed = action != incumbent;
+    let metadata = &draft.metadata;
+    let mut wire_too_large = false;
+    draft
+        .editor
+        .preflight_authoring_edit(
+            |candidate| {
+                candidate.check_target(workflow, expected_revision)?;
+                action.validate_scope(&candidate.document.variables)?;
+                let revision = candidate.next_revision();
+                let current = crate::action_mut(&mut candidate.document.body, &node_id)?;
+                if *current != incumbent {
+                    return Err(EditError::InvalidBinding);
+                }
+                if !changed {
+                    return Ok(());
+                }
+                let revision = revision?;
+                let state = candidate.last_issued.next()?;
+                let previous = std::mem::replace(current, action);
+                candidate.record_edit(revision, state, UndoEntry::Binding { node_id, previous });
+                Ok(())
+            },
+            |candidate| {
+                v1::encode(candidate, metadata)
+                    .map(|_| ())
+                    .map_err(|error| {
+                        wire_too_large = matches!(error, WorkflowError::TooLarge);
+                        EditError::InvalidBinding
+                    })
+            },
+        )
+        .map_err(|error| {
+            if wire_too_large {
+                DraftEditError::WireTooLarge
+            } else {
+                DraftEditError::Edit(error)
+            }
+        })?;
+    Ok(changed)
 }

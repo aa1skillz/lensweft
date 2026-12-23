@@ -29,11 +29,15 @@ pub use join_visit::{
 };
 mod predicate_visit;
 pub use predicate_visit::{
-    NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSchemaLease,
-    PredicateStage, PredicateTargets, StagedPredicate,
+    NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSavedStage,
+    PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget, StagedPredicate,
+    StagedSavedPredicate,
 };
 mod sort_visit;
-pub use sort_visit::{NativeSortSchemaAttachment, SortConsumerVisit};
+pub use sort_visit::{
+    NativeSortSchemaAttachment, SortConsumerVisit, SortControlIssue, SortSavedStage,
+    StagedSavedSort,
+};
 
 const MAX_SCHEMAS: usize = 256;
 const MAX_COLUMNS: usize = 512;
@@ -277,6 +281,7 @@ impl AuthoringMetadataProvider {
 /// A receipt for one already-attached Sort schema and its current visit.
 /// It is not proof by itself and cannot be constructed, cloned, or decoded.
 pub struct SortSchemaLease {
+    identity: Rc<()>,
     visit: Rc<()>,
     issuer: Id,
     table: Id,
@@ -321,6 +326,7 @@ impl SortSchemaAuthority {
     ) -> Result<SortSchemaLease, MetadataError> {
         let schema = self.current_schema(document, session, visit, table)?;
         Ok(SortSchemaLease {
+            identity: Rc::new(()),
             visit: Rc::clone(visit),
             issuer: self.issuer.provider_id().clone(),
             table: table.clone(),
@@ -498,6 +504,16 @@ impl WorkflowDraft {
 }
 
 impl NativeSortSchemaAttachment {
+    // Only a successful, closed table transaction can carry unchanged input
+    // definitions to its immediate successor. Undo, replacement, unrelated
+    // edits and cold Open still require a fresh explicit Define.
+    fn finish_tabular_edit(&mut self, draft: &mut WorkflowDraft) {
+        self.invalidate_sort_visits();
+        let revision = draft.editor.document().revision();
+        self.authority.issuer.workflow_revision = revision;
+        draft.native_sort_define.installed = Some((revision, Arc::downgrade(&self.installation)));
+    }
+
     /// Current metadata for the same native Define-Columns UI, without any
     /// row values. Only the separate active consumer visit may borrow proof.
     pub fn schema(
