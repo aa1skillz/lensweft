@@ -46,12 +46,12 @@ fn loop_draw(test: &mut VisualTestContext) {
     });
 }
 
-fn loop_mount<'a>(
-    app: &'a mut TestAppContext,
+fn loop_mount(
+    app: &mut TestAppContext,
     draft: Draft,
     locale: Locale,
     (width, height): (f32, f32),
-) -> (gpui::Entity<Studio>, &'a mut VisualTestContext) {
+) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
     app.update(|c| {
         bind_keys(c);
         crate::input::bind_keys(c);

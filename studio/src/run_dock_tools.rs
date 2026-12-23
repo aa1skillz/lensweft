@@ -148,7 +148,7 @@ impl Studio {
                 .unwrap_or_else(|| text.to_owned());
             problems.push(Problem {
                 step,
-                text: text.into(),
+                text,
                 run: true,
             });
         }

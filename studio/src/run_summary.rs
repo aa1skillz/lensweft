@@ -142,11 +142,14 @@ impl Step {
     }
 }
 
+/// The loops around a step, and the item each was on at its last event.
+type ItemsAround = (Vec<Id>, Vec<(usize, usize)>);
+
 impl Summary {
     pub(super) fn capture(draft: &Draft, report: &RunReport, locale: Locale, c: &App) -> Self {
         let mut facts = HashMap::<Id, Facts>::new();
         let mut position = loop_progress::Position::default();
-        let mut around = HashMap::<Id, (Vec<Id>, Vec<(usize, usize)>)>::new();
+        let mut around = HashMap::<Id, ItemsAround>::new();
         for event in &report.events {
             position.observe(event);
             let (loops, items) = around
@@ -189,7 +192,7 @@ impl Summary {
             locale: Locale,
             c: &'a App,
             facts: HashMap<Id, Facts>,
-            items: HashMap<Id, (Vec<Id>, Vec<(usize, usize)>)>,
+            items: HashMap<Id, ItemsAround>,
             failed_action: Option<&'a Id>,
             steps: Vec<Step>,
             visited: usize,
