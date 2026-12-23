@@ -344,12 +344,12 @@ impl Grid {
         };
         self.rows = widen(self.rows, at.0);
         self.columns = widen(self.columns, at.1);
-        let left_out = if self.marked {
-            long_text::left_out(&text)
+        let length = if self.marked {
+            long_text::length(&text)
         } else {
-            0
+            text.len()
         };
-        self.text = self.text.saturating_add(text.len().max(left_out));
+        self.text = self.text.saturating_add(length);
         self.count += 1;
         if self.text > MAX_TABLE_TEXT || self.count > MAX_TABLE_CELLS {
             // Only count from here on, to say how large the sheet is.

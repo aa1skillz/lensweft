@@ -81,7 +81,8 @@ pub(super) fn marked(
         };
         let mut part = archive.by_index(index).map_err(invalid)?;
         let options = SimpleFileOptions::default();
-        out.start_file(part.name(), options).map_err(invalid)?;
+        let name = part.name().map_err(invalid)?.into_owned();
+        out.start_file(name, options).map_err(invalid)?;
         let mut at = 0;
         for text in texts {
             let kept = (text.start - at) as u64;
@@ -96,12 +97,17 @@ pub(super) fn marked(
     Ok(out.finish().map_err(invalid)?.into_inner())
 }
 
-/// The bytes that marks in this text stand for.
-pub(super) fn left_out(text: &str) -> usize {
-    let lengths = text.split(MARK).skip(1).step_by(2);
-    lengths
-        .filter_map(|length| length.parse::<usize>().ok())
-        .sum()
+/// The length of a text in which marks stand for what was left out.
+pub(super) fn length(text: &str) -> usize {
+    let parts = text.split(MARK).enumerate();
+    parts.fold(0, |all, (index, part)| {
+        let left_out = if index % 2 == 1 {
+            part.parse().ok()
+        } else {
+            None
+        };
+        all.saturating_add(left_out.unwrap_or(part.len()))
+    })
 }
 
 impl PartKind {
