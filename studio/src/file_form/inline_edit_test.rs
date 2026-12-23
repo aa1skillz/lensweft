@@ -46,7 +46,7 @@ fn mount(
         ),
         step(
             "not",
-            "logic.not",
+            "boolean.not",
             json!({"value":{"kind":"literal","value":{"type":"Boolean","value":true}}}),
             json!({"result":"answer"}),
         ),
