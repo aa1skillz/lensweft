@@ -1495,18 +1495,12 @@ struct NewLocal {
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
     if entry.typed_pure_form()
         && field.role == FieldRole::Output
-        && entry
-            .fields()
-            .filter(|f| f.role == FieldRole::Output)
-            .count()
-            == 1
+        // Other pure profiles require a predeclared destination in Editor.
+        && lensweft_editor::scalar_ops::ScalarOperation::from_identity(entry.id, entry.version).is_some()
     {
         return match field.ty {
             FieldType::Integer => Some(Scalar::Integer),
             FieldType::Boolean => Some(Scalar::Boolean),
-            FieldType::Text => Some(Scalar::Text),
-            FieldType::List => Some(Scalar::List),
-            FieldType::JSON => Some(Scalar::Json),
             _ => None,
         };
     }

@@ -31763,7 +31763,20 @@ fn typed_pure_v2_selectors_keep_legacy_rows_and_reject_bad_literals(cx: &mut Tes
             cx.simulate_input("/scores/~3");
         }
         cx.run_until_parked();
-        click(cx, choice);
+        if scalar {
+            click(cx, choice);
+        } else {
+            cx.simulate_keystrokes("tab space");
+            cx.run_until_parked();
+        }
+        studio.read_with(cx, |s, _| {
+            let output = binding_form(s).rows.last().unwrap();
+            assert!(output.new_local.is_none());
+            assert_eq!(
+                output.selected().unwrap().0.as_str(),
+                if scalar { "counter" } else { "extracted" }
+            );
+        });
         click(cx, "commit-insert");
         assert_eq!(snapshot(&studio, cx), before);
         let error = if scalar {
@@ -31776,7 +31789,8 @@ fn typed_pure_v2_selectors_keep_legacy_rows_and_reject_bad_literals(cx: &mut Tes
         cx.simulate_input(if scalar { "-7" } else { "/scores/1" });
         cx.run_until_parked();
         click(cx, "commit-insert");
-        assert_eq!(snapshot(&studio, cx).1, before.1 + 1);
+        let error = studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|p| p.error));
+        assert_eq!(snapshot(&studio, cx).1, before.1 + 1, "{action} {error:?}");
         studio.read_with(cx, |s, _| {
             let Some(Node::Action { action: saved, .. }) =
                 s.document.editable().unwrap().selected_node()
