@@ -58,6 +58,9 @@ fn a_full_budget_holds_what_it_says_whatever_made_the_rows() {
         ("join", &|to| join(to, to)),
     ];
     let limit = (MAX_RUN_DATA / (1024 * 1024)) as u64;
+    // Without the code of the program, which is loaded while it runs. Memory
+    // that is free again after one run is used by the next.
+    let before = review9::memory("RssAnon:");
     for (name, make) in makers {
         let mut variables: Vec<_> = names
             .iter()
@@ -69,8 +72,6 @@ fn a_full_budget_holds_what_it_says_whatever_made_the_rows() {
         let wire = wire(&variables, steps);
         let key = run_key(&wire);
         let host = review9::Keeping::new(files.to_vec());
-        // Without the code of the program, which is loaded while it runs.
-        let before = review9::memory("RssAnon:");
         let held = Cell::new(0);
         let report = run_with(
             Request {

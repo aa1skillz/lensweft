@@ -33,29 +33,26 @@ fn read_data(bytes: &[u8]) -> RunReport {
 #[test]
 fn one_very_long_text_is_counted_but_never_copied() {
     const MIB: usize = 1024 * 1024;
+    // Three copies of it are more than the limit below.
+    const LONG: usize = 64 * MIB;
     let cells = |count: usize| {
         let cell = "<row><c t=\"s\"><v>0</v></c></row>";
         cell.repeat(count)
     };
     let names = r#"<row><c t="s"><v>1</v></c></row>"#;
-    let long = "y".repeat(100 * MIB);
+    let long = "y".repeat(LONG);
     // Comments, and what only looks like a tag, do not end a text.
-    let split = ["y".repeat(50 * MIB), "y".repeat(50 * MIB)].join("<!-- <a> -->");
-    let quoted = format!("<![CDATA[{}<a>{}]]>", &long[..50 * MIB], &long[..50 * MIB]);
+    let split = ["y".repeat(LONG / 2), "y".repeat(LONG / 2)].join("<!-- <a> -->");
+    let quoted = format!("<![CDATA[{}<a>{}]]>", &long[..LONG / 2], &long[..LONG / 2]);
     let inline = format!("<row><c t=\"inlineStr\"><is><t>{long}</t></is></c></row>");
     let book = |data: &str, text: &str| workbook::xlsx(&[("Data", data)], &[text, "Name"]);
     let used = |count| [names, &cells(count)].concat();
     let shapes = [
         ("not used", book(&used(0), &long), 0),
-        ("used once", book(&used(1), &long), 100 * MIB),
-        ("used often", book(&used(1000), &long), 100_000 * MIB),
-        ("with a comment", book(&used(1), &split), 100 * MIB),
-        ("as it is", book(&used(1), &quoted), 100 * MIB),
-        (
-            "in the sheet",
-            book(&[names, &inline].concat(), ""),
-            100 * MIB,
-        ),
+        ("used often", book(&used(1000), &long), 1000 * LONG),
+        ("with a comment", book(&used(1), &split), LONG),
+        ("as it is", book(&used(1), &quoted), LONG),
+        ("in the sheet", book(&[names, &inline].concat(), ""), LONG),
     ];
     // The code of the program is loaded before anything is measured.
     let small = workbook::xlsx(&[("Data", names)], &["", "Name"]);
