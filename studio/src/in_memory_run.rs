@@ -2938,6 +2938,7 @@ mod tests {
     include!("in_memory_run_typed_test.rs");
     include!("loop_run_test.rs");
     include!("review2_run_test.rs");
+    include!("review3_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("in_memory_run_observer_test.rs");
 
