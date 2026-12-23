@@ -76,7 +76,10 @@ impl Studio {
     pub(super) fn flow_summary(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
         const MAX_ROWS: usize = 24;
         let locale = self.locale;
-        let title = locale.label(Msg::Source("Flow contract", "Hợp đồng luồng"));
+        let title = locale.label(Msg::Source(
+            "Workflow inputs and results",
+            "Đầu vào và kết quả của quy trình",
+        ));
         let summary = counts(draft);
         let name = draft.workflow_draft().name().to_owned();
         let count_text = format!(
@@ -91,7 +94,10 @@ impl Studio {
             locale.label(Msg::Source("Local variables", "Biến cục bộ")),
             summary.locals
         );
-        let edit = locale.label(Msg::Source("Edit flow contract", "Sửa hợp đồng luồng"));
+        let edit = locale.label(Msg::Source(
+            "Edit inputs and variables",
+            "Sửa đầu vào và biến",
+        ));
         let edit_pin = DraftPin::for_draft(&self.document_session, draft);
         let key = DraftPin::for_draft(&self.document_session, draft);
         let press = DraftPin::for_draft(&self.document_session, draft);
