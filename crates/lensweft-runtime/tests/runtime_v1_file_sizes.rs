@@ -1,6 +1,9 @@
 //! Workflows on files of a normal size: 50,000 rows of 20 columns, the limits
 //! themselves, and Stop in the middle of a long step. All data is synthetic.
 #[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/old_workbook.rs"]
+mod old_workbook;
+#[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
 #[allow(dead_code, reason = "shared by several test files")]
@@ -457,14 +460,48 @@ fn the_text_of_a_join_has_the_limit_of_a_table() {
     refused(&report, "step", Failure::OverLimit(excess));
 }
 
+/// The largest table of the old format in one sheet: 65,536 rows of 27 columns
+/// of numbers, close to the limits for cells and for bytes.
+fn old_orders() -> Vec<u8> {
+    const COLUMNS: u16 = 27;
+    let names: Vec<_> = (0..COLUMNS).map(|n| format!("name {n}")).collect();
+    let mut cells = Vec::new();
+    for column in 0..COLUMNS {
+        cells.extend(old_workbook::shared(0, column, column.into()));
+    }
+    for row in 1..=u16::MAX {
+        for column in 0..COLUMNS {
+            cells.extend(old_workbook::number(row, column, 0, row.into()));
+        }
+    }
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    old_workbook::xls(&[("Data", cells)], &names)
+}
+
+#[test]
+fn a_full_sheet_of_the_old_format_is_read() {
+    let bytes = old_orders();
+    println!("xls: {} bytes", bytes.len());
+    let wire = wire(
+        &[("a", "DataTable", "output")],
+        vec![excel("read", "a.xls", "a")],
+    );
+    let report = timed(&wire, &vec![], &Memory(vec![("a.xls", &bytes)]));
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let rows = output(&report, "a");
+    assert_eq!(rows.len(), 65_536);
+    assert_eq!(rows[65_535], vec!["65535"; 27].join("|"));
+}
+
 /// Stop at several moments of each step. The run must end soon after, whatever
 /// the step is doing, and publish nothing.
 #[test]
 fn stop_ends_every_long_step_soon() {
     let rows = 600_000;
     let long = grid("a", 3, rows);
+    let (xlsx, xls) = (orders_workbook(), old_orders());
     let step = |name: &str| match name {
-        "read_a" => None,
+        "read_a" | "xlsx" | "xls" => None,
         "filter" => Some(filter("filter", "a", &[("key", "ne", "x")], "out")),
         "sort" => Some(sort("sort", "a", &[("key", "desc")], "out")),
         "group" => Some(group("group", "a", &["key"], "count", "out")),
@@ -473,9 +510,12 @@ fn stop_ends_every_long_step_soon() {
     let columns: Vec<_> = ["a", "b"]
         .map(|table| (column(table, "key"), "key".to_owned()))
         .into();
-    for name in ["read_a", "filter", "sort", "group", "join"] {
-        let mut steps = vec![read("read_a", "a.csv", "a")];
-        let mut files = vec![("a.csv", &long[..])];
+    for name in ["read_a", "xlsx", "xls", "filter", "sort", "group", "join"] {
+        let mut steps = vec![match name {
+            "xlsx" | "xls" => excel(name, name, "a"),
+            _ => read("read_a", "a.csv", "a"),
+        }];
+        let mut files = vec![("a.csv", &long[..]), ("xlsx", &xlsx), ("xls", &xls)];
         if name == "join" {
             steps.push(read("read_b", "b.csv", "b"));
             files.push(("b.csv", b"key\n1"));

@@ -170,7 +170,7 @@ impl Studio {
                     None => Err(FromFile::Failed(NOT_TEXT)),
                     Some(text) => executor
                         .spawn(async move {
-                            let deadline = Deadline::after(Duration::from_secs(5))
+                            let deadline = Deadline::after(Duration::from_secs(30))
                                 .expect("valid fixed duration");
                             let control = Arc::new(StopSignal::default().control());
                             header.read(text, control, deadline)
@@ -271,7 +271,7 @@ impl Studio {
                 (text, theme.success, Role::Status)
             }
             FromFile::Refused(error) => (
-                run_results::file_message(*error, locale).to_owned(),
+                run_results::file_message(*error, locale),
                 theme.danger,
                 Role::Alert,
             ),
