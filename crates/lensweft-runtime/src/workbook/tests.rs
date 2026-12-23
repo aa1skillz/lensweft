@@ -242,7 +242,7 @@ fn an_old_workbook_cannot_describe_more_than_is_read() {
 fn a_sheet_that_does_not_start_at_its_own_beginning_is_refused() {
     let book = |starts: [u32; 2]| {
         let mut stream = record(0x0809, &[0, 6, 5, 0]);
-        for (name, start) in [b'A', b'B'].iter().zip(starts) {
+        for (name, start) in b"AB".iter().zip(starts) {
             let mut content = start.to_le_bytes().to_vec();
             content.extend([0, 0, 1, 0, *name]);
             stream.extend(record(0x0085, &content));

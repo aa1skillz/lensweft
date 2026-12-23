@@ -348,7 +348,7 @@ fn text(value: Data) -> String {
 /// A plain decimal with the 15 digits that Excel keeps, so 0.1+0.2 is 0.3.
 fn decimal(number: f64) -> String {
     match format!("{number:.14e}").parse::<f64>() {
-        Ok(rounded) if rounded == 0.0 => "0".into(),
+        Ok(0.0) => "0".into(),
         Ok(rounded) if rounded.is_finite() => rounded.to_string(),
         _ => "#NUM!".into(),
     }

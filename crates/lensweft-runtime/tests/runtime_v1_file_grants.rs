@@ -14,7 +14,7 @@ use lensweft_wait::StopSignal;
 use serde_json::json;
 #[cfg(target_os = "linux")]
 use std::fs;
-use std::{cell::Cell, collections::HashMap, time::Duration};
+use std::{cell::Cell, collections::HashMap};
 use tables::*;
 
 fn one_read(path: &str) -> Vec<u8> {
@@ -231,7 +231,7 @@ fn a_file_that_changes_during_a_read_is_named_and_never_mixed() {
             seen: Cell::new(0),
             act: &|| {
                 // Same length, so only identity and content can tell.
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(std::time::Duration::from_millis(5));
                 fs::write(&path, &new).unwrap()
             },
         };
@@ -315,7 +315,7 @@ fn two_steps_can_share_one_choice_and_both_notice_a_change() {
     assert_eq!(output(&both, "two"), ["a", "1"]);
 
     let stale = grants();
-    std::thread::sleep(Duration::from_millis(12));
+    std::thread::sleep(std::time::Duration::from_millis(12));
     fs::write(&path, b"a\n2\n").unwrap();
     let changed = report(&wire, &stale, &StopSignal::default());
     assert_eq!(
