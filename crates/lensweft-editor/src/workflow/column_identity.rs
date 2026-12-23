@@ -259,6 +259,18 @@ fn produced_table(document: &WorkflowDocument, id: &Id) -> bool {
     })
 }
 
+/// A table whose columns only the user can tell: a workflow Input, or a table
+/// that a step brings in from outside. The columns of a table step's own
+/// result follow from its source instead.
+pub fn definable_table(document: &WorkflowDocument, id: &Id) -> bool {
+    readable_table(document, id)
+        && !crate::all_nodes(document.body()).any(|node| {
+            matches!(node, Node::Action { action: Action::Catalog(action), .. }
+                if authoring_provider::is_table_step(action)
+                    && action.bindings.outputs.values().any(|output| output == id))
+        })
+}
+
 /// Verify non-null Text references in-place. Repeated columns are allowed
 /// here (two Filter clauses can refer to the same column). Consumers with
 /// ordered unique keys use the stricter verification below.

@@ -21,6 +21,22 @@ use crate::{Action, CatalogAction, Id, Input, Node, Scalar, WorkflowDocument};
 /// What an unmatched Join row says about itself.
 const DIAGNOSTIC: [&str; 3] = ["side", "row_id", "reason"];
 
+/// Whether this step's results take their columns from its source tables.
+pub(in crate::workflow::column_identity) fn is_table_step(node: &CatalogAction) -> bool {
+    matches!(
+        (node.id, node.version),
+        (
+            predicate::FILTER_ID
+                | sort_binding::SORT_ID
+                | predicate::VALIDATE_ID
+                | dedup::ID
+                | group::ID
+                | join::ID,
+            1
+        )
+    )
+}
+
 fn text(caption: &str) -> ColumnSpec {
     ColumnSpec {
         caption: caption.into(),

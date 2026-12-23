@@ -5,7 +5,7 @@ use gpui::Modifiers;
 use lensweft_editor::{Scalar, Scope};
 use lensweft_runtime::{
     run_control::{RunIdentity, StopProgress},
-    runtime_v1::{self, Phase, Request, RunReport, StepUpdate, Value},
+    runtime_v1::{self, Host, Phase, Request, RunKey, RunReport, StepUpdate, Value},
 };
 use lensweft_wait::Deadline;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,9 @@ mod run_summary;
 
 #[path = "run_dock_tools.rs"]
 mod tools;
+
+#[path = "run_files.rs"]
+mod files;
 
 #[path = "in_memory_run_observer.rs"]
 mod observer;
@@ -114,6 +117,7 @@ pub(super) struct Panel {
     forced_compact: bool,
     dock_return: Option<FocusHandle>,
     inputs: Vec<RunInput>,
+    files: files::Files,
     validate_inputs: bool,
     unsupported_inputs: bool,
     authored_check: Option<field_check::Finding>,
@@ -330,6 +334,7 @@ impl Panel {
             self.inputs
                 .first()
                 .map(|input| input.field.focus_handle(c))
+                .or_else(|| self.files.first_focus())
                 .unwrap_or_else(|| {
                     if self.unsupported_inputs {
                         self.back.clone()
@@ -352,6 +357,8 @@ struct Active {
     /// The bounded channel dropped at least one event before a received one.
     missed_events: bool,
     sent_inputs: Vec<run_results::SentInput>,
+    /// The setup asked for nothing, so Run again starts at once.
+    direct: bool,
     summary: Option<run_summary::Summary>,
     requested_stop: bool,
     disconnected: bool,
@@ -971,11 +978,14 @@ impl Studio {
                 _ => {}
             }
         }
+        let files = files::Files::of(draft, self.locale, c);
         let referenced: Vec<_> = draft
             .document()
             .variables()
             .iter()
-            .filter(|v| v.scope == Scope::Input && references.contains(&v.id))
+            .filter(|v| {
+                v.scope == Scope::Input && references.contains(&v.id) && !files.covers(&v.id)
+            })
             .collect();
         // Only submit referenced host scalars. Lists and JSON are produced inside the run.
         let unsupported_inputs = referenced.len() > 256
@@ -1034,6 +1044,7 @@ impl Studio {
             .as_ref()
             .map(|finding| finding.focus.clone())
             .or_else(|| inputs.first().map(|input| input.field.focus_handle(c)))
+            .or_else(|| files.first_focus())
             .unwrap_or_else(|| {
                 if unsupported_inputs {
                     back.clone()
@@ -1061,6 +1072,7 @@ impl Studio {
             forced_compact: !Panel::can_expand(w),
             dock_return: None,
             inputs,
+            files,
             validate_inputs: false,
             unsupported_inputs,
             authored_check,
@@ -1129,11 +1141,9 @@ impl Studio {
         }
         self.close_in_memory(w, c);
         self.open_in_memory(None, w, c);
-        if self
-            .in_memory
-            .as_ref()
-            .is_some_and(|panel| panel.active.is_none() && panel.inputs.is_empty())
-        {
+        if self.in_memory.as_ref().is_some_and(|panel| {
+            panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
+        }) {
             self.start_in_memory(w, c);
         }
     }
@@ -1305,6 +1315,15 @@ impl Studio {
             ));
             inputs.insert(input.id.clone(), value);
         }
+        if let Some((row, focus)) = panel.files.missing() {
+            panel
+                .setup_scroll
+                .scroll_to_item(panel.inputs.len() + 1 + row);
+            w.focus(&focus, c);
+            self.in_memory = Some(panel);
+            c.notify();
+            return;
+        }
         let draft = self.document.editable().expect("matching draft pin");
         let Ok(wire) = draft.portable_test_wire() else {
             self.in_memory = Some(panel);
@@ -1326,6 +1345,31 @@ impl Studio {
             self.in_memory = Some(panel);
             return;
         };
+        let direct = panel.inputs.is_empty() && panel.files.is_empty();
+        let (grants, chosen) = match panel.files.grant(RunKey {
+            workflow_id: workflow.clone(),
+            revision,
+            revision_hash: hash,
+            generation: next.get(),
+        }) {
+            Ok(granted) => granted,
+            Err(focus) => {
+                w.focus(&focus, c);
+                self.in_memory = Some(panel);
+                c.notify();
+                return;
+            }
+        };
+        for (id, name, path) in chosen {
+            sent_inputs.push(run_results::SentInput::capture(
+                id.clone(),
+                &name,
+                "FilePath",
+                &path,
+            ));
+            inputs.insert(id, Value::FilePath(path));
+        }
+        let columns = self.run_columns();
         panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
@@ -1343,6 +1387,7 @@ impl Studio {
             observed: VecDeque::new(),
             missed_events: false,
             sent_inputs,
+            direct,
             summary: None,
             requested_stop: false,
             disconnected: false,
@@ -1369,7 +1414,7 @@ impl Studio {
         #[cfg(test)]
         let threaded = pause.is_some();
         let worker = move || {
-            let result = runtime_v1::run_reporting(
+            let result = runtime_v1::run_with(
                 Request {
                     workflow: &wire,
                     workflow_id: &workflow,
@@ -1379,6 +1424,10 @@ impl Studio {
                     inputs: &inputs,
                     control: &control,
                     deadline,
+                },
+                Host {
+                    columns: &columns,
+                    files: &grants,
                 },
                 &|update| {
                     #[cfg(test)]
@@ -1897,7 +1946,7 @@ impl Studio {
         panel: &Panel,
         content: AnyElement,
         navigation: DockNavigation,
-        setup_scroll: Option<(ScrollHandle, usize, bool)>,
+        setup_scroll: Option<(ScrollHandle, usize)>,
     ) -> AnyElement {
         let DockNavigation {
             mut order,
@@ -1979,13 +2028,7 @@ impl Studio {
             .active
             .as_ref()
             .filter(|_| terminal && !compact)
-            .map(|active| {
-                (
-                    active.identity,
-                    panel.run_again.clone(),
-                    active.sent_inputs.is_empty(),
-                )
-            });
+            .map(|active| (active.identity, panel.run_again.clone(), active.direct));
         if !compact {
             order.insert(0, toggle.clone());
             if let Some((_, focus, _)) = &again {
@@ -2344,12 +2387,11 @@ impl Studio {
                         }) % active.len()
                     });
                     let (index, focus) = active[next];
-                    if let Some((scroll, inputs, has_history)) = &setup_scroll {
-                        if index > 0 && index <= *inputs {
-                            scroll.scroll_to_item(index - 1);
-                        } else if *has_history && index == *inputs + 1 {
-                            scroll.scroll_to_item(inputs + 1);
-                        }
+                    if let Some((scroll, inputs)) = &setup_scroll
+                        && index > 0
+                        && index <= *inputs
+                    {
+                        scroll.scroll_to_item(index - 1);
                     }
                     if let Some((slot, outer, inner, steps)) = &summary_nav
                         && let Some(index) = steps.iter().position(|step| step == focus)
@@ -2655,10 +2697,28 @@ impl Studio {
                 .filter(|_| active.is_none());
         let history_focus = panel.setup_history_focus.clone();
         let history_scroll = panel.setup_scroll.clone();
+        // Child places in the scrolled setup: inputs, files heading, files,
+        // the info line, then the history.
+        let first_file = panel.inputs.len() + 1;
+        let file_count = panel.files.len();
+        let mut rows: Vec<_> = panel
+            .files
+            .controls()
+            .map(|(row, focus)| (first_file + row, focus))
+            .collect();
+        let file_focus: Vec<_> = rows.iter().map(|(_, focus)| focus.clone()).collect();
+        if setup_history.is_some() {
+            let files = if file_count == 0 { 0 } else { file_count + 1 };
+            rows.push((
+                panel.inputs.len() + files + usize::from(!info.is_empty()),
+                history_focus.clone(),
+            ));
+        }
         // A live run has no text field, so its keys may scroll the steps.
         let live_scroll = panel.setup_scroll.clone();
         let order: Vec<_> = input_focus
             .into_iter()
+            .chain(file_focus)
             .chain(setup_history.is_some().then_some(history_focus.clone()))
             .chain(enabled.then_some(action_focus.clone()))
             .chain(Some(back.clone()))
@@ -2775,6 +2835,10 @@ impl Studio {
                                 )
                             })
                     }))
+                    .when(file_count > 0, |body| {
+                        body.child(self.run_file_heading(theme))
+                            .children(self.run_file_rows(&panel.files, theme, c))
+                    })
                     .when(!info.is_empty(), |body| {
                         body.child(div().id("runtime-v1-status").role(Role::Status).child(info))
                     })
@@ -2893,12 +2957,11 @@ impl Studio {
             c,
             panel,
             container.into_any_element(),
-            DockNavigation::new(order),
-            Some((
-                panel.setup_scroll.clone(),
-                panel.inputs.len(),
-                setup_history.is_some(),
-            )),
+            DockNavigation {
+                rows: Some((panel.setup_scroll.clone(), rows)),
+                ..DockNavigation::new(order)
+            },
+            Some((panel.setup_scroll.clone(), panel.inputs.len())),
         )
     }
 }

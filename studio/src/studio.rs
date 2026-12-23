@@ -432,6 +432,7 @@ pub struct Studio {
     document: Document,
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
+    known_columns: tabular_authoring::KnownColumns,
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
@@ -627,6 +628,9 @@ struct Picker {
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
     saved_table:
         Option<lensweft_editor::workflow::column_identity::authoring_provider::SavedTableTarget>,
+    /// The table a new table step reads, when the user chose another one.
+    table_choice: Option<Id>,
+    table_choice_focus: FocusHandle,
     sort: Option<sort_picker::SortPicker>,
     sort_offer_focus: FocusHandle,
     typed_if: picker_typed_if::IfOffer,
@@ -824,6 +828,7 @@ impl Studio {
             document: Document::Editable(Box::new(Draft::sample())),
             document_session: Rc::new(()),
             tabular_metadata: None,
+            known_columns: Default::default(),
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
@@ -1305,6 +1310,7 @@ impl Studio {
             }
         }
         self.tabular_metadata = None;
+        self.known_columns = Default::default();
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
@@ -1577,6 +1583,8 @@ impl Studio {
             action_preview: None,
             configuration_return: None,
             saved_table: None,
+            table_choice: None,
+            table_choice_focus: cx.focus_handle().tab_stop(true),
             sort: None,
             sort_offer_focus: cx.focus_handle().tab_stop(true),
             typed_if: picker_typed_if::IfOffer::new(
@@ -2098,6 +2106,9 @@ impl Studio {
                             .filter(|f| f.is_rendered(window))
                             .cloned(),
                     );
+                    if picker.table_choice_focus.is_rendered(window) {
+                        controls.push(picker.table_choice_focus.clone());
+                    }
                     if picker.sort_offer_focus.is_rendered(window) {
                         controls.push(picker.sort_offer_focus.clone());
                     }
@@ -4600,6 +4611,10 @@ impl Studio {
             picker.grouping_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
+        let table_choice =
+            (sort_offer.is_some() || !predicate_offers.is_empty() || !grouping_offers.is_empty())
+                .then(|| self.table_choice_button(picker, theme, cx))
+                .flatten();
         let show_regular_results = typed_if.is_none()
             && ((sort_offer.is_none()
                 && predicate_offers.is_empty()
@@ -4755,6 +4770,7 @@ impl Studio {
                                 ),
                         )
                         .children(typed_if)
+                        .children(table_choice)
                         .children(sort_offer)
                         .children(predicate_offers)
                         .children(grouping_offers)

@@ -11,6 +11,7 @@ use crate::{Id, Scalar, WorkflowDocument};
 
 use super::{readable_table, AuthenticatedSchema, ColumnEvidence};
 mod derived;
+pub(super) use derived::is_table_step;
 mod schema_change;
 pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,

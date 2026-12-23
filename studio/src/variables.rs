@@ -2416,7 +2416,6 @@ impl Studio {
         let form = self.variables.as_ref()?;
         let doc = self.document.editable()?.document();
         (form.find.is_none()
-            && form.scope == Scope::Input
             && Rc::ptr_eq(&form.session, &self.document_session)
             && doc.id() == &form.workflow
             && doc.revision() == form.revision)
@@ -2431,8 +2430,8 @@ impl Studio {
             .iter()
             .filter(|variable| variable.scope == form.scope)
             .nth(index)
-            .filter(|variable| variable.ty == Scalar::DataTable)
             .map(|variable| &variable.id)
+            .filter(|id| lensweft_editor::workflow::column_identity::definable_table(document, id))
     }
 
     fn variable_keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

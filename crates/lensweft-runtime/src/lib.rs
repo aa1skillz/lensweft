@@ -128,6 +128,22 @@ impl SelectedFile {
         self.len
     }
 
+    /// The same open file for another step that asks for the same path. The
+    /// name is not looked up again, so both steps hold one identity.
+    pub fn share(&self) -> Result<Self, ReadError> {
+        Ok(Self {
+            file: self
+                .file
+                .try_clone()
+                .map_err(|_| ReadError::UnverifiedPath)?,
+            scope: self.scope.clone(),
+            stamp: self.stamp.clone(),
+            len: self.len,
+            control: self.control.clone(),
+            deadline: self.deadline,
+        })
+    }
+
     /// Consume this exact selection only after independent snapshot consent.
     pub fn capture(self) -> Result<PinnedFile, ReadError> {
         let (control, deadline) = (self.control.clone(), self.deadline);

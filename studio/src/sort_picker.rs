@@ -3,7 +3,7 @@
 use super::*;
 use crate::catalog::{Group, fold_search};
 use lensweft_editor::{
-    Scalar, Scope,
+    Scalar,
     workflow::{
         column_identity::{
             ColumnRef, SortDirection, SortKey,
@@ -157,7 +157,7 @@ fn source_caption(draft: &Draft, table: &Id) -> Option<String> {
     let variables = draft.document().variables();
     let mut found = variables.iter().filter(|variable| &variable.id == table);
     let variable = found.next()?;
-    (found.next().is_none() && variable.ty == Scalar::DataTable && variable.scope == Scope::Input)
+    (found.next().is_none() && variable.ty == Scalar::DataTable)
         .then(|| file_form::variable_label(variable, &file_form::name_counts(variables)))
 }
 
@@ -184,22 +184,23 @@ impl Studio {
             .tabular_metadata
             .as_ref()
             .filter(|attached| attached.pin.matches(self))?;
+        let source = picker.table_source(draft, attached, &self.document_session)?;
         let schema = attached
             .attachment
-            .schema(draft.document(), &self.document_session, &attached.table)
+            .describe_schema(draft.document(), &self.document_session, source)
             .ok()?;
         if !schema
             .columns()
             .iter()
             .any(|column| column.spec().kind == Scalar::Text && column.spec().available)
-            || destinations(draft, &attached.table)?.is_empty()
+            || destinations(draft, source)?.is_empty()
         {
             return None;
         }
         Some(Rc::new(Offer {
             pin: DraftPin::current(self)?,
             lease: attached.lease.clone(),
-            table: attached.table.clone(),
+            table: source.clone(),
             picker: picker.cancel.clone(),
             search: picker.phase.focus_handle(cx),
             query: picker.value(cx).to_owned(),
@@ -385,19 +386,21 @@ impl Studio {
             && state.pin.matches(self)
             && self.tabular_metadata.as_ref().is_some_and(|attached| {
                 attached.pin.matches(self)
-                    && attached.table == state.table
                     && Rc::ptr_eq(&attached.lease, &state.app_lease)
                     && self.document.editable().is_some_and(|d| {
-                        attached
-                            .attachment
-                            .authenticated_schema(
-                                d.document(),
-                                &self.document_session,
-                                &state.visit,
-                                &state.table,
-                                &state.lease,
-                            )
-                            .is_ok()
+                        self.picker.as_ref().and_then(|picker| {
+                            picker.table_source(d, attached, &self.document_session)
+                        }) == Some(&state.table)
+                            && attached
+                                .attachment
+                                .authenticated_schema(
+                                    d.document(),
+                                    &self.document_session,
+                                    &state.visit,
+                                    &state.table,
+                                    &state.lease,
+                                )
+                                .is_ok()
                     })
             })
     }

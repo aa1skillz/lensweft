@@ -3,7 +3,7 @@ use super::*;
 use crate::catalog::{Group, fold_search};
 use gpui::Subscription;
 use lensweft_editor::{
-    InsertionSlot, Scalar, Scope,
+    InsertionSlot, Scalar,
     workflow::{
         column_identity::{
             ColumnRef,
@@ -285,7 +285,7 @@ impl Studio {
             .as_ref()
             .filter(|a| a.pin.matches(self))?;
         // This is an eligible offer only; no descriptive schema becomes a capability.
-        let source = picker.table_source(draft, &attached.table)?;
+        let source = picker.table_source(draft, attached, &self.document_session)?;
         let schema = attached
             .attachment
             .describe_schema(draft.document(), &self.document_session, source)
@@ -421,11 +421,10 @@ impl Studio {
     ) {
         let draft = self.document.editable().unwrap();
         let variables = draft.document().variables();
-        let Some(table) = variables.iter().find(|variable| {
-            variable.id == offer.source
-                && variable.scope == Scope::Input
-                && variable.ty == Scalar::DataTable
-        }) else {
+        let Some(table) = variables
+            .iter()
+            .find(|variable| variable.id == offer.source && variable.ty == Scalar::DataTable)
+        else {
             return;
         };
         let source_caption = file_form::variable_label(table, &file_form::name_counts(variables));
@@ -546,7 +545,8 @@ impl Studio {
             && self.table_selection_current()
             && state.offer.pin.matches(self)
             && attached.pin.matches(self)
-            && picker.table_source(draft, &attached.table) == Some(&state.offer.source)
+            && picker.table_source(draft, attached, &self.document_session)
+                == Some(&state.offer.source)
             && Rc::ptr_eq(&attached.lease, &state.offer.lease)
             && attached
                 .attachment

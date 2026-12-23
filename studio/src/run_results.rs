@@ -13,6 +13,7 @@ use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Stateful,
     Window, div, point, prelude::*, px, rgb,
 };
+use lensweft_runtime::ReadError;
 use lensweft_runtime::run_control::{Connection, RunIdentity, Status, StopProgress, TerminalKind};
 use lensweft_runtime::runtime_v1::{Failure, Phase, RunReport, Terminal as NativeTerminal, Value};
 use std::{
@@ -1162,7 +1163,96 @@ fn output_type(value: &Value) -> &'static str {
         Value::Date(_) => "Date",
         Value::Json(_) => "JSON",
         Value::ListText(_) => "List<Text>",
+        Value::FilePath(_) => "FilePath",
+        Value::Table(_) => "DataTable",
     }
+}
+
+/// A path as text, with every invisible formatting character spelled out.
+pub(super) fn readable(path: &str) -> String {
+    reader::readable(path, false)
+}
+
+/// Why a file cannot be used, for the setup before a run and the report after.
+pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
+    match error {
+        ReadError::Denied => label(
+            locale,
+            "Nobody confirmed this file for the run. Run again and choose it in Run setup.",
+            "Chưa ai xác nhận tệp này cho lượt chạy. Hãy chạy lại và chọn tệp ở phần Thiết lập lượt chạy.",
+        ),
+        ReadError::Changed => label(
+            locale,
+            "The file changed while it was in use. None of it was kept. Choose it again.",
+            "Tệp đã thay đổi trong lúc đang dùng. Không giữ lại nội dung nào. Hãy chọn lại tệp.",
+        ),
+        ReadError::TooLarge => label(
+            locale,
+            "The file is over 4,096 bytes, the limit of this version.",
+            "Tệp vượt quá 4.096 byte, giới hạn của phiên bản này.",
+        ),
+        ReadError::InvalidUtf8 => label(
+            locale,
+            "The file is not UTF-8 text. Save it as UTF-8, then try again.",
+            "Tệp không phải văn bản UTF-8. Hãy lưu lại dạng UTF-8 rồi thử lại.",
+        ),
+        ReadError::InvalidCsv => label(
+            locale,
+            "The file is not a valid CSV table. Check for repeated or empty column names, unclosed quotes and rows of a different length.",
+            "Tệp không phải bảng CSV hợp lệ. Kiểm tra tên cột trùng hoặc trống, dấu nháy chưa đóng và dòng có số ô khác nhau.",
+        ),
+        ReadError::Wait(_) => label(
+            locale,
+            "Opening the file took too long. Try again.",
+            "Mở tệp mất quá nhiều thời gian. Hãy thử lại.",
+        ),
+        ReadError::UnverifiedPath
+        | ReadError::InvalidBinding
+        | ReadError::Unsupported
+        | ReadError::Occupied => label(
+            locale,
+            "The file cannot be opened safely. Choose an existing file on a local disk, not a link or a network path.",
+            "Không thể mở tệp một cách an toàn. Hãy chọn tệp có sẵn trên ổ đĩa cục bộ, không phải liên kết hay đường dẫn mạng.",
+        ),
+    }
+}
+
+/// What to change after a file or table step refused its data.
+fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
+    Some(match failure {
+        Failure::File(error) => file_message(error, locale),
+        Failure::UnknownColumn => label(
+            locale,
+            "This step uses columns that this session does not know. Define the columns of its table, then choose them in the step again.",
+            "Bước này dùng các cột mà phiên hiện tại không biết. Hãy khai báo cột của bảng rồi chọn lại cột trong bước.",
+        ),
+        Failure::MissingColumn => label(
+            locale,
+            "The table has no text column with the name this step uses. Compare the header of the file with the defined columns.",
+            "Bảng không có cột văn bản mang tên mà bước này dùng. Hãy so tiêu đề của tệp với các cột đã khai báo.",
+        ),
+        Failure::ColumnCollision => label(
+            locale,
+            "The result would have two columns with one name. Rename one of them.",
+            "Kết quả sẽ có hai cột trùng tên. Hãy đổi tên một cột.",
+        ),
+        Failure::DuplicateKey => label(
+            locale,
+            "A key appears more than once in one table. Join needs each key once on both sides; remove duplicates first.",
+            "Một khoá xuất hiện nhiều lần trong một bảng. Ghép bảng cần mỗi khoá đúng một lần ở cả hai bên; hãy bỏ trùng trước.",
+        ),
+        Failure::UnsupportedOption("encoding") => label(
+            locale,
+            "Set Encoding to utf-8. This version reads no other encoding.",
+            "Đặt Encoding là utf-8. Phiên bản này chưa đọc bảng mã khác.",
+        ),
+        Failure::UnsupportedOption("delimiter") => label(
+            locale,
+            "Set Delimiter to a comma. This version reads no other delimiter.",
+            "Đặt Delimiter là dấu phẩy. Phiên bản này chưa đọc dấu phân cách khác.",
+        ),
+        _ => return None,
+    })
 }
 
 fn native_report_details(
@@ -1217,6 +1307,9 @@ fn native_report_details(
                 "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này.",
             ))
         }
+        NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure) => {
+            data_message(failure, locale)
+        }
         _ => None,
     };
     if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
@@ -1234,6 +1327,7 @@ fn native_report_details(
         details = details.child(
             div()
                 .id("run-results-remediation")
+                .debug_selector(|| "run-results-remediation".into())
                 .role(Role::Status)
                 .aria_label(remediation)
                 .child(remediation),
@@ -1250,6 +1344,18 @@ fn native_report_details(
             },
             node.as_str()
         ));
+    }
+    if let Some(path) = &report.refused_file {
+        let text = format!("{}: {}", label(locale, "File", "Tệp"), readable(path));
+        details = details.child(
+            div()
+                .id("run-results-refused-file")
+                .debug_selector(|| "run-results-refused-file".into())
+                .role(Role::Label)
+                .aria_label(text.clone())
+                .whitespace_normal()
+                .child(text),
+        );
     }
     let mut outputs = div()
         .id("run-results-native-outputs")
@@ -1294,6 +1400,16 @@ fn native_report_details(
                         )
                     });
                     value_text(value_id, &preview, locale)
+                }
+                Value::Table(table) => {
+                    let text = reader::table::summary(table, locale);
+                    div()
+                        .id(value_id)
+                        .role(Role::Label)
+                        .aria_label(text.clone())
+                        .whitespace_normal()
+                        .child(text)
+                        .into_any_element()
                 }
                 value => {
                     let text = match value {
@@ -1347,8 +1463,8 @@ fn native_report_details(
                         &name,
                         offer,
                         &native.on_page,
-                        locale,
-                        theme,
+                        matches!(value, Value::Table(_)),
+                        (locale, theme),
                     ))
                 });
         }

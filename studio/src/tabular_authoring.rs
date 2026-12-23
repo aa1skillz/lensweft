@@ -2,7 +2,9 @@
 use std::rc::Rc;
 
 use lensweft_editor::Id;
-use lensweft_editor::workflow::column_identity::authoring_provider::NativeSortSchemaAttachment;
+use lensweft_editor::workflow::column_identity::{
+    ColumnRef, authoring_provider::NativeSortSchemaAttachment,
+};
 
 use super::{DraftPin, Studio};
 
@@ -14,15 +16,41 @@ pub(super) mod saved;
 pub(super) struct AttachedTabularMetadata {
     pub(super) pin: DraftPin,
     pub(super) lease: Rc<()>,
-    // Only this original Input table may lend Sort proof, even when the
-    // same publisher describes other declared Input tables.
+    // The first table defined. A new step offers it when no earlier step
+    // writes a table with known columns.
     pub(super) table: Id,
     // Only the accepted Variables Define transaction installs this issuer.
     pub(super) attachment: NativeSortSchemaAttachment,
     native_definitions: define_columns::NativeDefinitions,
 }
 
+/// The caption behind each column identity issued since this file was opened.
+/// A saved table step stores identities only, so a run needs these names.
+#[derive(Default)]
+pub(super) struct KnownColumns(Vec<(ColumnRef, String)>);
+
 impl Studio {
+    /// Call after each change of the live columns, before an identity retires.
+    fn remember_columns(&mut self) {
+        let Some(attached) = &self.tabular_metadata else {
+            return;
+        };
+        for (column, caption) in attached.attachment.column_captions() {
+            if !self
+                .known_columns
+                .0
+                .iter()
+                .any(|(known, _)| known == &column)
+            {
+                self.known_columns.0.push((column, caption));
+            }
+        }
+    }
+
+    pub(super) fn run_columns(&self) -> Vec<(ColumnRef, String)> {
+        self.known_columns.0.clone()
+    }
+
     /// UI status only, with no new handle, issuer, column identity or row read.
     /// Native schema access validates the current exact Input table and pin.
     pub(super) fn live_input_schema_column_count(&self, table: &Id) -> Option<usize> {

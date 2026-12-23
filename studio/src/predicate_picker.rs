@@ -4,7 +4,7 @@ use super::*;
 use crate::catalog::{Group, fold_search};
 use gpui::Subscription;
 use lensweft_editor::{
-    InsertionSlot, Scalar, Scope,
+    InsertionSlot, Scalar,
     workflow::{
         column_identity::{
             ColumnRef,
@@ -267,9 +267,7 @@ fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
     let variables = draft.document().variables();
     let mut matching = variables.iter().filter(|variable| &variable.id == source);
     let variable = matching.next()?;
-    (matching.next().is_none()
-        && variable.scope == Scope::Input
-        && variable.ty == Scalar::DataTable)
+    (matching.next().is_none() && variable.ty == Scalar::DataTable)
         .then(|| file_form::variable_label(variable, &file_form::name_counts(variables)))
 }
 
@@ -338,9 +336,9 @@ impl Studio {
             .tabular_metadata
             .as_ref()
             .filter(|a| a.pin.matches(self))?;
-        // Present an offer only for the actual attached authored Input. This
+        // Present an offer only for a table with live authored columns. This
         // read does not issue proof and cannot use a same-caption sibling.
-        let source = picker.table_source(draft, &attached.table)?;
+        let source = picker.table_source(draft, attached, &self.document_session)?;
         let schema = attached
             .attachment
             .describe_schema(draft.document(), &self.document_session, source)
@@ -620,7 +618,7 @@ impl Studio {
                     && self.document.editable().is_some_and(|d| {
                         self.picker
                             .as_ref()
-                            .and_then(|p| p.table_source(d, &attached.table))
+                            .and_then(|p| p.table_source(d, attached, &self.document_session))
                             == Some(&state.offer.table)
                             && attached
                                 .attachment

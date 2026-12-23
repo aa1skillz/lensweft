@@ -1,7 +1,7 @@
 use super::ReadError;
 use std::fs::File;
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Stamp {
     pub identity: [u8; 24],
     modified: std::time::SystemTime,

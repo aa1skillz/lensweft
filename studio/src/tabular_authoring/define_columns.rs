@@ -10,7 +10,7 @@ use lensweft_editor::workflow::column_identity::authoring_provider::{
     ColumnChange, ColumnId, ColumnSpec, MetadataError, SchemaChange, SchemaChangeOutcome,
     SchemaRevision, validate_schema_definition,
 };
-use lensweft_editor::{Id, Scalar, Scope};
+use lensweft_editor::{Id, Scalar, workflow::column_identity::definable_table};
 
 use super::{AttachedTabularMetadata, DraftPin, Studio};
 
@@ -92,12 +92,7 @@ impl Studio {
         let visit = self.define_columns_visit().ok_or(E::StaleDraft)?;
         let draft = DraftPin::current(self).ok_or(E::StaleDraft)?;
         let document = self.document.editable().ok_or(E::StaleDraft)?.document();
-        let mut matching = document.variables().iter().filter(|var| &var.id == table);
-        if !matching
-            .next()
-            .is_some_and(|var| var.scope == Scope::Input && var.ty == Scalar::DataTable)
-            || matching.next().is_some()
-        {
+        if !definable_table(document, table) {
             return Err(E::UnsupportedSource);
         }
 
@@ -265,6 +260,7 @@ impl Studio {
                 },
             });
         }
+        self.remember_columns();
         cx.notify();
         Ok(())
     }
@@ -320,8 +316,7 @@ impl Studio {
                 // Retiring one definition must not retire its siblings, or
                 // retarget Sort to a sibling. Release only an empty publisher.
                 if document.variables().iter().any(|variable| {
-                    variable.scope == Scope::Input
-                        && variable.ty == Scalar::DataTable
+                    variable.ty == Scalar::DataTable
                         && active
                             .attachment
                             .describe_schema(document, &self.document_session, &variable.id)
@@ -341,6 +336,7 @@ impl Studio {
             SchemaChangeOutcome::Unchanged { .. } => history.last = None,
             SchemaChangeOutcome::Defined { .. } => unreachable!("Undo never defines"),
         }
+        self.remember_columns();
         cx.notify();
         Ok(())
     }
