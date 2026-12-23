@@ -127,8 +127,8 @@ impl Evidence {
                         "Bộ ghi thử đã dừng theo yêu cầu",
                     ),
                     Some(Outcome::EffectUnknown) => label(
-                        "The result is not known. Please check it.",
-                        "Chưa biết kết quả. Hãy kiểm tra.",
+                        "It is not known whether this action changed anything. Please check.",
+                        "Chưa rõ thao tác này có thay đổi gì hay không. Hãy kiểm tra.",
                     ),
                 });
                 labels.needs_review = outcome == Some(Outcome::EffectUnknown);
@@ -194,8 +194,8 @@ fn wave_labels(locale: Locale, view: WaveView) -> Labels {
             });
             if labels.needs_review {
                 l(
-                    "The result is not known. Please check it.",
-                    "Chưa biết kết quả. Hãy kiểm tra.",
+                    "It is not known whether this action changed anything. Please check.",
+                    "Chưa rõ thao tác này có thay đổi gì hay không. Hãy kiểm tra.",
                 )
             } else {
                 l("Operation status", "Trạng thái thao tác")

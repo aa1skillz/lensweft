@@ -131,8 +131,8 @@ mod review7 {
             assert!(report.outputs.is_empty());
         });
         assert!(
-            !(tree(cx).contains("The results are below.") && REPORT.contains("\"No results yet\"")),
-            "one report says both that results are below and that there are none yet"
+            !tree(cx).contains("The results are below."),
+            "a report without results must not point at them"
         );
     }
 
@@ -291,12 +291,10 @@ mod review7 {
                 keys(cx, "end");
                 let title = cx.debug_bounds("flowchart-title-s11").expect("last card");
                 let number = cx.debug_bounds("flowchart-number-s11-12").expect("number");
-                // The name's box includes the room it keeps for the number.
-                let room = px(14. * zoom);
-                if title.right() - room > number.left() {
+                if title.right() > number.left() {
                     wrong.push(format!(
                         "{view} {zoom}: name ends at {:?}, number starts at {:?}",
-                        title.right() - room,
+                        title.right(),
                         number.left()
                     ));
                 }

@@ -137,7 +137,7 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
     assert!(labels.needs_review);
     assert_eq!(
         labels.outcome,
-        Some("The result is not known. Please check it.")
+        Some("It is not known whether this action changed anything. Please check.")
     );
     for (outcome, en, vi) in [
         (

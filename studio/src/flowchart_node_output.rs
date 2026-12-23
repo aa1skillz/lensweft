@@ -2,16 +2,17 @@
 //! No evaluation, provider authority or data values are consulted.
 use super::*;
 
-/// The kind of value typed into a step, never the value itself.
+/// The kind of value typed into a step, never the value itself. A path is only
+/// a request: "chosen" is kept for the file a user confirms in Run setup.
 fn literal_source(input: &lensweft_editor::Input) -> Option<Msg> {
     use lensweft_editor::Input;
     Some(match input {
         Input::Variable(_) => return None,
         Input::Text(text) if text.is_empty() => return None,
         Input::Text(_) => Msg::Source("Typed text", "Văn bản đã nhập"),
-        Input::FilePath(_) => Msg::Source("Chosen file", "Tệp đã chọn"),
-        Input::FilePathList(_) => Msg::Source("Chosen files", "Các tệp đã chọn"),
-        Input::FolderPath(_) => Msg::Source("Chosen folder", "Thư mục đã chọn"),
+        Input::FilePath(_) => Msg::Source("File path", "Đường dẫn tệp"),
+        Input::FilePathList(_) => Msg::Source("File paths", "Các đường dẫn tệp"),
+        Input::FolderPath(_) => Msg::Source("Folder path", "Đường dẫn thư mục"),
         Input::Date(_) => Msg::Source("Chosen date", "Ngày đã chọn"),
         _ => Msg::Source("Typed value", "Giá trị đã nhập"),
     })

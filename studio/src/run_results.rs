@@ -255,8 +255,8 @@ fn status_label(locale: Locale, report: &Report<'_>) -> &'static str {
         (_, Progress::Running, Gate::Ready) => label(locale, "Running", "Đang chạy"),
         (_, _, Gate::Ready) => label(
             locale,
-            "Checked; the run has not started",
-            "Đã kiểm tra; chưa bắt đầu chạy",
+            "Checked; no start reported",
+            "Đã kiểm tra; chưa có báo cáo bắt đầu chạy",
         ),
         _ => label(locale, "No progress yet", "Chưa có tiến độ"),
     }
@@ -1543,8 +1543,8 @@ fn native_report_details(
     } else {
         outputs = outputs.child(div().px_2().text_color(rgb(theme.muted)).child(label(
             locale,
-            "No results yet",
-            "Chưa có kết quả",
+            "No results",
+            "Không có kết quả",
         )));
     }
     let full_trace = tab == NativeTab::Debugger;
@@ -1824,7 +1824,7 @@ fn render_impl(
     } else if let Some(report) = projection.report {
         let (intermediate, final_value) = report.displayable_text();
         let preflight = match report.gate {
-            Gate::Unreported => label(locale, "Not checked yet", "Chưa kiểm tra"),
+            Gate::Unreported => label(locale, "Checks not reported", "Không có báo cáo kiểm tra"),
             Gate::Ready => label(locale, "Passed the checks", "Đã qua kiểm tra"),
             Gate::Refused => label(locale, "Cannot run yet", "Chưa chạy được"),
         };

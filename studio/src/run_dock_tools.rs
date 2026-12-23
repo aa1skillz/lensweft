@@ -300,8 +300,6 @@ impl Studio {
             div()
                 .id("run-dock-tools")
                 .debug_selector(|| "run-dock-tools".into())
-                .role(Role::TabList)
-                .aria_label(locale.label(Msg::Source("Run tools", "Công cụ lượt chạy")))
                 .flex()
                 .flex_none()
                 .h(px(metrics::BUTTON))
@@ -310,7 +308,15 @@ impl Studio {
                 .bg(rgb(theme.panel))
                 .border_b_1()
                 .border_color(rgb(theme.border))
-                .children(tabs)
+                .child(
+                    div()
+                        .id("run-dock-tabs")
+                        .role(Role::TabList)
+                        .aria_label(locale.label(Msg::Source("Run tools", "Công cụ lượt chạy")))
+                        .flex()
+                        .gap_1()
+                        .children(tabs),
+                )
                 .children(way_back)
                 .into_any_element(),
         )

@@ -1946,7 +1946,16 @@ impl Studio {
         // The sentence points at the report, so it stays with the report.
         let detail = phase
             .detail(l)
-            .filter(|_| panel.tool(window) == tools::Tool::Run);
+            .filter(|_| panel.tool(window) == tools::Tool::Run)
+            // A run can succeed without results; then there is nothing below.
+            .filter(|_| {
+                !matches!(phase, ExecutionStatus::Succeeded)
+                    || panel
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.report.as_ref())
+                        .is_some_and(|report| !report.outputs.is_empty())
+            });
         let terminal = panel.report_ready();
         let meta = if let Some(active) = &panel.active {
             format!(

@@ -3798,8 +3798,12 @@ impl Studio {
             visual_title
                 .id(selector.clone())
                 .debug_selector(move || selector)
-                // Keep clear of the step number in the card's corner.
-                .pr(px(14. * zoom))
+                // Keep clear of the step number in the card's corner. Its text
+                // stops shrinking at the legible size, so reserve that size.
+                .mr(px(flow_ordinal.map_or(0., |ordinal| {
+                    let digits = ordinal.to_string().len() as f32;
+                    flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 4.
+                })))
                 .truncate()
                 .into_any_element()
         };
