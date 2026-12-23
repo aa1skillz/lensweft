@@ -29506,7 +29506,7 @@ fn r4_prior_text_source_discloses_destination_conflict_before_apply_and_recovers
             cx.update(|w, _| {
                 let tree = w.debug_a11y_tree_json().unwrap();
                 let step = locale.format(crate::catalog::Pattern::StepPosition { row: 2 });
-                assert!(tree.contains(&format!("{step} ·")));
+                assert!(tree.contains(&format!("· {step}")));
                 assert!(tree.contains("Same · trimmed} · Text · Output"));
             });
         }

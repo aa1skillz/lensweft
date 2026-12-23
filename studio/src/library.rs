@@ -1557,7 +1557,7 @@ impl Studio {
                         ))
                         .child(library_icon(entry).glyph(theme.muted))
                         .child(div().flex_1().truncate().child(title))
-                        .child(support.row_mark(theme, locale))
+                        .child(support.row_mark(theme))
                         .child(Icon::Plus.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
                             this.add_library_entry(entry, revision, w, cx)

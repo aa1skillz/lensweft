@@ -193,7 +193,7 @@ impl Studio {
     pub(super) fn scope_header(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
         let label = self
             .locale
-            .label(Msg::Source("Full step scope", "Đầy đủ phạm vi bước"));
+            .label(Msg::Source("Full step location", "Vị trí đầy đủ của bước"));
         let control = (!self.blocked(cx))
             .then(|| Selection::nested(draft, &self.document_session))
             .flatten()
@@ -615,7 +615,7 @@ mod tests {
             let check = |cx: &mut VisualTestContext, expanded: bool| {
                 cx.update(|w, _| {
                     let caption =
-                        locale.label(Msg::Source("Full step scope", "Đầy đủ phạm vi bước"));
+                        locale.label(Msg::Source("Full step location", "Vị trí đầy đủ của bước"));
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     let focused = tree["gpui_focus"]

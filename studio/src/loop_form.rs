@@ -282,7 +282,7 @@ impl Studio {
             Some(form) => {
                 picker.error = None;
                 window.focus(&form.first_focus(cx), cx);
-                picker.phase = Phase::Loop(form);
+                picker.phase = Phase::Loop(Box::new(form));
             }
             None => picker.error = Some(locale.label(Msg::FormStale)),
         }

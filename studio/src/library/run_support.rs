@@ -52,30 +52,22 @@ impl RunSupport {
         }
     }
 
-    /// The short mark at the end of a Library row. The row's description and
-    /// tooltip carry the sentence.
-    pub(super) fn row_mark(self, theme: Theme, locale: Locale) -> AnyElement {
+    fn icon(self) -> Icon {
         match self {
-            Self::Runs => Icon::Start
-                .glyph(theme.muted)
-                .size(px(12.))
-                .into_any_element(),
-            Self::EditOnly => div()
-                .flex_none()
-                .text_size(px(metrics::CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(locale.label(self.short()))
-                .into_any_element(),
+            Self::Runs => Icon::Start,
+            Self::EditOnly => Icon::CannotRun,
         }
+    }
+
+    /// The mark at the end of a Library row. Words here would cut most action
+    /// names; the row's description and tooltip carry the sentence.
+    pub(super) fn row_mark(self, theme: Theme) -> impl IntoElement {
+        self.icon().glyph(theme.muted).size(px(12.))
     }
 
     /// The line under a step's name in Properties.
     pub(in crate::studio) fn line(self, theme: Theme, locale: Locale) -> Stateful<Div> {
         let text = locale.label(self.sentence());
-        let icon = match self {
-            Self::Runs => Icon::Start,
-            Self::EditOnly => Icon::Info,
-        };
         div()
             .id("properties-support-notice")
             .debug_selector(|| "r4-properties-support-notice".into())
@@ -87,7 +79,13 @@ impl RunSupport {
             .min_w_0()
             .text_size(px(metrics::CAPTION))
             .text_color(rgb(theme.muted))
-            .child(icon.glyph(theme.muted).size(px(12.)).flex_none().mt(px(2.)))
+            .child(
+                self.icon()
+                    .glyph(theme.muted)
+                    .size(px(12.))
+                    .flex_none()
+                    .mt(px(2.)),
+            )
             .child(div().min_w_0().flex_1().child(text))
     }
 }

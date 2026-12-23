@@ -598,7 +598,7 @@ enum Phase {
     Search(Rc<ActionSearch>),
     Bindings(Box<BindingForm>),
     Configure(&'static Entry, Entity<TextInput>),
-    Loop(loop_form::LoopForm),
+    Loop(Box<loop_form::LoopForm>),
 }
 
 impl Phase {

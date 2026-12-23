@@ -114,6 +114,10 @@ fn u1_runs_filter_lists_exactly_what_the_runtime_admits(app: &mut TestAppContext
         assert!(filter.left() >= px(0.) && filter.right() <= px(width));
         assert!(filter.bottom() <= px(height));
         assert!(filter.size.width >= px(24.) && filter.size.height >= px(24.));
+        // The family name keeps its room beside or above the filters.
+        if let Some(family) = cx.debug_bounds("library-family-filter") {
+            assert!(family.size.width >= px(120.), "{family:?}");
+        }
         let name = locale.label(RunSupport::Runs.sentence());
         let toggle = |cx: &mut VisualTestContext| {
             let node = named(cx, name)

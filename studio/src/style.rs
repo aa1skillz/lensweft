@@ -205,6 +205,7 @@ pub enum Icon {
     Branch,
     Start,
     Stop,
+    CannotRun,
     Plus,
     Close,
 }
@@ -287,6 +288,7 @@ impl Icon {
             Self::Branch => "branch.svg",
             Self::Start => "play.svg",
             Self::Stop => "stop.svg",
+            Self::CannotRun => "play-off.svg",
             Self::Plus => "plus.svg",
             Self::Close => "close.svg",
         }
@@ -408,6 +410,7 @@ assets!(
     "branch.svg",
     "play.svg",
     "stop.svg",
+    "play-off.svg",
     "plus.svg",
     "close.svg",
 );
@@ -460,7 +463,7 @@ mod tests {
             Icon::Focus,
             Icon::ViewMenu,
         ] {
-            let mask = Assets.load(icon.asset()).unwrap().expect(icon.asset());
+            let mask = Assets.load(icon.asset()).unwrap().unwrap();
             let drawing = String::from_utf8(mask.into_owned()).unwrap();
             assert!(drawing.contains(r#"viewBox="0 0 24 24""#));
             let shapes = drawing.split_once('>').unwrap().1.to_owned();
