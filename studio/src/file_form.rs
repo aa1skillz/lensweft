@@ -10055,7 +10055,15 @@ impl Studio {
             .gap_2()
             .min_w_0()
             .child(self.step_header(draft, entry, theme, cx))
-            .child(library::RunSupport::of(entry).line(theme, self.locale))
+            .child(
+                draft
+                    .selected_node()
+                    .map_or_else(
+                        || library::RunSupport::of(entry),
+                        |node| library::RunSupport::of_node(draft.document(), node),
+                    )
+                    .line(theme, self.locale),
+            )
     }
 
     pub(super) fn binding_properties(
