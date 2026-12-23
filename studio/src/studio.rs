@@ -4424,7 +4424,7 @@ impl Studio {
                 let offer = picker_action_preview::ActionPreview::offer(self, picker, entry, cx);
                 let mut row = div().flex().items_center().min_w_0().flex_none().h(px(46.));
                 let mut choice = button(theme, (entry.id, entry.version * 2))
-                    .debug_selector(move || format!("picker-{}", entry.id))
+                    .debug_selector(move || entry.row_selector("picker"))
                     .flex_1()
                     .min_w_0()
                     .key_context("ActivateChoice")
@@ -4471,7 +4471,7 @@ impl Studio {
                         }));
                     row = row.child(choice).child(
                         button(theme, (entry.id, entry.version * 2 + 1))
-                            .debug_selector(move || format!("picker-fields-{}", entry.id))
+                            .debug_selector(move || entry.row_selector("picker-fields"))
                             .tab_stop(false)
                             .justify_center()
                             .w(px(metrics::BUTTON))

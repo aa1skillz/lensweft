@@ -1811,11 +1811,6 @@ impl Row {
                 "No writable Integer variable",
                 "Không có biến Integer có thể ghi",
             )
-        } else if self.field.ty == FieldType::Any {
-            Msg::Source(
-                "No writable scalar variable",
-                "Không có biến vô hướng có thể ghi",
-            )
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
         } else if self.field.ty == FieldType::List {
@@ -1874,8 +1869,6 @@ impl Row {
                             Msg::SelectBoolean
                         } else if self.field.ty == FieldType::Integer {
                             Msg::Source("Choose an Integer destination", "Chọn biến Integer đích")
-                        } else if self.field.ty == FieldType::Any {
-                            Msg::Source("Choose a scalar destination", "Chọn biến vô hướng đích")
                         } else if self.field.ty == FieldType::DataTable {
                             Msg::SelectTable
                         } else if self.field.ty == FieldType::List {
@@ -9507,11 +9500,13 @@ impl Studio {
                     );
                 }
             } else if row.input.is_none() {
-                line = line.child(
-                    div()
-                        .text_color(rgb(theme.danger))
-                        .child(row.missing_destination(locale)),
-                );
+                line = line.child(div().text_color(rgb(theme.danger)).child(
+                    if form.entry.typed_pure_form() && row.field.ty == FieldType::Any {
+                        locale.label(pure::NO_SCALAR)
+                    } else {
+                        row.missing_destination(locale)
+                    },
+                ));
             }
             if let Some(focus) = row.variable_focus() {
                 let choice = row

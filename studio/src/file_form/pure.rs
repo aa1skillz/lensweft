@@ -7,6 +7,10 @@ use lensweft_editor::{
     },
 };
 
+pub(super) const NO_SCALAR: Msg = Msg::Source(
+    "No writable scalar variable",
+    "Không có biến vô hướng có thể ghi",
+);
 pub(super) const INTEGER_ERROR: Msg = Msg::Source(
     "Enter a signed 64-bit integer without spaces or leading zeros.",
     "Nhập số nguyên 64 bit có dấu, không dùng khoảng trắng hoặc số 0 ở đầu.",
@@ -192,6 +196,16 @@ impl BindingForm {
         locale: Locale,
         cx: &App,
     ) -> Result<Change, &'static str> {
+        if row.field.ty == FieldType::Any
+            && row.field.role == FieldRole::Output
+            && row.selected().is_none()
+        {
+            return Err(locale.label(if row.choices.is_empty() {
+                NO_SCALAR
+            } else {
+                Msg::Source("Choose a scalar destination", "Chọn biến vô hướng đích")
+            }));
+        }
         let change = row.change(locale, cx)?;
         let Change::Input {
             key,

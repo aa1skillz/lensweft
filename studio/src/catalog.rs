@@ -1734,6 +1734,14 @@ pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
 }
 
 impl Entry {
+    pub(crate) fn row_selector(&self, prefix: &str) -> String {
+        if self.version > 1 && registered_entry(self.id, 1).is_some() {
+            format!("{prefix}-{}@{}", self.id, self.version)
+        } else {
+            format!("{prefix}-{}", self.id)
+        }
+    }
+
     pub fn fields(&self) -> impl Iterator<Item = &'static Field> {
         let fields = match resolve(self.id, Some(self.version)).map(|e| &e.kind) {
             Ok(Kind::Action(action)) => action.fields,
@@ -3171,7 +3179,14 @@ mod tests {
             assert_eq!(locale.label(binding_label(output).unwrap()), destination);
         }
         let extract = Filter::default().results(EXTRACT_JSON_ID);
-        assert!(matches!(extract.as_slice(), [entry] if entry.extract_json_insert()));
+        assert!(matches!(extract.as_slice(), [legacy, pointer]
+            if legacy.extract_json_insert() && pointer.version == 2 && pointer.typed_pure_form()));
+        for version in [1, 2] {
+            let exact = Filter::default().results(&format!("{EXTRACT_JSON_ID}@{version}"));
+            assert!(
+                matches!(exact.as_slice(), [entry] if entry.version == version && entry.can_insert())
+            );
+        }
         assert!(!std::ptr::eq(extract[0], entry));
     }
 
@@ -3185,23 +3200,68 @@ mod tests {
             ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
             ("text.split", 1) => &[Input("text"), Input("delimiter"), Output("parts")],
             ("text.trim", 1) => &[Input("text"), Output("text")],
+            ("text.case", 1) => &[Input("text"), Input("mode"), Output("text")],
+            ("text.length", 1) => &[Input("text"), Input("unit"), Output("length")],
+            ("text.compare", 1) => &[
+                Input("left"),
+                Input("right"),
+                Input("operator"),
+                Output("result"),
+            ],
+            ("text.join", 1) => &[Input("parts"), Input("delimiter"), Output("text")],
+            ("text.substring", 1) => &[
+                Input("text"),
+                Input("start"),
+                Input("count"),
+                Output("text"),
+            ],
+            ("text.index_of", 1) => &[Input("text"), Input("needle"), Output("index")],
+            ("text.repeat", 1) => &[Input("text"), Input("count"), Output("text")],
+            ("text.pad", 1) => &[
+                Input("text"),
+                Input("width"),
+                Input("pad"),
+                Input("side"),
+                Output("text"),
+            ],
+            ("text.count", 1) => &[Input("text"), Input("needle"), Output("count")],
             _ => return false,
         };
         fields
             .map(|f| match f.role {
-                Role::Input => (Input(f.key), &f.ty, f.required, &f.choices),
+                Role::VariableInput if id == "text.join" && f.key == "parts" => {
+                    (Input(f.key), &f.ty, f.required, &f.choices)
+                }
+                Role::Input if id != "text.join" || f.key != "parts" => {
+                    (Input(f.key), &f.ty, f.required, &f.choices)
+                }
                 Role::Output => (Output(f.key), &f.ty, f.required, &f.choices),
                 _ => panic!("unexpected role"),
             })
             .eq(expected.iter().map(|&key| {
                 let ty = match (id, key) {
                     ("text.format", Input("values")) => &FieldType::Record,
+                    ("text.join", Input("parts")) => &FieldType::List,
+                    ("text.compare", Output("result")) => &FieldType::Boolean,
+                    (
+                        _,
+                        Input("start" | "count" | "width") | Output("index" | "length" | "count"),
+                    ) => &FieldType::Integer,
                     ("text.regex", Output("matches")) | ("text.split", Output("parts")) => {
                         &FieldType::List
                     }
                     _ => &FieldType::Text,
                 };
-                (key, ty, true, &Choices::Unspecified)
+                let choices = match key {
+                    Input("mode") => &Choices::Known(&["upper", "lower"]),
+                    Input("unit") => &Choices::Known(&["unicode_scalar"]),
+                    Input("operator") => {
+                        &Choices::Known(&["eq", "ne", "contains", "starts_with", "ends_with"])
+                    }
+                    Input("side") => &Choices::Known(&["left", "right"]),
+                    _ => &Choices::Unspecified,
+                };
+                (key, ty, true, choices)
             }))
     }
 

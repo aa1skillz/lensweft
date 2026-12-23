@@ -1377,7 +1377,7 @@ impl Studio {
                 };
                 list = list.child(
                     button(theme, id)
-                        .debug_selector(move || format!("library-{}", entry.id))
+                        .debug_selector(move || entry.row_selector("library"))
                         .key_context("ActivateChoice LibraryRow")
                         .track_focus(&self.library_rows[&id])
                         .aria_keyshortcuts(if fields {
