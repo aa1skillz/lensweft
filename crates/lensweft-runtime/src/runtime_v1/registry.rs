@@ -102,6 +102,24 @@ pub fn needs_host(id: &str, version: u32) -> bool {
     matches!(resolve(id, version), Some(Table | Read))
 }
 
+/// Whether the run plan interprets this control itself. The same limits apply.
+pub fn is_supported_control(id: &str) -> bool {
+    matches!(id, "control.if" | "control.for_each")
+}
+
+#[test]
+fn supported_controls_are_exact_catalog_controls_and_never_actions() {
+    use lensweft_catalog::{Kind, ENTRIES};
+    let supported: Vec<_> = ENTRIES
+        .iter()
+        .filter(|entry| is_supported_control(entry.id))
+        .inspect(|entry| assert!(matches!(entry.kind, Kind::Control(_))))
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(supported, ["control.for_each", "control.if"]);
+    assert!(!supported.iter().any(|id| is_supported(id, 1)));
+}
+
 #[test]
 fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
     use lensweft_catalog::{Effect, Kind, ENTRIES};

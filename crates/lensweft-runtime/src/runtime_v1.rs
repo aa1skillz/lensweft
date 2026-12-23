@@ -34,7 +34,7 @@ pub use reads::{
     file_needs, Access, FileClaim, FileHost, FileInfo, FileNeed, FileRead, NeededPath, NoFiles,
     ReadCheck, RunKey,
 };
-pub use registry::{is_supported, needs_host};
+pub use registry::{is_supported, is_supported_control, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;

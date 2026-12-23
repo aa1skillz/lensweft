@@ -511,6 +511,8 @@ pub struct Studio {
     scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
+    /// Where a press closed an inline field, for the control under it.
+    inline_left: Option<Point<Pixels>>,
     loop_focus: [FocusHandle; 2],
     edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
@@ -526,6 +528,8 @@ pub struct Studio {
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
+    library_runnable_only: bool,
+    library_runnable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
     library_families: library::Families,
@@ -595,7 +599,7 @@ enum Phase {
     Search(Rc<ActionSearch>),
     Bindings(Box<BindingForm>),
     Configure(&'static Entry, Entity<TextInput>),
-    Loop(loop_form::LoopForm),
+    Loop(Box<loop_form::LoopForm>),
 }
 
 impl Phase {
@@ -914,6 +918,7 @@ impl Studio {
             typed_condition_opener_bounds: Rc::default(),
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            inline_left: None,
             edit_all_focus: cx.focus_handle().tab_stop(true),
             loop_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_bounds: Rc::default(),
@@ -930,6 +935,8 @@ impl Studio {
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
             library_authorable_focus: cx.focus_handle().tab_stop(true),
+            library_runnable_only: false,
+            library_runnable_focus: cx.focus_handle().tab_stop(true),
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()
                 .results("")
@@ -1036,6 +1043,8 @@ impl Studio {
         if self.file_busy {
             return false;
         }
+        // A refused value stays pending, so the question below still asks.
+        self.leave_inline(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
                 || picker.sort.is_some()
@@ -1859,6 +1868,7 @@ impl Studio {
                 .as_ref()
                 .is_some_and(Picker::authorizing_tabular_insert)
             || self.configure_picker_preview(window, cx)
+            || self.close_unchanged_inline(window, cx)
         {
             return;
         }
@@ -1924,6 +1934,7 @@ impl Studio {
                 }
                 Err(error) => {
                     picker.error = Some(error);
+                    self.settle_refused_inline(window, cx);
                     cx.notify();
                 }
             }
@@ -2072,7 +2083,9 @@ impl Studio {
             }
             return;
         }
-        if self.dismiss_picker_family_menu(window, cx) {
+        if self.dismiss_picker_family_menu(window, cx)
+            || !self.leave_inline_by_tab(backward, window, cx)
+        {
             return;
         }
         if let Some(picker) = &self.picker {
@@ -2602,20 +2615,33 @@ impl Studio {
                         .flex_col()
                         .justify_start()
                         .items_center()
-                        .py_2()
+                        .py_1()
                         .gap_1()
                         .overflow_hidden()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(chevron))
-                        .when(selected, |d| {
-                            d.child(
-                                div()
-                                    .id("r4-properties-selected-dot")
-                                    .debug_selector(|| "r4-properties-selected-dot".into())
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.accent)),
-                            )
-                        })
+                        // The dot sits beside the chevron, not above the name:
+                        // an open run pane leaves this strip barely 110 DIP.
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .w_full()
+                                .text_center()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(chevron)
+                                .when(selected, |d| {
+                                    d.child(
+                                        div()
+                                            .id("r4-properties-selected-dot")
+                                            .debug_selector(|| "r4-properties-selected-dot".into())
+                                            .absolute()
+                                            .top_1()
+                                            .right_1()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(rgb(theme.accent)),
+                                    )
+                                }),
+                        )
                         .child(panel_strip_label::vertical_name(
                             side,
                             name,
@@ -3178,7 +3204,15 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .child(edit)
-                .child(value)
+                // Clicking the message itself edits it too, like other fields.
+                .child(
+                    value
+                        .id("edit-message-value")
+                        .debug_selector(|| "edit-message-value".into())
+                        .cursor_text()
+                        .hover(|style| style.border_color(rgb(theme.accent)))
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_message(window, cx))),
+                )
                 .into_any_element()
         }
     }
@@ -3290,8 +3324,7 @@ impl Studio {
             && self
                 .dedicated_step_properties(draft, action, theme, cx)
                 .is_none()
-            && let Some(panel) =
-                self.saved_step_properties(draft, execution_status(action, self.locale), theme, cx)
+            && let Some(panel) = self.saved_step_properties(draft, theme, cx)
         {
             panel
         } else if let Some(node) = draft.selected_node() {
@@ -3300,8 +3333,7 @@ impl Studio {
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
-                } => crate::catalog::registered_entry(action.id(), action.version())
-                    .map(|entry| (entry, execution_status(action, locale))),
+                } => crate::catalog::registered_entry(action.id(), action.version()),
                 _ => None,
             };
             let (label, value) = match node {
@@ -3413,19 +3445,27 @@ impl Studio {
                 .p_3()
                 .gap_2()
                 .child(match registered {
-                    Some((entry, status)) => self.step_heading(draft, entry, status, theme, cx),
+                    Some(entry) => self.step_heading(draft, entry, theme, cx),
                     None => div()
                         .flex()
-                        .items_start()
+                        .flex_col()
                         .gap_2()
-                        .child(node_icon(node).glyph(theme.accent))
+                        .min_w_0()
                         .child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(draft.localized_title(node, locale).to_owned()),
-                        ),
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(node_icon(node).glyph(theme.accent))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(draft.localized_title(node, locale).to_owned()),
+                                ),
+                        )
+                        .child(library::RunSupport::of_node(node).line(theme, locale)),
                 })
                 .child(
                     div()
@@ -3480,6 +3520,7 @@ impl Studio {
                         )
                     },
                 )
+                .children(self.properties_support_disclosure(draft, theme, cx))
         } else {
             self.flow_summary(draft, theme, cx)
         };
@@ -3697,9 +3738,9 @@ impl Studio {
         };
         let loop_detail;
         let detail = match node {
-            Node::Action { action, .. } if binding_entry(action).is_some() => {
-                self.locale.label(Msg::EditingOnly)
-            }
+            Node::Action { action, .. } if binding_entry(action).is_some() => self
+                .locale
+                .label(library::RunSupport::of_node(node).short()),
             Node::If { condition, .. } => self.locale.label(if *condition {
                 Msg::FlowConditionTrue
             } else {
@@ -5061,6 +5102,7 @@ impl Render for Studio {
                 .into_any_element();
         }
         self.reconcile_right_tabs(window);
+        self.reconcile_inline(window, cx);
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
         self.reconcile_properties_support(window, cx);
@@ -5128,7 +5170,11 @@ impl Render for Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.run_in_memory(None, w, c)))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
+                if this.leave_inline(w, c) {
+                    this.run_in_memory(None, w, c)
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -5395,9 +5441,10 @@ impl Render for Studio {
             .when_some(self.palette.as_ref(), |root, palette| {
                 root.child(self.command_palette(palette, theme, cx))
             })
-            .when_some(self.picker.as_ref(), |root, picker| {
-                root.child(self.picker(picker, theme, window, cx))
-            });
+            .when_some(
+                self.picker.as_ref().filter(|_| !self.editing_inline()),
+                |root, picker| root.child(self.picker(picker, theme, window, cx)),
+            );
         self.canvas_controls
             .get_mut()
             .retain(|_, control| control.drawn);

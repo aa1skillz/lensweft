@@ -193,7 +193,9 @@ impl Studio {
             items,
             self.library_families.menu_open,
         )
-        .sx(|shell| shell.flex_1().min_w_0().items_stretch())
+        // Beside two filters a narrow dock has no room for the name: the
+        // filters then wrap below it instead of squeezing it away.
+        .sx(|shell| shell.flex_1().min_w(px(132.)).items_stretch())
         .selection_mode(SelectionMode::Single)
         .selected_keys([category_id(only)])
         .disallow_empty_selection(true)

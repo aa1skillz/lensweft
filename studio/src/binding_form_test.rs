@@ -586,8 +586,8 @@ fn stage_csv_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         assert!(focus.is_rendered(w) && focus.is_focused(w));
         let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
         let caption = match s.locale {
-            Locale::En => "Table → · Target: local variable · DataTable",
-            Locale::Vi => "Bảng → · Đích: biến cục bộ · DataTable",
+            Locale::En => "Table → · Saves to a workflow variable · DataTable",
+            Locale::Vi => "Bảng → · Lưu vào biến của quy trình · DataTable",
         };
         assert!(
             tree["nodes"].as_object().unwrap().values().any(|node| {
@@ -789,6 +789,8 @@ fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestA
         let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
         cx.update(|w, app| w.focus(&focus, app));
         cx.simulate_keystrokes("enter");
+        #[cfg(debug_assertions)]
+        inline_edit_test::full_form(cx);
         studio.read_with(cx, |s, _| {
             let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
                 panic!("expected an encoding field");
@@ -1552,6 +1554,26 @@ fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_me
         cx.simulate_keystrokes("escape");
         frame(cx);
         assert_eq!(snapshot(&studio, cx), before);
+        // The message itself is the bigger target for the same editor.
+        let clip = cx.debug_bounds("properties-scroll").unwrap();
+        let message = cx.debug_bounds("edit-message-value").unwrap();
+        if message.top() + px(6.) >= clip.bottom() {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: clip.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), clip.center().y - message.top())),
+                ..Default::default()
+            });
+            frame(cx);
+        }
+        let message = cx.debug_bounds("edit-message-value").unwrap();
+        let at = message.origin + point(px(10.), px(6.));
+        assert!(clip.contains(&at), "{clip:?} {message:?}");
+        cx.simulate_click(at, Default::default());
+        frame(cx);
+        check_editor(cx);
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert_eq!(snapshot(&studio, cx), before);
         cx.update(|w, app| {
             let state = studio.read(app);
             assert!(state.property.is_none() && trigger.is_focused(w));
@@ -1621,14 +1643,14 @@ fn stored_binding_labels_keep_direction_and_scope_in_both_languages() {
         (
             Locale::En,
             "From workflow input",
-            "Target: local variable",
-            "Target: workflow output",
+            "Saves to a workflow variable",
+            "Saves to a workflow result",
         ),
         (
             Locale::Vi,
             "Từ đầu vào quy trình",
-            "Đích: biến cục bộ",
-            "Đích: đầu ra quy trình",
+            "Lưu vào biến của quy trình",
+            "Lưu vào kết quả của quy trình",
         ),
     ] {
         assert_eq!(
@@ -1789,7 +1811,10 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
             node.bindings().inputs["text"].clone()
         })
     };
-    let open = |cx: &mut VisualTestContext| click(cx, "file-edit-0");
+    let open = |cx: &mut VisualTestContext| {
+        click(cx, "file-edit-0");
+        inline_edit_test::full_form(cx);
+    };
     let mode = |cx: &mut VisualTestContext| click(cx, "ea-text-mode-0");
     let select = |cx: &mut VisualTestContext| click(cx, "ea-text-variable-0");
     let before = snapshot(&studio, cx);
@@ -1822,10 +1847,9 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
         );
         click(cx, "ea-support-disclosure");
         for selector in [
-            "ea-support-catalog",
-            "ea-support-authoring",
-            "ea-support-backend",
-            "ea-support-simulation",
+            "ea-support-action",
+            "ea-support-step",
+            "ea-support-effect",
             "ea-support-run",
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
@@ -1965,6 +1989,9 @@ fn dv21_click(cx: &mut VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("{selector}"));
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
+    // These tests cover the full form, which takes over a field from its row.
+    #[cfg(debug_assertions)]
+    inline_edit_test::full_form(cx);
 }
 
 fn dv21_check_focus(
@@ -2500,7 +2527,7 @@ fn r6_sanitize_single_keeps_typed_mode_drafts_and_commits_one_field(cx: &mut Tes
             node.bindings().inputs["text"].clone()
         })
     };
-    for selector in ["ea-support-authoring", "ea-support-backend"] {
+    for selector in ["ea-support-effect", "ea-support-run"] {
         assert!(
             cx.debug_bounds(selector).is_none(),
             "EA01 disclosures unchanged"
@@ -4471,6 +4498,9 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
     }
 }
 
+#[cfg(debug_assertions)]
+#[path = "file_form/inline_edit_test.rs"]
+pub(super) mod inline_edit_test;
 #[cfg(debug_assertions)]
 #[path = "file_form/shared_field_test.rs"]
 mod shared_field_test;

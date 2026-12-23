@@ -6,8 +6,8 @@ pub(super) fn selected_scope(draft: &Draft, selected: &Id, locale: Locale) -> Op
     // open through read-only Document and never enter this editable renderer.
     let mut sequence = draft.root();
     let mut path = format!(
-        "{} {}",
-        locale.label(Msg::Source("Scope", "Phạm vi")),
+        "{}: {}",
+        locale.label(Msg::Source("Location", "Vị trí")),
         locale.label(sequence.name())
     );
     for step in draft.sequence_edge(selected, false)?.scope {
@@ -193,7 +193,7 @@ impl Studio {
     pub(super) fn scope_header(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
         let label = self
             .locale
-            .label(Msg::Source("Full step scope", "Đầy đủ phạm vi bước"));
+            .label(Msg::Source("Full step location", "Vị trí đầy đủ của bước"));
         let control = (!self.blocked(cx))
             .then(|| Selection::nested(draft, &self.document_session))
             .flatten()
@@ -432,8 +432,8 @@ mod tests {
 
     fn expected(depth: usize, locale: Locale) -> String {
         let (root, then, otherwise) = match locale {
-            Locale::En => ("Scope Main", "Then branch", "Else branch"),
-            Locale::Vi => ("Phạm vi Luồng chính", "Nhánh đúng", "Nhánh sai"),
+            Locale::En => ("Location: Main", "Then branch", "Else branch"),
+            Locale::Vi => ("Vị trí: Luồng chính", "Nhánh đúng", "Nhánh sai"),
         };
         let mut s = root.to_owned();
         for level in 0..depth {
@@ -615,7 +615,7 @@ mod tests {
             let check = |cx: &mut VisualTestContext, expanded: bool| {
                 cx.update(|w, _| {
                     let caption =
-                        locale.label(Msg::Source("Full step scope", "Đầy đủ phạm vi bước"));
+                        locale.label(Msg::Source("Full step location", "Vị trí đầy đủ của bước"));
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     let focused = tree["gpui_focus"]

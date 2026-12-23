@@ -662,7 +662,7 @@ impl Studio {
             .child(trigger(
                 Menu::View,
                 self.locale.label(Msg::View),
-                Icon::Layout,
+                Icon::ViewMenu,
                 &self.view_trigger,
                 "ViewTrigger",
                 "view-trigger",
@@ -750,7 +750,7 @@ impl Studio {
                     .justify_center()
                     .when(focused, |d| d.bg(rgb(theme.selection)))
                     .child(
-                        if focused { Icon::Close } else { Icon::Layout }.glyph(if focused {
+                        if focused { Icon::Close } else { Icon::Focus }.glyph(if focused {
                             theme.accent
                         } else {
                             theme.muted
@@ -1988,8 +1988,8 @@ mod tests {
                             .name(),
                     );
                     format!(
-                        "{} {} › {} · {}",
-                        locale.label(Msg::Source("Scope", "Phạm vi")),
+                        "{}: {} › {} · {}",
+                        locale.label(Msg::Source("Location", "Vị trí")),
                         locale.label(d.root().name()),
                         title,
                         branch_label

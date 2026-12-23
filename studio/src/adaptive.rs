@@ -64,7 +64,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) {
+        if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
         }
         let (w, h) = viewport(window);
@@ -146,7 +146,7 @@ impl Studio {
     }
 
     pub(super) fn toggle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked(cx) {
+        if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
         }
         if !self.workbench.focus {
@@ -1349,6 +1349,47 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
+    fn u1_strip_names_are_whole_or_absent_however_short_the_strip(app: &mut TestAppContext) {
+        app.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (_, test) = mount_condition_designer(app, locale, 640., 430., "alt-1");
+            let mut whole = [None; 2];
+            let (mut shortest, mut dropped) = (f32::MAX, false);
+            // An open run pane at 640x430 leaves about 110 DIP for the strips.
+            for height in [430., 300., 250., 230., 215., 200., 180., 160.] {
+                test.simulate_resize(size(px(640.), px(height)));
+                draw_condition_designer(test);
+                for (at, (strip, label)) in [
+                    ("r4-actions-strip", "r4-actions-strip-label"),
+                    ("r4-properties-strip", "r4-properties-strip-label"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let strip = test.debug_bounds(strip).unwrap();
+                    let Some(label) = test.debug_bounds(label) else {
+                        dropped = true;
+                        assert!(strip.size.height < px(110.), "{locale:?} {strip:?}");
+                        continue;
+                    };
+                    shortest = shortest.min(strip.size.height.into());
+                    assert!(label.top() >= strip.top() && label.bottom() <= strip.bottom());
+                    // Never squeezed: at most two type sizes smaller.
+                    let full = *whole[at].get_or_insert(label.size.height);
+                    assert!(label.size.height >= full * 0.75, "{locale:?} {height}");
+                }
+            }
+            assert!(shortest <= 125., "a short strip was exercised: {shortest}");
+            assert!(dropped, "a strip too short for the word was exercised");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    #[gpui::test]
     fn r4_named_panel_strips_reopen_preserve_canvas_and_focus_drawer(app: &mut TestAppContext) {
         app.update(|c| {
             crate::ui::init_studio_kit(c);
@@ -1388,7 +1429,8 @@ mod tests {
                     .debug_bounds(selector)
                     .expect("mounted native vertical word label");
                 assert_eq!(label.size.width, px(24.));
-                assert!(label.size.height >= px(100.));
+                // As long as its own word, whatever the language.
+                assert!(label.size.height >= px(40.));
                 assert!(label.left() >= strip.left() && label.right() <= strip.right());
                 assert!(label.top() >= strip.top() && label.bottom() <= strip.bottom());
             }

@@ -146,7 +146,10 @@ pub enum Icon {
     Properties,
     Steps,
     Canvas,
-    Layout,
+    TidyLayout,
+    PreviewLayout,
+    Focus,
+    ViewMenu,
     Check,
     Down,
     Right,
@@ -202,6 +205,7 @@ pub enum Icon {
     Branch,
     Start,
     Stop,
+    CannotRun,
     Plus,
     Close,
 }
@@ -223,7 +227,12 @@ impl Icon {
             Self::Properties => "panel-right.svg",
             Self::Steps => "checklist.svg",
             Self::Canvas => "canvas.svg",
-            Self::Layout => "auto-layout.svg",
+            // Unmodified Lucide 1.43.0 masks from the pinned Kit assets, covered
+            // by Studio's existing Lucide notice (`about.hbs`). One meaning each.
+            Self::TidyLayout => "tidy-layout.svg",
+            Self::PreviewLayout => "preview-layout.svg",
+            Self::Focus => "focus-mode.svg",
+            Self::ViewMenu => "view-menu.svg",
             Self::Check => "check.svg",
             Self::Down => "arrow-down.svg",
             Self::Right => "arrow-right.svg",
@@ -279,6 +288,7 @@ impl Icon {
             Self::Branch => "branch.svg",
             Self::Start => "play.svg",
             Self::Stop => "stop.svg",
+            Self::CannotRun => "play-off.svg",
             Self::Plus => "plus.svg",
             Self::Close => "close.svg",
         }
@@ -341,7 +351,10 @@ assets!(
     "panel-right.svg",
     "checklist.svg",
     "canvas.svg",
-    "auto-layout.svg",
+    "tidy-layout.svg",
+    "preview-layout.svg",
+    "focus-mode.svg",
+    "view-menu.svg",
     "check.svg",
     "arrow-down.svg",
     "arrow-right.svg",
@@ -397,6 +410,7 @@ assets!(
     "branch.svg",
     "play.svg",
     "stop.svg",
+    "play-off.svg",
     "plus.svg",
     "close.svg",
 );
@@ -435,6 +449,25 @@ mod tests {
             assert_eq!(actual.text.color, expected.text.color);
             assert_eq!(actual.flex_grow, expected.flex_grow);
             assert_eq!(actual.flex_shrink, expected.flex_shrink);
+        }
+    }
+
+    #[test]
+    fn u1_layout_commands_do_not_share_a_glyph() {
+        let mut seen = std::collections::HashMap::new();
+        for icon in [
+            Icon::Workflows,
+            Icon::Canvas,
+            Icon::TidyLayout,
+            Icon::PreviewLayout,
+            Icon::Focus,
+            Icon::ViewMenu,
+        ] {
+            let mask = Assets.load(icon.asset()).unwrap().unwrap();
+            let drawing = String::from_utf8(mask.into_owned()).unwrap();
+            assert!(drawing.contains(r#"viewBox="0 0 24 24""#));
+            let shapes = drawing.split_once('>').unwrap().1.to_owned();
+            assert_eq!(seen.insert(shapes, icon.asset()), None, "{}", icon.asset());
         }
     }
 

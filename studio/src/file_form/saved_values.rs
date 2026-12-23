@@ -4,14 +4,14 @@
 use super::*;
 
 /// Every control of a row, so a reset also restores the inactive ones.
-struct Held {
+pub(super) struct Held {
     literal: Option<String>,
     index: usize,
     mode: Option<(TextMode, Option<Id>)>,
 }
 
 impl Held {
-    fn of(row: &Row, cx: &App) -> Self {
+    pub(super) fn of(row: &Row, cx: &App) -> Self {
         Self {
             literal: row
                 .input
@@ -27,7 +27,7 @@ impl Held {
 
     /// Only the control in use counts. Text left behind a chosen variable is
     /// not a change, because Apply would not read it.
-    fn differs(&self, row: &Row, cx: &App) -> bool {
+    pub(super) fn differs(&self, row: &Row, cx: &App) -> bool {
         match (&self.mode, &row.text_modes) {
             (Some((mode, variable)), Some(now)) => {
                 if *mode != now.mode {

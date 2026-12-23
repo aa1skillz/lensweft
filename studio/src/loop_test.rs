@@ -394,16 +394,18 @@ fn loop_properties_change_list_and_rename_item(app: &mut TestAppContext) {
         let focus = |row: usize| move |s: &Studio, _: &App| Some(s.loop_focus[row].clone());
         tab_to(&studio, cx, "List", focus(0));
         keys(cx, "enter");
+        assert!(cx.debug_bounds("insert-picker").is_none(), "in its own row");
         assert!(
-            cx.debug_bounds("loop-list-1").is_some(),
+            cx.debug_bounds("field-inline-choice-0-1").is_some(),
             "both lists offered"
         );
-        assert!(cx.debug_bounds("loop-list-2").is_none());
-        keys(cx, "tab space");
-        tab_to(&studio, cx, "Apply", |s, _| {
-            s.picker.as_ref().map(|picker| picker.submit.clone())
-        });
+        assert!(cx.debug_bounds("field-inline-choice-0-2").is_none());
+        // Leaving without a choice is no edit, and Escape drops a staged one.
         keys(cx, "enter");
+        assert_eq!(undo_depth(&studio, cx), 0);
+        keys(cx, "enter down escape");
+        assert_eq!(undo_depth(&studio, cx), 0);
+        keys(cx, "enter down enter");
         assert_eq!(body(&studio, cx)[2]["items"], "lines");
         assert_eq!(undo_depth(&studio, cx), 1);
 

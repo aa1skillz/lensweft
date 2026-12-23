@@ -2593,7 +2593,7 @@ impl Studio {
                         .aria_expanded(self.menu == Some(Menu::Layout))
                         .w(px(footer.layout))
                         .justify_center()
-                        .child(footer::caption(Icon::Layout.glyph(theme.muted), layout, false))
+                        .child(footer::caption(Icon::TidyLayout.glyph(theme.muted), layout, false))
                         .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c))),
                 )
                 .child(div().flex_1().min_w_0())

@@ -67,6 +67,8 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     multiline: bool,
     logical_line_navigation: bool,
+    // Up to three lines, as tall as the text. Other hosts always show three.
+    fit_lines: bool,
     last_layout: Vec<LineLayout>,
     is_selecting: bool,
 }
@@ -114,6 +116,7 @@ impl TextInput {
             marked_range: None,
             multiline: false,
             logical_line_navigation: false,
+            fit_lines: false,
             last_layout: Vec::new(),
             is_selecting: false,
         }
@@ -152,6 +155,25 @@ impl TextInput {
 
     pub(super) fn enable_logical_line_navigation(&mut self) {
         self.logical_line_navigation = self.multiline;
+    }
+
+    /// Take the place of a one-line field control: its height while the text is
+    /// one line, and the caret after the text. False gives back its own height.
+    pub(crate) fn fit_field_row(&mut self, fit: bool, cx: &mut Context<Self>) {
+        self.fit_lines = fit;
+        if fit {
+            self.selected_range = self.content.len()..self.content.len();
+            self.selection_reversed = false;
+        }
+        cx.notify();
+    }
+
+    fn visible_lines(&self) -> usize {
+        match (self.multiline, self.fit_lines) {
+            (false, _) => 1,
+            (true, false) => 3,
+            (true, true) => self.content.split('\n').take(3).count(),
+        }
     }
 
     /// Initialize the caret for a freshly opened, exact text buffer.
@@ -783,13 +805,8 @@ impl Element for TextElement {
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (window.line_height()
-            * if self.input.read(cx).multiline {
-                3.
-            } else {
-                1.
-            })
-        .into();
+        style.size.height =
+            (window.line_height() * self.input.read(cx).visible_lines() as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -975,7 +992,11 @@ impl Render for TextInput {
             .aria_value(self.content.clone())
             .flex()
             .items_center()
-            .h(px(if self.multiline { 76. } else { 36. }))
+            .h(px(match (self.fit_lines, self.multiline) {
+                (true, _) => metrics::BUTTON + 20. * (self.visible_lines() - 1) as f32,
+                (false, true) => 76.,
+                (false, false) => 36.,
+            }))
             .w_full()
             .px_2()
             .overflow_hidden()

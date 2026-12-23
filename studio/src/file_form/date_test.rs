@@ -1,4 +1,6 @@
 //! Date Properties only: the existing picker, draft, persistence and Undo.
+#[cfg(debug_assertions)]
+use super::tests::inline_edit_test::full_form;
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
 use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
@@ -153,6 +155,7 @@ fn date_properties(cx: &mut TestAppContext, locale: Locale, date: &str, last: &s
     #[cfg(debug_assertions)]
     assert!(cx.debug_bounds("file-edit-1").is_some());
     cx.simulate_keystrokes("enter");
+    full_form(cx);
     studio.read_with(cx, |s, _| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("edit from the real Month boundary Properties control");
@@ -429,8 +432,8 @@ fn date_destination_discloses_scope_and_preserves_exact_imported_id_en(cx: &mut 
     date_destination_scope(
         cx,
         Locale::En,
-        "{Calendar · date_local} · Target: local variable",
-        "{Calendar · date_out} · Target: workflow output",
+        "{Calendar · date_local} · Saves to a workflow variable",
+        "{Calendar · date_out} · Saves to a workflow result",
     );
 }
 
@@ -439,8 +442,8 @@ fn date_destination_discloses_scope_and_preserves_exact_imported_id_vi(cx: &mut 
     date_destination_scope(
         cx,
         Locale::Vi,
-        "{Calendar · date_local} · Đích: biến cục bộ",
-        "{Calendar · date_out} · Đích: đầu ra quy trình",
+        "{Calendar · date_local} · Lưu vào biến của quy trình",
+        "{Calendar · date_out} · Lưu vào kết quả của quy trình",
     );
 }
 
@@ -506,6 +509,7 @@ fn click_date_boundary_control(test: &mut VisualTestContext, selector: &'static 
         .unwrap_or_else(|| panic!("expected mounted Date Boundary control: {selector}"));
     test.simulate_click(bounds.center(), gpui::Modifiers::default());
     test.run_until_parked();
+    full_form(test);
 }
 
 #[cfg(debug_assertions)]
@@ -784,6 +788,7 @@ fn date_boundary_month_choice_waits_for_one_complete_native_gesture(cx: &mut Tes
     let before = snapshot(cx);
     for (key, repeats) in [("space", true), ("enter", false)] {
         click(cx, "file-edit-1");
+        full_form(cx);
         assert_eq!(selected(cx), Some(MonthBoundary::Start));
         down(cx, key, false);
         if repeats {
@@ -839,6 +844,7 @@ fn date_boundary_month_choice_waits_for_one_complete_native_gesture(cx: &mut Tes
         original["body"]
     );
     click(cx, "file-edit-1");
+    full_form(cx);
     assert_eq!(selected(cx), Some(MonthBoundary::Start));
     click(cx, "date-boundary-choice");
     assert_eq!(selected(cx), Some(MonthBoundary::End));
