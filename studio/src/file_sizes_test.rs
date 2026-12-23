@@ -17,8 +17,19 @@ fn open_and_choose<'a>(
     cx.simulate_path_prompt_response(|_| Some(vec![file.to_owned()]));
     settle(cx);
     setup(cx);
-    click(cx, "run-file-confirm-0");
-    click(cx, "run-file-confirm-1");
+    // The keyboard starts at the first file and moves on to the next, then Run.
+    keys(cx, "enter");
+    keys(cx, "enter");
+    let launch = |w: &mut Window, c: &mut App| {
+        studio
+            .read(c)
+            .in_memory
+            .as_ref()
+            .unwrap()
+            .launch
+            .is_focused(w)
+    };
+    assert!(cx.update(launch), "both files are ready");
     (studio, cx)
 }
 
@@ -102,7 +113,7 @@ fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppCon
     let file = orders_flow(folder.path());
     for (locale, dark, bounds) in [SIZES[0], SIZES[1]] {
         let (studio, cx) = open_and_choose(app, &file, locale, dark, bounds);
-        click(cx, "runtime-v1-submit");
+        keys(cx, "enter");
         assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
 
         // Four pages hold the twenty columns of the first twenty rows.
@@ -152,7 +163,7 @@ fn stop_ends_a_run_on_a_large_file_soon_and_keeps_nothing(app: &mut TestAppConte
                 resume: worker_resume,
             });
         });
-        click(cx, "runtime-v1-submit");
+        keys(cx, "enter");
         worker_reached
             .recv_timeout(Duration::from_secs(30))
             .expect("the worker started the step");

@@ -486,7 +486,7 @@ fn a_full_sheet_of_the_old_format_is_read() {
         &[("a", "DataTable", "output")],
         vec![excel("read", "a.xls", "a")],
     );
-    let report = timed(&wire, &vec![], &Memory(vec![("a.xls", &bytes)]));
+    let report = timed(&wire, &[], &Memory(vec![("a.xls", &bytes)]));
     assert_eq!(report.terminal, Terminal::Succeeded);
     let rows = output(&report, "a");
     assert_eq!(rows.len(), 65_536);
