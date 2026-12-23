@@ -1183,6 +1183,10 @@ fn native_report_details(
                 // Type names stay identical to the catalog and Properties.
                 Value::Text(_) => "Text",
                 Value::Boolean(_) => "Boolean",
+                Value::Integer(_) => "Integer",
+                Value::Date(_) => "Date",
+                Value::Json(_) => "JSON",
+                Value::ListText(_) => "List",
             };
             let state = if reveal {
                 (label(locale, "Published", "Đã công bố"), theme.success)
@@ -1196,6 +1200,14 @@ fn native_report_details(
                 _ if !reveal => div()
                     .text_color(rgb(theme.muted))
                     .child(label(locale, "Value withheld", "Đã ẩn giá trị"))
+                    .into_any_element(),
+                Value::Integer(_) | Value::Date(_) | Value::Json(_) | Value::ListText(_) => div()
+                    .text_color(rgb(theme.muted))
+                    .child(label(
+                        locale,
+                        "Preview unavailable",
+                        "Chưa hỗ trợ xem trước",
+                    ))
                     .into_any_element(),
                 Value::Text(text) => {
                     let preview = crate::value_preview::preview_text(text, TEXT_CHARACTER_LIMIT);
