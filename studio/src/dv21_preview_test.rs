@@ -240,7 +240,7 @@ fn full_form(cx: &mut VisualTestContext) {
     });
 }
 
-fn axes(cx: &mut VisualTestContext, locale: Locale) {
+fn axes(cx: &mut VisualTestContext, locale: Locale, action: &str) {
     assert!(cx.debug_bounds("properties-role-heading-0").is_some());
     open_support(cx);
     let viewport = bounds(cx, "properties-scroll");
@@ -255,7 +255,7 @@ fn axes(cx: &mut VisualTestContext, locale: Locale) {
         cx,
         locale.label(Msg::Source("Workflow revision", "Bản sửa quy trình"))
     ));
-    assert!(a11y_has(cx, "text.trim"));
+    assert!(a11y_has(cx, action));
     close_support(cx);
     // Context is only authoring: no execution detail, command, or forced floating host.
     for unavailable in [
@@ -333,7 +333,7 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
     select(cx, "outline-trim", 0);
     cx.simulate_keystrokes("alt-3");
     ensure_properties(cx);
-    axes(cx, Locale::En);
+    axes(cx, Locale::En, "text.trim");
 
     click(cx, "file-edit-0");
     full_form(cx);
@@ -363,14 +363,14 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
 
     select(cx, "outline-replace", 1);
     ensure_properties(cx);
-    axes(cx, Locale::En);
+    axes(cx, Locale::En, "text.replace");
     assert!(
         cx.debug_bounds("file-edit-3").is_some(),
         "Replace's distinct output row"
     );
     select(cx, "outline-month", 2);
     ensure_properties(cx);
-    axes(cx, Locale::En);
+    axes(cx, Locale::En, "date.boundary");
     click(cx, "file-edit-1");
     full_form(cx);
     assert!(cx.debug_bounds("date-boundary-choice").is_some());
@@ -459,7 +459,7 @@ fn preview_properties_support_matrix_is_localized_and_read_only(cx: &mut TestApp
                 cx.run_until_parked();
                 select(cx, "outline-trim", 0);
                 ensure_properties(cx);
-                axes(cx, locale);
+                axes(cx, locale, "text.trim");
                 click(cx, "file-edit-0");
                 full_form(cx);
                 assert!(a11y_has(cx, locale.label(Msg::EaModeValue)));
