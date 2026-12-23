@@ -62,6 +62,8 @@ mod mode_presentation;
 mod path_browse;
 #[path = "file_form/prior_text_picker.rs"]
 mod prior_text_picker;
+#[path = "file_form/pure.rs"]
+mod pure;
 #[path = "file_form/saved_all.rs"]
 mod saved_all;
 #[path = "file_form/saved_fields.rs"]
@@ -1426,7 +1428,7 @@ fn binding_display(
     names: &HashMap<&str, usize>,
     locale: Locale,
 ) -> (String, Option<String>) {
-    let input = if field.role == FieldRole::Input {
+    let input = if matches!(field.role, FieldRole::Input | FieldRole::VariableInput) {
         bindings.inputs.get(field.key)
     } else {
         None
@@ -1466,6 +1468,11 @@ fn binding_display(
     }
     let value = match input {
         Some(Input::Date(date)) => date.to_string(),
+        Some(Input::Integer(value)) => value.to_string(),
+        Some(Input::Boolean(value)) => locale
+            .label(if *value { Msg::True } else { Msg::False })
+            .into(),
+        Some(Input::Json(value)) => value.as_value().to_string(),
         Some(Input::Text(wire)) if month_boundary_field(field) => MonthBoundary::from_wire(wire)
             .map(|value| locale.label(month_boundary_label(value)))
             .unwrap_or_else(|| locale.label(Msg::NotSet))
@@ -1486,6 +1493,23 @@ struct NewLocal {
 }
 
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
+    if entry.typed_pure_form()
+        && field.role == FieldRole::Output
+        && entry
+            .fields()
+            .filter(|f| f.role == FieldRole::Output)
+            .count()
+            == 1
+    {
+        return match field.ty {
+            FieldType::Integer => Some(Scalar::Integer),
+            FieldType::Boolean => Some(Scalar::Boolean),
+            FieldType::Text => Some(Scalar::Text),
+            FieldType::List => Some(Scalar::List),
+            FieldType::JSON => Some(Scalar::Json),
+            _ => None,
+        };
+    }
     if entry.version != 1 || field.role != FieldRole::Output {
         return None;
     }
@@ -1607,6 +1631,7 @@ fn text_literal_refusal(
 }
 
 struct Row {
+    options: &'static [&'static str],
     text_modes: Option<TextModeDraft>,
     collision: Option<CollisionChoice>,
     field: &'static Field,
@@ -1688,6 +1713,7 @@ impl Row {
                 .map_or(0, |n| n + 1)
         };
         Self {
+            options: &[],
             text_modes: None,
             collision: None,
             field,
@@ -1714,7 +1740,8 @@ impl Row {
     }
 
     fn has_choices(&self) -> bool {
-        month_boundary_field(self.field)
+        !self.options.is_empty()
+            || month_boundary_field(self.field)
             || self.collision.is_some()
             || saved_file_write_text_path::is_encoding_field(self.field)
             || !self.choices.is_empty()
@@ -1737,7 +1764,9 @@ impl Row {
         if let Some(mode) = &self.text_modes {
             return mode.choice(&self.choices);
         }
-        self.index.checked_sub(1).and_then(|i| self.choices.get(i))
+        self.index
+            .checked_sub(self.options.len() + 1)
+            .and_then(|i| self.choices.get(i))
     }
     fn selected_date_scope(&self) -> Option<&'static str> {
         let (id, _) = self.selected()?;
@@ -1847,8 +1876,14 @@ impl Row {
                     )
                 })?),
             }),
-            FieldRole::Input => {
-                let value = if saved_file_write_text_path::is_encoding_field(self.field) {
+            FieldRole::Input | FieldRole::VariableInput => {
+                let value = if let Some(option) = self.option() {
+                    Some(if self.field.ty == FieldType::Boolean {
+                        Input::Boolean(option == "true")
+                    } else {
+                        Input::Text(option.into())
+                    })
+                } else if saved_file_write_text_path::is_encoding_field(self.field) {
                     match self.index {
                         0 => None,
                         1 => Some(Input::Text(lensweft_catalog::FILE_WRITE_TEXT_UTF8.into())),
@@ -3324,6 +3359,28 @@ impl BindingForm {
             inline.reset();
         }
         let stale = locale.label(Msg::FormStale);
+        if self.entry.typed_pure_form() {
+            if self
+                .inert_insert_pin
+                .as_ref()
+                .is_none_or(|pin| !pin.matches_draft(document_session, draft))
+                || self
+                    .edit
+                    .as_ref()
+                    .is_some_and(|edit| draft.binding_target().as_ref() != Some(edit))
+            {
+                return Err(stale);
+            }
+            for (index, row) in self.rows.iter().enumerate() {
+                if let Some(reason) = self.pure_refusal(row, draft, locale, cx) {
+                    if let Some(inline) = &self.inline_refusal {
+                        inline.record(index, reason);
+                    }
+                    self.focus_refused_row(index, window, cx);
+                    return Err(reason);
+                }
+            }
+        }
         if let Some(local) = self.saved_local.as_ref().filter(|local| local.active) {
             let (Some(edit), [row]) = (&self.edit, self.rows.as_slice()) else {
                 return Err(stale);
@@ -4407,7 +4464,11 @@ impl BindingForm {
             {
                 return Ok(false);
             }
-            let change = self.checked_change(0, locale, window, cx)?;
+            let change = if self.entry.typed_pure_form() {
+                self.pure_change(row, draft, locale, cx)?
+            } else {
+                self.checked_change(0, locale, window, cx)?
+            };
             if trim_filter
                 && !matches!(&change,
                 Change::Input { key, value: Some(value) } if key == row.field.key
@@ -4720,31 +4781,34 @@ impl BindingForm {
         for (index, row) in self.rows.iter().enumerate() {
             // Only add guidance to the refusal for the first failing field.
             // A compatible but unselected input keeps its choose-variable prompt.
-            let change = self
-                .checked_change(index, locale, window, cx)
-                .map_err(|error| {
-                    if lookup_guidance
-                        && error == locale.label(Msg::BindingUnavailable)
-                        && let Some(guidance) = Self::missing_lookup_input(row, locale)
-                    {
-                        // An absent input renders explanatory text, not a
-                        // focus target. Reveal that row without moving focus
-                        // away from the real control that requested Apply.
-                        self.reveal_row(index);
-                        guidance
-                    } else if error == locale.label(Msg::BindingUnavailable)
-                        && !row.has_choices()
-                        && format_values.is_some_and(|values| std::ptr::eq(values, row.field))
-                    {
-                        self.reveal_row(index);
-                        locale.label(Msg::Source(
-                            "Values: add a Record in Variables → Workflow input (Esc to close).",
-                            "Giá trị: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
-                        ))
-                    } else {
-                        error
-                    }
-                })?;
+            let change = if self.entry.typed_pure_form() {
+                self.pure_change(row, draft, locale, cx)
+            } else {
+                self.checked_change(index, locale, window, cx)
+            }
+            .map_err(|error| {
+                if lookup_guidance
+                    && error == locale.label(Msg::BindingUnavailable)
+                    && let Some(guidance) = Self::missing_lookup_input(row, locale)
+                {
+                    // An absent input renders explanatory text, not a
+                    // focus target. Reveal that row without moving focus
+                    // away from the real control that requested Apply.
+                    self.reveal_row(index);
+                    guidance
+                } else if error == locale.label(Msg::BindingUnavailable)
+                    && !row.has_choices()
+                    && format_values.is_some_and(|values| std::ptr::eq(values, row.field))
+                {
+                    self.reveal_row(index);
+                    locale.label(Msg::Source(
+                        "Values: add a Record in Variables → Workflow input (Esc to close).",
+                        "Giá trị: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+                    ))
+                } else {
+                    error
+                }
+            })?;
             match change {
                 Change::Input {
                     key,
@@ -6144,7 +6208,8 @@ impl Studio {
         let session_insert = matches!(layout, FormMode::Insert) && entry.system_session_insert();
         let prior_text_insert =
             matches!(layout, FormMode::Insert) && prior_text_picker::action(entry);
-        let inert_insert_pin = (saved_all
+        let inert_insert_pin = (entry.typed_pure_form()
+            || saved_all
             || prior_text_insert
             || date_add_fields.is_some()
             || date_format_fields.is_some()
@@ -6391,6 +6456,12 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if entry.typed_pure_form() {
+                    let target = if current.is_some() {
+                        lensweft_editor::PriorTextTarget::Saved {workflow:draft.document().id(),revision:draft.document().revision(),node:draft.selected.as_ref()?}
+                    } else {lensweft_editor::PriorTextTarget::Insert(&picker.target.slot)};
+                    row.configure_pure(draft,target,entry,current,(theme,locale),cx);
+                }
                 if prior_text_insert && prior_text_picker::source(entry,f)
                     && let Ok(earlier)=prior_text_picker::outputs(draft,&picker.target,entry,f,None) {
                     row.choices.extend(earlier.into_iter().filter_map(|id| {
@@ -7310,7 +7381,8 @@ impl Studio {
         if prior_text_mode && !window.is_window_active() {
             return;
         }
-        let pinned_insert_choice = prior_text_mode
+        let pinned_insert_choice = form.entry.typed_pure_form()
+            || prior_text_mode
             || transfer_insert
             || mkdir_insert
             || (form.entry.file_info_insert() && form.insertion_rows())
@@ -7442,7 +7514,9 @@ impl Studio {
         }
         let selected_before_cycle = row.selected().map(|(id, _)| id.clone());
         let extra = usize::from(row.new_local.is_some());
-        let choices = if ExcelSessionRow::for_field(form.entry, row.field)
+        let choices = if !row.options.is_empty() {
+            row.choices.len() + row.options.len()
+        } else if ExcelSessionRow::for_field(form.entry, row.field)
             == Some(ExcelSessionRow::ClosePolicy)
         {
             1
@@ -8109,7 +8183,10 @@ impl Studio {
             let format_values_enter = filter.target == SavedFilterTarget::FormatValues
                 && saved_format_values::field_for_entry(form.entry)
                     .is_some_and(|field| std::ptr::eq(field, row.field));
-            let exact_result_enter = json_output_enter || worksheet_enter || format_values_enter;
+            let exact_result_enter = json_output_enter
+                || worksheet_enter
+                || format_values_enter
+                || filter.supports_r4_browse();
             let keyboard_target = target.clone();
             let keyboard_focus = focus.clone();
             let keyboard_query_paint = query_paint.clone();
@@ -8132,7 +8209,7 @@ impl Studio {
                     .when(exact_result_enter, |button| {
                         button.aria_keyshortcuts("Enter").on_key_down(cx.listener(
                             move |this, event: &gpui::KeyDownEvent, w, c| {
-                                if event.keystroke.key != "enter"
+                                if !matches!(event.keystroke.key.as_str(),"enter"|"space")
                                     || event.keystroke.modifiers != gpui::Modifiers::default()
                                     || !keyboard_focus.is_focused(w)
                                 {
@@ -8815,6 +8892,11 @@ impl Studio {
                         .into()
                 } else if let Some(local) = row.active_local() {
                     match (local.declaration.ty, locale) {
+                        (Scalar::Integer | Scalar::Boolean | Scalar::Json, _) => format!(
+                            "{} · {:?}",
+                            locale.label(Msg::BindingLocal),
+                            local.declaration.ty
+                        ),
                         (Scalar::Record, _) => {
                             format!("{} · Record", locale.label(Msg::BindingLocal))
                         }
@@ -8838,6 +8920,10 @@ impl Studio {
                     locale
                         .label(saved_file_write_text_path::encoding_label(row.index == 1))
                         .into()
+                } else if let Some(value) = row.option() {
+                    pure::choice_title(value, locale).into()
+                } else if !row.options.is_empty() && row.index == 0 {
+                    locale.label(Msg::NotSet).into()
                 } else if let Some(collision) = row.collision {
                     locale.label(collision.label(row.index)).into()
                 } else if month_boundary_field(row.field) {
@@ -9021,6 +9107,7 @@ impl Studio {
                 };
                 line = line.child(
                     button(theme, choice_id)
+                        .when(form.entry.typed_pure_form(), |b| b.debug_selector(move || format!("pure-choice-{i}")))
                         .relative()
                         .children(form.exact_control_reveal(&row.focus))
                         .when(transfer_insert, |button| {
