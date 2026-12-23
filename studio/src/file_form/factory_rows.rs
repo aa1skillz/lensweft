@@ -140,12 +140,13 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
     // This is a consumer migration gate, not a second catalog. It cannot
     // add a field, binding mode, insertable action, or execution authority.
     let exact_single = match entry.id {
+        _ if entry.typed_pure_form() => true,
         "text.trim" | "text.replace" | "date.boundary" => false,
         "text.split" | "text.sanitize_filename" | "data.lookup" => true,
         "file.checksum" | "file.read_text" | "file.exists" | "csv.read" => true,
         _ => return None,
     };
-    if entry.version != 1 {
+    if entry.version != 1 && !entry.typed_pure_form() {
         return None;
     }
     let action = ActionIdentity {
