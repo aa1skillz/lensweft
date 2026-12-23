@@ -117,11 +117,12 @@ pub(super) fn limit(failure: Failure, name: &str, locale: Locale) -> Option<Stri
 }
 
 impl Studio {
-    /// Item number and total for a loop's own card, live or after the run.
+    /// Item number and total for the card of a loop or of a step inside one,
+    /// live or after the run.
     pub(super) fn run_loop_progress(&self, node: &Id) -> Option<String> {
         let panel = self.in_memory.as_ref()?;
-        panel
-            .loop_progress(self, node)
-            .filter(|_| panel.loop_reported(node))
+        let text = panel.loop_progress(self, node)?;
+        let is_loop = loops_around(self.document.editable()?, node).last() == Some(node);
+        (!is_loop || panel.loop_reported(node)).then_some(text)
     }
 }
