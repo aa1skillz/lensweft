@@ -305,12 +305,7 @@ fn the_solved_canvas_is_where_it_is_painted_under_the_bar(app: &mut TestAppConte
 
 #[gpui::test]
 fn reactivation_checks_source_without_reloading_or_writing(app: &mut TestAppContext) {
-    for (locale, dark, width, height) in [
-        (Locale::En, false, 1440., 900.),
-        (Locale::Vi, true, 1024., 768.),
-        (Locale::En, true, 640., 430.),
-        (Locale::Vi, false, 640., 430.),
-    ] {
+    for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
         let (studio, cx, _dir, path, theirs) = opened(app, locale, size(px(width), px(height)));
         studio.update(cx, |s, c| s.apply_theme(dark, c));
         edit(&studio, cx);
@@ -352,12 +347,7 @@ fn reactivation_checks_source_without_reloading_or_writing(app: &mut TestAppCont
 #[gpui::test]
 fn read_only_keyboard_copies_original_and_retries_the_source(app: &mut TestAppContext) {
     let future = include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
-    for (locale, dark, width, height) in [
-        (Locale::En, false, 1440., 900.),
-        (Locale::Vi, true, 1024., 768.),
-        (Locale::En, true, 640., 430.),
-        (Locale::Vi, false, 640., 430.),
-    ] {
+    for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
         let (studio, cx, dir, path, repaired) = opened(app, locale, size(px(width), px(height)));
         std::fs::write(&path, future).unwrap();
         studio.update_in(cx, |s, w, c| {
@@ -392,4 +382,30 @@ fn read_only_keyboard_copies_original_and_retries_the_source(app: &mut TestAppCo
         frame(cx);
         assert_eq!(bytes(&studio, cx), repaired);
     }
+}
+
+#[gpui::test]
+fn delayed_activation_read_cannot_follow_save_as_or_document_replacement(app: &mut TestAppContext) {
+    let (studio, cx, dir, path, theirs) = opened(app, Locale::En, size(px(640.), px(430.)));
+    let copy = dir.path().join("mine.lwflow");
+    std::fs::write(&path, &theirs).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        // Start the read before publishing. The UI callback cannot run until
+        // this update returns, even if the worker has already read the file.
+        s.check_disk(w, c);
+        let result = s.document.editable_mut().unwrap().save_as(&copy);
+        assert!(result.is_ok());
+        s.report_save_then(&result, None, w, c);
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("disk-conflict").is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    std::fs::remove_file(&copy).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        s.check_disk(w, c);
+        s.load_file(path.clone(), w, c);
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("disk-conflict").is_none());
+    assert_eq!(bytes(&studio, cx), theirs);
 }

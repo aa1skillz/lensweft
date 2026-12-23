@@ -6261,12 +6261,7 @@ fn manager_browse_saves_exact_current_workflow_without_losing_parked_find(cx: &m
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn manager_shows_missing_recent_before_templates_with_stable_focus(app: &mut TestAppContext) {
-    for (locale, dark, width, height) in [
-        (Locale::En, false, 1440., 900.),
-        (Locale::Vi, true, 1024., 768.),
-        (Locale::En, true, 640., 430.),
-        (Locale::Vi, false, 640., 430.),
-    ] {
+    for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
         let (studio, cx) = workspace(app);
         cx.simulate_resize(size(px(width), px(height)));
         let dir = tempfile::tempdir().unwrap();

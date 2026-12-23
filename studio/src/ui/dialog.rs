@@ -38,3 +38,15 @@ pub(crate) fn primary_with_hover(theme: Theme, button: Stateful<Div>) -> Statefu
         .text_color(rgb(PRIMARY_TEXT))
         .focus_visible(move |style| theme.primary_focus_ring(style))
 }
+
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn test_viewports() -> impl Iterator<Item = (crate::catalog::Locale, bool, f32, f32)> {
+    use crate::catalog::Locale;
+    [Locale::En, Locale::Vi].into_iter().flat_map(|locale| {
+        [false, true].into_iter().flat_map(move |dark| {
+            [(1440., 900.), (1024., 768.), (640., 430.)]
+                .into_iter()
+                .map(move |(w, h)| (locale, dark, w, h))
+        })
+    })
+}

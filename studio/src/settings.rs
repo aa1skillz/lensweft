@@ -1766,17 +1766,13 @@ mod tests {
         }
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn dialog_footer_keeps_cancel_and_apply_aligned_and_keyboard_operable(
         app: &mut TestAppContext,
     ) {
         app.update(super::super::bind_keys);
-        for (locale, dark, width, height) in [
-            (Locale::En, false, 1440., 900.),
-            (Locale::Vi, true, 1024., 768.),
-            (Locale::En, true, 640., 430.),
-            (Locale::Vi, false, 640., 430.),
-        ] {
+        for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
             let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
             cx.simulate_resize(size(px(width), px(height)));
             studio.update_in(cx, |s, w, c| {
