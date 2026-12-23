@@ -1,6 +1,11 @@
 name: Windows development build
-# Cutover: this workflow is run by `Lensweft CI` (ci.yml) as a called workflow so one gate sees its real
-# result for the tested merge commit. Standalone runs remain available through manual dispatch.
+# W1 TARGETED WAL QUALIFICATION (diagnostic branch copy only; never merged).
+# GitHub runs a dispatched workflow from the dispatched ref, so this branch-only copy of windows.yml replaces the
+# default-branch job for one manual run. It tests two exact trees, each checked out by commit and verified:
+#   stock control = main 7a3a1eb (tree 032e0fb4...), candidate = nearest ancestor with tree 605db964... (WAL-C v3).
+# The workflow file itself is the only difference between that ancestor and HEAD. Both trees build in the same target/
+# directory one after the other, and each run first proves that its test binary lists the expected tests.
+# Results stay in the untracked w1-results/ directory, which the commit checkouts leave in place.
 on:
   workflow_dispatch:
   workflow_call:
@@ -13,175 +18,176 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-windows-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: w1-wal-qualification
+  cancel-in-progress: false
+
+env:
+  CANDIDATE_TREE: 605db964b4893464682b4656e6c5e1134f3994ce
+  STOCK_COMMIT: 7a3a1eba5b071c76ae5a4f8a98a8c59eda9147d1
+  STOCK_TREE: 032e0fb4230f1d4e26b893dd57d99c0b4b63da3b
+  STOCK_RUNS: '20'
+  CANDIDATE_RUNS: '30'
+  SHORT_TEST: bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one
+  LONG_TEST: bounded_wait_gives_up_on_a_long_reader_within_its_wall_clock_budget
 
 jobs:
+  # Job id `windows` and the same CARGO_* variables keep rust-cache's key equal to the main-branch
+  # windows job, so this run restores main's dependency build instead of compiling from scratch.
   windows:
+    name: W1 targeted WAL qualification
     runs-on: windows-2025
-    timeout-minutes: ${{ inputs.v2_split_tests && 25 || 60 }}
+    timeout-minutes: 75
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      W1_OUT: w1-results
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Verify the two tested trees before building anything
         run: |
           set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # The candidate is the nearest ancestor with the candidate tree; only windows.yml may differ after it.
+          cand=$(git rev-list HEAD | while read -r c; do [ "$(git rev-parse "$c^{tree}")" = "$CANDIDATE_TREE" ] && { echo "$c"; break; }; done)
+          test -n "$cand"
+          test "$(git rev-parse "$cand^{tree}")" = "$CANDIDATE_TREE"
+          test "$(git rev-parse "$STOCK_COMMIT^{tree}")" = "$STOCK_TREE"
+          test "$(git diff --name-only "$cand" HEAD)" = ".github/workflows/windows.yml"
+          mkdir -p "$W1_OUT"
+          echo "label,iteration,exit,elapsed_ms" > "$W1_OUT/runs.csv"
           {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Development build only; not integration-verified or release-approved."
+            echo "### W1 targeted WAL qualification (diagnostic)"
+            echo "- dispatched commit (workflow only): $GITHUB_SHA"
+            echo "- candidate commit / tree: $cand / $CANDIDATE_TREE"
+            echo "- stock control commit / tree: $STOCK_COMMIT / $STOCK_TREE"
+            echo "- runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Cache Cargo registry and workspace dependency build outputs
-        id: cache_deps
+          echo "CAND_COMMIT=$cand" >> "$GITHUB_ENV"
+          # Absolute native path: cargo runs each test binary from the package directory.
+          echo "W1_ABS=$(pwd -W 2>/dev/null || pwd)/$W1_OUT" >> "$GITHUB_ENV"
+      - name: Restore trusted Rust dependencies (read only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - run: rustc -vV
-      - name: Verify workspace formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy all workspace targets
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Ordinary CI runs the complementary Oracle harness in its own job.
-      - run: cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
-        if: ${{ !inputs.v2_split_tests }}
-      - name: Build Journal release
-        run: cargo build --locked --release -p lensweft-journal
-      - name: Smoke-test and hash the Windows x64 executable
-        shell: pwsh
+      - name: Profile flush cost on the test volume (evidence only)
+        # Fixed versus size-dependent flush cost decides how the durable guard behaves here
+        # (WAL_TIMING_INVESTIGATION.md, sensitivity sweep). Same volume as the tests' temp dirs.
         run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/lensweft-journal.exe dist/
-          Copy-Item crates/lensweft-journal/README.md dist/
-          ./dist/lensweft-journal.exe sqlite-info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $digest = (Get-FileHash dist/lensweft-journal.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$digest  lensweft-journal.exe" | Set-Content dist/SHA256SUMS -Encoding ascii
-          (git rev-parse HEAD) | Set-Content dist/BUILD_COMMIT -Encoding ascii
-          Get-Content dist/SHA256SUMS
-      - name: Upload Windows x64 executable package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: lensweft-journal-dev-windows-x64
-          path: dist/
-          if-no-files-found: error
-          retention-days: 3
-      - name: Record cache metadata
+          set -euo pipefail
+          python -I - "$W1_OUT/flush-profile.csv" <<'PY'
+          import os, sys, tempfile, time
+          rows = ["kib,sample,ms"]
+          with tempfile.TemporaryDirectory() as d:
+              for kib in (4, 16, 64, 256):
+                  path = os.path.join(d, f"probe-{kib}.bin")
+                  with open(path, "wb", buffering=0) as f:
+                      for i in range(15):
+                          f.write(bytes([i]) * (kib * 1024))
+                          t = time.perf_counter()
+                          os.fsync(f.fileno())
+                          rows.append(f"{kib},{i},{(time.perf_counter() - t) * 1e3:.3f}")
+          open(sys.argv[1], "w").write("\n".join(rows) + "\n")
+          for kib in (4, 16, 64, 256):
+              v = sorted(float(r.split(",")[2]) for r in rows[1:] if r.startswith(f"{kib},"))
+              print(f"flush {kib} KiB: median {v[len(v) // 2]:.2f} ms, max {v[-1]:.2f} ms")
+          PY
+      - name: Stock control (main 7a3a1eb)
+        run: |
+          set +e -uo pipefail
+          git checkout -q --detach "$STOCK_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$STOCK_TREE" || exit 1
+          cargo test -q -p lensweft-queue --locked --test format5_r8_walreader --no-run || exit 1
+          cargo test -q -p lensweft-queue --locked --test format5_r8_walreader -- --list > "$W1_OUT/stock.list" || exit 1
+          grep -qx "$SHORT_TEST: test" "$W1_OUT/stock.list" || exit 1
+          ! grep -q "$LONG_TEST" "$W1_OUT/stock.list" || { echo "::error::stock binary is not the stock tree"; exit 1; }
+          for i in $(seq 1 "$STOCK_RUNS"); do
+            t0=$(date +%s%N)
+            F4D_R8_WR_OUT="$W1_ABS/stock-short.measure.txt" cargo test -q -p lensweft-queue --locked \
+              --test format5_r8_walreader -- --exact "$SHORT_TEST" > "$W1_OUT/stock-short.$i.log" 2>&1
+            rc=$?
+            echo "stock-short,$i,$rc,$(( ($(date +%s%N) - t0) / 1000000 ))" >> "$W1_OUT/runs.csv"
+          done
+          exit 0
+      - name: Candidate (WAL-C v3)
+        run: |
+          set +e -uo pipefail
+          git checkout -q --detach "$CAND_COMMIT"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE" || exit 1
+          cargo test -q -p lensweft-queue --locked --lib --test format5_r8_walreader --no-run || exit 1
+          cargo test -q -p lensweft-queue --locked --test format5_r8_walreader -- --list > "$W1_OUT/cand.list" || exit 1
+          grep -qx "$SHORT_TEST: test" "$W1_OUT/cand.list" || exit 1
+          grep -qx "$LONG_TEST: test" "$W1_OUT/cand.list" || { echo "::error::candidate binary is stale"; exit 1; }
+          for i in $(seq 1 "$CANDIDATE_RUNS"); do
+            for t in short long; do
+              name=$SHORT_TEST; [ "$t" = long ] && name=$LONG_TEST
+              t0=$(date +%s%N)
+              F4D_R8_WR_OUT="$W1_ABS/cand-$t.measure.txt" cargo test -q -p lensweft-queue --locked \
+                --test format5_r8_walreader -- --exact "$name" > "$W1_OUT/cand-$t.$i.log" 2>&1
+              rc=$?
+              echo "cand-$t,$i,$rc,$(( ($(date +%s%N) - t0) / 1000000 ))" >> "$W1_OUT/runs.csv"
+            done
+          done
+          cargo test -q -p lensweft-queue --locked --lib -- bounded_wait_tests > "$W1_OUT/cand-unit.log" 2>&1
+          echo "cand-unit,1,$?,0" >> "$W1_OUT/runs.csv"
+          git checkout -q --detach "$GITHUB_SHA"
+          exit 0
+      - name: Print raw W1 evidence into the job log
         if: always()
-        shell: bash
-        env:
-          DEPS_HIT: ${{ steps.cache_deps.outputs.cache-hit }}
-          WRITES_ALLOWED: ${{ github.ref == 'refs/heads/main' }}
         run: |
-          {
-            echo "### Cache metadata (rust-cache; exact = full key match, a partial restore reports false)"
-            echo "- dependency cache exact hit: ${DEPS_HIT:-step did not run}"
-            echo "- cache writes allowed on this ref (main only): $WRITES_ALLOWED"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  format5-oracle:
-    if: ${{ !inputs.v2_split_tests }}
-    runs-on: windows-2025
-    timeout-minutes: 60
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Group 2 of 2: the serial Format 5 oracle tests only."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Cache Cargo registry and workspace dependency build outputs
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: rustc -vV
-      - run: cargo test --workspace --locked --test format5_oracle
-
-  fixture:
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Development build only; not integration-verified or release-approved."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Build WinForms fixture
-        run: dotnet build test-lab/windows/LensweftQa.csproj -c Release -warnaserror
-      - name: Smoke-test WinForms fixture
-        run: pwsh -NoProfile -File test-lab/windows/smoke-headless.ps1
-      - name: Upload synthetic WinForms fixture package
+          set +e
+          echo "### runs.csv"; cat "$W1_OUT/runs.csv"
+          for f in "$W1_OUT"/*.measure.txt "$W1_OUT/flush-profile.csv"; do echo "### $f"; cat "$f"; done
+          for f in "$W1_OUT"/*.log; do
+            if grep -q "test result: FAILED\|panicked\|error" "$f"; then echo "### FAILED RUN $f"; tail -n 40 "$f"; fi
+          done
+          exit 0
+      - name: Upload raw W1 evidence
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: synthetic-winforms-qa-x64
-          path: |
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.exe
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.dll
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.*.json
+          name: w1-wal-qualification-${{ github.run_attempt }}
+          path: w1-results/
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 30
+      - name: Apply W1 acceptance (candidate only; stock control is evidence)
+        run: |
+          set -euo pipefail
+          python -I - "$W1_OUT" "$CANDIDATE_RUNS" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import collections, csv, re, sys
+          out, n = sys.argv[1], int(sys.argv[2])
+          rows = list(csv.DictReader(open(out + "/runs.csv")))
+          tally = collections.defaultdict(lambda: [0, 0])
+          for r in rows:
+              tally[r["label"]][0] += 1
+              tally[r["label"]][1] += r["exit"] == "0"
+          print("| set | runs | pass |\n|-|-|-|")
+          for k, (runs, ok) in tally.items():
+              print(f"| {k} | {runs} | {ok} |")
+          def fields(name, kind):
+              try:
+                  lines = open(f"{out}/{name}.measure.txt").read().splitlines()
+              except FileNotFoundError:
+                  return []
+              return [dict(kv.split("=", 1) for kv in l.split(",")[1:] if "=" in kv)
+                      for l in lines if l.startswith(kind + ",")]
+          for name, kind, key in [("stock-short", "retry", "bounded40_ms"), ("cand-short", "durable", "whole_ms"),
+                                  ("cand-short", "durable", "durable_ms"), ("cand-short", "durable", "budget_ms"),
+                                  ("cand-long", "giveup", "wait_wall_ms"), ("cand-long", "giveup", "whole_ms")]:
+              v = sorted(float(f[key]) for f in fields(name, kind) if key in f)
+              if v:
+                  print(f"- {name} {key}: n={len(v)} min={v[0]:.2f} median={v[len(v)//2]:.2f} max={v[-1]:.2f}")
+          need = {"cand-short": n, "cand-long": n, "cand-unit": 1}
+          got = {k: tuple(tally[k]) for k in need}
+          ok = all(got[k] == (need[k], need[k]) for k in need)
+          total = sum(need.values())
+          print(f"\n**W1 {'PASS' if ok else 'FAIL'}**: candidate runs {got} (need {total}/{total} passing)")
+          sys.exit(0 if ok else 1)
+          PY
