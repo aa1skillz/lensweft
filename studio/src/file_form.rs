@@ -351,7 +351,7 @@ mod write_text_insert;
 mod folder_insert;
 
 #[path = "file_form/destination_picker.rs"]
-mod destination_picker;
+pub(super) mod destination_picker;
 
 #[path = "file_form/factory_rows.rs"]
 mod factory_rows;

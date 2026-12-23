@@ -194,74 +194,86 @@ fn loop_run_failure_names_step_and_item(app: &mut TestAppContext) {
     }
 }
 
+/// The real worker is held inside its second item, then the user stops it.
 #[gpui::test]
-fn loop_run_live_item_then_stop_during_item_two(app: &mut TestAppContext) {
-    for locale in [Locale::En, Locale::Vi] {
+fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppContext) {
+    // make_files 1-2, make_lines 3-4, outer 5, item 1 is 6 to 13, item 2 is 14.
+    const HELD: usize = 15;
+    for (locale, extent) in OBSERVER_SIZES {
         let draft = loop_run_draft("a,b,c", "p");
-        let (studio, test) = loop_mount(app, draft, locale, (1024., 768.));
+        let before = draft.workflow_bytes();
+        let (studio, test) = loop_mount(app, draft, locale, extent);
         test.simulate_keystrokes("ctrl-f5");
         loop_draw(test);
+        let (reached, worker_reached) = mpsc::channel();
+        let (resume, worker_resume) = mpsc::channel();
         studio.read_with(test, |s, _| {
             let panel = s.in_memory.as_ref().unwrap();
-            panel.hold_terminal_delivery.set(true);
-            panel.observation_batch_limit.set(1);
+            *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+                after: HELD - 1,
+                reached,
+                resume: worker_resume,
+            });
         });
         test.simulate_keystrokes("enter");
-        let outer = Id::new("outer").unwrap();
-        let second = match locale {
-            Locale::En => "item 2 of 3",
-            Locale::Vi => "phần tử 2/3",
-        };
-        let mut live = None;
-        for _ in 0..24 {
+        test.run_until_parked();
+        worker_reached
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the worker is inside item 2");
+        for _ in 0..4 {
+            test.executor().advance_clock(Duration::from_millis(20));
             loop_draw(test);
-            live = studio.read_with(test, |s, _| s.run_loop_progress(&outer));
-            if live.as_deref() == Some(second) {
+        }
+        let (first, second) = match locale {
+            Locale::En => ("item 1 of 3", "item 2 of 3"),
+            Locale::Vi => ("phần tử 1/3", "phần tử 2/3"),
+        };
+        let id = |v: &str| Id::new(v).unwrap();
+        let progress = |s: &Studio, node: &str| s.run_loop_progress(&id(node));
+        studio.read_with(test, |s, _| {
+            assert_eq!(progress(s, "outer").as_deref(), Some(second));
+            assert_eq!(progress(s, "swap").as_deref(), Some(second));
+            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            assert!(active.report.is_none() && !active.missed_events);
+        });
+        assert!(loop_tree(test).contains(second), "live text on screen");
+
+        // The observer shows the newest six: events 10 to 15.
+        click_on(test, "runtime-v1-observe");
+        loop_draw(test);
+        let title = locale.label(crate::catalog::LOOP_TITLE);
+        let row = |number: usize, round: &str| format!("{number} · {title} · outer · {round}");
+        let shown = loop_tree(test);
+        assert!(shown.contains(&row(14, second)), "the observer names item 2");
+        assert!(!shown.contains(&row(6, first)));
+
+        test.simulate_keystrokes("shift-f5");
+        test.run_until_parked();
+        resume.send(()).expect("the worker still waits");
+        // The worker is a real thread here: give it real time to report.
+        for _ in 0..3_000 {
+            test.executor().advance_clock(Duration::from_millis(20));
+            test.run_until_parked();
+            if test.debug_bounds("run-results-reading").is_some() {
                 break;
             }
-            test.executor().advance_clock(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(live.as_deref(), Some(second));
-        assert!(loop_tree(test).contains(second), "live text on screen");
-        test.simulate_keystrokes("shift-f5");
-        loop_draw(test);
-        // TestApp runs the whole Runtime task at once, so its own Stop check
-        // has passed. Runtime proves that fence in its tests; here the exact
-        // stopped trace is delivered through the real publication gate.
-        studio.update_in(test, |s, w, c| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            assert!(active.requested_stop);
-            let event = |node: &str, phase| runtime_v1::Event {
-                node: Id::new(node).unwrap(),
-                phase,
-            };
-            let item = |number| Phase::Iteration { number, total: 3 };
-            let report = RunReport {
-                workflow_id: active.workflow.clone(),
-                revision: active.revision,
-                generation: active.identity.run.get(),
-                terminal: runtime_v1::Terminal::Stopped,
-                rejected_node: None,
-                events: vec![
-                    event("outer", Phase::Started),
-                    event("outer", item(1)),
-                    event("swap", Phase::Started),
-                    event("swap", Phase::Completed),
-                    event("outer", item(2)),
-                    event("swap", Phase::Started),
-                ],
-                outputs: vec![],
-            };
-            let (receipt, run) = (active.receipt.clone(), active.identity.run);
-            s.apply_in_memory_observation(&receipt, run, vec![], (Some(report), false), w, c);
-        });
         loop_draw(test);
         studio.read_with(test, |s, _| {
-            assert_eq!(s.run_loop_progress(&outer).as_deref(), Some(second));
-            let swap = Id::new("swap").unwrap();
-            assert_eq!(s.run_loop_progress(&swap).as_deref(), Some(second));
+            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            let report = active.report.as_ref().unwrap();
+            assert_eq!(report.terminal, runtime_v1::Terminal::Stopped);
+            assert_eq!(report.events.len(), HELD, "nothing ran after Stop");
+            assert_eq!(progress(s, "outer").as_deref(), Some(second));
+            assert_eq!(progress(s, "swap").as_deref(), Some(second));
+            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
-        assert!(loop_tree(test).contains(second));
+        click_on(test, "run-dock-debugger");
+        loop_draw(test);
+        let shown = loop_tree(test);
+        assert!(shown.contains(&row(6, first)), "the trace names item 1");
+        assert!(shown.contains(&row(14, second)), "the trace names item 2");
     }
 }
 

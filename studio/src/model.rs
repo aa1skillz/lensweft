@@ -2446,6 +2446,10 @@ impl Draft {
         find_node(self.document().body(), self.selected.as_ref()?)
     }
 
+    pub fn node(&self, id: &Id) -> Option<&Node> {
+        find_node(self.document().body(), id)
+    }
+
     /// The first or last gap in the node's own sequence, before any removal.
     /// Do not fall back to the root if a focused node disappeared.
     pub fn sequence_edge(&self, anchor: &Id, at_end: bool) -> Option<InsertionSlot> {

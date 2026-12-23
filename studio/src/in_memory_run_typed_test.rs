@@ -174,7 +174,6 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
                 "JSON",
                 "900719925474099312345",
                 "List<Text>",
-                "last_item",
                 if flag { "yes" } else { "no" },
             ] {
                 assert!(ax.contains(fact), "missing {fact}");
@@ -187,6 +186,43 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
             }));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
+        // The 49 parts are shortened in the row and complete in the reader.
+        let index = studio.read_with(test, |s, _| {
+            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            let outputs = &active.report.as_ref().unwrap().outputs;
+            outputs.iter().position(|(id, _)| id.as_str() == "parts")
+        });
+        let read: &'static str = format!("run-results-read-{}", index.unwrap()).leak();
+        for _ in 0..12 {
+            test.simulate_keystrokes("tab");
+            test.run_until_parked();
+            let read = test.debug_bounds(read).unwrap().center();
+            if test.update(|w, c| {
+                let panel = studio.read(c).in_memory.as_ref().unwrap();
+                let place = panel.controls.placed().into_iter();
+                place.map(|at| at.focus).any(|focus| focus.is_focused(w))
+                    && panel.controls.scroll.bounds().contains(&read)
+            }) {
+                break;
+            }
+        }
+        let has_last = |test: &mut VisualTestContext| {
+            test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("last_item"))
+        };
+        assert!(!has_last(test));
+        test.simulate_keystrokes("enter");
+        test.run_until_parked();
+        assert!(test.debug_bounds("run-reader-page").is_some());
+        test.simulate_keystrokes("right");
+        test.run_until_parked();
+        assert!(has_last(test));
+        test.simulate_keystrokes("escape");
+        test.run_until_parked();
+        assert!(test.debug_bounds("run-reader-page").is_none());
+        let panel_focus = studio.read_with(test, |s, _| {
+            s.in_memory.as_ref().unwrap().controls.reading.clone()
+        });
+        test.update(|w, c| w.focus(&panel_focus, c));
         test.simulate_keystrokes("end");
         test.run_until_parked();
         assert!(studio.read_with(test, |s, _| {

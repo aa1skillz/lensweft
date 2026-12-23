@@ -252,6 +252,36 @@ struct OverviewGeometry {
     map_height: f32,
     placement: OverviewPlacement,
 }
+/// Exact authored identity of the selected marker, short and in full. Steps
+/// with the same caption in Then and Else stay distinguishable; the arm comes
+/// from the document, never from a condition's value or a run.
+fn selected_overview_identity(
+    draft: &Draft,
+    selected: &Id,
+    locale: Locale,
+) -> Option<(String, String)> {
+    let node = draft.selected_node().filter(|node| node.id() == selected)?;
+    let slot = draft.sequence_edge(selected, false)?;
+    let scope = properties_scope::selected_scope(draft, selected, locale)?;
+    let title = draft.localized_title(node, locale);
+    let short = match slot.scope.last() {
+        Some(step) => locale
+            .label(match step.branch {
+                Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
+                Branch::Then => Msg::ThenBranch,
+                Branch::Else => Msg::ElseBranch,
+            })
+            .to_owned(),
+        None => title.to_string(),
+    };
+    let mut full = format!("{title} · {scope} · {}", selected.as_str());
+    if let Node::IfV2 { condition, .. } = node {
+        full.push_str(" · ");
+        full.push_str(&typed_condition_editor::caption(draft, condition, locale));
+    }
+    Some((short, full))
+}
+
 fn inset_with_selection(
     map: Stateful<Div>,
     reveal: Option<Stateful<Div>>,
@@ -1294,6 +1324,8 @@ impl Studio {
                 _ => None,
             })
         });
+        let selected_identity = selected_marker
+            .and_then(|(id, _, _)| selected_overview_identity(draft, id, self.locale));
         let selection = {
             let mut previous = visit.selection.borrow_mut();
             match selected_marker {
@@ -1361,6 +1393,17 @@ impl Studio {
                 ElementId::from(&visit.focus).hash(digest);
             });
             let paint = paint.clone();
+            let (visible_label, full_label) = selected_identity.as_ref().map_or_else(
+                || (reveal_label.to_owned(), reveal_label.to_owned()),
+                |(short, full)| {
+                    let reveal = self.locale.label(Msg::Source("Reveal", "Hiện"));
+                    (
+                        format!("{reveal} · {short}"),
+                        format!("{reveal_label} · {full}"),
+                    )
+                },
+            );
+            let tooltip = format!("{full_label} · {shortcut}");
             button(theme, id)
                 .debug_selector(|| "flowchart-overview-reveal".into())
                 .absolute()
@@ -1390,13 +1433,19 @@ impl Studio {
                 }))
                 .occlude()
                 .tab_stop(false)
-                .aria_label(reveal_label)
+                .aria_label(full_label)
                 .aria_description(shortcut)
-                .tooltip(commands::tip(theme, shortcut))
-                .when(can_continue && !bottom_strip, |d| {
-                    d.max_w(px(map_width - 36.)).min_w_0()
+                .tooltip(commands::tip(theme, &tooltip))
+                .when(!bottom_strip, |d| {
+                    // The identity can be long, so it never outgrows the map.
+                    d.max_w(px(if can_continue {
+                        map_width - 36.
+                    } else {
+                        map_width
+                    }))
+                    .min_w_0()
                 })
-                .child(div().min_w_0().truncate().child(reveal_label))
+                .child(div().min_w_0().truncate().child(visible_label))
                 .capture_any_mouse_down(|event, window, _| {
                     if event.button == MouseButton::Left {
                         window.prevent_default();
@@ -1516,6 +1565,10 @@ impl Studio {
                 focus_help
             });
         }
+        if let Some((_, full)) = &selected_identity {
+            hint.push_str(" · ");
+            hint.push_str(full);
+        }
         let marker_count = graph
             .items
             .iter()
@@ -1615,7 +1668,10 @@ impl Studio {
                             .h(px((size.1 * scale).max(2.)))
                             .bg(rgb(theme.accent))
                             .border_1()
-                            .border_color(rgb(theme.ink)),
+                            .border_color(rgb(theme.ink))
+                            .when_some(selected_identity.as_ref(), |marker, (_, full)| {
+                                marker.role(Role::Label).aria_label(full.clone())
+                            }),
                     )
                 })
                 .child(
@@ -1854,3 +1910,7 @@ mod selected_overview_tests {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "overview_return_test.rs"]
 mod return_tests;
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "overview_identity_test.rs"]
+mod identity_tests;

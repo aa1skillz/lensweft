@@ -20,10 +20,11 @@ use std::{
     rc::Rc,
 };
 
+#[path = "run_reader.rs"]
+mod reader;
+pub(super) use reader::{OnPage, PageStep, Placed};
+
 const HISTORY_LIMIT: usize = 8;
-// Every event of a run without loops fits: 256 steps, three phases each.
-// A loop can report many thousands, so show the end of a longer trace.
-const TRACE_LIMIT: usize = 1_024;
 const HISTORY_INPUT_LIMIT: usize = 24;
 const TEXT_CHARACTER_LIMIT: usize = 160;
 // An uncomplicated accepted success can put real step states first.
@@ -372,6 +373,7 @@ pub(super) struct Controls {
     tab_scrolls: [ScrollHandle; 4],
     pub(super) section: NativeTab,
     pub(super) sections: [FocusHandle; 4],
+    reader: reader::Reader,
 }
 
 impl Controls {
@@ -385,10 +387,12 @@ impl Controls {
             tab_scrolls,
             section: NativeTab::Summary,
             sections: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            reader: reader::Reader::new(cx),
         }
     }
 
     pub(super) fn select_tab(&mut self, tab: NativeTab) {
+        self.close_reader();
         if self.section != tab {
             self.section = tab;
             // GPUI clamps its exact tracked handle to the newly measured
@@ -807,6 +811,7 @@ pub(super) struct NativeReport<'a> {
     pub(super) loop_failure: Option<String>,
     /// Room for Return to editing beside the tabs instead of a footer row.
     pub(super) inline_back: bool,
+    pub(super) on_page: OnPage,
 }
 
 impl NativeReport<'_> {
@@ -1134,6 +1139,30 @@ fn supported_actions(locale: Locale) -> String {
     format!("{heading}: {profiles}")
 }
 
+/// One wording for the live observer and the terminal trace. A loop's own
+/// event names its item number and total.
+pub(super) fn phase_label(phase: Phase, locale: Locale) -> SharedString {
+    match phase {
+        Phase::Started => label(locale, "Started", "Đã bắt đầu"),
+        Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
+        Phase::Iteration { number, total } => {
+            return super::loop_progress::text(&[(number, total)], locale)
+                .unwrap_or_default()
+                .into();
+        }
+        Phase::Selected(lensweft_editor::Branch::Body) => {
+            label(locale, "Loop iteration", "Lượt lặp")
+        }
+        Phase::Selected(lensweft_editor::Branch::Then) => {
+            label(locale, "Then selected", "Đã chọn nhánh Thì")
+        }
+        Phase::Selected(lensweft_editor::Branch::Else) => {
+            label(locale, "Else selected", "Đã chọn nhánh Khác")
+        }
+    }
+    .into()
+}
+
 fn output_type(value: &Value) -> &'static str {
     match value {
         Value::Text(_) => "Text",
@@ -1147,10 +1176,11 @@ fn output_type(value: &Value) -> &'static str {
 
 fn native_report_details(
     native: NativeReport<'_>,
+    controls: &Controls,
     locale: Locale,
     theme: Theme,
-    tab: NativeTab,
 ) -> Div {
+    let tab = controls.section;
     let report = native.report;
     let mut details = div().flex().flex_col().min_w_0().gap_3();
     if native.stop != StopProgress::Unrequested && report.terminal == NativeTerminal::Succeeded {
@@ -1262,7 +1292,7 @@ fn native_report_details(
             } else {
                 (label(locale, "Withheld", "Đã ẩn"), theme.muted)
             };
-            let mut clipped = false;
+            let offer = controls.offer(index).filter(|_| reveal);
             let mut size = None;
             let value_id = ("run-results-native-value", index);
             let shown = match value {
@@ -1272,7 +1302,6 @@ fn native_report_details(
                     .into_any_element(),
                 Value::Text(text) => {
                     let preview = crate::value_preview::preview_text(text, TEXT_CHARACTER_LIMIT);
-                    clipped = preview.truncated;
                     // Summary shares the dock with the step list, so the exact
                     // size stays in Values where the row has the full width.
                     size = (tab == NativeTab::Values).then(|| {
@@ -1287,34 +1316,27 @@ fn native_report_details(
                 }
                 value => {
                     let text = match value {
-                        Value::Boolean(flag) => if *flag {
-                            label(locale, "True", "Đúng")
-                        } else {
-                            label(locale, "False", "Sai")
-                        }
-                        .to_owned(),
+                        Value::Boolean(true) => label(locale, "True", "Đúng").to_owned(),
+                        Value::Boolean(false) => label(locale, "False", "Sai").to_owned(),
                         Value::Integer(n) => n.to_string(),
                         Value::Date(date) => date.to_string(),
-                        Value::Json(json) => {
-                            serde_json::to_string_pretty(json.as_value()).expect("JSON value")
-                        }
-                        Value::ListText(parts) => {
-                            serde_json::to_string_pretty(parts).expect("Text list")
-                        }
-                        Value::Text(_) => unreachable!(),
+                        value => reader::structured(value).expect("structured value"),
                     };
-                    // Keep the real newlines of the pretty printer and escape
-                    // formatting controls inside strings. The reading scroll
-                    // owns the entire value, including keyboard paging.
-                    let mut visible = String::with_capacity(text.len());
-                    for ch in text.chars() {
-                        if ch != '\n' && crate::value_preview::unsafe_format(ch) {
-                            use std::fmt::Write as _;
-                            let _ = write!(visible, "\\u{:04x}", u32::from(ch));
-                        } else {
-                            visible.push(ch);
-                        }
-                    }
+                    // A long value shows its start here and opens in the reader.
+                    let shown = if offer.is_some() {
+                        let start: String = text.chars().take(TEXT_CHARACTER_LIMIT).collect();
+                        format!(
+                            "{}…",
+                            start
+                                .lines()
+                                .map(str::trim_start)
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    } else {
+                        text
+                    };
+                    let visible = reader::readable(&shown, true);
                     div()
                         .id(value_id)
                         .role(Role::Label)
@@ -1324,11 +1346,12 @@ fn native_report_details(
                         .into_any_element()
                 }
             };
+            let name = native.output_name(id);
             outputs = outputs
                 .child(
                     run_rows::ValueRow {
                         selector: format!("run-results-output-{}", id.as_str()),
-                        caption: native.output_name(id),
+                        caption: name.clone(),
                         id: id.as_str().to_owned(),
                         kind,
                         value: shown,
@@ -1337,7 +1360,16 @@ fn native_report_details(
                     }
                     .view(theme, ("run-results-native-output-row", index)),
                 )
-                .when(clipped, |group| group.child(clipped_note(locale, theme)));
+                .when_some(offer, |group, offer| {
+                    group.child(reader::offer_row(
+                        index,
+                        &name,
+                        offer,
+                        &native.on_page,
+                        locale,
+                        theme,
+                    ))
+                });
         }
     } else {
         outputs = outputs.child(div().px_2().text_color(rgb(theme.muted)).child(label(
@@ -1391,46 +1423,31 @@ fn native_report_details(
             "Chưa ghi nhận sự kiện bước",
         ));
     }
-    // Runtime V1 bounds authored nodes to 256, with at most three phases
-    // per node. Debugger exposes the actual full accepted terminal trace;
-    // History retains a compact recent excerpt, not a second archival copy.
-    let first = report.events.len().saturating_sub(if full_trace {
-        TRACE_LIMIT
+    // Loops can report thousands of events. Debugger pages through the full
+    // accepted terminal trace; History keeps a compact recent excerpt.
+    let total = report.events.len();
+    let shown = if full_trace {
+        reader::trace_range(controls, total)
     } else {
-        HISTORY_LIMIT
-    });
-    if full_trace && first > 0 {
-        history = history.child(
-            run_rows::note(
-                theme,
-                label(
-                    locale,
-                    "Showing the last 1,024 events",
-                    "Chỉ hiện 1.024 sự kiện cuối",
-                ),
-            )
-            .px_2(),
-        );
+        total.saturating_sub(HISTORY_LIMIT)..total
+    };
+    if full_trace {
+        history = history.children(reader::trace_pager(
+            total,
+            controls,
+            &native.on_page,
+            locale,
+            theme,
+        ));
     }
-    for (index, event) in report.events.iter().enumerate().skip(first) {
-        let item;
-        let phase = match event.phase {
-            Phase::Started => label(locale, "Started", "Đã bắt đầu"),
-            Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
-            Phase::Iteration { number, total } => {
-                item = super::loop_progress::text(&[(number, total)], locale).expect("one item");
-                &item
-            }
-            Phase::Selected(lensweft_editor::Branch::Body) => {
-                label(locale, "Loop iteration", "Lượt lặp")
-            }
-            Phase::Selected(lensweft_editor::Branch::Then) => {
-                label(locale, "Then selected", "Đã chọn nhánh Thì")
-            }
-            Phase::Selected(lensweft_editor::Branch::Else) => {
-                label(locale, "Else selected", "Đã chọn nhánh Khác")
-            }
-        };
+    for (index, event) in report
+        .events
+        .iter()
+        .enumerate()
+        .take(shown.end)
+        .skip(shown.start)
+    {
+        let phase = phase_label(event.phase, locale);
         let title = native.step_title(&event.node);
         let detail = format!(
             "{} · {title} · {} · {phase}",
@@ -1589,6 +1606,20 @@ fn render_impl(
     let scroll = controls.scroll.clone();
     let back_callback = Rc::new(on_back);
     let escape_callback = back_callback.clone();
+    let key_back = back_callback.clone();
+    let on_page = native.as_ref().map(|native| native.on_page.clone());
+    let arrows = native
+        .as_ref()
+        .map_or([None, None], |native| controls.arrow_steps(native.report));
+    let (tabs, reader_page) = match native
+        .as_ref()
+        .and_then(|native| reader::view(native, controls, locale, theme))
+    {
+        Some((bar, page)) => (Some(bar), Some(page)),
+        None => (tabs, None),
+    };
+    let reader_open = reader_page.is_some();
+    let key_page = on_page.clone();
     let mut list = div()
         .id(stable_element("run-results-reading", &reading, selected))
         .debug_selector(|| "run-results-reading".into())
@@ -1596,7 +1627,11 @@ fn render_impl(
         .track_scroll(&scroll)
         .focus_visible(move |el| theme.focus_ring(el))
         .aria_label(title)
-        .aria_keyshortcuts("PageUp PageDown Home End")
+        .aria_keyshortcuts(if arrows == [None, None] {
+            "PageUp PageDown Home End"
+        } else {
+            "PageUp PageDown Home End Left Right"
+        })
         .overflow_hidden()
         .overflow_y_scroll()
         .min_h_0()
@@ -1609,6 +1644,13 @@ fn render_impl(
         .py_2()
         .on_key_down(move |event, w, c| {
             if reading.is_focused(w)
+                && let Some(turn) = &key_page
+                && let Some(step) = reader::arrow(arrows, event)
+            {
+                turn(step, &reading, w, c);
+                w.prevent_default();
+                c.stop_propagation();
+            } else if reading.is_focused(w)
                 && !event.prefer_character_input
                 && event.keystroke.modifiers == Default::default()
                 && scroll_reading(&scroll, &event.keystroke.key, w)
@@ -1617,7 +1659,9 @@ fn render_impl(
                 c.stop_propagation();
             }
         });
-    if let Some(report) = projection.report {
+    if let Some(page) = reader_page {
+        list = list.child(page);
+    } else if let Some(report) = projection.report {
         let (intermediate, final_value) = report.displayable_text();
         let preflight = match report.gate {
             Gate::Unreported => label(
@@ -1741,7 +1785,7 @@ fn render_impl(
                 )
             })
             .when_some(native, |list, native| {
-                let details = native_report_details(native, locale, theme, controls.section);
+                let details = native_report_details(native, controls, locale, theme);
                 if let Some(summary) = summary {
                     // Exactly one responsive group in the outer reading scroll.
                     // Existing focus-driven scroll reveal addresses this same
@@ -1811,6 +1855,12 @@ fn render_impl(
     let back_button = button(theme, stable_element("run-results-back", &back, selected))
         .debug_selector(|| "run-results-back".into())
         .track_focus(&back)
+        .key_context("ActivateChoice")
+        .on_action(move |_: &super::ActivateChoice, w, c| {
+            if w.is_window_active() {
+                key_back(w, c);
+            }
+        })
         .aria_label(back_label)
         .px_2()
         .when(dock, |control| control.text_color(rgb(theme.accent)))
@@ -1836,6 +1886,11 @@ fn render_impl(
     let escape_reading = controls.reading.clone();
     let escape_back = controls.back.clone();
     let escape_tabs = controls.sections.clone();
+    let escape_reader: Vec<_> = if reader_open {
+        controls.reader_order()
+    } else {
+        controls.placed().into_iter().map(|at| at.focus).collect()
+    };
     let surface = if dock {
         // The native report is a real child of the Run dock. The fixture
         // renderer retains its original modal shell and acceptance path.
@@ -1856,11 +1911,21 @@ fn render_impl(
     surface
         .key_context("RuntimeRunResults")
         .on_action(move |_: &super::Dismiss, w, c| {
-            if w.is_window_active()
+            // One level at a time: the reader first, then the report.
+            if reader_open
+                && let Some(turn) = &on_page
+                && let Some(focus) = escape_reader
+                    .iter()
+                    .chain([&escape_back])
+                    .find(|focus| focus.is_focused(w))
+            {
+                turn(PageStep::Close, focus, w, c);
+            } else if w.is_window_active()
                 && (escape_reading.is_focused(w)
                     || escape_back.is_focused(w)
                     || (dock
                         && (escape_tabs.iter().any(|tab| tab.is_focused(w))
+                            || escape_reader.iter().any(|item| item.is_focused(w))
                             || summary_focus.iter().any(|row| row.is_focused(w)))))
             {
                 escape_callback(w, c);
