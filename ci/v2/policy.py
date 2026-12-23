@@ -35,6 +35,17 @@ STUDIO_CUTOVER_INVENTORY = "914ba01ee85943547a9f383e335dcdffeeeb454881cfdb5a5382
 ROOT = HERE.parents[1]
 
 
+def committed_sha256(path, root=ROOT):
+    """SHA-256 of a file as committed at HEAD, independent of checkout line-ending conversion.
+
+    Windows runners check out `* text=auto` files such as Cargo.lock with CRLF (core.autocrlf=true), so hashing
+    the working tree gives a different digest there than on the Linux gate for the same commit.
+    """
+    blob = subprocess.run(["git", "cat-file", "blob", f"HEAD:{path}"], cwd=root, check=True,
+                          capture_output=True).stdout
+    return hashlib.sha256(blob).hexdigest()
+
+
 def harness_group(package, kind, name):
     if package == "lensweft-studio":
         return "studio"
