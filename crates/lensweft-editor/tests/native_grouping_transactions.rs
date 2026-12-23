@@ -761,3 +761,129 @@ fn typed_grouping_keeps_exact_wire_and_checks_choices_before_sealing() {
         undo_once(&mut f, &graph_before, before.2);
     }
 }
+
+#[test]
+fn saved_grouping_rechecks_the_exact_lease_and_reopens_without_rebinding() {
+    use lensweft_editor::workflow::column_identity::{
+        authoring_provider::{GroupingSavedStage, SavedTableTarget},
+        saved::{grouping_options, open_for_authoring},
+    };
+    for operation in [Group, Deduplicate] {
+        let mut f = Fixture::new();
+        let mut owner = f.install();
+        let slot = f.slot();
+        let visit = owner
+            .begin_grouping_visit(&f.draft, &f.session, operation, &f.source)
+            .unwrap();
+        let lease = owner.grouping_lease(&f.draft, &f.session, &visit).unwrap();
+        let wire = wire_for(&f, &owner, &visit, &lease, operation);
+        let targets = match operation {
+            Group => wire.group(&f.retained),
+            Deduplicate => wire.deduplicate(&f.retained, &f.duplicates),
+        };
+        let insert = stage(&f, &owner, &visit, &lease, "saved", targets).unwrap();
+        owner
+            .apply_grouping(&mut f.draft, &f.session, &visit, &lease, &slot, insert)
+            .unwrap();
+        let target = SavedTableTarget {
+            workflow: slot.workflow,
+            revision: f.draft.editor().document().revision(),
+            node_id: id("saved"),
+        };
+        let before = snapshot(&f.draft);
+        let before_graph = graph(&f.draft);
+        let visit = owner
+            .begin_grouping_visit(&f.draft, &f.session, operation, &f.source)
+            .unwrap();
+        let lease = owner.grouping_lease(&f.draft, &f.session, &visit).unwrap();
+        let other = owner.grouping_lease(&f.draft, &f.session, &visit).unwrap();
+        let proof = owner
+            .grouping_schema(&f.draft, &f.session, &visit, &lease)
+            .unwrap();
+        let keys = proof
+            .text_column_choices()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.reference().clone())
+            .collect::<Vec<_>>();
+        let prepare = || {
+            let selection = match operation {
+                Group => GroupingFormTargets::Group {
+                    fields: group_v1_fields().unwrap(),
+                    destination: &f.duplicates,
+                    ordered_keys: &keys,
+                    count_alias: COUNT_ALIAS,
+                },
+                Deduplicate => GroupingFormTargets::Deduplicate {
+                    fields: deduplicate_v1_fields().unwrap(),
+                    retained: &f.duplicates,
+                    duplicates: &f.retained,
+                    ordered_keys: &keys,
+                    retain_policy: KEEP_FIRST,
+                },
+            };
+            owner
+                .stage_saved_grouping_controls(
+                    &f.draft,
+                    &f.session,
+                    &visit,
+                    &lease,
+                    GroupingSavedStage {
+                        target: target.clone(),
+                        selection,
+                    },
+                )
+                .unwrap()
+        };
+        let wrong = prepare();
+        let ready = prepare();
+        assert!(owner
+            .apply_saved_grouping_controls(&mut f.draft, &f.session, &visit, &other, &target, wrong)
+            .is_err());
+        assert_eq!(snapshot(&f.draft), before);
+        owner
+            .apply_saved_grouping_controls(&mut f.draft, &f.session, &visit, &lease, &target, ready)
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("saved.lwflow");
+        f.draft.save_as(&path).unwrap();
+        let OpenedWorkflow::Editable(reopened) = open_for_authoring(&path).unwrap() else {
+            panic!("exact configuration")
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), f.draft.to_bytes().unwrap());
+        assert!(!reopened.editor().document().body().is_empty());
+        let Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } = &reopened.editor().document().body()[1]
+        else {
+            panic!("saved node")
+        };
+        assert_eq!(grouping_options(node).unwrap().0, keys);
+        assert_eq!(node.bindings().outputs["table"], f.duplicates);
+        assert!(owner
+            .schema(reopened.editor().document(), &f.session, &f.source)
+            .is_err());
+        let mut bad: Value = serde_json::from_slice(&reopened.to_bytes().unwrap()).unwrap();
+        bad["body"][1]["inputs"]["keys"]["value"]["value"][0]["value"]["table_id"]["value"] =
+            json!("another");
+        for mutation in ["foreign", "extra", "wrong type", "scope"] {
+            let mut tampered: Value =
+                serde_json::from_slice(&reopened.to_bytes().unwrap()).unwrap();
+            let step = &mut tampered["body"][1];
+            match mutation {
+                "foreign" => tampered = bad.clone(),
+                "extra" => step["inputs"]["keys"]["extra"] = json!(true),
+                "wrong type" => step["inputs"]["keys"]["value"]["type"] = json!("JSON"),
+                _ => step["outputs"]["table"] = json!("source_rows"),
+            }
+            let bytes = serde_json::to_vec(&tampered).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let OpenedWorkflow::ReadOnly(cold) = open_for_authoring(&path).unwrap() else {
+                panic!("unexpected admission: {mutation}")
+            };
+            assert_eq!(cold.original_bytes(), bytes);
+        }
+        undo_once(&mut f, &before_graph, before.2);
+    }
+}

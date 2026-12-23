@@ -198,11 +198,12 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
         .collect::<Projection<Vec<_>>>()?;
     let mut metadata = Metadata::new(name.to_owned());
     let body = project_body(body, &mut metadata.nodes, table_forms)?;
-    let document = WorkflowDocument::from_projected(workflow_id, revision, body, variables)
-        .map_err(|error| match error {
-            crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
-            _ => ProjectionError::Unsupported("variable type or scope"),
-        })?;
+    let document =
+        WorkflowDocument::from_projected(workflow_id, revision, body, variables, table_forms)
+            .map_err(|error| match error {
+                crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
+                _ => ProjectionError::Unsupported("variable type or scope"),
+            })?;
     let orientation = validate_layout(layout, document.body())?;
     metadata.layout = layout.clone();
     let mut editor = EditorSession::new(document);
