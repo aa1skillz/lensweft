@@ -50,7 +50,10 @@ class WorkflowPolicy(unittest.TestCase):
         for n in ("reference.yml", "windows.yml", "windows-studio.yml", "native-uia.yml"):
             on = re.search(r"(?ms)^on:\n(.*?)^permissions:", wf[n]).group(1)
             self.assertIn("workflow_call:", on, n); self.assertNotRegex(on, r"(?m)^  (pull_request|push|schedule):", n)
-        self.assertRegex(wf["ci.yml"], r"(?m)^  pull_request:"); self.assertRegex(wf["ci.yml"], r"(?m)^  push:")
+        ci_on = re.search(r"(?ms)^on:\n(.*?)^permissions:", wf["ci.yml"]).group(1)
+        self.assertIn("workflow_dispatch:", ci_on); self.assertNotRegex(ci_on, r"(?m)^  (pull_request|push|schedule):")
+        v2_on = re.search(r"(?ms)^on:\n(.*?)^permissions:", wf["ci-v2.yml"]).group(1)
+        self.assertRegex(v2_on, r"(?m)^  pull_request:"); self.assertRegex(v2_on, r"(?m)^  push:")
         self.assertNotIn("inputs.orchestrate", wf["ci.yml"]); self.assertIn("ORCHESTRATE: 'true'", wf["ci.yml"])
     def test_ci_entry_calls_every_workflow_and_studio_gets_the_merge_commit(self):
         t = read(os.path.join(ROOT, ".github", "workflows", "ci.yml"))
