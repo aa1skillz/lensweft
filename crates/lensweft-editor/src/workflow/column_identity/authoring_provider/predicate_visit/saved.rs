@@ -1,6 +1,6 @@
 //! Saved live-draft predicate reconfiguration; prior wire never confers proof.
 use super::*;
-use crate::Input;
+use crate::{Input, Node};
 
 /// Exact saved node rather than an insertion gap.
 #[derive(Clone, Debug, Eq, PartialEq)]
