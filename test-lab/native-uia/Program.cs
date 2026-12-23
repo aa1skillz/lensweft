@@ -87,6 +87,11 @@ sealed partial class Lab
     readonly Dictionary<string, EventWaitHandle> signals = new();
     readonly Stopwatch runClock = Stopwatch.StartNew();
     readonly Stopwatch action = new();
+    // Whole-run budget. It bounds CI duration only; the 30-second per-item action budget is the
+    // per-item limit and is the same everywhere. Interactive Windows 11 keeps 20 minutes. Hosted
+    // Windows Server runners differ about 4x in per-item cost (process start), so a slow runner
+    // needs about 26 minutes for 1000 items; hosted runs get 35 (see README, "Run budget").
+    readonly TimeSpan runBudget;
     EmergencyStop? dispatcher;
     Process? fixture;
     Process? worker;
@@ -110,6 +115,7 @@ sealed partial class Lab
     {
         this.hosted = hosted;
         this.count = count;
+        runBudget = TimeSpan.FromMinutes(hosted ? 35 : 20);
         this.output = output;
         measurements = new(count);
         commit = File.ReadAllText(Path.Combine(bundle, "BUILD_COMMIT")).Trim().ToLowerInvariant();
@@ -126,7 +132,7 @@ sealed partial class Lab
     (int Milliseconds, string Kind) Budget()
     {
         double actionMs = 30_000 - action.Elapsed.TotalMilliseconds;
-        double runMs = TimeSpan.FromMinutes(20).TotalMilliseconds - runClock.Elapsed.TotalMilliseconds;
+        double runMs = runBudget.TotalMilliseconds - runClock.Elapsed.TotalMilliseconds;
         string kind = runMs <= actionMs ? "total" : "action";
         int ms = (int)Math.Min(actionMs, runMs);
         if (ms <= 0) throw new DeadlineExpired(kind);
