@@ -443,3 +443,243 @@ fn cancel_keeps_the_columns_that_the_user_defined(app: &mut TestAppContext) {
         assert!(!studio.read_with(cx, |s, _| s.run_columns().is_empty()));
     }
 }
+
+/// Every kind of step, after the user accepted the names of the workflow: the
+/// form still opens with the saved choice, says no longer that the names are
+/// only those of the workflow, and a new step can follow.
+#[gpui::test]
+fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut TestAppContext) {
+    use crate::studio::tabular_authoring::saved::MISSING;
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    for kind in [
+        "data.filter",
+        "data.validate",
+        "data.sort",
+        "data.group",
+        "data.deduplicate",
+        "data.join",
+    ] {
+        save_flow(&file, &saved_flow(kind));
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (1440., 900.));
+        let opened = bytes(&studio, cx);
+        let mut tables = vec!["define-columns-raw"];
+        if kind == "data.join" {
+            tables.push("define-columns-places");
+        }
+        for table in tables {
+            open_columns(&studio, cx, table);
+            click(cx, "schema-apply");
+            keys(cx, "escape");
+        }
+        assert_eq!(bytes(&studio, cx), opened, "{kind}: no workflow edit");
+        for _ in 0..2 {
+            open_form(&studio, cx, true);
+            let edit = edit_of(kind);
+            if kind == "data.join" {
+                click(cx, edit.submit);
+            }
+            assert!(says(cx, edit.shows[0]), "{kind}");
+            assert!(!says(cx, Locale::En.label(MISSING)), "{kind}");
+            let form = says(cx, Locale::En.label(NOT_A_FILE));
+            keys(cx, "escape");
+            let properties = says(cx, Locale::En.label(NOT_A_FILE));
+            assert_eq!((form, properties), (false, false), "{kind}");
+        }
+        studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+        settle(cx);
+        offer(cx, "data.sort", "picker-sort-authorized");
+        for control in [
+            "sort-picker-add-key",
+            "sort-picker-destination",
+            "sort-picker-submit",
+            "sort-picker-submit",
+        ] {
+            click(cx, control);
+        }
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none(), "{kind}: the new step is added");
+            assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
+        });
+    }
+}
+
+/// Apply without a change says that the table has these columns and no other.
+/// A step behind two branches then misses its own name. The form names it, and
+/// adding it to the definition brings it back. The workflow never changes.
+#[gpui::test]
+fn a_name_that_acceptance_leaves_out_is_told_and_can_be_added(app: &mut TestAppContext) {
+    use crate::studio::tabular_authoring::saved::{MISSING, RESELECT};
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    let mut wire = saved_flow("data.filter");
+    let branch = |id: &str| {
+        let mut filter = saved_step("data.filter");
+        filter["id"] = json!(id);
+        filter["outputs"] = json!({"table":"rest"});
+        filter
+    };
+    wire["body"][1] = json!({"kind":"if","id":"either",
+        "condition":value("Boolean", json!(true)),
+        "then":[branch("yes")],"else":[branch("no")]});
+    wire["body"][2] = sort_step("step", "rest", &[(8, "Item")], "result");
+    save_flow(&file, &wire);
+    let (studio, cx) = reopen(app, &file, (Locale::En, false));
+    resize(cx, (1440., 900.));
+    let before = bytes(&studio, cx);
+    open_columns(&studio, cx, "define-columns-raw");
+    assert_eq!(names(&defined(&studio, cx)), ["Region"]);
+    assert!(says(cx, "The table can have more columns."));
+    click(cx, "schema-apply");
+    keys(cx, "escape");
+    let missing = format!("{}: Item", Locale::En.label(MISSING));
+    open_form(&studio, cx, true);
+    assert!(says(cx, &missing) && says(cx, Locale::En.label(RESELECT)));
+    keys(cx, "escape");
+
+    open_columns(&studio, cx, "define-columns-raw");
+    click(cx, "schema-add");
+    cx.simulate_input("Item");
+    settle(cx);
+    click(cx, "schema-apply");
+    keys(cx, "escape");
+    open_form(&studio, cx, true);
+    assert!(says(cx, "1. 2 · Item") && !says(cx, &missing));
+    keys(cx, "escape");
+    assert_eq!(bytes(&studio, cx), before);
+}
+
+/// The user defined `places` alone. A form on `raw` then looks at the names of
+/// the workflow. Cancel leaves the definition. If the workflow went another
+/// way under the form, Cancel brings no columns of the old one back.
+#[gpui::test]
+fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    let tables = json!([
+        table("raw", "input"),
+        table("places", "input"),
+        table("aside", "local"),
+        table("result", "output")
+    ]);
+    let body = json!([
+        sort_step("first", "raw", &[(3, "Region")], "aside"),
+        sort_step("step", "places", &[(9, "")], "result")
+    ]);
+    save_flow(&file, &flow(tables, body));
+    for change in ["none", "undo", "delete"] {
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (1440., 900.));
+        let columns = |cx: &mut VisualTestContext, name: &str| -> Option<Vec<String>> {
+            studio.read_with(cx, |s, _| {
+                let attached = s.tabular_metadata.as_ref()?;
+                let document = s.document.editable()?.document();
+                let table = Id::new(name).unwrap();
+                let schema =
+                    attached
+                        .attachment
+                        .describe_schema(document, &s.document_session, &table);
+                let columns = schema.ok()?.columns().iter();
+                Some(columns.map(|c| c.saved_id()).collect())
+            })
+        };
+        studio.update_in(cx, |s, w, c| s.open_variables(w, c));
+        settle(cx);
+        keys(cx, "alt-i");
+        click(cx, "define-columns-places");
+        click(cx, "schema-add");
+        cx.simulate_input("Name");
+        settle(cx);
+        click(cx, "schema-apply");
+        keys(cx, "escape");
+        open_form(&studio, cx, true);
+        for control in [
+            "sort-picker-remove-key",
+            "sort-picker-add-key",
+            "sort-picker-submit",
+            "sort-picker-submit",
+        ] {
+            click(cx, control);
+        }
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+        let mine = columns(cx, "places").expect("defined");
+        assert_eq!(columns(cx, "raw"), None);
+
+        choose_step(&studio, cx, "first");
+        open_form(&studio, cx, true);
+        assert!(columns(cx, "raw").is_some(), "the form looked");
+        assert_eq!(columns(cx, "places").as_ref(), Some(&mine));
+        studio.update(cx, |s, c| {
+            let draft = s.document.editable_mut().unwrap();
+            match change {
+                "undo" => draft.undo().unwrap(),
+                "delete" => {
+                    let target = draft.action_target().unwrap();
+                    draft.delete_action(&target).unwrap();
+                }
+                _ => {}
+            }
+            c.notify();
+        });
+        settle(cx);
+        let now = bytes(&studio, cx);
+        for _ in 0..2 {
+            if cx.debug_bounds("sort-picker-submit").is_some() {
+                click(cx, "sort-picker-submit");
+            }
+        }
+        if studio.read_with(cx, |s, _| s.picker.is_some()) {
+            keys(cx, "escape");
+        }
+        if change == "none" {
+            // Stage and Apply of the unchanged step are no edit.
+            assert_eq!(columns(cx, "places").map(|c| c.len()), Some(1));
+        } else {
+            assert_eq!(bytes(&studio, cx), now, "{change}: a stale form");
+            assert_eq!(columns(cx, "raw"), None, "{change}");
+            assert_eq!(columns(cx, "places"), None, "{change}");
+            if change == "undo" {
+                choose_step(&studio, cx, "first");
+                open_form(&studio, cx, true);
+                assert!(says(cx, "1. 1 · Region"), "a fresh look works");
+                keys(cx, "escape");
+            }
+            continue;
+        }
+
+        // The same without Apply.
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (1440., 900.));
+        studio.update_in(cx, |s, w, c| s.open_variables(w, c));
+        settle(cx);
+        keys(cx, "alt-i");
+        click(cx, "define-columns-places");
+        click(cx, "schema-add");
+        cx.simulate_input("Name");
+        settle(cx);
+        click(cx, "schema-apply");
+        keys(cx, "escape");
+        let known = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                let captions = s.tabular_metadata.as_ref().unwrap();
+                let mut names: Vec<_> = captions
+                    .attachment
+                    .column_captions()
+                    .into_iter()
+                    .map(|(_, name)| name)
+                    .collect();
+                names.sort();
+                (names, s.run_columns().len())
+            })
+        };
+        let before = known(cx);
+        choose_step(&studio, cx, "first");
+        for _ in 0..2 {
+            open_form(&studio, cx, true);
+            assert_ne!(known(cx), before);
+            keys(cx, "escape");
+            assert_eq!(known(cx), before, "Cancel leaves the definition alone");
+        }
+    }
+}
