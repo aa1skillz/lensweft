@@ -77,23 +77,22 @@ class CommittedDigest(unittest.TestCase):
 
 class Planner(unittest.TestCase):
     def test_windows_rust_timeout_budget_has_exact_queue_shards(self):
+        # main 07a5195 gives the independent Baseline 180 minutes; the Queue shards keep 90, the rest 60.
         workflow = (policy.ROOT / ".github/workflows/ci-v2-rust.yml").read_text(encoding="utf-8")
         expression, = re.findall(r"(?m)^    timeout-minutes: (.+)$", workflow)
-        budget = re.fullmatch(r"\$\{\{ (.+) && ([0-9]+) \|\| ([0-9]+) \}\}", expression)
-        self.assertIsNotNone(budget)
-        condition, extended, ordinary = budget.groups()
-        if condition.startswith("("):
-            self.assertTrue(condition.endswith(")"))
-            condition = condition[1:-1]
+        budget = re.fullmatch(
+            r"\$\{\{ inputs\.group == 'baseline' && ([0-9]+) \|\| \((.+)\) && ([0-9]+) \|\| ([0-9]+) \}\}", expression)
+        self.assertIsNotNone(budget, expression)
+        baseline, condition, sharded, ordinary = budget.groups()
         groups = []
         for term in condition.split(" || "):
             selector = re.fullmatch(r"inputs\.group == '([a-z0-9_]+)'", term)
             self.assertIsNotNone(selector, term)
             groups.append(selector.group(1))
         self.assertEqual(len(groups), len(set(groups)), "duplicate timeout group")
-        self.assertEqual(set(groups), {"baseline", *policy.QUEUE_SHARDS})
-        self.assertEqual((int(extended), int(ordinary)), (90, 60))
-        for other in ("oracle", "foundation", "journal", "runtime", "queue", "queue_4"):
+        self.assertEqual(set(groups), set(policy.QUEUE_SHARDS))
+        self.assertEqual((int(baseline), int(sharded), int(ordinary)), (180, 90, 60))
+        for other in ("baseline", "oracle", "foundation", "journal", "runtime", "queue", "queue_4"):
             with self.subTest(other=other):
                 self.assertNotIn(other, groups)
 
