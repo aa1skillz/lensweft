@@ -280,3 +280,7 @@ impl Studio {
         table_header(self.document.editable()?.document(), table)
     }
 }
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "review6_test.rs"]
+mod review6_test;
