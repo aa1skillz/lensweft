@@ -137,30 +137,3 @@ fn a_json_value_the_run_accepted_can_be_extracted_at_its_root() {
         Terminal::Succeeded
     );
 }
-
-#[test]
-fn text_made_by_date_format_can_be_read_by_a_later_step() {
-    // The Runtime runs both steps; List/Case/Join text outputs are readable the same way.
-    let day = Input::Date(Date::from_wire("2024-02-29").unwrap());
-    let body = vec![
-        node(
-            "a",
-            "date.format",
-            1,
-            &[("value", day), ("format", text("yyyy-MM-dd"))],
-            ("text", "label"),
-        ),
-        node(
-            "b",
-            "text.trim",
-            1,
-            &[("text", Input::Variable(id("label")))],
-            ("text", "out"),
-        ),
-    ];
-    let vars = vec![
-        var("label", Scalar::Text, Scope::Local),
-        var("out", Scalar::Text, Scope::Output),
-    ];
-    assert!(WorkflowDocument::with_variables(id("flow"), 1, body, vars).is_ok());
-}

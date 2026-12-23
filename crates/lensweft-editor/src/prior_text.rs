@@ -4,7 +4,7 @@ use super::{
     all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id, Input,
     InsertionSlot, Node, Scalar, Scope, WorkflowDocument,
 };
-use lensweft_catalog::{self as catalog, Field, FieldType, Kind, Role};
+use lensweft_catalog::{self as catalog, Effect, Field, FieldType, Kind, Role};
 use std::collections::HashSet;
 
 /// Exact editor coordinate for the prior-produced Text source Picker.
@@ -553,7 +553,6 @@ pub(super) fn structured_producer_type(
         ("text.split", 1, "parts") | ("text.regex", 1, "matches") => Some(Scalar::List),
         (catalog::TEXT_COMPARE_ID, 1, "result") => Some(Scalar::Boolean),
         ("text.length", 1, "length") => Some(Scalar::Integer),
-        ("text.case", 1, "text") => Some(Scalar::Text),
         _ if output_key == "result" => {
             crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {
                 if operation.output_integer() {
@@ -567,14 +566,24 @@ pub(super) fn structured_producer_type(
     }
 }
 
-fn text_producer(action: &str, version: u32) -> bool {
-    matches!(
-        (action, version),
-        (
-            "text.trim" | "text.replace" | "text.sanitize_filename" | "text.join",
-            1
-        )
-    )
+/// The Catalog decides: every pure step with this Text output proves it for
+/// later steps, so a new action needs no entry here. Text Format is the one
+/// exception, because its template is still opaque and no run can produce it.
+fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
+    if (action, version) == ("text.format", 1) {
+        return false;
+    }
+    let Ok(entry) = catalog::resolve(action, Some(version)) else {
+        return false;
+    };
+    let Kind::Action(step) = &entry.kind else {
+        return false;
+    };
+    step.effect == Effect::Pure
+        && step.capabilities.is_empty()
+        && step.fields.iter().any(|Field { key, role, ty, .. }| {
+            (*key, role, ty) == (output_key, &Role::Output, &FieldType::Text)
+        })
 }
 
 fn scalar_set_value(action: &str, version: u32, key: &str) -> bool {
@@ -745,7 +754,7 @@ fn validate_sequence<'a>(
                     // Never infer types or provenance from metadata alone.
                     let producer = if scalar_set_value(action.id, action.version, key) {
                         set_kind
-                    } else if text_producer(action.id, action.version) || set_text {
+                    } else if text_producer(action.id, action.version, key) || set_text {
                         Some(Scalar::Text)
                     } else {
                         structured_producer_type(action.id, action.version, key)
