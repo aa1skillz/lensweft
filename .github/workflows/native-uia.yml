@@ -81,61 +81,16 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # QUALIFICATION ONLY (claude/windows-timing-flakes-qual2). Not for merge.
-  # 50 hosted count=1000 crash/recovery runs with the 35-minute hosted run budget: 10 runners x 5
-  # consecutive runs, each a fresh lab process and fresh stores, stopping a runner at its first failure.
-  proof:
-    name: Recovery count=1000 x5 runner=${{ matrix.runner }}
-    needs: build
-    runs-on: windows-2025
-    timeout-minutes: 200
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Download the exact bundle produced by this run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.artifact-id }}
-          path: bundle
-          digest-mismatch: error
-      - name: Verify bundle identity, manifest and file set before use
-        shell: pwsh
-        env:
-          MANIFEST_SHA256: ${{ needs.build.outputs.manifest-sha256 }}
-        run: |
-          python -I ci/verify_bundle.py bundle --expected-commit "$env:GITHUB_SHA" --manifest-sha256 "$env:MANIFEST_SHA256"
-          exit $LASTEXITCODE
-      - name: Five consecutive count=1000 runs
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory hosted-evidence -Force | Out-Null
-          $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
-          $pass = 0
-          foreach ($i in 1..5) {
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            ./bundle/lab/LensweftUiaLab.exe --hosted 1000 $evidenceArg 2>&1 |
-              ForEach-Object { [string]$_ } | Tee-Object "hosted-evidence/run-$i.log" | Select-String -Pattern 'PASS|FAIL|acknowledged=1000/' | ForEach-Object { $_.Line }
-            $code = $LASTEXITCODE
-            "QUAL run=$i exit=$code wall_s=$([int]$sw.Elapsed.TotalSeconds)"
-            if ($code) { "QUAL runner passes=$pass/5 FAILED"; exit $code }
-            $pass++
-          }
-          "QUAL runner passes=$pass/5"
   # Breaking the guarded behaviour on purpose: a uniformly slower run must still hit deadline=total.
   slow_mutation:
-    name: Recovery count=1000 slowed hogs=${{ matrix.hogs }}
+    name: Recovery count=1000 new-budget hogs=${{ matrix.hogs }}
     needs: build
     runs-on: windows-2025
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        hogs: [16]
+        hogs: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
