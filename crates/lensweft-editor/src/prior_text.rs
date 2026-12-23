@@ -348,6 +348,23 @@ impl EditorSession {
                 Cursor::Before(id)
             }
         };
+        self.available_sources(cursor, kind, excluded)
+    }
+
+    /// Proven List<Text> inputs for a loop at this exact insertion gap.
+    /// Dispatch rechecks both the slot and provenance before publishing.
+    pub fn for_each_sources(&self, slot: &InsertionSlot) -> Result<Vec<&Id>, EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        self.available_sources(slot_cursor(self.document(), slot)?, Scalar::List, None)
+    }
+
+    fn available_sources(
+        &self,
+        cursor: Cursor<'_>,
+        kind: Scalar,
+        excluded: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
         let mut captured = None;
         validate_sequence(
             document,
@@ -406,16 +423,19 @@ impl EditorSession {
         };
         // A declared output is not a proof of a usable writer. This scan
         // exists solely to justify the negative no-declared-writer reason.
-        let declared_writers: HashSet<_> = all_nodes(document.body())
-            .filter_map(|node| match node {
+        let mut declared_writers = HashSet::new();
+        for node in all_nodes(document.body()) {
+            match node {
                 Node::Action {
                     action: Action::Catalog(action),
                     ..
-                } => Some(action.bindings().outputs.values()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
+                } => declared_writers.extend(action.bindings().outputs.values()),
+                Node::ForEach { item, .. } => {
+                    declared_writers.insert(item);
+                }
+                _ => {}
+            }
+        }
         Ok(document
             .variables()
             .iter()
@@ -615,15 +635,16 @@ fn action_has_read(document: &WorkflowDocument, action: &Action) -> bool {
 }
 
 pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
-    all_nodes(document.body()).any(|node| {
-        matches!(node, Node::ForEach { .. })
-            || matches!(node, Node::Action { action, .. }
-        if action_has_read(document, action))
+    all_nodes(document.body()).any(|node| match node {
+        Node::ForEach { .. } => true,
+        Node::Action { action, .. } => action_has_read(document, action),
+        _ => false,
     })
 }
 
 pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) -> bool {
     match command {
+        Command::InsertForEach { .. } => true,
         Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
             action_has_read(document, action)
         }
@@ -834,7 +855,7 @@ fn validate_sequence<'a>(
             } => {
                 // Only known List<Text> producers enter this set. A generic
                 // List declaration or a FilePath list does not qualify.
-                if !available.contains(items) || depth >= 32 {
+                if !available.contains(items) || depth >= crate::MAX_CONTROL_DEPTH {
                     return Err(EditError::InvalidScope);
                 }
                 let mut inside = available.clone();

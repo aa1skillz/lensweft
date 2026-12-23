@@ -34,6 +34,9 @@ pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarg
 pub use saved_local::saved_local_output_type;
 pub mod workflow;
 
+/// Structural nesting cap. Saved payloads also obey the JSON depth bound.
+pub const MAX_CONTROL_DEPTH: usize = 32;
+
 /// Canonical types that the exact Workflow Input declaration command admits.
 /// Preserve existing ordering and append the civil Date input.
 /// This list is authoring metadata, not a grant to bind or execute any Action.
@@ -171,10 +174,11 @@ impl Node {
     }
 
     fn children(&self) -> impl Iterator<Item = &Node> {
-        let (then_body, else_body) = self
-            .if_branches()
-            .unwrap_or((self.branch(Branch::Body).unwrap_or_default(), &[]));
-        then_body.iter().chain(else_body)
+        let (first, second): (&[Node], &[Node]) = match self {
+            Self::ForEach { body, .. } => (body, &[]),
+            _ => self.if_branches().unwrap_or((&[], &[])),
+        };
+        first.iter().chain(second)
     }
 }
 
@@ -864,7 +868,6 @@ impl EditorSession {
         // Keep the old fast path and wire checks for unrelated work.
         let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
             && (prior_text::has_reads(&self.document)
-                || matches!(&command, Command::InsertForEach { .. })
                 || prior_text::introduces_read(&self.document, &command));
         let guarded_if = !matches!(&command, Command::Undo | Command::SetOrientation(_))
             && (if_v2::is_present(&self.document)

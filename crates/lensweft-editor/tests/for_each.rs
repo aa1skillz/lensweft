@@ -103,6 +103,7 @@ fn pinned_insert_if_body_roundtrip_and_undo_preserve_prior_wire() {
     let mut d = draft();
     let old = d.to_bytes().unwrap();
     let gap = slot(&d, &[], Some("split"));
+    assert_eq!(d.editor().for_each_sources(&gap).unwrap(), [&id("parts")]);
     let cmd = insert(gap, "parts", var("word", Scalar::Text));
     d.dispatch(cmd.clone()).unwrap();
     assert!(matches!(
@@ -239,4 +240,82 @@ fn deleting_enclosing_if_retires_loop_local_and_undo_restores_it() {
         original.variables()
     );
     assert_eq!(restored.editor().document().body(), original.body());
+}
+
+#[test]
+fn boolean_written_in_body_is_available_to_if_only_inside_loop() {
+    let mut d = draft();
+    d.dispatch(insert(
+        slot(&d, &[], Some("split")),
+        "parts",
+        var("word", Scalar::Text),
+    ))
+    .unwrap();
+    let scope = [("each", Branch::Body)];
+    let compare = Action::catalog(
+        lensweft_catalog::TEXT_COMPARE_ID,
+        1,
+        Bindings {
+            inputs: [
+                ("left".into(), Input::Variable(id("word"))),
+                ("right".into(), Input::Text("a".into())),
+                ("operator".into(), Input::Text("eq".into())),
+            ]
+            .into(),
+            outputs: [("result".into(), id("flag"))].into(),
+        },
+    )
+    .unwrap();
+    d.dispatch(Command::InsertActionWithLocal {
+        slot: slot(&d, &scope, None),
+        node_id: id("compare"),
+        action: compare,
+        variable: var("flag", Scalar::Boolean),
+    })
+    .unwrap();
+    let inside = slot(&d, &scope, Some("compare"));
+    assert_eq!(
+        d.editor()
+            .if_v2_sources(lensweft_editor::IfV2Target::Insert(&inside))
+            .unwrap(),
+        [&id("flag")]
+    );
+    let condition = |slot, node| Command::InsertIfV2 {
+        slot,
+        node_id: id(node),
+        condition: IfV2Condition::Variable(id("flag")),
+    };
+    d.dispatch(condition(inside, "inside")).unwrap();
+    assert_eq!(
+        d.dispatch(condition(slot(&d, &[], Some("each")), "after")),
+        Err(EditError::InvalidScope)
+    );
+    reopen(&d.to_bytes().unwrap());
+}
+
+#[test]
+fn nested_binders_are_distinct_and_depth_is_bounded_before_execution() {
+    let mut vars = vec![var("parts", Scalar::List)];
+    let mut body = Vec::new();
+    for level in 0..=lensweft_editor::MAX_CONTROL_DEPTH {
+        let item = var(&format!("word{level}"), Scalar::Text);
+        body = vec![Node::ForEach {
+            id: id(&format!("each{level}")),
+            items: id("parts"),
+            item: item.id.clone(),
+            body,
+        }];
+        vars.push(item);
+        let doc = WorkflowDocument::with_variables(
+            id("flow"),
+            0,
+            vec![split(), body[0].clone()],
+            vars.clone(),
+        );
+        if level == lensweft_editor::MAX_CONTROL_DEPTH {
+            assert_eq!(doc, Err(EditError::InvalidScope));
+        } else {
+            doc.unwrap();
+        }
+    }
 }

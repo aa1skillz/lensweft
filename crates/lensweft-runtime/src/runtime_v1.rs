@@ -38,7 +38,7 @@ pub const MAX_LOOP_ITEMS: usize = 1_000;
 /// Counts each visited node and each iteration, even with an empty body.
 /// Bounds both nested expansion and the value-free terminal trace.
 pub const MAX_EXECUTED_STEPS: usize = 10_000;
-const MAX_DEPTH: usize = 32;
+const MAX_DEPTH: usize = lensweft_editor::MAX_CONTROL_DEPTH;
 const MAX_RUN_BYTES: usize = 64 * 1024;
 
 pub enum Value {
