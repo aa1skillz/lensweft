@@ -1,6 +1,6 @@
 //! Exact V36 Text Case only. The coordinator owns current typed source
 //! availability, shared budget and publication; this leaf only returns pending
-//! Text. Length is not admitted without canonical writable Integer support.
+//! Text. Length is handled by a separate typed transform.
 use crate::portable_text::Error;
 use lensweft_catalog::{text_transform_fields, TEXT_CASE_MODES, TEXT_TRANSFORM_MAX_BYTES};
 

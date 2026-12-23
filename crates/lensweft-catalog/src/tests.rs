@@ -27,6 +27,11 @@ fn catalog_is_unique_sorted_and_versioned() {
                             | (SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
                             | (FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
                             | (SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION))
+                            | (
+                                DATA_EXTRACT_JSON_ID,
+                                Some(DATA_EXTRACT_JSON_POINTER_VERSION)
+                            )
+                            | (SET_VARIABLE_ID, Some(SET_VARIABLE_SCALAR_VERSION))
                             | (EXCEL_READ_CELL_ID, Some(EXCEL_READ_CELL_TYPED_VERSION))
                             | (EXCEL_WRITE_CELL_ID, Some(EXCEL_WRITE_CELL_TYPED_VERSION))
                             | (
@@ -63,7 +68,7 @@ fn catalog_is_unique_sorted_and_versioned() {
     }
     assert_eq!(
         (actions, controls, inputs, outputs, any, unconfirmed),
-        (154, 10, 342, 104, 5, 20)
+        (184, 10, 402, 136, 5, 20)
     );
 }
 
@@ -428,6 +433,131 @@ fn request_input_v2_alias_preserves_signed_v1_and_stays_unsupported() {
     );
     assert_eq!(
         resolve(SYSTEM_REQUEST_INPUT_ID, Some(3)).unwrap_err(),
+        Availability::UnknownVersion
+    );
+}
+
+#[test]
+fn text_join_approved_row_is_exact_unique_and_discoverable_without_grant() {
+    let entry = resolve(TEXT_JOIN_ID, Some(1)).unwrap();
+    let Kind::Action(action) = &entry.kind else {
+        panic!()
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Pure);
+    assert!(action.capabilities.is_empty());
+    assert_eq!(action.fields.len(), 3);
+    for (role, key, ty) in [
+        (Role::VariableInput, "parts", FieldType::List),
+        (Role::Input, "delimiter", FieldType::Text),
+        (Role::Output, "text", FieldType::Text),
+    ] {
+        assert!(action.fields.iter().any(|f| f.role == role
+            && f.key == key
+            && f.ty == ty
+            && f.required
+            && f.choices == Choices::Unspecified));
+    }
+    assert_eq!(
+        availability(TEXT_JOIN_ID, Some(1)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        availability(TEXT_JOIN_ID, Some(2)),
+        Availability::UnknownVersion
+    );
+    assert_eq!(
+        ENTRIES.iter().filter(|row| row.id == TEXT_JOIN_ID).count(),
+        1
+    );
+    for (locale, query) in [(Locale::En, "Join text"), (Locale::Vi, "Nối văn bản")] {
+        assert_eq!(
+            search(query, locale)
+                .iter()
+                .filter(|row| row.id == TEXT_JOIN_ID)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn set_variable_scalar_profile_is_exact_and_versioned_without_rewriting_v1() {
+    let v1 = resolve(SET_VARIABLE_ID, Some(1)).unwrap();
+    let v2 = resolve(SET_VARIABLE_ID, Some(SET_VARIABLE_SCALAR_VERSION)).unwrap();
+    let (Kind::Action(v1), Kind::Action(v2)) = (&v1.kind, &v2.kind) else {
+        panic!("exact action rows");
+    };
+    assert_eq!(v1.version, 1);
+    assert_eq!(v2.version, 2);
+    assert_eq!(v2.effect, Effect::Pure);
+    assert!(v2.capabilities.is_empty());
+    assert_eq!(v2.fields.len(), 2);
+    for (index, role) in [Role::Input, Role::Output].into_iter().enumerate() {
+        let f = &v2.fields[index];
+        assert_eq!(
+            (&f.role, f.key, &f.ty, f.required),
+            (&role, "value", &FieldType::Any, true)
+        );
+        assert_eq!(f.choices, Choices::Unspecified);
+        assert!(!std::ptr::eq(&v1.fields[index], f));
+    }
+    assert_eq!(
+        availability(SET_VARIABLE_ID, Some(2)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        availability(SET_VARIABLE_ID, Some(3)),
+        Availability::UnknownVersion
+    );
+}
+
+#[test]
+fn extract_json_pointer_v2_has_distinct_directed_field_identity_without_replacing_v1() {
+    let old = resolve(DATA_EXTRACT_JSON_ID, Some(1)).unwrap();
+    let new = resolve(
+        DATA_EXTRACT_JSON_ID,
+        Some(DATA_EXTRACT_JSON_POINTER_VERSION),
+    )
+    .unwrap();
+    let (Kind::Action(old), Kind::Action(new)) = (&old.kind, &new.kind) else {
+        panic!()
+    };
+    assert_eq!((old.version, new.version), (1, 2));
+    assert_eq!(old.effect, Effect::Pure);
+    assert_eq!(new.effect, Effect::Pure);
+    assert!(old.capabilities.is_empty() && new.capabilities.is_empty());
+    assert_eq!(old.fields.len(), 3);
+    assert_eq!(new.fields.len(), 3);
+    for (prior, current) in old.fields.iter().zip(new.fields) {
+        assert!(!std::ptr::eq(prior, current));
+        assert_eq!(
+            (
+                &prior.role,
+                prior.key,
+                &prior.ty,
+                prior.required,
+                &prior.choices
+            ),
+            (
+                &current.role,
+                current.key,
+                &current.ty,
+                current.required,
+                &current.choices
+            )
+        );
+    }
+    assert_eq!(
+        availability(DATA_EXTRACT_JSON_ID, Some(1)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        availability(DATA_EXTRACT_JSON_ID, Some(2)),
+        Availability::Unsupported
+    );
+    assert_eq!(
+        availability(DATA_EXTRACT_JSON_ID, Some(3)),
         Availability::UnknownVersion
     );
 }

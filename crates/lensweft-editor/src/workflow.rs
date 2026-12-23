@@ -13,6 +13,7 @@ mod file_path_list;
 pub mod group_join;
 mod if_duplicate;
 mod json;
+pub mod json_pointer;
 mod pdf_pages;
 pub mod predicate;
 pub mod sort_binding;

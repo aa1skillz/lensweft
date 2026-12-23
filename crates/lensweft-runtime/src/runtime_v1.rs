@@ -1,18 +1,37 @@
 //! Effect-free, revision-bound workflow coordination. Nothing in this module
 //! opens a file, resolves a host capability, dispatches a plugin, or persists
 //! progress. The caller owns the immutable wire capture and its run generation.
-use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
+use crate::portable_date::Error as DateError;
+use crate::portable_text::{Error as TextError, MAX_TEXT_BYTES};
+mod operation;
+use operation::PureOperation;
+mod date_derived;
+mod extract_json;
+mod join_text;
+mod list_text;
+mod regex_sample;
+mod set_scalar;
 mod set_text;
+mod structured;
+pub use regex_sample::{
+    preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
+    MAX_REGEX_SAMPLE_TEXT_BYTES,
+};
+mod registry;
+mod text_compare;
+mod text_index;
+mod text_transform;
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
-    Action, Branch, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument, SET_VARIABLE_ID,
+    workflow::{decode, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
-use set_text::SetTextV1;
+pub use registry::is_supported;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
+use structured::{MemoryStructured, StructuredOutput};
 
 const MAX_NODES: usize = 256;
 const MAX_DEPTH: usize = 32;
@@ -21,6 +40,12 @@ const MAX_RUN_BYTES: usize = 64 * 1024;
 pub enum Value {
     Text(String),
     Boolean(bool),
+    Integer(i64),
+    Date(Date),
+    /// Bounded, output-only structured data produced by the admitted Parse JSON action.
+    Json(JsonValue),
+    /// Ordered Text parts produced by the admitted Split action.
+    ListText(Vec<String>),
 }
 
 impl Value {
@@ -28,13 +53,21 @@ impl Value {
         match self {
             Self::Text(_) => Scalar::Text,
             Self::Boolean(_) => Scalar::Boolean,
+            Self::Integer(_) => Scalar::Integer,
+            Self::Date(_) => Scalar::Date,
+            Self::Json(_) => Scalar::Json,
+            Self::ListText(_) => Scalar::List,
         }
     }
 
-    fn bytes(&self) -> usize {
+    /// Structured values are produced, never admitted by the host as inputs.
+    fn host_bytes(&self) -> Option<usize> {
         match self {
-            Self::Text(text) => text.len(),
-            Self::Boolean(_) => 1,
+            Self::Text(text) => Some(text.len()),
+            Self::Boolean(_) => Some(1),
+            Self::Integer(_) => Some(8),
+            Self::Date(_) => Some(Date::WIRE_LEN),
+            Self::Json(_) | Self::ListText(_) => None,
         }
     }
 }
@@ -72,6 +105,17 @@ impl From<TextError> for Failure {
             TextError::TooLarge => Self::Limit,
             TextError::EmptyPattern => Self::EmptyPattern,
             TextError::Wait(reason) => Self::Wait(reason),
+            _ => Self::InvalidBinding,
+        }
+    }
+}
+
+impl From<DateError> for Failure {
+    fn from(err: DateError) -> Self {
+        match err {
+            DateError::Unsupported => Self::UnsupportedAction,
+            DateError::TooLarge => Self::Limit,
+            DateError::Wait(reason) => Self::Wait(reason),
             _ => Self::InvalidBinding,
         }
     }
@@ -141,9 +185,12 @@ struct Budget<'a> {
 
 impl Budget<'_> {
     fn check(&self) -> Result<(), Failure> {
-        self.control.check().map_err(Failure::Wait)?;
+        self.poll().map_err(Failure::Wait)
+    }
+    fn poll(&self) -> Result<(), WaitError> {
+        self.control.check()?;
         if self.deadline.remaining().is_zero() {
-            return Err(Failure::Wait(WaitError::TimedOut));
+            return Err(WaitError::TimedOut);
         }
         Ok(())
     }
@@ -157,25 +204,14 @@ impl Budget<'_> {
     }
 }
 
-enum Binding<'a> {
-    Literal(&'a str),
-    Reference(&'a Id),
-}
-
 enum Step<'a> {
-    SetText {
+    Pure {
         id: &'a Id,
-        adapter: SetTextV1<'a>,
-    },
-    Text {
-        id: &'a Id,
-        operation: MemoryText,
-        inputs: Vec<Binding<'a>>,
-        destination: &'a Id,
+        operation: PureOperation<'a>,
     },
     If {
         id: &'a Id,
-        condition: bool,
+        condition: IfV2Condition,
         then_steps: Vec<Step<'a>>,
         else_steps: Vec<Step<'a>>,
     },
@@ -190,6 +226,28 @@ struct Planner<'a, 'b> {
 }
 
 impl<'a> Planner<'a, '_> {
+    fn require_source(
+        &mut self,
+        source: &Id,
+        kind: Scalar,
+        known: &HashSet<Id>,
+    ) -> Result<(), Failure> {
+        let variable = self.variables.get(source).ok_or(Failure::InvalidBinding)?;
+        if variable.ty != kind {
+            return Err(Failure::InvalidBinding);
+        }
+        if variable.scope == Scope::Input {
+            if matches!(kind, Scalar::Json | Scalar::List) {
+                return Err(Failure::InvalidBinding);
+            }
+            self.host_refs.insert(source.clone());
+        }
+        if !known.contains(source) {
+            return Err(Failure::MissingValue);
+        }
+        Ok(())
+    }
+
     fn body(
         &mut self,
         nodes: &'a [Node],
@@ -208,78 +266,49 @@ impl<'a> Planner<'a, '_> {
                 return Err(Failure::Limit);
             }
             match node {
-                Node::Action {
-                    id,
-                    action: action @ Action::Catalog(catalog),
-                } => {
-                    if (action.id(), action.version()) == (SET_VARIABLE_ID, 1) {
-                        let adapter = SetTextV1::admit(action, &self.variables)?;
-                        known.insert(adapter.destination().clone());
-                        plan.push(Step::SetText { id, adapter });
-                        continue;
+                Node::Action { id, action } => {
+                    let operation = PureOperation::admit(action, &self.variables)?;
+                    let outputs = operation.outputs();
+                    for &(destination, kind) in &outputs {
+                        let variable = self
+                            .variables
+                            .get(destination)
+                            .ok_or(Failure::InvalidBinding)?;
+                        if variable.ty != kind
+                            || !matches!(variable.scope, Scope::Local | Scope::Output)
+                        {
+                            return Err(Failure::InvalidBinding);
+                        }
                     }
-                    let operation = MemoryText::resolve(action.id(), action.version())?;
-                    let keys = operation.input_keys();
-                    let bindings = catalog.bindings();
-                    if bindings.inputs.len() != keys.len() || bindings.outputs.len() != 1 {
-                        return Err(Failure::InvalidBinding);
+                    for (source, kind) in operation.references() {
+                        if outputs.iter().any(|(id, _)| *id == source) {
+                            return Err(Failure::InvalidBinding);
+                        }
+                        self.require_source(source, kind, known)?;
                     }
-                    let destination = bindings
-                        .outputs
-                        .get("text")
-                        .ok_or(Failure::InvalidBinding)?;
-                    let output = self
-                        .variables
-                        .get(destination)
-                        .ok_or(Failure::InvalidBinding)?;
-                    if output.ty != Scalar::Text
-                        || !matches!(output.scope, Scope::Local | Scope::Output)
-                    {
-                        return Err(Failure::InvalidBinding);
-                    }
-                    let mut inputs = Vec::with_capacity(keys.len());
-                    for &key in keys {
-                        let binding = match bindings.inputs.get(key) {
-                            Some(Input::Text(text)) if text.len() > MAX_TEXT_BYTES => {
-                                return Err(Failure::Limit)
-                            }
-                            Some(Input::Text(text)) if key == "from" && text.is_empty() => {
-                                return Err(Failure::EmptyPattern)
-                            }
-                            Some(Input::Text(text)) => Binding::Literal(text),
-                            Some(Input::Variable(source)) => {
-                                let var =
-                                    self.variables.get(source).ok_or(Failure::InvalidBinding)?;
-                                if var.ty != Scalar::Text {
-                                    return Err(Failure::InvalidBinding);
-                                }
-                                if !known.contains(source) {
-                                    return Err(Failure::MissingValue);
-                                }
-                                if var.scope == Scope::Input {
-                                    self.host_refs.insert(source.clone());
-                                }
-                                Binding::Reference(source)
-                            }
-                            _ => return Err(Failure::InvalidBinding),
-                        };
-                        inputs.push(binding);
-                    }
-                    known.insert(destination.clone());
-                    plan.push(Step::Text {
-                        id,
-                        operation,
-                        inputs,
-                        destination,
-                    });
+                    known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
+                    plan.push(Step::Pure { id, operation });
                 }
-                Node::Action { .. } | Node::IfV2 { .. } => return Err(Failure::UnsupportedAction),
                 Node::If {
                     id,
-                    condition,
                     then_body,
                     else_body,
+                    ..
+                }
+                | Node::IfV2 {
+                    id,
+                    then_body,
+                    else_body,
+                    ..
                 } => {
+                    let condition = match node {
+                        Node::If { condition, .. } => IfV2Condition::Literal(*condition),
+                        Node::IfV2 { condition, .. } => condition.clone(),
+                        Node::Action { .. } => unreachable!(),
+                    };
+                    if let IfV2Condition::Variable(source) = &condition {
+                        self.require_source(source, Scalar::Boolean, known)?;
+                    }
                     let mut then_known = known.clone();
                     let mut else_known = known.clone();
                     let then_steps = self.body(then_body, &mut then_known, depth + 1)?;
@@ -289,7 +318,7 @@ impl<'a> Planner<'a, '_> {
                     *known = then_known;
                     plan.push(Step::If {
                         id,
-                        condition: *condition,
+                        condition,
                         then_steps,
                         else_steps,
                     });
@@ -338,47 +367,25 @@ fn execute(
     for step in steps {
         budget.check()?;
         match step {
-            Step::SetText { id, adapter } => {
+            Step::Pure { id, operation } => {
                 trace.emit(id, Phase::Started);
-                let result = adapter.evaluate(|| {
-                    budget.control.check().map_err(TextError::Wait)?;
-                    if budget.deadline.remaining().is_zero() {
-                        return Err(TextError::Wait(WaitError::TimedOut));
-                    }
-                    Ok(())
-                })?;
-                budget.charge(result.len())?;
                 budget.check()?;
-                values.insert(adapter.destination().clone(), Value::Text(result));
-                trace.emit(id, Phase::Completed);
-            }
-            Step::Text {
-                id,
-                operation,
-                inputs,
-                destination,
-            } => {
-                trace.emit(id, Phase::Started);
-                let inputs = inputs
-                    .iter()
-                    .map(|source| match source {
-                        Binding::Literal(text) => Ok(*text),
-                        Binding::Reference(id) => match values.get(*id).or_else(|| host.get(*id)) {
-                            Some(Value::Text(text)) => Ok(text.as_str()),
-                            _ => Err(Failure::MissingValue),
-                        },
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let result = operation.execute(&inputs, || {
-                    budget.control.check().map_err(TextError::Wait)?;
-                    if budget.deadline.remaining().is_zero() {
-                        return Err(TextError::Wait(WaitError::TimedOut));
-                    }
-                    Ok(())
-                })?;
-                budget.charge(result.len())?;
+                let (batch, bytes) = operation.evaluate(host, values, budget)?;
+                let outputs = operation.outputs();
+                if batch.len() != outputs.len()
+                    || batch
+                        .iter()
+                        .zip(&outputs)
+                        .any(|(value, (_, kind))| value.kind() != *kind)
+                {
+                    return Err(Failure::InvalidBinding);
+                }
+                // One charge and one cooperative fence before the whole batch.
+                budget.charge(bytes)?;
                 budget.check()?;
-                values.insert((*destination).clone(), Value::Text(result));
+                for ((destination, _), value) in outputs.into_iter().zip(batch) {
+                    values.insert(destination.clone(), value);
+                }
                 trace.emit(id, Phase::Completed);
             }
             Step::If {
@@ -388,7 +395,16 @@ fn execute(
                 else_steps,
             } => {
                 trace.emit(id, Phase::Started);
-                let (branch, selected) = if *condition {
+                let take_then = match condition {
+                    IfV2Condition::Literal(value) => *value,
+                    IfV2Condition::Variable(source) => {
+                        match values.get(source).or_else(|| host.get(source)) {
+                            Some(Value::Boolean(value)) => *value,
+                            _ => return Err(Failure::MissingValue),
+                        }
+                    }
+                };
+                let (branch, selected) = if take_then {
                     (Branch::Then, then_steps)
                 } else {
                     (Branch::Else, else_steps)
@@ -453,10 +469,11 @@ fn preflight<'a>(
         if variable.scope != Scope::Input || variable.ty != value.kind() {
             return Err(Failure::InvalidBinding);
         }
-        if value.bytes() > MAX_TEXT_BYTES {
+        let bytes = value.host_bytes().ok_or(Failure::InvalidBinding)?;
+        if bytes > MAX_TEXT_BYTES {
             return Err(Failure::Limit);
         }
-        budget.charge(value.bytes())?;
+        budget.charge(bytes)?;
         known.insert(id.clone());
     }
     let mut planner = Planner {
@@ -552,7 +569,7 @@ fn run_inner(request: Request<'_>, sink: Option<&SyncSender<StepUpdate>>) -> Run
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lensweft_editor::{workflow::WorkflowDraft, Bindings, EditorSession};
+    use lensweft_editor::{workflow::WorkflowDraft, Action, Bindings, EditorSession, Input};
     use lensweft_wait::StopSignal;
 
     fn id(s: &str) -> Id {
@@ -700,6 +717,59 @@ mod tests {
     }
 
     #[test]
+    fn typed_if_planner_requires_a_boolean_writer_on_every_path() {
+        // Test the runtime boundary directly, independently of Editor admission.
+        let flag = Variable {
+            ty: Scalar::Boolean,
+            ..variable("flag", Scope::Local)
+        };
+        let writer = Node::Action {
+            id: id("writer"),
+            action: Action::catalog(
+                "boolean.not",
+                1,
+                Bindings {
+                    inputs: [("value".into(), Input::Boolean(false))].into(),
+                    outputs: [("result".into(), id("flag"))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let nodes = [
+            Node::IfV2 {
+                id: id("outer"),
+                condition: IfV2Condition::Literal(true),
+                then_body: vec![writer],
+                else_body: vec![],
+            },
+            Node::IfV2 {
+                id: id("read"),
+                condition: IfV2Condition::Variable(id("flag")),
+                then_body: vec![],
+                else_body: vec![],
+            },
+        ];
+        let control = StopSignal::default().control();
+        let budget = Budget {
+            control: &control,
+            deadline: deadline(),
+            bytes: 0,
+        };
+        let mut planner = Planner {
+            variables: [(&flag.id, &flag)].into(),
+            host_refs: HashSet::new(),
+            count: 0,
+            last_node: None,
+            budget: &budget,
+        };
+        assert!(matches!(
+            planner.body(&nodes, &mut HashSet::new(), 0),
+            Err(Failure::MissingValue)
+        ));
+        assert_eq!(planner.last_node, Some(&id("read")));
+    }
+
+    #[test]
     fn one_pinned_wire_runs_only_the_selected_arm_without_mutating_the_draft() {
         for (condition, expected_node, expected_value) in
             [(true, "thenTrim", "one"), (false, "elseTrim", "two")]
@@ -786,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn authored_typed_if_refuses_before_events_outputs_or_branch_selection() {
+    fn authored_typed_if_selects_only_when_reached() {
         for nested_in_inactive_branch in [false, true] {
             let typed = Node::IfV2 {
                 id: id("typed"),
@@ -815,13 +885,19 @@ mod tests {
             let workflow = id("labels");
             let control = StopSignal::default().control();
             let report = run(request(&wire, &workflow, &control, &HashMap::new()));
-            assert_eq!(
-                report.terminal,
-                Terminal::Rejected(Failure::UnsupportedAction)
-            );
-            assert_eq!(report.rejected_node, Some(id("typed")));
-            assert!(report.events.is_empty());
-            assert!(report.outputs.is_empty());
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            assert_eq!(report.rejected_node, None);
+            assert_eq!(report.outputs.len(), 1);
+            assert_eq!(report.events.len(), 5);
+            let reached = if nested_in_inactive_branch {
+                "legacy"
+            } else {
+                "typed"
+            };
+            assert!(report.events[2..]
+                .iter()
+                .all(|event| event.node == id(reached)));
+            assert_eq!(report.events[3].phase, Phase::Selected(Branch::Else));
             assert_eq!(draft.to_bytes().unwrap(), wire);
         }
     }

@@ -50,11 +50,7 @@ impl Date {
 
     /// Add signed calendar days within the existing proleptic Gregorian Date domain.
     pub fn checked_add_days(self, amount: i64) -> Option<Self> {
-        let month_len = |month| Self { month, ..self }.last_day();
-        let preceding_months: i64 = (1..self.month).map(|m| i64::from(month_len(m))).sum();
-        let ordinal =
-            Self::days_before_year(self.year) + preceding_months + i64::from(self.day - 1);
-        let target = ordinal.checked_add(amount)?;
+        let target = self.ordinal().checked_add(amount)?;
         if !(0..Self::days_before_year(10_000)).contains(&target) {
             return None;
         }
@@ -84,6 +80,23 @@ impl Date {
             offset -= days;
         }
         None
+    }
+
+    /// Signed civil calendar days from the other date to this one.
+    pub fn checked_days_since(self, other: Self) -> Option<i64> {
+        self.ordinal().checked_sub(other.ordinal())
+    }
+
+    /// ISO Monday = 1 through Sunday = 7 in the proleptic Gregorian calendar.
+    pub fn iso_weekday(self) -> i64 {
+        // 0001-01-01 was Monday, the zero ordinal of the existing Date domain.
+        self.ordinal().rem_euclid(7) + 1
+    }
+
+    fn ordinal(self) -> i64 {
+        let month_len = |month| Self { month, ..self }.last_day();
+        let preceding_months: i64 = (1..self.month).map(|m| i64::from(month_len(m))).sum();
+        Self::days_before_year(self.year) + preceding_months + i64::from(self.day - 1)
     }
 
     fn days_before_year(year: u16) -> i64 {

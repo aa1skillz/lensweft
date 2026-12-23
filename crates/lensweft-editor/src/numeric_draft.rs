@@ -1,8 +1,9 @@
 //! Prepare exact numeric values in authoring drafts, without granting persistence.
 //!
-//! Catalog field types are not Editor storage support. These borrowed values
-//! cannot be converted to an `Input` or `Scalar`, and this module does not change
-//! the workflow wire format, persist declarations, or authorize an Action.
+//! Catalog field types alone are not Editor storage support. The exact signed
+//! Integer preflight can feed the approved typed authoring contracts; Decimal
+//! remains a draft lexeme. This module does not persist declarations, change
+//! the workflow wire format, or authorize an Action.
 use crate::workflow::MAX_WORKFLOW_BYTES;
 use lensweft_catalog::{Choices, Field, FieldType, Role};
 
@@ -87,6 +88,36 @@ impl std::fmt::Debug for NumericDraft<'_> {
     }
 }
 
+/// Exact signed base-ten lexeme for the directed Set v2 scalar editor.
+pub fn prepare_set_scalar_integer_draft<'a>(
+    field: &Field,
+    raw: &'a str,
+) -> Result<IntegerDraft<'a>, NumericError> {
+    let [value, _] = crate::set_variable_scalar_fields().ok_or(NumericError::UnsupportedField)?;
+    if !std::ptr::eq(value, field) {
+        return Err(NumericError::UnsupportedField);
+    }
+    integer_draft(raw)
+}
+
+fn integer_draft(raw: &str) -> Result<IntegerDraft<'_>, NumericError> {
+    if raw.is_empty() {
+        return Err(NumericError::Empty);
+    }
+    if raw.len() > MAX_WORKFLOW_BYTES {
+        return Err(NumericError::TooLarge);
+    }
+    let digits = raw.strip_prefix('-').unwrap_or(raw);
+    if digits.is_empty()
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(NumericError::Syntax);
+    }
+    let value = raw.parse().map_err(|_| NumericError::IntegerRange)?;
+    Ok(IntegerDraft { raw, value })
+}
+
 /// Validate a staged literal or explicit Unset against the directed Catalog
 /// field. This is only a local authoring preflight, not an Apply or wire API.
 ///
@@ -126,13 +157,7 @@ pub fn prepare_numeric_draft<'a>(
             && value.bytes().all(|byte| byte.is_ascii_digit())
     };
     match field.ty {
-        FieldType::Integer => {
-            if !integral(unsigned) {
-                return Err(NumericError::Syntax);
-            }
-            let value = raw.parse().map_err(|_| NumericError::IntegerRange)?;
-            Ok(NumericDraft::Integer(IntegerDraft { raw, value }))
-        }
+        FieldType::Integer => integer_draft(raw).map(NumericDraft::Integer),
         FieldType::Decimal => {
             let (whole, fraction) = unsigned
                 .split_once('.')
@@ -400,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn workflow_v1_admits_integer_input_but_no_other_numeric_variable_scope() {
+    fn workflow_v1_roundtrips_canonical_integer_and_still_declines_decimal() {
         use crate::workflow::{decode, OpenedWorkflow, ReadOnlyReason};
         use crate::{Id, Scalar, Scope, Variable};
         let mut doc = serde_json::json!({
@@ -435,9 +460,22 @@ mod tests {
         assert_eq!(reopened.editor().document(), draft.editor().document());
         assert_eq!(reopened.to_bytes().unwrap(), saved);
 
+        for scope in ["local", "output"] {
+            doc["variables"][0]["scope"] = scope.into();
+            let Ok(OpenedWorkflow::Editable(integer)) = decode_doc(&doc) else {
+                panic!("Integer {scope}")
+            };
+            let bytes = integer.to_bytes().unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                doc
+            );
+            let Ok(OpenedWorkflow::Editable(reopened)) = decode(&bytes) else {
+                panic!("Integer {scope}")
+            };
+            assert_eq!(reopened.to_bytes().unwrap(), bytes);
+        }
         for (ty, scope) in [
-            ("Integer", "local"),
-            ("Integer", "output"),
             ("Decimal", "input"),
             ("Decimal", "local"),
             ("Decimal", "output"),
@@ -455,5 +493,29 @@ mod tests {
             );
             assert_eq!(saved.original_bytes(), original, "{ty} {scope}");
         }
+    }
+    #[test]
+    fn exact_set_scalar_integer_draft_shares_bounds_without_unlocking_any() {
+        let [value, destination] = crate::set_variable_scalar_fields().unwrap();
+        for (raw, expected) in [
+            ("-9223372036854775808", i64::MIN),
+            ("9223372036854775807", i64::MAX),
+            ("0", 0),
+        ] {
+            let draft = prepare_set_scalar_integer_draft(value, raw).unwrap();
+            assert_eq!((draft.raw(), draft.value()), (raw, expected));
+        }
+        for bad in ["", "1.5", "1e2", " 1", "true", "01", "9223372036854775808"] {
+            assert!(prepare_set_scalar_integer_draft(value, bad).is_err());
+        }
+        assert!(matches!(
+            prepare_set_scalar_integer_draft(destination, "1"),
+            Err(NumericError::UnsupportedField)
+        ));
+        // The generic numeric API must not interpret the descriptor's Any field.
+        assert_eq!(
+            prepare_numeric_draft(value, NumericEdit::Literal("1")),
+            Err(NumericError::UnsupportedField)
+        );
     }
 }

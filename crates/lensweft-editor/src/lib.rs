@@ -16,28 +16,35 @@ pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
     excel_read_file_v1_fields, file_copy_authoring_fields, file_list_authoring_fields,
     file_mkdir_authoring_fields, file_move_authoring_fields, file_unzip_authoring_fields,
-    file_write_text_authoring_fields, request_input_schema_valid, set_variable_text_fields,
-    system_choose_file_authoring_fields, system_choose_folder_authoring_field, Bindings,
-    CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, EXCEL_READ_FILE_ID,
-    FILE_WRITE_TEXT_ID, SET_VARIABLE_ID, SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID,
+    file_write_text_authoring_fields, request_input_schema_valid, set_variable_scalar_fields,
+    set_variable_scalar_type, set_variable_text_fields, system_choose_file_authoring_fields,
+    system_choose_folder_authoring_field, Bindings, CatalogAction, Change, Input, Scalar, Scope,
+    TextField, Variable, EXCEL_READ_FILE_ID, FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
+    SET_VARIABLE_SCALAR_VERSION, SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID,
 };
 pub use date::Date;
 pub use if_v2::{IfV2Condition, IfV2Target};
+pub mod date_ops;
+pub mod list_text;
 pub mod numeric_draft;
+pub mod scalar_ops;
+pub mod text_index;
+
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
 pub mod workflow;
 
 /// Canonical types that the exact Workflow Input declaration command admits.
-/// Existing order is preserved; V35 adds Boolean and signed Integer only.
+/// Preserve existing ordering and append the civil Date input.
 /// This list is authoring metadata, not a grant to bind or execute any Action.
-pub const WORKFLOW_INPUT_TYPES: [Scalar; 6] = [
+pub const WORKFLOW_INPUT_TYPES: [Scalar; 7] = [
     Scalar::Text,
     Scalar::FilePath,
     Scalar::DataTable,
     Scalar::Record,
     Scalar::Boolean,
     Scalar::Integer,
+    Scalar::Date,
 ];
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -347,7 +354,6 @@ impl WorkflowDocument {
                 (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
                     || (matches!(v.ty, Scalar::ExcelSession | Scalar::WordSession)
                         && v.scope != Scope::Local)
-                    || (v.ty == Scalar::Integer && v.scope != Scope::Input)
             })
         {
             return Err(EditError::InvalidScope);
@@ -551,8 +557,19 @@ impl EditorSession {
         };
         let request_input_v2 =
             |id: &str, version| persisted_draft && action::is_request_input_v2_profile(id, version);
+        let typed_profile = |id: &str, version| {
+            matches!(
+                (id, version),
+                ("data.extract_json", 1 | 2)
+                    | ("text.join" | "text.length", 1)
+                    | (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION)
+            ) || date_ops::DateOperation::from_identity(id, version).is_some()
+                || list_text::ListTextOperation::from_identity(id, version).is_some()
+                || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
+                || text_index::Operation::resolve(id, version).is_some()
+        };
         let check_binding_edit = |id: &str, version| {
-            (id, version) == ("data.extract_json", 1)
+            typed_profile(id, version)
                 || wait_milliseconds(id, version)
                 || (persisted_draft
                     && matches!(
@@ -613,7 +630,7 @@ impl EditorSession {
             // Always validate complete workflow bytes and flow dependencies.
             Command::SetBindingWithLocal { .. } => true,
             Command::InsertAction { action, .. } => {
-                (action.id(), action.version()) == ("data.extract_json", 1)
+                typed_profile(action.id(), action.version())
                     || (persisted_draft && text_insert_preflights_capacity_only(action))
                     || wait_milliseconds(action.id(), action.version())
                     || request_input_v2(action.id(), action.version())
@@ -671,7 +688,7 @@ impl EditorSession {
                         ))
             }
             Command::InsertActionWithLocal { action, .. } => {
-                (action.id(), action.version()) == ("data.extract_json", 1)
+                typed_profile(action.id(), action.version())
                     || (persisted_draft
                         && matches!(
                             (action.id(), action.version()),
@@ -787,16 +804,21 @@ impl EditorSession {
             Command::DeclareWorkflowInput { variable, .. } => {
                 // New scalar declarations must fit the bounded wire before either
                 // public Editor or persisted Draft exposes a revision or Undo.
-                matches!(variable.ty, Scalar::Boolean | Scalar::Integer)
-                    || (persisted_draft
-                        && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
+                matches!(
+                    variable.ty,
+                    Scalar::Boolean | Scalar::Integer | Scalar::Date
+                ) || (persisted_draft && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
             }
             Command::AddVariable { variable, .. } => {
                 persisted_draft
                     && variable.scope == Scope::Local
                     && matches!(
                         variable.ty,
-                        Scalar::Json | Scalar::DataTable | Scalar::Record | Scalar::List
+                        Scalar::Integer
+                            | Scalar::Json
+                            | Scalar::DataTable
+                            | Scalar::Record
+                            | Scalar::List
                     )
             }
             Command::InsertIf { .. } | Command::InsertIfV2 { .. } => persisted_draft,
@@ -806,7 +828,7 @@ impl EditorSession {
             } => persisted_draft,
             _ => false,
         };
-        // Prior-produced Text needs whole-document admission, including
+        // Prior-produced values need whole-document admission, including
         // a producer edit/move/delete that could strand an existing consumer.
         // Keep the old fast path and wire checks for unrelated work.
         let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
@@ -957,8 +979,16 @@ impl EditorSession {
                     (
                         "data.extract_json" | FILE_WRITE_TEXT_ID | EXCEL_READ_FILE_ID,
                         1
+                    ) | ("data.extract_json", 2)
+                        | ("text.join", 1)
+                ) || crate::date_ops::DateOperation::from_identity(action.id(), action.version())
+                    .is_some()
+                    || crate::list_text::ListTextOperation::from_identity(
+                        action.id(),
+                        action.version(),
                     )
-                ) {
+                    .is_some()
+                {
                     return Err(EditError::InvalidBinding);
                 }
                 self.insert(slot, node_id, action, Some(variable))
@@ -1044,6 +1074,7 @@ impl EditorSession {
             variable.ty,
             Scalar::Text
                 | Scalar::Boolean
+                | Scalar::Integer
                 | Scalar::DataTable
                 | Scalar::Json
                 | Scalar::List

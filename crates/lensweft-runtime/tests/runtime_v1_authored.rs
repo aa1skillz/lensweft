@@ -171,7 +171,13 @@ fn authored_trim_then_replace_runs_one_pinned_wire_without_changing_draft() {
             .iter()
             .map(|(destination, value)| match value {
                 Value::Text(text) => (destination.as_str(), text.as_str()),
-                Value::Boolean(_) => panic!("expected only the two declared Text outputs"),
+                Value::Boolean(_)
+                | Value::Integer(_)
+                | Value::Date(_)
+                | Value::Json(_)
+                | Value::ListText(_) => {
+                    panic!("expected only the two declared Text outputs")
+                }
             })
             .collect::<Vec<_>>(),
         [
