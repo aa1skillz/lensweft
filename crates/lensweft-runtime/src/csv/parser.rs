@@ -49,7 +49,7 @@ pub(crate) fn checked_records<'a, E: 'a>(
         }
         chars.peek()?;
         let mut row = Vec::new();
-        let mut width = 0;
+        let mut count = 0;
         let mut until_check = 0;
         let mut field = String::new();
         let mut quoted = false;
@@ -89,22 +89,22 @@ pub(crate) fn checked_records<'a, E: 'a>(
                     }
                 }
                 Some(',') => {
-                    width += 1;
+                    count += 1;
                     let cell = std::mem::take(&mut field);
-                    if width <= most {
+                    if count <= most {
                         row.push(cell);
                     }
                     closed = false;
                 }
                 None | Some('\r' | '\n') => {
-                    if width > 0 || !field.is_empty() || closed {
-                        width += 1;
+                    if count > 0 || !field.is_empty() || closed {
+                        count += 1;
                         row.push(field);
                     }
                     line += 1;
-                    if width > most {
+                    if count > most {
                         failed = true;
-                        return Some((line - 1, Err(Failure::Wide(width))));
+                        return Some((line - 1, Err(Failure::Wide(count))));
                     }
                     return Some((line - 1, Ok(row)));
                 }

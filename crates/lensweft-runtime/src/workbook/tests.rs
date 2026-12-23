@@ -28,6 +28,10 @@ fn refused(bytes: &[u8], name: &str, range: &str) -> ReadError {
     read(bytes, name, range).unwrap_err()
 }
 
+fn over_limit(what: Quantity, found: u64, limit: usize) -> ReadError {
+    what.within(found, limit).unwrap_err().into()
+}
+
 #[test]
 fn a_range_is_cells_or_whole_columns_and_nothing_else() {
     let area = |columns, rows| Some(Area { columns, rows });
@@ -171,33 +175,40 @@ fn the_sheet_name_is_exact() {
 
 #[test]
 fn a_sheet_over_the_limits_is_refused_but_a_smaller_range_is_read() {
+    // 1,000 columns. Blank cells up to the last value count as cells.
     let wide = |rows: usize| {
         let mut all = String::from("<row>");
-        for column in 0..64 {
+        for column in 0..1000 {
             all += &format!(r#"<c t="inlineStr"><is><t>c{column}</t></is></c>"#);
         }
-        all += "</row>";
-        all + &format!("<row>{}</row>", "<c><v>1</v></c>".repeat(64)).repeat(rows - 1)
+        all + &format!(r#"</row><row r="{rows}"><c><v>1</v></c></row>"#)
     };
-    let full = xlsx(&[("Data", &wide(64))], &[]);
-    assert_eq!(read(&full, "Data", "").unwrap().rows.len(), 63);
-    let over = xlsx(&[("Data", &wide(65))], &[]);
-    assert_eq!(refused(&over, "Data", ""), ReadError::TooLarge);
-    assert_eq!(read(&over, "Data", "A1:B65").unwrap().rows.len(), 64);
+    for rows in [1999, 2000] {
+        let full = xlsx(&[("Data", &wide(rows))], &[]);
+        assert_eq!(read(&full, "Data", "").unwrap().rows.len(), rows - 1);
+    }
+    let over = xlsx(&[("Data", &wide(2001))], &[]);
+    let cells = |found| over_limit(Quantity::TableCells, found, MAX_TABLE_CELLS);
+    assert_eq!(refused(&over, "Data", ""), cells(2_001_000));
+    assert_eq!(read(&over, "Data", "A1:B2001").unwrap().rows.len(), 2000);
     // Two cells at opposite corners describe a sheet of 17 billion cells.
     let corners = r#"<row r="1"><c r="A1"><v>1</v></c></row>
         <row r="1048576"><c r="XFD1048576"><v>1</v></c></row>"#;
     let sparse = xlsx(&[("Data", corners)], &[]);
-    assert_eq!(refused(&sparse, "Data", ""), ReadError::TooLarge);
+    assert_eq!(refused(&sparse, "Data", ""), cells(1_048_576 * 16_384));
     assert_eq!(shown(&read(&sparse, "Data", "A1").unwrap()), [["1"]]);
-    let text = "x".repeat(MAX_SHEET_TEXT);
+    let text = "x".repeat(MAX_TABLE_TEXT);
     let long = xlsx(&[("Data", &rows(&[&[&text]]))], &[]);
     assert!(read(&long, "Data", "").is_ok());
     let long = xlsx(&[("Data", &rows(&[&[&text], &["y"]]))], &[]);
-    assert_eq!(refused(&long, "Data", ""), ReadError::TooLarge);
+    let found = MAX_TABLE_TEXT as u64 + 1;
     assert_eq!(
-        refused(&vec![b'P'; MAX_WORKBOOK_BYTES + 1], "Data", ""),
-        ReadError::TooLarge
+        refused(&long, "Data", ""),
+        over_limit(Quantity::TableText, found, MAX_TABLE_TEXT)
+    );
+    assert_eq!(
+        refused(&vec![b'P'; MAX_TABLE_FILE_BYTES + 1], "Data", ""),
+        over_limit(Quantity::FileBytes, found, MAX_TABLE_FILE_BYTES)
     );
 }
 
@@ -212,6 +223,60 @@ fn an_archive_that_unpacks_into_too_much_is_refused() {
     let names: Vec<_> = (0..=MAX_PARTS).map(|n| n.to_string()).collect();
     let parts: Vec<_> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
     assert_eq!(refused(&archive(&parts), "Data", ""), ReadError::TooLarge);
+    let tags = vec![b'<'; MAX_STRING_TAGS + 1];
+    let bomb = archive(&[("xl/sharedStrings.xml", &tags)]);
+    assert_eq!(refused(&bomb, "Data", ""), ReadError::TooLarge);
+}
+
+/// The archive check alone, on parts with these names and sizes.
+fn unpacks(parts: &[(&str, &[u8])]) -> Result<(), ReadError> {
+    let refused = Cell::new(None);
+    unpacks_within_limits(Checked::new(&archive(parts), &|| Ok(()), &refused))
+}
+
+#[test]
+fn only_sheets_and_shared_strings_may_unpack_into_more() {
+    let large = vec![b' '; MAX_UNPACKED + 1];
+    for (name, expected) in [
+        ("xl/worksheets/sheet1.xml", Ok(())),
+        ("XL\\Worksheets\\Sheet1.xml", Ok(())),
+        ("xl/sharedStrings.xml", Ok(())),
+        ("xl/workbook.xml", Err(ReadError::TooLarge)),
+        ("xl/worksheets/styles.xml", Err(ReadError::TooLarge)),
+        ("sheet1.xml", Err(ReadError::TooLarge)),
+    ] {
+        assert_eq!(unpacks(&[(name, &large)]), expected, "{name}");
+    }
+    // calamine takes the part that the package names for the workbook and
+    // keeps it in memory, whatever it is called.
+    let sheet = "xl/worksheets/sheet1.xml";
+    let wide: Vec<u8> = "xl/worksheets/a".bytes().flat_map(|b| [b, 0]).collect();
+    for (named, expected) in [
+        (&b"xl/workbook.xml"[..], Ok(())),
+        (b"xl/worksheets/sheet1.xml", Err(ReadError::TooLarge)),
+        (b"XL\\WORKSHEETS\\sheet1.xml", Err(ReadError::TooLarge)),
+        (b"xl/sharedStrings.xml", Err(ReadError::TooLarge)),
+        (b"xl/work&#115;heets/sheet1.xml", Err(ReadError::TooLarge)),
+        (&wide, Err(ReadError::TooLarge)),
+    ] {
+        for rels in ["_rels/.rels", "_RELS\\.rels"] {
+            assert_eq!(unpacks(&[(sheet, &large), (rels, named)]), expected);
+        }
+    }
+}
+
+#[test]
+fn sheets_that_unpack_into_too_much_together_are_refused() {
+    let half = vec![b' '; MAX_UNPACKED_CELLS / 2];
+    let parts = |last: &'static [u8]| {
+        unpacks(&[
+            ("xl/worksheets/sheet1.xml", &half),
+            ("xl/worksheets/sheet2.xml", &half),
+            ("xl/sharedStrings.xml", last),
+        ])
+    };
+    assert_eq!(parts(b""), Ok(()));
+    assert_eq!(parts(b" "), Err(ReadError::TooLarge));
 }
 
 #[test]
@@ -223,7 +288,7 @@ fn an_old_workbook_cannot_describe_more_than_is_read() {
     // One long shared string that many cells use, continued over records.
     let long = "é".repeat(30_000);
     let uses = |count: u16| (0..count).flat_map(|row| shared(row, 0, 0)).collect();
-    let book = xls(&[("Data", uses(400))], &[&long]);
+    let book = xls(&[("Data", uses(1200))], &[&long]);
     assert_eq!(refused(&book, "Data", ""), ReadError::TooLarge);
     let book = xls(
         &[
