@@ -567,3 +567,7 @@ fn u1_inline_fields_have_names_roles_and_reasons(cx: &mut TestAppContext) {
         keys(cx, "escape");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[path = "../review5_inline_test.rs"]
+mod review5_inline_test;
