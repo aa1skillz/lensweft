@@ -808,6 +808,8 @@ pub(super) struct NativeReport<'a> {
     pub(super) variables: &'a [lensweft_editor::Variable],
     /// Authored step titles by exact ID, from the accepted Summary.
     pub(super) titles: Vec<(lensweft_editor::Id, String)>,
+    /// A failure inside a loop: its step and item, or the loop and its limit.
+    pub(super) loop_failure: Option<String>,
     /// Room for Return to editing beside the tabs instead of a footer row.
     pub(super) inline_back: bool,
     pub(super) on_page: OnPage,
@@ -1138,12 +1140,18 @@ fn supported_actions(locale: Locale) -> String {
     format!("{heading}: {profiles}")
 }
 
-/// One wording for the live observer and the terminal trace.
-pub(super) fn phase_label(phase: Phase, locale: Locale) -> &'static str {
+/// One wording for the live observer and the terminal trace. A loop's own
+/// event names its item number and total.
+pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
     match phase {
         Phase::Started => label(locale, "Started", "Đã bắt đầu"),
         Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
-        Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+        Phase::Iteration { number, total } => {
+            return super::loop_progress::text(&[(number, total)], locale)
+                .unwrap_or_default()
+                .into();
+        }
+        Phase::Selected(lensweft_editor::Branch::Body) => {
             label(locale, "Loop iteration", "Lượt lặp")
         }
         Phase::Selected(lensweft_editor::Branch::Then) => {
@@ -1153,6 +1161,7 @@ pub(super) fn phase_label(phase: Phase, locale: Locale) -> &'static str {
             label(locale, "Else selected", "Đã chọn nhánh Khác")
         }
     }
+    .into()
 }
 
 fn output_type(value: &Value) -> &'static str {
@@ -1336,7 +1345,17 @@ fn native_report_details(
         );
     }
 
-    if let Some(node) = &report.rejected_node {
+    if let Some(text) = &native.loop_failure {
+        details = details.child(
+            div()
+                .id("run-results-loop-failure")
+                .debug_selector(|| "run-results-loop-failure".into())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .whitespace_normal()
+                .child(text.clone()),
+        );
+    } else if let Some(node) = &report.rejected_node {
         details = details.child(format!(
             "{}: {}",
             if matches!(report.terminal, NativeTerminal::Rejected(_)) {
@@ -1579,7 +1598,7 @@ fn native_report_details(
                     } else {
                         theme.muted
                     }))
-                    .child(phase),
+                    .child(phase.to_owned()),
             ),
         );
     }

@@ -183,12 +183,25 @@ impl Studio {
         } else {
             CONTROL_WIDTH
         });
-        let label = self.locale.label(Msg::Source("Go to If", "Về bước Nếu"));
-        let short = self.locale.label(Msg::Source("If", "Nếu"));
-        let expanded = self.locale.label(Msg::Source(
-            "Go to controlling If",
-            "Về bước Nếu điều khiển",
-        ));
+        let in_loop = parent.as_ref().is_some_and(|paint| {
+            self.document
+                .editable()
+                .is_some_and(|draft| draft.is_loop(&paint.parent))
+        });
+        let [label, short, expanded] = if in_loop {
+            [
+                Msg::Source("Go to loop", "Về vòng lặp"),
+                Msg::Source("Loop", "Lặp"),
+                Msg::Source("Go to enclosing loop", "Về vòng lặp chứa bước này"),
+            ]
+        } else {
+            [
+                Msg::Source("Go to If", "Về bước Nếu"),
+                Msg::Source("If", "Nếu"),
+                Msg::Source("Go to controlling If", "Về bước Nếu điều khiển"),
+            ]
+        }
+        .map(|text| self.locale.label(text));
         let command = crate::studio::palette::Command::ReturnBranchCaller;
         let back_label = command.label(self.locale);
         let back_caption = self.locale.label(Msg::Source("Return", "Quay lại"));

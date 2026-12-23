@@ -5,11 +5,15 @@ use crate::model::{Sequence, Target};
 
 type Coordinate = (f32, f32);
 
+pub const LOOP_CAPTION: Msg = Msg::Source("Each item", "Mỗi phần tử");
+
 pub struct Graph<'a> {
     orientation: Orientation,
     pub size: Coordinate,
     pub segments: Vec<(Coordinate, Coordinate)>,
     pub arrows: Vec<Coordinate>,
+    /// Where a loop's return line meets the side of its card.
+    pub returns: Vec<Coordinate>,
     pub items: Vec<Item<'a>>,
 }
 
@@ -48,6 +52,7 @@ impl<'a> Graph<'a> {
             size: (0., 0.),
             segments: Vec::new(),
             arrows: Vec::new(),
+            returns: Vec::new(),
             items: Vec::new(),
         };
         let cross_size = match &mut widths {
@@ -128,6 +133,28 @@ impl<'a> Graph<'a> {
                 self.line(join, then_c, join, else_c);
                 self.push(join - 4., c, 8., 8., Kind::Join);
                 p = join;
+            } else if let Node::ForEach { id, body, .. } = node {
+                let body_seq = sequence.branch(id, Branch::Body, body);
+                let body_width = match widths {
+                    Widths::Cached(pairs) => pairs.pop().expect("one width pair per loop").0,
+                    #[cfg(test)]
+                    Widths::Recursive => self.lane_width(&body_seq),
+                };
+                // Down through the body, then back beside it to the loop card.
+                let card = p - node_length / 2.;
+                let start = p + self.loop_lead();
+                self.line(p, c, start, c);
+                self.branch_label(start, c, LOOP_CAPTION);
+                let end = self.sequence(&body_seq, start, c, widths);
+                let turn = end + 8.;
+                let rail = c - (body_width + Self::PAD) / 2.;
+                self.line(end, c, turn, c);
+                self.line(turn, rail, turn, c);
+                self.line(card, rail, turn, rail);
+                self.line(card, rail, card, c - node_width / 2.);
+                self.returns.push(self.xy(card, c - node_width / 2. - 1.));
+                self.push(turn - 4., c, 8., 8., Kind::Join);
+                p = turn;
             }
         }
         self.gap(sequence.target(sequence.nodes.len()), p, c)
@@ -159,6 +186,10 @@ impl<'a> Graph<'a> {
                 let left = self.measure(then_body, widths);
                 widths.push((left, right));
                 width = width.max(left + right + Self::PAD);
+            } else if let Node::ForEach { body, .. } = node {
+                let inner = self.measure(body, widths);
+                widths.push((inner, 0.));
+                width = width.max(inner + 2. * Self::PAD);
             }
         }
         width
@@ -185,6 +216,9 @@ impl<'a> Graph<'a> {
                     + self.lane_width(&sequence.branch(id, Branch::Else, else_body))
                     + Self::PAD;
                 width = width.max(both);
+            } else if let Node::ForEach { id, body, .. } = node {
+                let inner = self.lane_width(&sequence.branch(id, Branch::Body, body));
+                width = width.max(inner + 2. * Self::PAD);
             }
         }
         width
@@ -204,6 +238,14 @@ impl<'a> Graph<'a> {
         match self.orientation {
             Orientation::Vertical => (52., 228.),
             Orientation::Horizontal => (176., 60.),
+        }
+    }
+
+    // Room for the loop caption between the card and the first gap.
+    fn loop_lead(&self) -> f32 {
+        match self.orientation {
+            Orientation::Vertical => 32.,
+            Orientation::Horizontal => 96.,
         }
     }
 

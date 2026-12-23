@@ -10,6 +10,7 @@ mod edit_fields;
 pub use edit_fields::{DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS};
 mod if_structure;
 mod if_v2;
+mod loop_edit;
 mod prior_text;
 mod saved_local;
 pub use action::{
@@ -174,12 +175,16 @@ impl Node {
         }
     }
 
+    /// Every child sequence in authored order: Then and Else of an If, or the
+    /// body of a loop. An action has none.
+    pub fn arms(&self) -> impl DoubleEndedIterator<Item = (Branch, &[Node])> {
+        [Branch::Body, Branch::Then, Branch::Else]
+            .into_iter()
+            .filter_map(|branch| Some((branch, self.branch(branch)?)))
+    }
+
     fn children(&self) -> impl Iterator<Item = &Node> {
-        let (first, second): (&[Node], &[Node]) = match self {
-            Self::ForEach { body, .. } => (body, &[]),
-            _ => self.if_branches().unwrap_or((&[], &[])),
-        };
-        first.iter().chain(second)
+        self.arms().flat_map(|(_, nodes)| nodes)
     }
 }
 
@@ -316,6 +321,41 @@ pub enum Command {
         revision: u64,
         scope: Vec<BranchStep>,
         node_id: Id,
+    },
+    /// Delete one loop, its body and its item declaration from its exact
+    /// current parent sequence.
+    DeleteForEach {
+        workflow: Id,
+        revision: u64,
+        scope: Vec<BranchStep>,
+        node_id: Id,
+    },
+    /// Move a loop with its body within its exact current parent sequence.
+    MoveForEach {
+        slot: InsertionSlot,
+        node_id: Id,
+    },
+    /// Copy a loop into the gap directly after it. `nodes` pairs every node of
+    /// the subtree with a fresh ID, `items` every loop item with a fresh one.
+    DuplicateForEach {
+        slot: InsertionSlot,
+        node_id: Id,
+        nodes: Vec<(Id, Id)>,
+        items: Vec<(Id, Variable)>,
+    },
+    /// Repeat a saved loop over another list proven at its position.
+    SetForEachItems {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        items: Id,
+    },
+    /// Rename the item that a saved loop declares. Its ID does not change.
+    RenameForEachItem {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        name: String,
     },
     /// Move earlier or later within slot.scope. Both anchors refer to the
     /// sequence before removal. Either gap touching the source is a no-op.
@@ -507,10 +547,18 @@ enum UndoEntry {
         node_id: Id,
         previous: IfV2Condition,
     },
+    ForEachItems {
+        node_id: Id,
+        previous: Id,
+    },
+    VariableName {
+        index: usize,
+        previous: String,
+    },
     Insertion {
         scope: Vec<BranchStep>,
         index: usize,
-        added_local: bool,
+        added_locals: usize,
     },
     Deletion {
         scope: Vec<BranchStep>,
@@ -1131,12 +1179,45 @@ impl EditorSession {
                 revision,
                 scope,
                 node_id,
-            } => self.delete_if_v2(&workflow, revision, scope, &node_id),
+            } => self.delete_container(&workflow, revision, scope, &node_id, if_v2_index),
+            Command::DeleteForEach {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            } => self.delete_container(&workflow, revision, scope, &node_id, for_each_index),
+            Command::DuplicateForEach {
+                slot,
+                node_id,
+                nodes,
+                items,
+            } => self.duplicate_for_each(slot, &node_id, nodes, items),
+            Command::SetForEachItems {
+                workflow,
+                revision,
+                node_id,
+                items,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_for_each_items(node_id, items)
+            }
+            Command::RenameForEachItem {
+                workflow,
+                revision,
+                node_id,
+                name,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.rename_for_each_item(&node_id, name)
+            }
             Command::MoveAction { slot, node_id } => {
                 self.move_in_sequence(slot, node_id, action_index)
             }
             Command::MoveIfV2 { slot, node_id } => {
                 self.move_in_sequence(slot, node_id, if_v2_index)
+            }
+            Command::MoveForEach { slot, node_id } => {
+                self.move_in_sequence(slot, node_id, for_each_index)
             }
             Command::Undo => self.undo(),
             Command::SetOrientation(orientation) => {
@@ -1245,7 +1326,7 @@ impl EditorSession {
                 action,
             },
         );
-        let added_local = variable.is_some();
+        let added_locals = usize::from(variable.is_some());
         if let Some(local) = variable {
             self.push_local(local);
         }
@@ -1255,7 +1336,7 @@ impl EditorSession {
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
-                added_local,
+                added_locals,
             },
         );
         Ok(())
@@ -1286,7 +1367,7 @@ impl EditorSession {
         let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
         body.insert(index, node);
-        let added_local = local.is_some();
+        let added_locals = usize::from(local.is_some());
         if let Some(item) = local {
             self.push_local(item);
         }
@@ -1296,7 +1377,7 @@ impl EditorSession {
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
-                added_local,
+                added_locals,
             },
         );
         Ok(())
@@ -1421,11 +1502,11 @@ impl EditorSession {
             UndoEntry::Insertion {
                 scope,
                 index,
-                added_local,
+                added_locals,
             } => {
                 // Reversing edits in order restores the sequence and index of each entry.
                 body_at(&mut self.document.body, scope)?.remove(*index);
-                if *added_local {
+                for _ in 0..*added_locals {
                     self.pop_local()?;
                 }
             }
@@ -1448,6 +1529,19 @@ impl EditorSession {
             }
             UndoEntry::ConditionV2 { node_id, previous } => {
                 condition_v2_mut(&mut self.document.body, node_id)?.clone_from(previous);
+            }
+            UndoEntry::ForEachItems { node_id, previous } => {
+                loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
+                    .clone_from(previous);
+            }
+            UndoEntry::VariableName { index, previous } => {
+                self.document
+                    .variables
+                    .ordered
+                    .get_mut(*index)
+                    .ok_or(EditError::InvalidScope)?
+                    .name
+                    .clone_from(previous);
             }
             UndoEntry::Binding { node_id, previous } => {
                 action_mut(&mut self.document.body, node_id)?.clone_from(previous);
@@ -1513,7 +1607,15 @@ impl EditorSession {
         {
             return Err(EditError::InvalidId);
         }
-        // Apply authoring rules only to new declarations. Keep v1 imports lossless.
+        self.validate_variable_name(display_name, None)
+    }
+
+    // Apply authoring rules only to new or renamed declarations. Keep v1 imports lossless.
+    fn validate_variable_name(
+        &self,
+        display_name: &str,
+        renamed: Option<&Id>,
+    ) -> Result<(), EditError> {
         let name = display_name.trim();
         if name.is_empty() || name != display_name || name.chars().any(char::is_control) {
             return Err(EditError::InvalidVariableName);
@@ -1523,7 +1625,7 @@ impl EditorSession {
             .document
             .variables()
             .iter()
-            .any(|v| v.name.trim().to_lowercase() == folded)
+            .any(|v| Some(&v.id) != renamed && v.name.trim().to_lowercase() == folded)
         {
             return Err(EditError::InvalidVariableName);
         }
@@ -1566,6 +1668,12 @@ fn action_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
 fn if_v2_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
     body.iter()
         .position(|node| matches!(node, Node::IfV2 { id, .. } if id == node_id))
+        .ok_or(EditError::InvalidScope)
+}
+
+fn for_each_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
+    body.iter()
+        .position(|node| matches!(node, Node::ForEach { id, .. } if id == node_id))
         .ok_or(EditError::InvalidScope)
 }
 

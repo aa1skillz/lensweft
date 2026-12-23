@@ -421,12 +421,9 @@ impl<'a> ReadOperation<'a> {
 pub fn file_needs(document: &WorkflowDocument) -> Vec<FileNeed> {
     fn visit(document: &WorkflowDocument, nodes: &[Node], needs: &mut Vec<FileNeed>) {
         for node in nodes {
-            match node {
-                Node::Action { id, action } => {
-                    let variable = |id: &Id| document.variables().iter().find(|v| &v.id == id);
-                    let Ok(read) = ReadOperation::admit(action, variable) else {
-                        continue;
-                    };
+            let variable = |id: &Id| document.variables().iter().find(|v| &v.id == id);
+            if let Node::Action { id, action } = node {
+                if let Ok(read) = ReadOperation::admit(action, variable) {
                     needs.push(FileNeed {
                         node: id.clone(),
                         action: action.id(),
@@ -438,20 +435,9 @@ pub fn file_needs(document: &WorkflowDocument) -> Vec<FileNeed> {
                         },
                     });
                 }
-                Node::ForEach { body, .. } => visit(document, body, needs),
-                Node::If {
-                    then_body,
-                    else_body,
-                    ..
-                }
-                | Node::IfV2 {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    visit(document, then_body, needs);
-                    visit(document, else_body, needs);
-                }
+            }
+            for (_, body) in node.arms() {
+                visit(document, body, needs);
             }
         }
     }

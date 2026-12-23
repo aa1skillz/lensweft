@@ -7,6 +7,7 @@ const SHOWN: usize = 6;
 
 impl Active {
     pub(super) fn observe(&mut self, update: StepUpdate) {
+        self.loops.observe_live(update.ordinal, &update.event);
         let expected = self.latest().map_or(0, |last| last.ordinal + 1);
         self.missed_events |= update.ordinal > expected;
         if self.observed.len() == SHOWN {

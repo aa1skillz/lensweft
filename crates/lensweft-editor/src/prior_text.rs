@@ -390,6 +390,22 @@ impl EditorSession {
         Ok(tables)
     }
 
+    /// The same choice for a saved loop: lists proven before it runs.
+    pub fn saved_for_each_sources(
+        &self,
+        workflow: &Id,
+        revision: u64,
+        node: &Id,
+    ) -> Result<Vec<&Id>, EditError> {
+        self.check_target(workflow, revision)?;
+        let Some(Node::ForEach { id, .. }) =
+            all_nodes(self.document().body()).find(|candidate| candidate.id() == node)
+        else {
+            return Err(EditError::InvalidScope);
+        };
+        self.available_sources(Cursor::Before(id), Scalar::List, None)
+    }
+
     fn available_sources(
         &self,
         cursor: Cursor<'_>,
