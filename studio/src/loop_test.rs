@@ -525,6 +525,80 @@ fn loop_item_is_a_source_inside_its_body_only(app: &mut TestAppContext) {
     }
 }
 
+/// Cycle a choice of the open form until it names the wanted variable.
+fn choose_row(studio: &Entity<Studio>, cx: &mut VisualTestContext, row: usize, wanted: &str) {
+    for _ in 0..12 {
+        tab_to(studio, cx, "choice", |s, _| {
+            match &s.picker.as_ref()?.phase {
+                Phase::Bindings(form) => form.test_row_focus(row, false),
+                _ => None,
+            }
+        });
+        let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
+            Phase::Bindings(form) => form.test_choice(row),
+            _ => None,
+        });
+        if chosen.is_some_and(|label| label.starts_with(wanted)) {
+            return;
+        }
+        keys(cx, "space");
+    }
+    panic!("row {row} never offers {wanted}");
+}
+
+#[gpui::test]
+fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppContext) {
+    for (locale, extent) in [
+        (Locale::En, SIZES[0]),
+        (Locale::Vi, SIZES[1]),
+        (Locale::En, SIZES[2]),
+    ] {
+        let (studio, cx) = mount(app, &nested(), locale, extent, View::Steps);
+        let submit = |cx: &mut VisualTestContext| {
+            tab_to(&studio, cx, "Apply", |s, _| {
+                s.picker.as_ref().map(|picker| picker.submit.clone())
+            });
+            keys(cx, "enter");
+            studio.read_with(cx, |s, _| {
+                let refused = s.picker.as_ref().map(|picker| &picker.error);
+                assert!(refused.is_none(), "{refused:?}");
+            });
+        };
+        let source = |cx: &mut VisualTestContext| {
+            let body = body(&studio, cx);
+            let step = &body[2]["body"][1]["body"][1];
+            assert_eq!(step["action"], "file.read_text");
+            step["inputs"]["path"].clone()
+        };
+        select(&studio, cx, "trim_line");
+        keys(cx, "a");
+        cx.simulate_input("file.read_text");
+        keys(cx, "enter");
+        choose_row(&studio, cx, 0, "Line ");
+        choose_row(&studio, cx, 2, "End");
+        submit(cx);
+        assert_eq!(source(cx), json!({"kind":"variable","id":"line"}));
+        assert_eq!(undo_depth(&studio, cx), 1);
+
+        // The saved step opens with its own choice and takes the outer item.
+        tab_to(&studio, cx, "Edit all fields", |s, _| {
+            Some(s.edit_all_focus.clone())
+        });
+        keys(cx, "enter");
+        let opened = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
+            Phase::Bindings(form) => form.test_choice(0),
+            _ => None,
+        });
+        assert!(opened.is_some_and(|label| label.starts_with("Line ")));
+        choose_row(&studio, cx, 0, "File ");
+        submit(cx);
+        assert_eq!(source(cx), json!({"kind":"variable","id":"file"}));
+        assert_eq!(undo_depth(&studio, cx), 2);
+        keys(cx, "ctrl-z");
+        assert_eq!(source(cx), json!({"kind":"variable","id":"line"}));
+    }
+}
+
 #[gpui::test]
 fn loop_outline_enters_body_and_folds(app: &mut TestAppContext) {
     for locale in [Locale::En, Locale::Vi] {
