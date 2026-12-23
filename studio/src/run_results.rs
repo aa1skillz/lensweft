@@ -21,6 +21,9 @@ use std::{
 };
 
 const HISTORY_LIMIT: usize = 8;
+// Every event of a run without loops fits: 256 steps, three phases each.
+// A loop can report many thousands, so show the end of a longer trace.
+const TRACE_LIMIT: usize = 1_024;
 const HISTORY_INPUT_LIMIT: usize = 24;
 const TEXT_CHARACTER_LIMIT: usize = 160;
 // An uncomplicated accepted success can put real step states first.
@@ -800,6 +803,8 @@ pub(super) struct NativeReport<'a> {
     pub(super) variables: &'a [lensweft_editor::Variable],
     /// Authored step titles by exact ID, from the accepted Summary.
     pub(super) titles: Vec<(lensweft_editor::Id, String)>,
+    /// A failure inside a loop: its step and item, or the loop and its limit.
+    pub(super) loop_failure: Option<String>,
     /// Room for Return to editing beside the tabs instead of a footer row.
     pub(super) inline_back: bool,
 }
@@ -1214,7 +1219,17 @@ fn native_report_details(
         );
     }
 
-    if let Some(node) = &report.rejected_node {
+    if let Some(text) = &native.loop_failure {
+        details = details.child(
+            div()
+                .id("run-results-loop-failure")
+                .debug_selector(|| "run-results-loop-failure".into())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .whitespace_normal()
+                .child(text.clone()),
+        );
+    } else if let Some(node) = &report.rejected_node {
         details = details.child(format!(
             "{}: {}",
             label(locale, "Rejected step", "Bước bị từ chối"),
@@ -1375,16 +1390,34 @@ fn native_report_details(
     // Runtime V1 bounds authored nodes to 256, with at most three phases
     // per node. Debugger exposes the actual full accepted terminal trace;
     // History retains a compact recent excerpt, not a second archival copy.
-    let first = if full_trace {
-        0
+    let first = report.events.len().saturating_sub(if full_trace {
+        TRACE_LIMIT
     } else {
-        report.events.len().saturating_sub(HISTORY_LIMIT)
-    };
+        HISTORY_LIMIT
+    });
+    if full_trace && first > 0 {
+        history = history.child(
+            run_rows::note(
+                theme,
+                label(
+                    locale,
+                    "Showing the last 1,024 events",
+                    "Chỉ hiện 1.024 sự kiện cuối",
+                ),
+            )
+            .px_2(),
+        );
+    }
     for (index, event) in report.events.iter().enumerate().skip(first) {
+        let item;
         let phase = match event.phase {
             Phase::Started => label(locale, "Started", "Đã bắt đầu"),
             Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
-            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+            Phase::Iteration { number, total } => {
+                item = loop_progress::text(&[(number, total)], locale).expect("one item");
+                &item
+            }
+            Phase::Selected(lensweft_editor::Branch::Body) => {
                 label(locale, "Loop iteration", "Lượt lặp")
             }
             Phase::Selected(lensweft_editor::Branch::Then) => {
@@ -1426,7 +1459,7 @@ fn native_report_details(
                     } else {
                         theme.muted
                     }))
-                    .child(phase),
+                    .child(phase.to_owned()),
             ),
         );
     }

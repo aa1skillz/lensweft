@@ -99,6 +99,8 @@ mod lab_stop;
 mod library;
 #[path = "loop_form.rs"]
 mod loop_form;
+#[path = "loop_progress.rs"]
+mod loop_progress;
 #[path = "picker_action_preview.rs"]
 mod picker_action_preview;
 #[path = "picker_family.rs"]
@@ -3685,7 +3687,11 @@ impl Studio {
             }),
             Node::IfV2 { condition, .. } => self.locale.label(typed_condition_caption(condition)),
             Node::ForEach { items, item, .. } => {
-                loop_detail = loop_form::caption(draft, items, item, self.locale);
+                let caption = loop_form::caption(draft, items, item, self.locale);
+                loop_detail = match self.run_loop_progress(&id) {
+                    Some(progress) => format!("{caption} · {progress}"),
+                    None => caption,
+                };
                 &loop_detail
             }
             _ => node_detail(node),

@@ -273,7 +273,7 @@ impl Panel {
         } else if active
             .latest
             .as_ref()
-            .is_some_and(|u| u.event.phase == Phase::Started)
+            .is_some_and(|u| matches!(u.event.phase, Phase::Started | Phase::Iteration { .. }))
         {
             Running
         } else if active.latest.is_some() {
@@ -284,6 +284,18 @@ impl Panel {
     }
     pub(super) fn current(&self, studio: &Studio) -> bool {
         self.pin.matches(studio)
+    }
+
+    pub(super) fn loop_progress(&self, studio: &Studio, node: &Id) -> Option<String> {
+        let active = self.active.as_ref().filter(|_| self.current(studio))?;
+        if let Some(summary) = active.report.as_ref().and(active.summary.as_ref()) {
+            return summary.progress(node);
+        }
+        if active.disconnected {
+            return None;
+        }
+        let loops = loop_progress::loops_around(studio.document.editable()?, node);
+        loop_progress::text(&active.loops.of(&loops), studio.locale)
     }
 
     fn compact(&self, window: &Window) -> bool {
@@ -339,6 +351,7 @@ struct Active {
     revision: u64,
     identity: RunIdentity,
     latest: Option<StepUpdate>,
+    loops: loop_progress::Position,
     sent_inputs: Vec<run_results::SentInput>,
     summary: Option<run_summary::Summary>,
     requested_stop: bool,
@@ -1261,6 +1274,7 @@ impl Studio {
                 revision: hash,
             },
             latest: None,
+            loops: loop_progress::Position::default(),
             sent_inputs,
             summary: None,
             requested_stop: false,
@@ -1377,6 +1391,7 @@ impl Studio {
             {
                 continue;
             }
+            active.loops.observe_live(update.ordinal, &update.event);
             active.latest = Some(update);
             changed = true;
         }
@@ -2445,6 +2460,10 @@ impl Studio {
                         .as_ref()
                         .map(run_summary::Summary::titles)
                         .unwrap_or_default(),
+                    loop_failure: active
+                        .summary
+                        .as_ref()
+                        .and_then(|summary| summary.loop_failure(report, l)),
                     inline_back: f32::from(window.viewport_size().width) >= 620.,
                 },
                 &panel.controls,
@@ -2686,11 +2705,18 @@ impl Studio {
                             Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
                             Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
                         };
+                        let mut text = format!("{phase} · {stable}");
+                        if let Some(progress) = panel.loop_progress(self, &update.event.node) {
+                            text.push_str(" · ");
+                            text.push_str(&progress);
+                        }
                         body.child(
                             div()
                                 .id("runtime-v1-current-step")
+                                .debug_selector(|| "runtime-v1-current-step".into())
                                 .role(Role::Status)
-                                .child(format!("{phase} · {stable}")),
+                                .aria_label(text.clone())
+                                .child(text),
                         )
                     }),
             )

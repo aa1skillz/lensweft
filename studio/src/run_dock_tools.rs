@@ -135,8 +135,19 @@ impl Studio {
         let mut problems = Vec::new();
         if let Some(text) = run_results::native_problem(report, self.locale) {
             let failed = active.summary.as_ref().and_then(|s| s.failed_step());
+            let step = report.rejected_node.as_ref().or(failed).cloned();
+            let at = active.summary.as_ref().zip(step.as_ref());
+            // A loop limit names its loop. A step inside a loop adds its item.
+            let text = at
+                .and_then(|(summary, step)| {
+                    summary.loop_limit(report, step, self.locale).or_else(|| {
+                        let progress = summary.progress(step)?;
+                        Some(format!("{text} · {progress}"))
+                    })
+                })
+                .unwrap_or_else(|| text.to_owned());
             problems.push(Problem {
-                step: report.rejected_node.as_ref().or(failed).cloned(),
+                step,
                 text: text.into(),
                 run: true,
             });
