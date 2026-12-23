@@ -2,7 +2,10 @@
 //! answer about each step, and that asking for it never changes the document.
 use super::*;
 use gpui::{TestAppContext, VisualTestContext};
-use lensweft_editor::workflow::{Id, OpenedWorkflow, decode};
+use lensweft_editor::{
+    Id,
+    workflow::{OpenedWorkflow, decode},
+};
 use lensweft_runtime::runtime_v1;
 use serde_json::{Value, json};
 
@@ -207,8 +210,7 @@ fn u1_properties_says_whether_each_kind_of_step_runs(app: &mut TestAppContext) {
         "schema_version": 1, "workflow_id": "support", "name": "Support", "revision": 1,
         "resources": [], "subflows": [], "layout": {"positions": {}},
         "variables": [
-            {"id":"parts","name":"Parts","scope":"local",
-             "type":{"kind":"list","element":"Text"}},
+            {"id":"parts","name":"Parts","scope":"local","type":"List"},
             {"id":"part","name":"Part","scope":"local","type":"Text"},
         ],
         "body": [split, log,
@@ -245,7 +247,12 @@ fn u1_properties_says_whether_each_kind_of_step_runs(app: &mut TestAppContext) {
             settle(cx);
             let line = cx.debug_bounds("r4-properties-support-notice").expect(id);
             assert!(line.left() >= px(0.) && line.right() <= px(case.2), "{id}");
-            let sentence = locale.label(RunSupport::when(runs).sentence());
+            let support = if runs {
+                RunSupport::Runs
+            } else {
+                RunSupport::EditOnly
+            };
+            let sentence = locale.label(support.sentence());
             assert!(!named(cx, sentence).is_empty(), "{id} {locale:?}");
         }
     }

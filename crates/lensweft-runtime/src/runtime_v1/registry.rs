@@ -88,7 +88,7 @@ pub fn is_supported_control(id: &str) -> bool {
 
 #[test]
 fn supported_controls_are_exact_catalog_controls_and_never_actions() {
-    use lensweft_catalog::{ENTRIES, Kind};
+    use lensweft_catalog::{Kind, ENTRIES};
     let supported: Vec<_> = ENTRIES
         .iter()
         .filter(|entry| is_supported_control(entry.id))
@@ -101,7 +101,7 @@ fn supported_controls_are_exact_catalog_controls_and_never_actions() {
 
 #[test]
 fn support_is_exact_unique_and_only_for_pure_catalog_profiles() {
-    use lensweft_catalog::{ENTRIES, Effect, Kind};
+    use lensweft_catalog::{Effect, Kind, ENTRIES};
     let mut profiles = std::collections::HashSet::new();
     for &(id, version, _) in REGISTRY {
         assert!(profiles.insert((id, version)));

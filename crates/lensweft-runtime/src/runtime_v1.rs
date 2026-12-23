@@ -14,16 +14,16 @@ mod set_scalar;
 mod set_text;
 mod structured;
 pub use regex_sample::{
-    MAX_REGEX_SAMPLE_PATTERN_BYTES, MAX_REGEX_SAMPLE_TEXT_BYTES, RegexSampleError,
-    preview_regex_sample,
+    preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
+    MAX_REGEX_SAMPLE_TEXT_BYTES,
 };
 mod registry;
 mod text_compare;
 mod text_index;
 mod text_transform;
 use lensweft_editor::{
+    workflow::{decode, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES},
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
-    workflow::{JsonValue, MAX_WORKFLOW_BYTES, OpenedWorkflow, decode},
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 pub use registry::{is_supported, is_supported_control};
@@ -701,7 +701,7 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
 mod tests {
     mod for_each;
     use super::*;
-    use lensweft_editor::{Action, Bindings, EditorSession, Input, workflow::WorkflowDraft};
+    use lensweft_editor::{workflow::WorkflowDraft, Action, Bindings, EditorSession, Input};
     use lensweft_wait::StopSignal;
 
     fn id(s: &str) -> Id {
@@ -956,13 +956,11 @@ mod tests {
                     .count(),
                 2
             );
-            assert!(
-                report
-                    .events
-                    .iter()
-                    .filter(|e| e.node != id("condition"))
-                    .all(|e| e.node == id(expected_node))
-            );
+            assert!(report
+                .events
+                .iter()
+                .filter(|e| e.node != id("condition"))
+                .all(|e| e.node == id(expected_node)));
             assert_eq!(draft.to_bytes().unwrap(), before);
             assert_eq!(draft.editor().undo_depth(), 0);
         }
@@ -1039,11 +1037,9 @@ mod tests {
             } else {
                 "typed"
             };
-            assert!(
-                report.events[2..]
-                    .iter()
-                    .all(|event| event.node == id(reached))
-            );
+            assert!(report.events[2..]
+                .iter()
+                .all(|event| event.node == id(reached)));
             assert_eq!(report.events[3].phase, Phase::Selected(Branch::Else));
             assert_eq!(draft.to_bytes().unwrap(), wire);
         }
