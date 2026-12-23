@@ -23,7 +23,7 @@ impl DataTable {
         self.columns.iter().enumerate().map(|(index, name)| Column {
             index,
             name,
-            ty: Scalar::Text,
+            ty: self.kinds[index],
             nullable: false,
         })
     }
@@ -35,7 +35,7 @@ impl DataTable {
 }
 
 impl Row {
-    /// Non-null Text in source column order, with no inference or evaluation.
+    /// Non-null cells in source column order, with no inference or evaluation.
     pub fn cells(&self) -> &[String] {
         &self.cells
     }
@@ -54,7 +54,10 @@ pub fn execute(
     execute_csv(request, slot, parse)
 }
 
-fn parse(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<DataTable, ReadError> {
+pub(crate) fn parse(
+    bytes: &[u8],
+    check: &dyn Fn() -> Result<(), ReadError>,
+) -> Result<DataTable, ReadError> {
     check()?;
     if bytes.len() > MAX_BYTES {
         return Err(ReadError::TooLarge);
@@ -88,7 +91,11 @@ fn parse(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<Data
         rows.push(row);
     }
     check()?;
-    Ok(DataTable { columns, rows })
+    Ok(DataTable {
+        kinds: vec![Scalar::Text; columns.len()],
+        columns,
+        rows,
+    })
 }
 
 /// Fixed synthetic B02 inputs shared by Studio and the granted-read example.

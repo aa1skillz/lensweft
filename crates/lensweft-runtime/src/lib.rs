@@ -36,7 +36,7 @@ use std::{
 pub const MAX_BYTES: usize = 4096;
 const CHUNK: usize = 256;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
     Denied,
     UnverifiedPath,

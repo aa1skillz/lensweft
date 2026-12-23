@@ -71,7 +71,13 @@ impl NativeSortSchemaAttachment {
         document: &WorkflowDocument,
         session: &Rc<()>,
     ) -> Result<SortConsumerVisit, MetadataError> {
-        self.authority.issuer.check_session(document, session)?;
+        let issuer = &self.authority.issuer;
+        // A result table can still lend proof after the original is retired.
+        if let Err(error) = issuer.schema(document, session, &self.table) {
+            if error != MetadataError::SchemaUnavailable || issuer.tables.is_empty() {
+                return Err(error);
+            }
+        }
         if document.id() != &self.authority.workflow {
             return Err(MetadataError::ForeignDocument);
         }

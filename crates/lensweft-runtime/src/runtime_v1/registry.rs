@@ -16,6 +16,7 @@ pub(super) enum Family {
     Structured,
     Compare,
     Transform,
+    Table,
 }
 
 use Family::*;
@@ -66,6 +67,12 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("text.repeat", 1, TextIndex),
     ("text.pad", 1, TextIndex),
     ("text.count", 1, TextIndex),
+    ("data.filter", 1, Table),
+    ("data.validate", 1, Table),
+    ("data.sort", 1, Table),
+    ("data.group", 1, Table),
+    ("data.deduplicate", 1, Table),
+    ("data.join", 1, Table),
 ];
 
 pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
@@ -79,6 +86,12 @@ pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
 /// requires a pinned document, valid bindings, available inputs and budget.
 pub fn is_supported(id: &str, version: u32) -> bool {
     resolve(id, version).is_some()
+}
+
+/// Whether a run of this profile also needs something only the host can give:
+/// the column names behind saved identities. `run_with` accepts them.
+pub fn needs_host(id: &str, version: u32) -> bool {
+    matches!(resolve(id, version), Some(Table))
 }
 
 #[test]

@@ -1,10 +1,9 @@
-//! Effect-free, revision-bound workflow coordination. Nothing in this module
-//! opens a file, resolves a host capability, dispatches a plugin, or persists
-//! progress. The caller owns the immutable wire capture and its run generation.
+//! Revision-bound workflow coordination. Nothing in this module opens a file,
+//! dispatches a plugin, or persists progress. The caller owns the immutable wire capture and its run generation.
 use crate::portable_date::Error as DateError;
 use crate::portable_text::{Error as TextError, MAX_TEXT_BYTES};
 mod operation;
-use operation::PureOperation;
+use operation::Operation;
 mod date_derived;
 mod extract_json;
 mod join_text;
@@ -18,20 +17,25 @@ pub use regex_sample::{
     MAX_REGEX_SAMPLE_TEXT_BYTES,
 };
 mod registry;
+mod table;
 mod text_compare;
 mod text_index;
 mod text_transform;
+use crate::csv::DataTable;
 use lensweft_editor::{
-    workflow::{decode, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    workflow::{
+        column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
+    },
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
-pub use registry::is_supported;
+pub use registry::{is_supported, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 use structured::{MemoryStructured, StructuredOutput};
+pub use table::Columns;
 
 const MAX_NODES: usize = 256;
 pub const MAX_LOOP_ITEMS: usize = 1_000;
@@ -50,6 +54,8 @@ pub enum Value {
     Json(JsonValue),
     /// Ordered Text parts produced by the admitted Split action.
     ListText(Vec<String>),
+    /// A whole table read or produced by a step.
+    Table(DataTable),
 }
 
 impl Value {
@@ -61,6 +67,7 @@ impl Value {
             Self::Date(_) => Scalar::Date,
             Self::Json(_) => Scalar::Json,
             Self::ListText(_) => Scalar::List,
+            Self::Table(_) => Scalar::DataTable,
         }
     }
 
@@ -71,7 +78,7 @@ impl Value {
             Self::Boolean(_) => Some(1),
             Self::Integer(_) => Some(8),
             Self::Date(_) => Some(Date::WIRE_LEN),
-            Self::Json(_) | Self::ListText(_) => None,
+            Self::Json(_) | Self::ListText(_) | Self::Table(_) => None,
         }
     }
 }
@@ -90,6 +97,14 @@ pub struct Request<'a> {
     pub deadline: Deadline,
 }
 
+/// What a workflow file cannot carry and a step still needs. The default gives
+/// nothing, so a step that needs it is refused before any step runs.
+#[derive(Clone, Copy, Default)]
+pub struct Host<'a> {
+    /// Names of the columns that this workflow's table steps saved by identity.
+    pub columns: &'a Columns,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     StaleRevision,
@@ -104,6 +119,14 @@ pub enum Failure {
     LoopItemLimit,
     ExecutedStepLimit,
     EmptyPattern,
+    /// The host has no name for a column identity that this step saved.
+    UnknownColumn,
+    /// The table has no Text column with the name this step uses.
+    MissingColumn,
+    /// The result would have two columns with one name.
+    ColumnCollision,
+    /// A one-to-one Join found a key twice on one side.
+    DuplicateKey,
     Wait(WaitError),
 }
 
@@ -174,7 +197,8 @@ pub struct RunReport {
     pub revision: u64,
     pub generation: u64,
     pub terminal: Terminal,
-    /// Stable node identity for a rejected step or a loop that hit a run limit.
+    /// Stable node identity for a rejected step, a loop that hit a run limit, or
+    /// a table step that could not use the data it was given.
     pub rejected_node: Option<Id>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
@@ -220,9 +244,9 @@ impl Budget<'_> {
 }
 
 enum Step<'a> {
-    Pure {
+    Action {
         id: &'a Id,
-        operation: PureOperation<'a>,
+        operation: Operation<'a>,
     },
     ForEach {
         id: &'a Id,
@@ -244,6 +268,7 @@ struct Planner<'a, 'b> {
     count: usize,
     last_node: Option<&'a Id>,
     budget: &'b Budget<'b>,
+    columns: &'b Columns,
 }
 
 impl<'a> Planner<'a, '_> {
@@ -258,7 +283,7 @@ impl<'a> Planner<'a, '_> {
             return Err(Failure::InvalidBinding);
         }
         if variable.scope == Scope::Input {
-            if matches!(kind, Scalar::Json | Scalar::List) {
+            if matches!(kind, Scalar::Json | Scalar::List | Scalar::DataTable) {
                 return Err(Failure::InvalidBinding);
             }
             self.host_refs.insert(source.clone());
@@ -288,7 +313,7 @@ impl<'a> Planner<'a, '_> {
             }
             match node {
                 Node::Action { id, action } => {
-                    let operation = PureOperation::admit(action, &self.variables)?;
+                    let operation = Operation::admit(action, &self.variables, self.columns)?;
                     let outputs = operation.outputs();
                     for &(destination, kind) in &outputs {
                         let variable = self
@@ -308,7 +333,7 @@ impl<'a> Planner<'a, '_> {
                         self.require_source(source, kind, known)?;
                     }
                     known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
-                    plan.push(Step::Pure { id, operation });
+                    plan.push(Step::Action { id, operation });
                 }
                 Node::ForEach {
                     id,
@@ -385,6 +410,8 @@ struct Trace<'a> {
     last_loop: Option<Id>,
     /// The loop whose rounds used up the size budget of the run.
     size_loop: Option<Id>,
+    /// The step that could not use its data.
+    failed_step: Option<Id>,
 }
 
 impl Trace<'_> {
@@ -431,9 +458,12 @@ fn execute(
         budget.check()?;
         trace.step(active_loop)?;
         match step {
-            Step::Pure { id, operation } => {
+            Step::Action { id, operation } => {
                 trace.emit(id, Phase::Started);
                 budget.check()?;
+                if operation.names_failure() {
+                    trace.failed_step = Some((*id).clone());
+                }
                 let (batch, bytes) = operation.evaluate(host, values, budget)?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
@@ -449,6 +479,7 @@ fn execute(
                     .charge(bytes)
                     .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
+                trace.failed_step = None;
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     values.insert(destination.clone(), value);
                 }
@@ -541,7 +572,7 @@ fn decode_pinned(
     if <[u8; 32]>::from(hash.finalize()) != request.revision_hash {
         return Err(Failure::StaleRevision);
     }
-    let decoded = decode(request.workflow);
+    let decoded = decode_for_run(request.workflow);
     budget.check()?;
     let Ok(OpenedWorkflow::Editable(draft)) = decoded else {
         return Err(Failure::InvalidWorkflow);
@@ -556,6 +587,7 @@ fn decode_pinned(
 fn preflight<'a>(
     document: &'a WorkflowDocument,
     inputs: &HashMap<Id, Value>,
+    host: &Host<'_>,
     budget: &mut Budget<'_>,
     rejected_node: &mut Option<Id>,
 ) -> Result<Vec<Step<'a>>, Failure> {
@@ -587,6 +619,7 @@ fn preflight<'a>(
         count: 0,
         last_node: None,
         budget,
+        columns: host.columns,
     };
     let plan = match planner.body(document.body(), &mut known, 0) {
         Ok(plan) => plan,
@@ -607,7 +640,7 @@ fn preflight<'a>(
 /// Execute one pinned revision with no mutable editor borrow. The caller must
 /// reject reports from retired/replaced generations before updating its UI.
 pub fn run(request: Request<'_>) -> RunReport {
-    run_inner(request, None)
+    run_inner(request, Host::default(), None)
 }
 
 /// Observe the run through a bounded host-owned inbox. No Text is sent on it.
@@ -622,10 +655,15 @@ pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunR
 /// Like `run_observed`, with the host's own delivery. The callback runs on the
 /// worker between fences: it delays the run for as long as it takes.
 pub fn run_reporting(request: Request<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, Some(deliver))
+    run_inner(request, Host::default(), Some(deliver))
 }
 
-fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
+/// Like `run_reporting`, with what only this host can give to the steps.
+pub fn run_with(request: Request<'_>, host: Host<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
+    run_inner(request, host, Some(deliver))
+}
+
+fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
@@ -652,6 +690,7 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
         let plan = preflight(
             document,
             request.inputs,
+            &host,
             &mut budget,
             &mut report.rejected_node,
         )?;
@@ -665,6 +704,7 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
             executed: 0,
             last_loop: None,
             size_loop: None,
+            failed_step: None,
         };
         if let Err(err) = execute(
             &plan,
@@ -677,7 +717,9 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
             } else if err == Failure::Limit {
-                report.rejected_node = trace.size_loop;
+                report.rejected_node = trace.size_loop.or(trace.failed_step);
+            } else if !matches!(err, Failure::Wait(_)) {
+                report.rejected_node = trace.failed_step;
             }
             return Err(err);
         }
@@ -805,6 +847,7 @@ mod tests {
             count: 0,
             last_node: None,
             budget: &budget,
+            columns: &[],
         };
         let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
         let mut values = HashMap::new();
@@ -819,6 +862,7 @@ mod tests {
             executed: 0,
             last_loop: None,
             size_loop: None,
+            failed_step: None,
         };
         execute(
             &plan,
@@ -851,6 +895,7 @@ mod tests {
             count: 0,
             last_node: None,
             budget: &budget,
+            columns: &[],
         };
         let reversed = [body[1].clone(), body[0].clone()];
         assert!(matches!(
@@ -904,6 +949,7 @@ mod tests {
             count: 0,
             last_node: None,
             budget: &budget,
+            columns: &[],
         };
         assert!(matches!(
             planner.body(&nodes, &mut HashSet::new(), 0),
