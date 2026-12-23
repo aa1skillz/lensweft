@@ -6458,11 +6458,15 @@ fn manager_restart_remove_and_clear_only_change_device_history(app: &mut TestApp
                 .unwrap();
         }
         drop(store);
-        let (studio, cx) = workspace(app);
+        app.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let source = Store::load(prefs.clone());
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, source));
         cx.simulate_resize(size(px(width), px(height)));
         cx.simulate_accessibility_activation();
         studio.update_in(cx, |s, _, c| {
-            s.attach_preferences(Store::load(prefs.clone()), c);
             s.locale = locale;
             s.apply_theme(dark, c);
         });
@@ -6487,6 +6491,8 @@ fn manager_restart_remove_and_clear_only_change_device_history(app: &mut TestApp
             assert_eq!(s.recent_workflows, [paths[0].clone()]);
             s.attach_preferences(Store::load(prefs.clone()), c);
             assert_eq!(s.recent_workflows, [paths[0].clone()]);
+            s.locale = locale;
+            s.apply_theme(dark, c);
         });
         if dark {
             let clear = cx.debug_bounds("manager-clear-1").unwrap();
