@@ -236,7 +236,7 @@ impl<'a> Graph<'a> {
 
     fn node_size(&self) -> Coordinate {
         match self.orientation {
-            Orientation::Vertical => (60., 256.),
+            Orientation::Vertical => (60., 272.),
             Orientation::Horizontal => (216., 60.),
         }
     }

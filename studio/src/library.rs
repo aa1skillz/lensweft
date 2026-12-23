@@ -1279,9 +1279,11 @@ impl Studio {
             .flex_none()
             .px_1()
             .text_size(px(metrics::CAPTION))
+            .border_color(rgb(theme.border))
             .when(on, |control| {
                 control
                     .bg(rgb(theme.selection))
+                    .border_color(rgb(theme.accent))
                     .text_color(rgb(theme.accent))
             })
             .when(kind == LibraryToggle::Runs, |control| {
@@ -1619,13 +1621,9 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .child(library_icon(entry).glyph(theme.muted))
                         .child(div().flex_1().min_w_0().truncate().child(title))
-                        .child(Icon::Lock.glyph(theme.muted).size(px(12.)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(metrics::CAPTION))
-                                .child(view_only),
-                        ),
+                        // The words are in the label and tooltip; here they
+                        // would cut most action names.
+                        .child(Icon::Lock.glyph(theme.muted).size(px(12.))),
                 );
             }
         }

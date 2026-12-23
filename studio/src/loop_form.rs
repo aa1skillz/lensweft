@@ -583,7 +583,7 @@ impl Studio {
                 .min_w_0()
                 .px_2()
                 .child(div().flex_1().min_w_0().truncate().child(value))
-                .child(Icon::Right.glyph(theme.accent))
+                .child(file_form::field_anatomy::value_mark(row == 0, theme))
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key_edit(s, w, c)))
                 .on_click(cx.listener(move |s, _, w, c| edit(s, w, c)));
             fields = fields.child(self.follow_inline_press(control, follow, cx));

@@ -520,8 +520,8 @@ impl Studio {
             Msg::Source("No variables are declared.", "Chưa khai báo biến nào.")
         } else {
             Msg::Source(
-                "Authored bindings. Run values are under Run.",
-                "Liên kết đã soạn. Giá trị lượt chạy nằm ở tab Chạy.",
+                "Where the workflow uses each value. Results of a run are under Run.",
+                "Nơi quy trình dùng từng giá trị. Kết quả chạy nằm ở tab Chạy.",
             )
         });
         let mut rows = vec![run_rows::heading(theme, title, Some(note)).into_any_element()];

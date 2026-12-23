@@ -236,7 +236,10 @@ impl Studio {
                         .child(Icon::Variable.glyph(theme.accent).flex_none())
                 })
                 .child(shown)
-                .child(Icon::Right.glyph(theme.accent))
+                .child(field_anatomy::value_mark(
+                    scope.is_some() || field.role == FieldRole::Output,
+                    theme,
+                ))
                 .into_any_element(),
             None => div()
                 .id((

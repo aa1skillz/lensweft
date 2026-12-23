@@ -55,7 +55,7 @@ mod csv_preview_view;
 #[path = "file_form/excel_session_insert.rs"]
 mod excel_session_insert;
 #[path = "file_form/field_anatomy.rs"]
-mod field_anatomy;
+pub(super) mod field_anatomy;
 #[path = "file_form/inline_edit.rs"]
 mod inline_edit;
 #[path = "file_form/mode_presentation.rs"]
@@ -9514,7 +9514,7 @@ impl Studio {
                                 .child(div().debug_selector(move || format!("r4-saved-scope-{i}"))
                                     .flex_none().text_size(px(metrics::CAPTION)).child(scope))
                         })
-                        .child(Icon::Right.glyph(theme.accent))
+                        .child(field_anatomy::value_mark(true, theme))
                         // These exact choices stage on button release, not repeat.
                         .when(
                             !saved_date
@@ -9666,7 +9666,7 @@ impl Studio {
                         .track_focus(focus)
                         .aria_label(format!("{name} · {choice}"))
                         .child(div().flex_1().truncate().child(choice))
-                        .child(Icon::Right.glyph(theme.accent))
+                        .child(field_anatomy::value_mark(true, theme))
                         .when(
                             !csv_write
                                 && !saved_rename
@@ -10223,7 +10223,7 @@ impl Studio {
                                     .key_context("ActivateChoice")
                                     .aria_label(accessible)
                                     .child(value_label)
-                                    .child(Icon::Right.glyph(theme.accent))
+                                    .child(field_anatomy::value_mark(bound_caption, theme))
                                     .on_action(cx.listener(
                                         move |this, _: &ActivateChoice, w, cx| open(this, w, cx),
                                     ))

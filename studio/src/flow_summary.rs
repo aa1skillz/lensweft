@@ -88,7 +88,7 @@ impl Studio {
         );
         let local_count = format!(
             "{}: {}",
-            locale.label(Msg::Source("Local declarations", "Khai báo cục bộ")),
+            locale.label(Msg::Source("Local variables", "Biến cục bộ")),
             summary.locals
         );
         let edit = locale.label(Msg::Source("Edit flow contract", "Sửa hợp đồng luồng"));
@@ -121,9 +121,9 @@ impl Studio {
                     .on_action(cx.listener(move|s,_:&ActivateChoice,w,c|s.edit_flow_contract(&key,w,c)))
                     .on_click(cx.listener(move|s,_,w,c|s.edit_flow_contract(&edit_pin,w,c))))
                 .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).whitespace_normal()
-                    .child(locale.label(Msg::Source("Manage workflow inputs and local variables. Declared outputs below are read only.","Quản lý đầu vào và biến cục bộ. Đầu ra khai báo bên dưới chỉ xem."))))
+                    .child(locale.label(Msg::Source("Manage workflow inputs and local variables. Results below are read only.","Quản lý đầu vào và biến cục bộ. Kết quả bên dưới chỉ xem."))))
                 .children([(Scope::Input,summary.inputs,Msg::Source("Workflow inputs","Đầu vào quy trình")),
-                    (Scope::Output,summary.outputs,Msg::Source("Declared outputs","Đầu ra khai báo"))].into_iter().map(|(scope,total,label)|{
+                    (Scope::Output,summary.outputs,Msg::Source("Workflow results","Kết quả của quy trình"))].into_iter().map(|(scope,total,label)|{
                         let heading=format!("{} ({total})",locale.label(label));
                         div().flex().flex_col().gap_1().min_w_0()
                             .child(div().id(("r4-flow-summary-scope",scope as usize))
@@ -143,7 +143,7 @@ impl Studio {
                                     .when(v.name != v.id.as_str(), |row| row.child(div().min_w_0().truncate().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(v.id.as_str().to_owned())))
                                     .tooltip(commands::tip(theme,&full))
                             }))
-                            .when(total>MAX_ROWS,|d|d.child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(format!("{}: {}",locale.label(Msg::Source("Additional declarations","Khai báo khác")),total-MAX_ROWS))))
+                            .when(total>MAX_ROWS,|d|d.child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(format!("{}: {}",locale.label(Msg::Source("More","Thêm")),total-MAX_ROWS))))
                     }))
                 .child(div().text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION)).child(locale.label(Msg::SelectStep)))
         )

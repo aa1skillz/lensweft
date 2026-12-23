@@ -233,8 +233,8 @@ impl Studio {
                 .key_context("ActivateChoice")
                 .aria_label(title)
                 .aria_description(offer.locale.label(Msg::Source(
-                    "Configure Sort with the live authored table schema. No rows will run.",
-                    "Cấu hình Sắp xếp với lược đồ bảng đang mở. Không chạy dữ liệu.",
+                    "Choose how to sort the columns of this table. Nothing runs while you edit.",
+                    "Chọn cách sắp xếp các cột của bảng này. Không chạy gì khi bạn sửa.",
                 )))
                 .px_2()
                 .child(title)

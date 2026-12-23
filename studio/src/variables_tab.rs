@@ -268,8 +268,7 @@ impl Studio {
                             .text_color(rgb(theme.muted))
                             .child(format!(
                                 "{}: {}",
-                                locale
-                                    .label(Msg::Source("Additional declarations", "Khai báo khác")),
+                                locale.label(Msg::Source("More", "Thêm")),
                                 locale.quantity(more)
                             )),
                     )
@@ -298,7 +297,7 @@ impl Studio {
             ))
             .child(section(
                 Scope::Output,
-                Msg::Source("Declared outputs", "Đầu ra khai báo"),
+                Msg::Source("Workflow results", "Kết quả của quy trình"),
             ))
             .child(
                 div().flex().child(

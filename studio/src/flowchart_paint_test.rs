@@ -457,8 +457,8 @@ fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
         let card = studio.read_with(test, |s, _| {
             s.canvas_controls.borrow()["node-replace"].bounds.get()
         });
-        // Bounds are measured inside the 1 DIP border of the 256 by 60 card.
-        assert_eq!(card.size, size(px(254.), px(58.)));
+        // Bounds are measured inside the 1 DIP border of the 272 by 60 card.
+        assert_eq!(card.size, size(px(270.), px(58.)));
         // The ring surrounds the card, so its border can show the run state
         // and selecting a step never moves its text.
         assert!(ring.left() < card.left() && ring.right() > card.right());

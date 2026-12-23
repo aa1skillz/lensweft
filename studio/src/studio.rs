@@ -3781,6 +3781,8 @@ impl Studio {
             visual_title
                 .id(selector.clone())
                 .debug_selector(move || selector)
+                // Keep clear of the step number in the card's corner.
+                .pr(px(14. * zoom))
                 .truncate()
                 .into_any_element()
         };
@@ -3810,7 +3812,8 @@ impl Studio {
             .px(px(10. * zoom))
             .when(row.is_some(), |step| step.pr(px(26.)).gap(px(6.)))
             .when(row.is_none(), |card| {
-                card.rounded(px(flowchart_paint::CARD_RADIUS * zoom))
+                card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
+                    .rounded(px(flowchart_paint::CARD_RADIUS * zoom))
                     .gap(px(10. * zoom))
                     .shadow(flowchart_paint::card_shadow(zoom))
             })
@@ -3884,8 +3887,7 @@ impl Studio {
                 let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
                 // The number names the step in Steps, Properties and run reports.
                 card.child(div().id(selector.clone()).debug_selector(move || selector)
-                    .flex_none().h_full().pt(px(6. * zoom)).min_w(px(16. * zoom))
-                    .text_right()
+                    .absolute().top(px(5. * zoom)).right(px(9. * zoom))
                     .text_size(px(flowchart_paint::caption_size(11., zoom)))
                     .line_height(px(14. * zoom.max(0.85)))
                     .text_color(rgb(theme.muted))

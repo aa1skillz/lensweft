@@ -1711,7 +1711,7 @@ fn same_key_output_never_inherits_input_literal() {
         .insert("text".into(), Id::new("missing_target").unwrap());
     assert_eq!(
         binding_display(field(FieldRole::Output), &bindings, &[], &names, Locale::En),
-        ("Unavailable reference".into(), None)
+        ("Variable not found".into(), None)
     );
 }
 

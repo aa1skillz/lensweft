@@ -75,6 +75,17 @@ pub(super) fn property_heading(
     .render()
 }
 
+/// From the top of a field's name to the top of its control.
+pub(super) const HEADING_REACH: f32 = 26.;
+
+/// What a press on a value does: type here, or choose something else. An arrow
+/// would promise another screen.
+pub(in crate::studio) fn value_mark(choose: bool, theme: Theme) -> gpui::Svg {
+    if choose { Icon::Expanded } else { Icon::Edit }
+        .glyph(theme.muted)
+        .size(px(14.))
+}
+
 pub(super) fn property_control(theme: Theme, index: usize) -> Stateful<Div> {
     named_property_control(theme, ("file-edit", index))
 }

@@ -206,22 +206,18 @@ impl ExecutionStatus {
     /// already established; the failure line itself stays in the report body.
     fn detail(self, locale: Locale) -> Option<&'static str> {
         let (en, vi) = match self {
-            Self::Succeeded => (
-                "Declared outputs are shown below.",
-                "Các biến đầu ra đã khai báo hiện bên dưới.",
-            ),
+            Self::Succeeded => ("The results are below.", "Kết quả ở bên dưới."),
             Self::Rejected => (
-                "Runtime V1 refused the draft. No step ran.",
-                "Runtime V1 từ chối bản nháp. Chưa bước nào chạy.",
+                "This version cannot run the draft as it is. No step ran.",
+                "Phiên bản này chưa chạy được bản nháp hiện tại. Chưa bước nào chạy.",
             ),
             Self::Failed => (
-                "A step started and could not finish. No outputs were published.",
-                "Một bước đã bắt đầu nhưng không hoàn tất. Không biến đầu ra nào được công bố.",
+                "A step started and could not finish. There are no results.",
+                "Một bước đã bắt đầu nhưng không hoàn tất. Không có kết quả.",
             ),
-            Self::Stopped | Self::Cancelled | Self::TimedOut => (
-                "No outputs were published.",
-                "Không biến đầu ra nào được công bố.",
-            ),
+            Self::Stopped | Self::Cancelled | Self::TimedOut => {
+                ("There are no results.", "Không có kết quả.")
+            }
             Self::Stopping => (
                 "Stop requested. A request is not yet a result.",
                 "Đã yêu cầu dừng. Yêu cầu chưa phải là kết quả.",
@@ -2053,8 +2049,8 @@ impl Studio {
             )
         } else {
             l.label(Msg::Source(
-                "Current draft · no run submitted",
-                "Bản nháp hiện tại · chưa gửi lượt chạy",
+                "Current draft · not run yet",
+                "Bản nháp hiện tại · chưa chạy",
             ))
             .to_owned()
         };
@@ -3541,8 +3537,8 @@ mod tests {
             test.update(|w, c| {
                 let ax = w.debug_a11y_tree_json().unwrap();
                 assert!(ax.contains(locale.label(Msg::Source(
-                    "Not available in Runtime V1",
-                    "Chưa có trong Runtime V1"
+                    "Not available in this version",
+                    "Chưa có ở phiên bản này"
                 ))));
                 assert_eq!(snapshot(studio.read(c), c), before);
             });
@@ -4961,10 +4957,10 @@ mod tests {
                 let ax = w.debug_a11y_tree_json().unwrap();
                 assert!(ax.contains("Đơn/2026/08"));
                 assert!(ax.contains(locale.label(Msg::Source(
-                    "Locals · not published",
-                    "Biến cục bộ · không công bố"
+                    "Local variables · not shown",
+                    "Biến cục bộ · không hiện"
                 ))));
-                assert!(ax.contains(locale.label(Msg::Source("Published", "Đã công bố"))));
+                assert!(ax.contains(locale.label(Msg::Source("Available", "Có sẵn"))));
                 assert!(ax.contains(locale.label(Msg::Source("Sent", "Đã gửi"))));
                 let report = studio
                     .read(c)

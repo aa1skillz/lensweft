@@ -45,10 +45,9 @@ pub(super) fn note(theme: Theme, text: &'static str) -> Div {
 pub(super) fn badge(theme: Theme, title: impl Into<SharedString>, tone: u32) -> Div {
     div()
         .flex_none()
-        .px_1()
-        .rounded(px(metrics::CONTROL_RADIUS))
-        .border_1()
-        .border_color(rgb(theme.border))
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(rgb(theme.hover))
         .text_size(px(metrics::CAPTION))
         .text_color(rgb(tone))
         .child(title.into())
