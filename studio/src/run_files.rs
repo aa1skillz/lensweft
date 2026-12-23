@@ -32,7 +32,7 @@ enum Choice {
     Empty,
     /// The system dialog is open, or the chosen file is being opened.
     Opening(Rc<()>),
-    Ready(Selection),
+    Ready(Box<Selection>),
     Refused(ReadError),
     Failed(Msg),
 }
@@ -415,7 +415,7 @@ impl Studio {
             let choice = match picked {
                 Err(choice) => choice,
                 Ok(path) => match executor.spawn(async move { want.hold(path) }).await {
-                    Ok(chosen) => Choice::Ready(chosen),
+                    Ok(chosen) => Choice::Ready(Box::new(chosen)),
                     Err(error) => Choice::Refused(error),
                 },
             };

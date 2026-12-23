@@ -581,7 +581,10 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
         assert_eq!(undo_depth(&studio, cx), 1);
 
         // The saved step opens with its own choice and takes the outer item.
-        tab_to(&studio, cx, "Edit all fields", |s, _| {
+        let step = selected(&studio, cx);
+        tab_to_canvas(&studio, cx, &format!("node-{step}"));
+        keys(cx, "enter");
+        tab_to(&studio, cx, &format!("Edit all at {extent:?}"), |s, _| {
             Some(s.edit_all_focus.clone())
         });
         keys(cx, "enter");

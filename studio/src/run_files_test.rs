@@ -175,9 +175,7 @@ mod run_files_journey {
         }
 
         offer(cx, "data.group", "picker-group-authorized");
-        for control in ["native-grouping-add-key"] {
-            click(cx, control);
-        }
+        click(cx, "native-grouping-add-key");
         for _ in 0..3 {
             click(cx, "native-grouping-result");
         }
