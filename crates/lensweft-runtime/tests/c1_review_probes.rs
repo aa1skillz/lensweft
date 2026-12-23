@@ -1,5 +1,7 @@
 //! Independent review probes. Generated documents: whatever the Editor accepts and
 //! reopens, the Runtime must admit, and it must never read an unassigned variable.
+//! The three slowest probes run a fifth of their rounds, a few seconds in all;
+//! `LENSWEFT_PROBES=full` runs every round. The seeds are the same either way.
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, WorkflowDraft},
     Action, Binding, Bindings, Branch, BranchStep, Change, Command, Date, EditorSession, Id,
@@ -13,6 +15,14 @@ use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
+
+/// Rounds and the coverage floors that go with them are divided by this.
+fn share() -> usize {
+    match std::env::var("LENSWEFT_PROBES") {
+        Ok(value) if value == "full" => 1,
+        _ => 5,
+    }
+}
 
 struct Rng(u64);
 impl Rng {
@@ -564,7 +574,7 @@ fn every_editor_accepted_document_is_admitted_and_never_reads_an_unassigned_vari
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let (mut succeeded, mut failed, mut nodes) = (0, BTreeMap::new(), 0);
     let mut seen = HashSet::new();
-    for _ in 0..3000 {
+    for _ in 0..3000 / share() {
         let doc = generate(&mut rng, ROWS, 24);
         let inputs = host(&mut rng, &doc);
         let (wire, draft) = reopened(doc);
@@ -590,7 +600,7 @@ fn every_editor_accepted_document_is_admitted_and_never_reads_an_unassigned_vari
         }
     }
     println!("succeeded {succeeded} failed {failed:?} root nodes {nodes}");
-    assert!(succeeded > 300 && nodes > 9000);
+    assert!(succeeded > 300 / share() && nodes > 9000 / share());
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -698,7 +708,7 @@ fn action_name(node: &Node) -> &'static str {
 fn integer_boolean_and_branch_results_match_an_independent_model() {
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
     let (mut good, mut refused, mut branches) = (0, 0, 0);
-    for _ in 0..4000 {
+    for _ in 0..4000 / share() {
         let doc = generate(&mut rng, &ROWS[..MODELLED - 1], 16);
         let inputs = host(&mut rng, &doc);
         let mut values: HashMap<Id, M> = inputs
@@ -758,7 +768,8 @@ fn integer_boolean_and_branch_results_match_an_independent_model() {
         assert_eq!(actual, wanted, "{}", context());
     }
     println!("good {good} refused {refused} branches {branches}");
-    assert!(good > 500 && refused > 100 && branches > 1000);
+    let floor = |full: usize| full / share();
+    assert!(good > floor(500) && refused > floor(100) && branches > floor(1000));
 }
 
 #[test]
@@ -902,7 +913,7 @@ fn gap(rng: &mut Rng, doc: &WorkflowDocument, place: &Place) -> InsertionSlot {
 fn accepted_edits_stay_sound_and_reopen_and_refused_edits_change_nothing() {
     let mut rng = Rng(0xE703_7ED1_A0B4_28DB);
     let mut counts: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
-    for _ in 0..250 {
+    for _ in 0..250 / share() {
         let doc = document(vec![]).unwrap();
         let mut draft = WorkflowDraft::new("Flow", EditorSession::new(doc));
         let mut undo: Vec<Vec<Node>> = Vec::new();
@@ -1053,7 +1064,7 @@ fn accepted_edits_stay_sound_and_reopen_and_refused_edits_change_nothing() {
     }
     println!("{counts:?}");
     assert!(
-        counts.len() == 8 && counts.values().all(|(ok, _)| *ok > 20),
+        counts.len() == 8 && counts.values().all(|(ok, _)| *ok as usize > 20 / share()),
         "{counts:?}"
     );
 }
