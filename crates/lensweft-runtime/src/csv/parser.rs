@@ -43,6 +43,8 @@ pub(crate) fn checked_records<'a, E: 'a>(
         .peekable();
     let mut line = 1;
     let mut failed = false;
+    // Used for every cell, so that a cell keeps no more memory than its text.
+    let mut field = String::new();
     std::iter::from_fn(move || {
         if failed {
             return None;
@@ -51,7 +53,7 @@ pub(crate) fn checked_records<'a, E: 'a>(
         let mut row = Vec::new();
         let mut count = 0;
         let mut until_check = 0;
-        let mut field = String::new();
+        field.clear();
         let mut quoted = false;
         let mut closed = false;
         loop {
@@ -90,16 +92,16 @@ pub(crate) fn checked_records<'a, E: 'a>(
                 }
                 Some(',') => {
                     count += 1;
-                    let cell = std::mem::take(&mut field);
                     if count <= most {
-                        row.push(cell);
+                        row.push(field.as_str().to_owned());
                     }
+                    field.clear();
                     closed = false;
                 }
                 None | Some('\r' | '\n') => {
                     if count > 0 || !field.is_empty() || closed {
                         count += 1;
-                        row.push(field);
+                        row.push(field.as_str().to_owned());
                     }
                     line += 1;
                     if count > most {

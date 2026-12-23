@@ -281,15 +281,23 @@ fn sheets_that_unpack_into_too_much_together_are_refused() {
 
 #[test]
 fn an_old_workbook_cannot_describe_more_than_is_read() {
-    // Two far cells, on one sheet or spread over several.
+    // Two far cells, on the sheet that is read or on another one.
     let far = [number(0, 0, 0, 1.0), number(65_535, 255, 0, 1.0)].concat();
     let book = xls(&[("Data", number(0, 0, 0, 1.0)), ("Far", far)], &[]);
-    assert_eq!(refused(&book, "Data", ""), ReadError::TooLarge);
+    assert_eq!(shown(&read(&book, "Data", "").unwrap()), [["1"]]);
+    assert_eq!(
+        refused(&book, "Far", ""),
+        over_limit(Quantity::TableCells, 65_536 * 256, MAX_TABLE_CELLS)
+    );
+    assert_eq!(shown(&read(&book, "Far", "A1:A1").unwrap()), [["1"]]);
     // One long shared string that many cells use, continued over records.
     let long = "é".repeat(30_000);
     let uses = |count: u16| (0..count).flat_map(|row| shared(row, 0, 0)).collect();
     let book = xls(&[("Data", uses(1200))], &[&long]);
-    assert_eq!(refused(&book, "Data", ""), ReadError::TooLarge);
+    assert_eq!(
+        refused(&book, "Data", ""),
+        over_limit(Quantity::TableText, 1200 * 60_000, MAX_TABLE_TEXT)
+    );
     let book = xls(
         &[
             ("Data", [shared(0, 0, 1), shared(1, 0, 2)].concat()),
@@ -326,6 +334,148 @@ fn a_sheet_that_does_not_start_at_its_own_beginning_is_refused() {
     for starts in [[38, 38], [38, 46], [38, 9_999]] {
         assert_eq!(refused(&book(starts), "A", ""), ReadError::InvalidWorkbook);
     }
+}
+
+/// Globals that name each sheet and where it begins, then `body`.
+fn old_stream(names: &[(&str, usize)], strings: &[u8], body: &[u8]) -> Vec<u8> {
+    let globals = |first: usize| {
+        let mut all = record(0x0809, &[0, 6, 5, 0]);
+        for (name, start) in names {
+            let start = u32::try_from(first + start).unwrap().to_le_bytes();
+            let length = [0, 0, u8::try_from(name.len()).unwrap(), 0];
+            all.extend(record(0x0085, &[&start, &length, name.as_bytes()].concat()));
+        }
+        [&all[..], strings, &record(0x000A, &[])].concat()
+    };
+    let first = globals(0).len();
+    compound("Workbook", &[&globals(first), body].concat())
+}
+
+#[test]
+fn a_sheet_ends_at_its_own_end_whatever_is_inside() {
+    let begin = record(0x0809, &[0, 6, 0x10, 0]);
+    let end = record(0x000A, &[]);
+    // An embedded chart, with a chart of its own, has records of cells too.
+    let inner = [&begin[..], &number(7, 7, 0, 9.0), &end].concat();
+    let chart = [&begin[..], &inner, &number(8, 8, 0, 9.0), &end].concat();
+    let sheet = |value| {
+        [
+            begin.clone(),
+            number(0, 0, 0, value),
+            chart.clone(),
+            number(1, 0, 0, value),
+            end.clone(),
+        ]
+        .concat()
+    };
+    let (one, two) = (sheet(1.0), sheet(2.0));
+    let names = [("One", 0), ("Two", one.len())];
+    let good = old_stream(&names, &[], &[&one[..], &two].concat());
+    assert_eq!(shown(&read(&good, "One", "").unwrap()), [["1"], ["1"]]);
+    assert_eq!(shown(&read(&good, "Two", "").unwrap()), [["2"], ["2"]]);
+    // The last end may be missing, but not half of a record.
+    let open = &two[..two.len() - end.len()];
+    let missing = old_stream(&names, &[], &[&one[..], open].concat());
+    assert_eq!(shown(&read(&missing, "Two", "").unwrap()), [["2"], ["2"]]);
+    let cut = old_stream(&names, &[], &[&one[..], &open[..open.len() - 1]].concat());
+    assert_eq!(refused(&cut, "Two", ""), ReadError::InvalidWorkbook);
+}
+
+/// Sheets that begin one after another and never end, sheets inside one
+/// another, and a sheet that begins where the globals do.
+#[test]
+fn the_work_for_an_old_workbook_grows_only_with_its_size() {
+    let begin = record(0x0809, &[]);
+    let names: Vec<_> = (0..4000).map(|n| format!("S{n:04}")).collect();
+    let sheets: Vec<_> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| (name.as_str(), n * begin.len()))
+        .collect();
+    let nothing = record(0, &[]).repeat(1_000_000);
+    let ends = record(0x000A, &[]).repeat(4000);
+    for body in [
+        [&begin.repeat(4000)[..], &nothing].concat(),
+        [&begin.repeat(4000)[..], &nothing, &ends].concat(),
+    ] {
+        let book = old_stream(&sheets, &[], &body);
+        for name in ["S0000", "S3999"] {
+            let polls = Cell::new(0_usize);
+            let count = || {
+                polls.set(polls.get() + 1);
+                Ok(())
+            };
+            assert_eq!(
+                sheet(&book, name, None, &count).unwrap_err(),
+                ReadError::InvalidHeader
+            );
+            // Every record is one check: each is visited a few times at most.
+            assert!(polls.get() < 6_000_000, "{name}: {}", polls.get());
+        }
+    }
+    let mut stream = record(0x0809, &[0, 6, 5, 0]);
+    stream.extend(record(0x0085, &[0, 0, 0, 0, 0, 0, 1, 0, b'A']));
+    let book = compound("Workbook", &stream);
+    assert_eq!(refused(&book, "A", ""), ReadError::InvalidHeader);
+}
+
+#[test]
+fn shared_strings_go_on_over_records_in_either_width() {
+    // "abéế", a string with formatting, an empty one and one in many pieces.
+    let first = [&[0; 8][..], &[4, 0, 0, b'a', b'b']].concat();
+    let mut strings = record(0x00FC, &first);
+    strings.extend(record(0x003C, &[0, 0xE9]));
+    let mut rest = vec![1, 0xBF, 0x1E];
+    rest.extend([2, 0, 8 | 4, 1, 0, 3, 0, 0, 0, b'x', b'y', 1, 2, 3]);
+    strings.extend(record(0x003C, &rest));
+    strings.extend(record(0x003C, &[4, 5, 6, 7, 0, 0, 0, 200, 0, 0]));
+    strings.extend(record(0x003C, &[0, b'z']).repeat(200));
+    let body = [
+        record(0x0809, &[0, 6, 0x10, 0]),
+        (0..5).flat_map(|n| shared(n, 0, n.into())).collect(),
+        shared(5, 0, 0),
+        record(0x000A, &[]),
+    ]
+    .concat();
+    let book = old_stream(&[("Data", 0)], &strings, &body);
+    let long = "z".repeat(200);
+    assert_eq!(
+        shown(&read(&book, "Data", "").unwrap()),
+        [["abéế"], ["xy"], [""], [&long], [""], ["abéế"]]
+    );
+}
+
+/// More cells than the library gets at once keep their places and values.
+#[test]
+fn a_large_old_sheet_is_read_in_parts() {
+    let mut cells = Vec::new();
+    for row in 0..20_000 {
+        cells.extend(number(row, 0, 0, f64::from(row) + 0.5));
+        // Three numbers in one record: 100, 200 and 300 times the row.
+        let mut many = [row, 1].map(u16::to_le_bytes).concat();
+        for times in 1..=3 {
+            many.extend([0, 0]);
+            many.extend((u32::from(row) * times * 100 << 2 | 2).to_le_bytes());
+        }
+        many.extend(3_u16.to_le_bytes());
+        cells.extend(record(0x00BD, &many));
+        cells.extend(shared(row, 4, 0));
+    }
+    // The header needs names that differ.
+    cells.extend((0..5).flat_map(|n| number(0, n, 0, f64::from(n) + 7.0)));
+    let book = xls(&[("Data", cells)], &["same"]);
+    let table = read(&book, "Data", "").unwrap();
+    assert_eq!(table.columns, ["7", "8", "9", "10", "11"]);
+    assert_eq!(table.rows.len(), 19_999);
+    for (row, n) in table.rows.iter().zip(1_u32..) {
+        let numbers = [1, 2, 3].map(|times| (n * times * 100).to_string());
+        assert_eq!(row.cells[0], format!("{n}.5"));
+        assert_eq!(row.cells[1..4], numbers);
+        assert_eq!(row.cells[4], "same");
+    }
+    // A range that cuts through the record of three numbers.
+    let part = read(&book, "Data", "C1:C3").unwrap();
+    assert_eq!(shown(&part), [["9"], ["200"], ["400"]]);
 }
 
 #[test]

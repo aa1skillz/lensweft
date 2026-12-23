@@ -229,21 +229,32 @@ impl<'a> TableOperation<'a> {
     }
 }
 
-/// Memory for one cell besides its text: the String and what an allocator
-/// takes for a short text.
-const CELL_BYTES: usize = 56;
-
-/// Estimated memory for a table with rows of its own.
-pub(super) fn held_bytes(table: &DataTable) -> usize {
-    let cells = table.rows.iter().flat_map(|row| row.cells.iter());
-    let cells: usize = cells.map(|cell| cell.len() + CELL_BYTES).sum();
-    cells + passed_bytes(table)
+/// What an allocator takes for this many bytes: a header, in steps of 16 bytes.
+fn allocated(bytes: usize) -> usize {
+    match bytes {
+        0 => 0,
+        _ => (bytes + 8).next_multiple_of(16).max(32),
+    }
 }
 
-/// Estimated memory for a table whose rows belong to another one.
+/// Memory for the text of these cells or names, and for the list itself.
+fn list_bytes(texts: &[String]) -> usize {
+    let text: usize = texts.iter().map(|text| allocated(text.capacity())).sum();
+    text + allocated(SHARED_LIST_BYTES + size_of_val(texts))
+}
+
+/// The two counters in front of the cells that several tables share.
+const SHARED_LIST_BYTES: usize = 16;
+
+/// Memory for a table with rows of its own.
+pub(super) fn held_bytes(table: &DataTable) -> usize {
+    let rows = table.rows.iter().map(|row| list_bytes(&row.cells));
+    rows.sum::<usize>() + passed_bytes(table)
+}
+
+/// Memory for a table whose rows belong to another one.
 fn passed_bytes(table: &DataTable) -> usize {
-    let names = table.columns.iter().map(|name| name.len() + CELL_BYTES);
-    names.sum::<usize>() + table.rows.len() * size_of::<Row>()
+    list_bytes(&table.columns) + allocated(table.rows.capacity() * size_of::<Row>())
 }
 
 /// Refuse a result with `rows` rows, before any of it is allocated.
@@ -320,6 +331,8 @@ fn split<'t>(
         check()?;
         if first(row) { &mut kept } else { &mut rest }.push(row.clone());
     }
+    kept.shrink_to_fit();
+    rest.shrink_to_fit();
     Ok((like(table, kept), like(table, rest)))
 }
 

@@ -428,7 +428,7 @@ fn on_many_cells(steps: Vec<Json>) -> RunReport {
 #[test]
 fn repeated_tables_use_up_the_size_budget_of_the_run() {
     let report = on_many_cells(
-        (0..12)
+        (0..24)
             .map(|i| read(&format!("copy{i}"), "a.csv", "out"))
             .collect(),
     );
@@ -440,7 +440,7 @@ fn repeated_tables_use_up_the_size_budget_of_the_run() {
         (Quantity::RunData, MAX_RUN_DATA as u64)
     );
     // At most one table more than allowed.
-    assert!(excess.found > excess.limit && excess.found < excess.limit + 60_000_000);
+    assert!(excess.found > excess.limit && excess.found < excess.limit + 30_000_000);
     assert!(report.rejected_node.unwrap().as_str().starts_with("copy"));
     assert!(report.outputs.is_empty());
 }

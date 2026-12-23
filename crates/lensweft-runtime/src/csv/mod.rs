@@ -119,6 +119,7 @@ fn table(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<Data
     }
     check()?;
     Quantity::TableCells.within(size as u64, MAX_TABLE_CELLS)?;
+    rows.shrink_to_fit();
     Ok(DataTable {
         kinds: vec![Scalar::Text; columns.len()],
         columns,

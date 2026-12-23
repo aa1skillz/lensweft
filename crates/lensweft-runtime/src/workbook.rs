@@ -8,9 +8,10 @@ use crate::{
     limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES, MAX_TABLE_TEXT},
     ReadError,
 };
-use calamine::{Data, ExcelDateTime, Reader, Xls, XlsError, XlsOptions, Xlsx};
+use calamine::{Data, DataRef, ExcelDateTime, Reader, Xlsx};
 use lensweft_editor::Scalar;
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashSet,
     io::{self, Cursor, Read, Seek, SeekFrom},
@@ -28,8 +29,6 @@ const MAX_UNPACKED_CELLS: usize = 128 * 1024 * 1024;
 const MAX_STRING_TAGS: usize = 4 * MAX_TABLE_CELLS;
 /// Each short style element becomes a much larger value in memory.
 const MAX_STYLES: usize = 1024 * 1024;
-/// calamine lays out every sheet of an .xls file, gaps included.
-const MAX_XLS_CELLS: usize = MAX_TABLE_CELLS;
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
 
@@ -93,23 +92,13 @@ fn corner(text: &str) -> Option<(u32, Option<u32>)> {
 
 /// Bytes in memory whose every read first asks whether the run may go on, so
 /// that Stop and the deadline also end the work inside a library.
-struct Checked<'a> {
-    bytes: Cursor<&'a [u8]>,
+struct Checked<'a, T = Cursor<&'a [u8]>> {
+    bytes: T,
     check: &'a Check<'a>,
     refused: &'a Cell<Option<ReadError>>,
 }
 
-impl<'a> Checked<'a> {
-    fn new(bytes: &'a [u8], check: &'a Check<'a>, refused: &'a Cell<Option<ReadError>>) -> Self {
-        Self {
-            bytes: Cursor::new(bytes),
-            check,
-            refused,
-        }
-    }
-}
-
-impl Read for Checked<'_> {
+impl<T: Read> Read for Checked<'_, T> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         // Once refused, stay refused, whatever the library makes of the error.
         if self.refused.get().is_none() {
@@ -123,7 +112,7 @@ impl Read for Checked<'_> {
     }
 }
 
-impl Seek for Checked<'_> {
+impl<T: Seek> Seek for Checked<'_, T> {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         self.bytes.seek(to)
     }
@@ -140,20 +129,19 @@ pub(crate) fn sheet(
     check()?;
     Quantity::FileBytes.within(bytes.len() as u64, MAX_TABLE_FILE_BYTES)?;
     let refused = Cell::new(None);
+    let checked = || Checked {
+        bytes: Cursor::new(bytes),
+        check,
+        refused: &refused,
+    };
     // A broken file must end this step, not the application.
     let read = catch_unwind(AssertUnwindSafe(|| {
         let mut grid = Grid::new(area);
         if bytes.starts_with(b"PK\x03\x04") {
-            unpacks_within_limits(Checked::new(bytes, check, &refused))?;
-            read_xlsx(Checked::new(bytes, check, &refused), name, &mut grid, check)?;
+            unpacks_within_limits(checked())?;
+            read_xlsx(checked(), name, &mut grid, check)?;
         } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-            let bounded = xls::bounded(Checked::new(bytes, check, &refused), check)?;
-            read_xls(
-                Checked::new(&bounded, check, &refused),
-                name,
-                &mut grid,
-                check,
-            )?;
+            xls::read(checked(), name, &mut grid, check)?;
         } else {
             return Err(ReadError::InvalidWorkbook);
         }
@@ -282,37 +270,12 @@ fn read_xlsx(
     while let Some(cell) = cells.next_cell().map_err(invalid)? {
         check()?;
         if grid.wants(cell.get_position()) {
-            grid.add(cell.get_position(), cell.get_value().clone().into());
-        }
-    }
-    Ok(())
-}
-
-fn read_xls(
-    reader: Checked<'_>,
-    name: &str,
-    grid: &mut Grid,
-    check: &Check<'_>,
-) -> Result<(), ReadError> {
-    let mut options = XlsOptions::default();
-    options.max_cells = MAX_XLS_CELLS;
-    let mut book = Xls::new_with_options(reader, options).map_err(|error| match error {
-        XlsError::CellLimitExceeded { .. } => ReadError::TooLarge,
-        _ => ReadError::InvalidWorkbook,
-    })?;
-    if !book.sheet_names().iter().any(|sheet| sheet == name) {
-        return Err(ReadError::MissingSheet);
-    }
-    let range = book.worksheet_range(name).map_err(invalid)?;
-    let Some((top, left)) = range.start() else {
-        return Ok(());
-    };
-    for (row, column, value) in range.used_cells() {
-        check()?;
-        let row = u32::try_from(row).map_err(invalid)?;
-        let column = u32::try_from(column).map_err(invalid)?;
-        if grid.wants((top + row, left + column)) {
-            grid.add((top + row, left + column), value.clone());
+            let value = match cell.get_value() {
+                // Not copied before it is known to fit.
+                DataRef::SharedString(text) => Cow::Borrowed(*text),
+                value => text(value.clone().into()).into(),
+            };
+            grid.add(cell.get_position(), value);
         }
     }
     Ok(())
@@ -345,8 +308,7 @@ impl Grid {
         self.area.is_none_or(|area| area.contains(at))
     }
 
-    fn add(&mut self, at: (u32, u32), value: Data) {
-        let text = text(value);
+    fn add(&mut self, at: (u32, u32), text: Cow<'_, str>) {
         if text.is_empty() {
             return;
         }
@@ -362,13 +324,15 @@ impl Grid {
             // Only count from here on, to say how large the sheet is.
             self.cells = Vec::new();
         } else {
+            let mut text = text.into_owned();
+            text.shrink_to_fit();
             self.cells.push((at, text));
         }
     }
 
     /// Blank rows after the last value are not part of the table. Blank cells
     /// between values are empty text.
-    fn table(self, check: &Check<'_>) -> Result<DataTable, ReadError> {
+    fn table(mut self, check: &Check<'_>) -> Result<DataTable, ReadError> {
         let (Some((first, last)), Some(columns)) = (self.rows, self.columns) else {
             return Err(ReadError::InvalidHeader);
         };
@@ -382,17 +346,34 @@ impl Grid {
         let area = u64::from(height) * u64::from(width);
         Quantity::TableCells.within(area.max(self.count as u64), MAX_TABLE_CELLS)?;
         Quantity::TableText.within(self.text as u64, MAX_TABLE_TEXT)?;
+        // Usually they are in order. Of two values for one cell, the last counts.
+        if !self.cells.is_sorted_by_key(|cell| cell.0) {
+            self.cells.sort_by_key(|cell| cell.0);
+        }
+        // From the end, so that the memory for cells is given back on the way.
         let mut rows = Vec::with_capacity(height as usize);
-        for _ in 0..height {
+        for row in (first..=last).rev() {
             check()?;
-            rows.push(vec![String::new(); width as usize]);
+            let mut cells = vec![String::new(); width as usize];
+            while self.cells.last().is_some_and(|((at, _), _)| *at == row) {
+                if let Some(((_, column), text)) = self.cells.pop() {
+                    let cell = &mut cells[(column - columns.0) as usize];
+                    if cell.is_empty() {
+                        *cell = text;
+                    }
+                }
+            }
+            if self.cells.len() < self.cells.capacity() / 2 {
+                self.cells.shrink_to_fit();
+            }
+            rows.push(Row {
+                line: row as usize + 1,
+                cells: cells.into(),
+            });
         }
-        for ((row, column), text) in self.cells {
-            check()?;
-            rows[(row - first) as usize][(column - columns.0) as usize] = text;
-        }
-        let mut rows = (first as usize + 1..).zip(rows);
-        let (_, header) = rows.next().ok_or(ReadError::InvalidHeader)?;
+        let header = rows.pop().ok_or(ReadError::InvalidHeader)?.cells;
+        rows.reverse();
+        rows.shrink_to_fit();
         let mut names = HashSet::new();
         if !header
             .iter()
@@ -402,13 +383,8 @@ impl Grid {
         }
         Ok(DataTable {
             kinds: vec![Scalar::Text; header.len()],
-            columns: header,
-            rows: rows
-                .map(|(line, cells)| Row {
-                    line,
-                    cells: cells.into(),
-                })
-                .collect(),
+            columns: header.to_vec(),
+            rows,
         })
     }
 }
