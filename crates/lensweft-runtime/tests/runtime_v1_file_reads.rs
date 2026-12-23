@@ -748,7 +748,7 @@ fn a_granted_workbook_becomes_the_table_of_later_steps() {
         );
         let report = Run {
             wire: &wire,
-            columns: &["Region", "Item"].map(|name| (column("orders", name), name)),
+            columns: &["Region", "Item"].map(|name| (column("orders", name), name.to_owned())),
             files: &accept(&wire, "excel.read_file", &path),
             stop: &StopSignal::default(),
             inputs: HashMap::new(),
