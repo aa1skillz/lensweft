@@ -1209,6 +1209,7 @@ fn native_report_details(
             div()
                 .id("run-results-remediation")
                 .role(Role::Status)
+                .aria_label(remediation)
                 .child(remediation),
         );
     }

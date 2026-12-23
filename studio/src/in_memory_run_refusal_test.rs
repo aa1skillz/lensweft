@@ -193,7 +193,7 @@ fn refused_date_option_names_the_field_to_clear(app: &mut TestAppContext) {
             );
             assert_eq!(report.rejected_node, Some(id("dated")));
             let ax = w.debug_a11y_tree_json().unwrap();
-            assert!(ax.contains(message), "{ax}");
+            assert!(ax.contains(message), "{message}");
         });
     }
 }
