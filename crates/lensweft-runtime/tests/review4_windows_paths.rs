@@ -54,9 +54,10 @@ fn read_inside(folder: &str, path: &str) -> RunReport {
         vec![
             step(
                 "set",
-                "text.trim",
-                json!({"text":literal("Text", json!(path))}),
-                json!({"text":"path"}),
+                // Passes the text on unchanged. Trim would repair a trailing space.
+                "var.set",
+                json!({"value":literal("Text", json!(path))}),
+                json!({"value":"path"}),
             ),
             read_from("read", "file.read_text", from("path"), "out"),
         ],
