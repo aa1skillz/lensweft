@@ -296,15 +296,35 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     match rep {
         Some(r) => {
             assert!(!r.busy, "the bounded wait outlasted the short reader");
-            // The bounded wait is a wall-clock budget on step 0 only. The durable steps
-            // that follow a caught reader (A to D: commits, checkpoints, fsyncs) are
-            // storage-bound and are not part of this budget; their cost is reported
-            // (`steps_us`) and gated by the Format 5 performance suite, not here.
-            let wait_ms = r.step0_wait_us as f64 / 1e3;
+            // The bounded wait is a wall-clock budget on step 0 only: the short reader is
+            // caught before the 40 ms budget runs out, measured as elapsed wall time (the
+            // sum of sleeps can only be smaller).
+            let wall_ms = r.step0_wait_wall_us as f64 / 1e3;
+            let slept_ms = r.step0_wait_us as f64 / 1e3;
             assert!(
-                wait_ms < 40.0,
-                "the short reader was not caught before the budget ran out: waited {wait_ms} ms, \
+                slept_ms <= wall_ms,
+                "slept {slept_ms} ms > wall {wall_ms} ms"
+            );
+            assert!(
+                wall_ms < 40.0,
+                "the short reader was not caught before the budget ran out: wall {wall_ms} ms, \
                  whole call {waited_ms} ms, steps {:?}",
+                r.steps_us
+            );
+            // The durable steps after a caught reader (A to D: two commits and two TRUNCATE
+            // checkpoints, ten synchronous flushes when traced) are storage-bound. Their
+            // budget is stated in flushes of this volume, measured here, plus the original
+            // 20 ms CPU allowance; a regression that adds durable work or CPU still fails.
+            let flush_ms = median_flush_ms(l2.tmp.path());
+            let durable_ms = waited_ms - wall_ms;
+            let budget_ms = 20.0 + DURABLE_FLUSHES * flush_ms;
+            out(&format!(
+                "durable,whole_ms={waited_ms:.2},wait_wall_ms={wall_ms:.2},durable_ms={durable_ms:.2},flush_ms={flush_ms:.3},budget_ms={budget_ms:.2}"
+            ));
+            assert!(
+                durable_ms < budget_ms,
+                "durable rotation {durable_ms} ms over {budget_ms} ms ({DURABLE_FLUSHES} flushes \
+                 of {flush_ms} ms + 20 ms); whole call {waited_ms} ms, steps {:?}",
                 r.steps_us
             );
         }
@@ -312,6 +332,29 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     }
 }
 
+/// Flush allowance of the durable rotation steps: ten synchronous flushes traced on Linux
+/// (fence off, as in this binary) plus two for headroom.
+const DURABLE_FLUSHES: f64 = 12.0;
+
+/// Median wall time of one small write + full flush on the volume of `dir` (seven
+/// samples): the unit the durable-step budget is expressed in.
+fn median_flush_ms(dir: &Path) -> f64 {
+    use std::io::Write;
+    let path = dir.join("flush-probe.bin");
+    let mut f = fs::File::create(&path).unwrap();
+    let mut samples: Vec<f64> = (0..7)
+        .map(|i| {
+            f.write_all(&[i as u8; 4096]).unwrap();
+            let t = std::time::Instant::now();
+            f.sync_all().unwrap();
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    drop(f);
+    let _ = fs::remove_file(&path);
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    samples[samples.len() / 2]
+}
 /// Negative control for the bounded wait: a reader that outlives the 40 ms budget. Step 0
 /// must give up (busy, no durable step runs) once the budget has elapsed in wall-clock
 /// time, however the OS rounds short sleeps. The busy path does no storage work, so its
@@ -337,10 +380,11 @@ fn bounded_wait_gives_up_on_a_long_reader_within_its_wall_clock_budget() {
     r.execute_batch("COMMIT").unwrap();
     drop(r);
     let rep = rep.expect("the reader pins the -wal past the bound");
-    let wait_ms = rep.step0_wait_us as f64 / 1e3;
+    let wall_ms = rep.step0_wait_wall_us as f64 / 1e3;
+    let slept_ms = rep.step0_wait_us as f64 / 1e3;
     out(&format!(
-        "giveup,whole_ms={whole_ms:.2},wait_ms={wait_ms:.2},busy={},steps_us={:?}",
-        rep.busy, rep.steps_us
+        "giveup,whole_ms={whole_ms:.2},wait_wall_ms={wall_ms:.2},slept_ms={slept_ms:.2},polls={},busy={},steps_us={:?}",
+        rep.step0_polls, rep.busy, rep.steps_us
     ));
     assert!(
         rep.busy,
@@ -348,16 +392,24 @@ fn bounded_wait_gives_up_on_a_long_reader_within_its_wall_clock_budget() {
     );
     assert!(!rep.rotated);
     assert!(
-        wait_ms >= 40.0 - 1.0,
-        "gave up before the budget: {wait_ms} ms"
+        rep.step0_polls >= 2,
+        "the wait polled the reader: {} polls",
+        rep.step0_polls
     );
     assert!(
-        wait_ms <= 40.0 + 16.0,
-        "waited past the budget: {wait_ms} ms"
+        slept_ms <= wall_ms,
+        "slept {slept_ms} ms > wall {wall_ms} ms"
+    );
+    // Premature exit: the wall-clock wait ends only once the budget has elapsed.
+    assert!(wall_ms >= 40.0, "gave up before the budget: {wall_ms} ms");
+    // Excessive waiting: at most one late wake-up (one 16 ms timer tick) past the budget.
+    assert!(
+        wall_ms <= 40.0 + 16.0,
+        "waited past the budget: {wall_ms} ms"
     );
     assert!(
         whole_ms < 40.0 + 16.0 + 10.0,
-        "{whole_ms} ms (wait {wait_ms} ms)"
+        "{whole_ms} ms (wait {wall_ms} ms)"
     );
 }
 
