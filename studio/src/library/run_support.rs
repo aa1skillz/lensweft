@@ -2,12 +2,15 @@
 //! registry is the one source: Studio keeps no list of its own. This informs.
 //! It never lets a step run; every run still checks the whole workflow.
 use super::*;
+use lensweft_editor::WorkflowDocument;
 use lensweft_runtime::runtime_v1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum RunSupport {
     Runs,
     EditOnly,
+    /// The action runs, but not with a value that this step holds.
+    ValueRefused,
 }
 
 impl RunSupport {
@@ -23,7 +26,12 @@ impl RunSupport {
         })
     }
 
-    pub(in crate::studio) fn of_node(node: &Node) -> Self {
+    pub(in crate::studio) fn of_node(document: &WorkflowDocument, node: &Node) -> Self {
+        if let Node::Action { action, .. } = node
+            && runtime_v1::refused_option(document, action).is_some()
+        {
+            return Self::ValueRefused;
+        }
         Self::when(match node {
             Node::Action { action, .. } => runtime_v1::is_supported(action.id(), action.version()),
             Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
@@ -42,6 +50,10 @@ impl RunSupport {
                 "This version can edit this step but not run it yet",
                 "Phiên bản này sửa được bước này nhưng chưa chạy được",
             ),
+            Self::ValueRefused => Msg::Source(
+                "This version cannot run this step with the values it has now",
+                "Phiên bản này không chạy được bước này với các giá trị hiện tại",
+            ),
         }
     }
 
@@ -49,13 +61,16 @@ impl RunSupport {
         match self {
             Self::Runs => self.sentence(),
             Self::EditOnly => Msg::Source("Edit only", "Chỉ sửa"),
+            Self::ValueRefused => {
+                Msg::Source("Cannot run as set", "Chưa chạy được với giá trị này")
+            }
         }
     }
 
     fn icon(self) -> Icon {
         match self {
             Self::Runs => Icon::Start,
-            Self::EditOnly => Icon::CannotRun,
+            Self::EditOnly | Self::ValueRefused => Icon::CannotRun,
         }
     }
 

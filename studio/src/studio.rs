@@ -513,6 +513,9 @@ pub struct Studio {
     edit_all_focus: FocusHandle,
     /// Where a press closed an inline field, for the control under it.
     inline_left: Option<Point<Pixels>>,
+    /// The press that `follow_inline_press` has already acted on.
+    inline_followed: Option<Point<Pixels>>,
+    inline_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     loop_focus: [FocusHandle; 2],
     edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
@@ -919,6 +922,8 @@ impl Studio {
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             inline_left: None,
+            inline_followed: None,
+            inline_bounds: Rc::default(),
             edit_all_focus: cx.focus_handle().tab_stop(true),
             loop_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_bounds: Rc::default(),
@@ -2252,19 +2257,24 @@ impl Studio {
             && self.show_panel(Panel::Properties, window)
             && let Some(target) = self.edit_all_bounds.get()
         {
-            let scroll = &self.binding_scroll.scroll;
-            let viewport = scroll.bounds();
-            let offset = scroll.offset();
-            let dy = if target.top() < viewport.top() {
-                viewport.top() - target.top()
-            } else {
-                (viewport.bottom() - target.bottom()).min(px(0.))
-            };
-            if dy != px(0.) {
-                let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
-                scroll.set_offset(point(offset.x, y));
-                window.refresh();
-            }
+            self.scroll_properties_to(target, window);
+        }
+    }
+
+    /// Bring a control of Properties into view, moving no more than needed.
+    fn scroll_properties_to(&self, target: Bounds<Pixels>, window: &mut Window) {
+        let scroll = &self.binding_scroll.scroll;
+        let viewport = scroll.bounds();
+        let offset = scroll.offset();
+        let dy = if target.top() < viewport.top() {
+            viewport.top() - target.top()
+        } else {
+            (viewport.bottom() - target.bottom()).min(px(0.))
+        };
+        if dy != px(0.) {
+            let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(point(offset.x, y));
+            window.refresh();
         }
     }
 
@@ -3465,7 +3475,10 @@ impl Studio {
                                         .child(draft.localized_title(node, locale).to_owned()),
                                 ),
                         )
-                        .child(library::RunSupport::of_node(node).line(theme, locale)),
+                        .child(
+                            library::RunSupport::of_node(draft.document(), node)
+                                .line(theme, locale),
+                        ),
                 })
                 .child(
                     div()
@@ -3740,7 +3753,7 @@ impl Studio {
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => self
                 .locale
-                .label(library::RunSupport::of_node(node).short()),
+                .label(library::RunSupport::of_node(draft.document(), node).short()),
             Node::If { condition, .. } => self.locale.label(if *condition {
                 Msg::FlowConditionTrue
             } else {

@@ -759,7 +759,7 @@ fn support_details(draft: &Draft, locale: Locale) -> Option<[(&'static str, Stri
             "Có thể làm bất cứ việc gì các trường yêu cầu.",
         ),
     });
-    let support = library::RunSupport::of_node(node);
+    let support = library::RunSupport::of_node(draft.document(), node);
     let run = locale.label(if support.runs() {
         Msg::Source(
             "Runs in this version. Each run first checks the whole workflow.",
@@ -920,46 +920,59 @@ impl Studio {
             .border_t_1()
             .border_color(rgb(theme.border))
             .child(
-                button(theme, "ea-support-disclosure")
-                    .debug_selector(|| "ea-support-disclosure".into())
-                    .track_focus(&self.properties_support.focus)
-                    .anchor_scroll(Some(self.properties_support.anchor.clone()))
-                    .w_full()
-                    .min_w_0()
-                    .px_2()
-                    .key_context("ActivateChoice")
-                    .aria_label(caption)
-                    .aria_expanded(expanded)
-                    .child(div().flex_1().min_w_0().truncate().child(caption))
-                    .child(if expanded { Icon::Down } else { Icon::Right }.glyph(theme.muted))
-                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                        if this.properties_support.focus.is_focused(w) {
-                            this.toggle_properties_support(
-                                &keyboard_pin,
-                                &keyboard_node,
-                                true,
-                                w,
-                                c,
-                            );
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, _, w, c| {
-                        this.toggle_properties_support(&pin, &node, true, w, c);
-                    }))
-                    .on_action(cx.listener(move |this, _: &Dismiss, w, c| {
-                        if this.properties_support.focus.is_focused(w)
-                            && this.properties_support.open.is_some()
+                self.follow_inline_press(
+                    button(theme, "ea-support-disclosure")
+                        .debug_selector(|| "ea-support-disclosure".into())
+                        .track_focus(&self.properties_support.focus)
+                        .anchor_scroll(Some(self.properties_support.anchor.clone()))
+                        .w_full()
+                        .min_w_0()
+                        .px_2()
+                        .key_context("ActivateChoice")
+                        .aria_label(caption)
+                        .aria_expanded(expanded)
+                        .child(div().flex_1().min_w_0().truncate().child(caption))
+                        .child(if expanded { Icon::Down } else { Icon::Right }.glyph(theme.muted))
+                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
+                            if this.properties_support.focus.is_focused(w) {
+                                this.toggle_properties_support(
+                                    &keyboard_pin,
+                                    &keyboard_node,
+                                    true,
+                                    w,
+                                    c,
+                                );
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, event, w, c| {
+                            if !this.press_followed(event) {
+                                this.toggle_properties_support(&pin, &node, true, w, c);
+                            }
+                        }))
+                        .on_action(cx.listener(move |this, _: &Dismiss, w, c| {
+                            if this.properties_support.focus.is_focused(w)
+                                && this.properties_support.open.is_some()
+                            {
+                                this.toggle_properties_support(
+                                    &dismiss_pin,
+                                    &dismiss_node,
+                                    false,
+                                    w,
+                                    c,
+                                );
+                                c.stop_propagation();
+                            }
+                        })),
+                    |this, w, c| {
+                        if let Some(draft) = this.document.editable()
+                            && let Some(node) = draft.selected.clone()
                         {
-                            this.toggle_properties_support(
-                                &dismiss_pin,
-                                &dismiss_node,
-                                false,
-                                w,
-                                c,
-                            );
-                            c.stop_propagation();
+                            let pin = DraftPin::for_draft(&this.document_session, draft);
+                            this.toggle_properties_support(&pin, &node, true, w, c);
                         }
-                    })),
+                    },
+                    cx,
+                ),
             );
         if expanded {
             for (axis, text) in support_details(draft, self.locale)? {
@@ -1024,6 +1037,13 @@ fn choose_file_destination(entry: &Entry, field: &Field) -> bool {
 }
 
 fn notice(entry: &Entry, locale: Locale) -> &'static str {
+    // A run reads files only after its own confirmation, never while editing.
+    if library::RunSupport::of(entry).runs() {
+        return locale.label(Msg::Source(
+            "Nothing runs while you edit.",
+            "Không có gì chạy khi bạn chỉnh sửa.",
+        ));
+    }
     if entry.excel_session_insert() {
         return locale.label(excel_session_insert::NOTICE);
     }

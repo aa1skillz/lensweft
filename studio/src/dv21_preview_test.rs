@@ -256,6 +256,14 @@ fn axes(cx: &mut VisualTestContext, locale: Locale, action: &str) {
         locale.label(Msg::Source("Workflow revision", "Bản sửa quy trình"))
     ));
     assert!(a11y_has(cx, action));
+    // The mark is information, not permission.
+    assert!(a11y_has(
+        cx,
+        locale.label(Msg::Source(
+            "Runs in this version. Each run first checks the whole workflow.",
+            "Chạy được ở phiên bản này. Mỗi lần chạy đều kiểm tra toàn bộ quy trình trước.",
+        ))
+    ));
     close_support(cx);
     // Context is only authoring: no execution detail, command, or forced floating host.
     for unavailable in [

@@ -765,7 +765,8 @@ impl Studio {
                                 .child(visible_focus),
                         )
                     })
-                    .when(!self.blocked(cx), |d| {
+                    // A press here first saves an open field, then acts.
+                    .when(!self.blocked(cx) || self.editing_inline(), |d| {
                         d.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c)))
                     })
@@ -1084,6 +1085,16 @@ impl Studio {
                 .justify_center()
                 .child(Icon::Start.glyph(PRIMARY_TEXT))
                 .child(caption);
+            let run_button = self.follow_inline_press(
+                run_button,
+                |s, w, c| {
+                    if w.is_window_active() && s.runtime_run_trigger.is_rendered(w) {
+                        w.focus(&s.runtime_run_trigger, c);
+                        s.run_in_memory(None, w, c);
+                    }
+                },
+                cx,
+            );
             if let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) {
                 let click = pin.clone();
                 run_button

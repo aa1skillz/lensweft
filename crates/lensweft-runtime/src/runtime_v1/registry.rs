@@ -102,6 +102,11 @@ pub fn needs_host(id: &str, version: u32) -> bool {
     matches!(resolve(id, version), Some(Table | Read))
 }
 
+/// Whether some saved values of this profile are refused by name.
+pub(super) fn has_limited_options(id: &str, version: u32) -> bool {
+    matches!(resolve(id, version), Some(DateParse | DateFormat | Read))
+}
+
 /// Whether the run plan interprets this control itself. The same limits apply.
 pub fn is_supported_control(id: &str) -> bool {
     matches!(id, "control.if" | "control.for_each")

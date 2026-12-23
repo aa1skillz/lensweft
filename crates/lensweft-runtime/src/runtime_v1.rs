@@ -293,6 +293,19 @@ enum Step<'a> {
     },
 }
 
+/// The field whose saved value makes every run refuse this step, whatever its
+/// inputs, files and columns are.
+pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'static str> {
+    if !registry::has_limited_options(action.id(), action.version()) {
+        return None;
+    }
+    let variables = document.variables().iter().map(|v| (&v.id, v)).collect();
+    match Operation::admit(action, &variables, &[]) {
+        Err(Failure::UnsupportedOption(field)) => Some(field),
+        _ => None,
+    }
+}
+
 struct Planner<'a, 'b> {
     variables: HashMap<&'a Id, &'a Variable>,
     host_refs: HashSet<Id>,

@@ -309,6 +309,25 @@ impl Studio {
             form.reveal_focus(window, cx);
         } else {
             window.focus(&visit.focus(row, cx), cx);
+            self.reveal_inline(window, cx);
+        }
+    }
+
+    /// Show the refused field and its reason, also after the user scrolled
+    /// away. The reason is only laid out in the next frame.
+    pub(in crate::studio) fn reveal_inline(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |s, w, c| {
+            s.scroll_to_inline(w);
+            c.on_next_frame(w, |s, w, _| s.scroll_to_inline(w));
+            c.notify();
+        });
+    }
+
+    fn scroll_to_inline(&self, window: &mut Window) {
+        if self.editing_inline()
+            && let Some(target) = self.inline_bounds.get()
+        {
+            self.scroll_properties_to(target, window);
         }
     }
 
@@ -510,12 +529,20 @@ impl Studio {
         control.on_mouse_down(
             MouseButton::Left,
             cx.listener(move |s, event: &gpui::MouseDownEvent, w, c| {
+                s.inline_followed = None;
                 if s.inline_left.take() == Some(event.position) {
+                    s.inline_followed = Some(event.position);
                     let open = open.clone();
                     c.defer_in(w, move |s, w, c| open(s, w, c));
                 }
             }),
         )
+    }
+
+    /// Whether this click is the release of a press that was already followed.
+    pub(in crate::studio) fn press_followed(&mut self, event: &gpui::ClickEvent) -> bool {
+        let followed = self.inline_followed.take();
+        matches!(event, gpui::ClickEvent::Mouse(click) if followed == Some(click.down.position))
     }
 
     /// The editor that takes the place of a Properties row's control.
@@ -619,6 +646,7 @@ impl Studio {
             )
         };
         let error = self.picker.as_ref().and_then(|picker| picker.error);
+        let bounds = Rc::clone(&self.inline_bounds);
         Some(
             div()
                 .id(("field-inline", slot))
@@ -638,6 +666,15 @@ impl Studio {
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .on_mouse_down_out(
                     cx.listener(|s, event, w, c| s.press_outside_inline(event, w, c)),
+                )
+                .relative()
+                .child(
+                    canvas(
+                        move |current, _, _| bounds.set(Some(current)),
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
                 .child(control)
                 .children(error.map(|error| {

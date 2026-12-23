@@ -194,7 +194,8 @@ impl Studio {
         let label = self
             .locale
             .label(Msg::Source("Full step location", "Vị trí đầy đủ của bước"));
-        let control = (!self.blocked(cx))
+        // A press here first saves an open field, then acts.
+        let control = (!self.blocked(cx) || self.editing_inline())
             .then(|| Selection::nested(draft, &self.document_session))
             .flatten()
             .map(|painted| {

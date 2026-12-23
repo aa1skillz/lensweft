@@ -393,6 +393,7 @@ impl Studio {
                     && form.inline.is_some()
                 {
                     window.focus(&form.first_focus(cx), cx);
+                    self.reveal_inline(window, cx);
                 }
                 cx.notify();
             }
