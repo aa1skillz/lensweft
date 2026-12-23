@@ -177,3 +177,78 @@ fn pointer_missing_and_v1_opaque_and_host_injection_never_publish_partial_output
     assert_eq!(report.terminal, Terminal::Succeeded);
     assert!(matches!(&report.outputs[0].1,Value::Json(value) if value.as_value().is_null()));
 }
+
+fn pointer_flow(source: Input, paths: &[&str]) -> WorkflowDraft {
+    let variable = |name: &str, ty, scope| Variable {
+        id: id(name),
+        name: "Same caption".into(),
+        ty,
+        scope,
+    };
+    let mut variables = vec![variable("host", Scalar::Text, Scope::Input)];
+    variables.push(variable("value_0", Scalar::Json, Scope::Local));
+    for step in 1..=paths.len() {
+        variables.push(variable(
+            &format!("value_{step}"),
+            Scalar::Json,
+            Scope::Output,
+        ));
+    }
+    let doc = WorkflowDocument::with_variables(id("extract-flow"), 1, vec![], variables).unwrap();
+    let mut d = WorkflowDraft::new("Pointer", EditorSession::new(doc));
+    let action = |name: &str, version, inputs: Vec<(&str, Input)>, out: usize| {
+        Action::catalog(
+            name,
+            version,
+            Bindings {
+                inputs: inputs.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+                outputs: [("value".into(), id(&format!("value_{out}")))].into(),
+            },
+        )
+        .unwrap()
+    };
+    let parse = action("data.parse_json", 1, vec![("text", source)], 0);
+    append(&mut d, "step_0", None, parse);
+    for (index, path) in paths.iter().enumerate() {
+        let inputs = vec![
+            ("value", Input::Variable(id(&format!("value_{index}")))),
+            ("path", Input::Text((*path).into())),
+        ];
+        let extract = action("data.extract_json", 2, inputs, index + 1);
+        let left = format!("step_{index}");
+        append(&mut d, &format!("step_{}", index + 1), Some(&left), extract);
+    }
+    d
+}
+
+#[test]
+fn a_json_value_the_run_accepted_can_be_extracted_at_its_root() {
+    // Accepted at the 8192-byte limit; written out, each `1e5` grows to `1e+5`.
+    let source = format!("[{}]", vec!["1e5"; 2047].join(","));
+    assert!(source.len() <= JsonValue::MAX_BYTES);
+    let written = JsonValue::parse(&source).unwrap().as_value().to_string();
+    assert!(written.len() > JsonValue::MAX_BYTES);
+    let host = HashMap::from([(id("host"), Value::Text(source))]);
+    let d = pointer_flow(Input::Variable(id("host")), &["", "", "/2046"]);
+    let report = execute(&d, &host);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let shown: Vec<_> = report
+        .outputs
+        .iter()
+        .map(|(_, value)| match value {
+            Value::Json(value) => value.as_value().to_string(),
+            _ => panic!("JSON outputs only"),
+        })
+        .collect();
+    assert_eq!(shown, [written.clone(), written, "1e+5".into()]);
+}
+
+#[test]
+fn repeated_root_extraction_still_ends_at_the_run_memory_limit() {
+    let source = format!("[{}]", vec!["1e5"; 2047].join(","));
+    let host = HashMap::from([(id("host"), Value::Text(source))]);
+    let d = pointer_flow(Input::Variable(id("host")), &[""; 12]);
+    let report = execute(&d, &host);
+    assert_eq!(report.terminal, Terminal::Failed(Failure::Limit));
+    assert!(report.outputs.is_empty());
+}
