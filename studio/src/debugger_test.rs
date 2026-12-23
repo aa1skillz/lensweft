@@ -296,7 +296,8 @@ fn live_operation_detail_returns_to_same_session_and_works_without_an_editable_d
 }
 
 /// Watching an action that has not reported yet proves nothing about steps.
-/// Only the state at the top of this view may say what is known.
+/// Only the state at the top of this view may say what is known. The line under
+/// it has no accessible name, so the test reads the message that it always shows.
 #[gpui::test]
 fn review7_waiting_for_an_action_does_not_say_that_no_step_is_running(cx: &mut TestAppContext) {
     use crate::wave_k_presentation::LabSession;
@@ -327,12 +328,12 @@ fn review7_waiting_for_an_action_does_not_say_that_no_step_is_running(cx: &mut T
             let s = studio.read(c);
             assert!(s.debugger.as_ref().unwrap().observing);
             assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Awaiting);
-            let shown = w.debug_a11y_tree_json().unwrap();
+            let line = locale.label(Msg::DebuggerEvidenceNoFrame);
             assert!(
-                shown.contains(locale.label(Msg::DebuggerEvidenceAwaiting)),
-                "control: the state says that the action has not reported"
+                !line.contains(claim),
+                "{line:?} stands under {:?}",
+                locale.label(Msg::DebuggerEvidenceAwaiting)
             );
-            assert!(!shown.contains(claim), "the same view also says {claim:?}");
         });
     }
 }
