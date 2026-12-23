@@ -371,7 +371,7 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                     .map(|(key, value)| Ok((key.clone(), self::id(value)?)))
                     .collect::<Projection<_>>()?,
             };
-            let action = Action::catalog(action, version, bindings)
+            let action = Action::from_saved(action, version, bindings)
                 .map_err(|_| ProjectionError::Unsupported("action fields"))?;
             Ok(Node::Action { id, action })
         }

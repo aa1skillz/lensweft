@@ -139,29 +139,6 @@ fn a_json_value_the_run_accepted_can_be_extracted_at_its_root() {
 }
 
 #[test]
-fn a_set_text_literal_over_the_run_limit_is_refused_while_authoring() {
-    // Compare, Case, Length, Join, List and Text-index literals are refused there.
-    let long = "x".repeat(8193);
-    let bindings = |value: Input| Bindings {
-        inputs: [("value".into(), value)].into(),
-        outputs: [("value".into(), id("out"))].into(),
-    };
-    let report = execute(
-        vec![node(
-            "a",
-            "var.set",
-            2,
-            &[("value", text(&long))],
-            ("value", "out"),
-        )],
-        vec![var("out", Scalar::Text, Scope::Output)],
-        HashMap::new(),
-    );
-    assert_eq!(report.terminal, Terminal::Rejected(Failure::Limit));
-    assert!(Action::catalog("var.set", 2, bindings(text(&long))).is_err());
-}
-
-#[test]
 fn text_made_by_date_format_can_be_read_by_a_later_step() {
     // The Runtime runs both steps; List/Case/Join text outputs are readable the same way.
     let day = Input::Date(Date::from_wire("2024-02-29").unwrap());

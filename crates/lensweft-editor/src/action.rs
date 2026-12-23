@@ -461,6 +461,9 @@ pub fn set_variable_scalar_fields() -> Option<[&'static catalog::Field; 2]> {
     ])
 }
 
+/// The largest Text literal Set Variable v2 may author; one run value holds no more.
+pub const SET_VARIABLE_TEXT_MAX_BYTES: usize = 8192;
+
 /// Shape only; the document and runtime separately revalidate declaration
 /// identity, type, scope and definite assignment at the actual node.
 fn set_variable_scalar_shape(bindings: &Bindings) -> Result<(&Input, &Id), EditError> {
@@ -1751,7 +1754,49 @@ impl Action {
     }
 
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
-    pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
+    pub fn catalog(id: &str, version: u32, bindings: Bindings) -> Result<Self, EditError> {
+        let action = Self::from_saved(id, version, bindings)?;
+        action.check_set_text(None)?;
+        Ok(action)
+    }
+
+    /// Set Variable v2 Text must fit one run value. Text already in the
+    /// incumbent step stays, so a file saved before this check can be repaired.
+    pub(crate) fn check_set_text(&self, incumbent: Option<&Self>) -> Result<(), EditError> {
+        match self.set_text() {
+            Some(text)
+                if text.len() > SET_VARIABLE_TEXT_MAX_BYTES
+                    && incumbent.and_then(Self::set_text) != Some(text) =>
+            {
+                Err(EditError::TextLimit {
+                    max_bytes: SET_VARIABLE_TEXT_MAX_BYTES,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn set_text(&self) -> Option<&str> {
+        match self {
+            Self::Catalog(node)
+                if (node.id, node.version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) =>
+            {
+                match node.bindings.inputs.get("value") {
+                    Some(Input::Text(text)) => Some(text),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `catalog` for a step that is already stored, without the limits that
+    /// apply only to newly authored literals.
+    pub(crate) fn from_saved(
+        id: &str,
+        version: u32,
+        mut bindings: Bindings,
+    ) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
         if matches!(id, "text.length" | "text.case") {
             let [source, setting, output] =
@@ -2616,7 +2661,9 @@ impl Action {
                 {
                     return Err(InvalidBinding);
                 }
-                return Ok(Self::Catalog(node));
+                let candidate = Self::Catalog(node);
+                candidate.check_set_text(Some(self))?;
+                return Ok(candidate);
             }
             Binding::LogMessage(value) => (
                 "system.log".to_owned(),
@@ -2657,7 +2704,8 @@ impl Action {
             }
             Change::Output { key, value } => update(&mut bindings.outputs, key, value)?,
         }
-        let candidate = Self::catalog(&id, version, bindings)?;
+        let candidate = Self::from_saved(&id, version, bindings)?;
+        candidate.check_set_text(Some(self))?;
         if matches!(&candidate, Self::Catalog(node) if !node.valid_file_path_repair(self)) {
             return Err(InvalidBinding);
         }
