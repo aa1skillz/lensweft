@@ -1,6 +1,7 @@
 //! Native application-owned Define Columns for the exact live draft session.
-//! No workflow bytes, preview, external lease, or user-supplied ID can create
-//! or edit this publisher. The only input is an explicit column definition.
+//! No preview, external lease, or user-supplied ID can create or edit this
+//! publisher. Its input is an explicit column definition, or the names that the
+//! saved steps of the draft hold, which `recall_columns` takes in before.
 
 use std::collections::HashSet;
 use std::rc::Rc;

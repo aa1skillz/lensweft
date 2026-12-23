@@ -31,6 +31,10 @@ pub(super) const SAVED_WITH_STEPS: Msg = Msg::Source(
     "Each step saves the names of the columns it uses. No rows are kept.",
     "Mỗi bước lưu tên các cột mà nó dùng. Không giữ hàng dữ liệu.",
 );
+const FROM_STEPS: Msg = Msg::Source(
+    "These names come from the steps of this workflow, not from a file. The table can have more columns.",
+    "Các tên này lấy từ các bước của quy trình này, không phải từ tệp. Bảng có thể còn cột khác.",
+);
 const KEEP_ONE_COLUMN: Msg = Msg::Source(
     "Keep at least one column. No rows are kept.",
     "Giữ ít nhất một cột. Không giữ hàng dữ liệu.",
@@ -118,6 +122,8 @@ pub(super) struct SchemaColumns {
     from_file_focus: FocusHandle,
     from_file: FromFile,
     can_undo: bool,
+    /// Only the steps of the workflow told these columns when this opened.
+    recalled: bool,
     scroll: ScrollHandle,
     _bounds_watch: Subscription,
     error: Option<Msg>,
@@ -177,6 +183,7 @@ impl SchemaColumns {
             from_file_focus: focus(),
             from_file: FromFile::Idle,
             can_undo: seed.can_undo,
+            recalled: false,
             scroll: ScrollHandle::new(),
             _bounds_watch: bounds_watch,
             error: None,
@@ -327,7 +334,11 @@ impl Studio {
             .and_then(|draft| draft.document().variables().iter().find(|v| &v.id == table))
             .map(|variable| variable.name.clone());
         let Some(title) = title else { return };
+        let table = &table.clone();
+        self.recall_columns(table);
         let seed = self.begin_define_columns(table);
+        let recalled =
+            seed.as_ref().is_ok_and(|seed| !seed.columns.is_empty()) && self.only_recalled([table]);
         let header = self.header_of(table);
         let theme = self.theme();
         let locale = self.locale;
@@ -340,7 +351,8 @@ impl Studio {
                 return;
             }
         };
-        let editor = SchemaColumns::new(seed, header, title, theme, locale, window, cx);
+        let mut editor = SchemaColumns::new(seed, header, title, theme, locale, window, cx);
+        editor.recalled = recalled;
         form.selected = index;
         form.scroll.scroll_to_item(index);
         form.error = None;
@@ -795,6 +807,8 @@ impl Studio {
                     })
                     .child(locale.label(if editor.has_unsaved_name(cx) {
                         LONG_NAME
+                    } else if editor.recalled && !editor.dirty(cx) {
+                        FROM_STEPS
                     } else if keep_one_column {
                         KEEP_ONE_COLUMN
                     } else {

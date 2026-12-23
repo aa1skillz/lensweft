@@ -1,16 +1,26 @@
 //! Properties reuses the operation's native form, with a node target instead
-//! of an insertion slot. No saved column can establish a live definition.
+//! of an insertion slot. The names that saved steps hold are offered as known
+//! columns. They prove nothing about a file: a run still looks for each one.
 use crate::studio::*;
 use lensweft_editor::{
     Input, Scope,
-    workflow::column_identity::{authoring_provider::SavedTableTarget, saved::keeps_names},
+    workflow::column_identity::{
+        ColumnRef,
+        authoring_provider::{SavedColumn, SavedTableTarget},
+        saved::keeps_names,
+    },
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
-    "The schema changed. Remove unresolved keys or rules and select their columns again.",
-    "Lược đồ đã đổi. Xóa khóa hoặc quy tắc thiếu cột rồi chọn lại cột.",
+    "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Variables first.",
+    "Không tìm thấy một cột của bước này, hoặc tên của nó khớp nhiều cột. Hãy bỏ cột đó ở đây rồi chọn lại, hoặc sửa danh sách cột trong Biến trước.",
 );
 pub(in crate::studio) const MISSING: Msg = Msg::Source("Unresolved column", "Cột chưa xác định");
+const AMBIGUOUS: Msg = Msg::Source("Name fits more than one column", "Tên khớp nhiều cột");
+pub(in crate::studio) const FROM_WORKFLOW: Msg = Msg::Source(
+    "Column names come from the steps of this workflow, not from a file. Add more in Variables with Define columns.",
+    "Tên cột lấy từ các bước của quy trình này, không phải từ tệp. Thêm cột khác trong Biến bằng Định nghĩa cột.",
+);
 pub(in crate::studio) const STALE: Msg = Msg::Source(
     "The draft, selection or schema changed. Nothing was saved. Close and reopen this form.",
     "Bản nháp, lựa chọn hoặc lược đồ đã đổi. Chưa lưu thay đổi. Hãy đóng và mở lại biểu mẫu.",
@@ -31,6 +41,37 @@ const TABLE_STEPS: [&str; 6] = [
     "data.deduplicate",
     "data.join",
 ];
+
+/// How a form names a column of its step. One that is not among the choices is
+/// named as it was saved.
+pub(in crate::studio) fn column_label(
+    columns: &[(ColumnRef, String)],
+    ambiguous: &[ColumnRef],
+    key: &ColumnRef,
+    locale: Locale,
+) -> String {
+    if let Some((_, label)) = columns.iter().find(|(column, _)| column.same_column(key)) {
+        return label.clone();
+    }
+    let reason = locale.label(if ambiguous.contains(key) {
+        AMBIGUOUS
+    } else {
+        MISSING
+    });
+    match key.saved_name() {
+        Some(name) => format!("{reason}: {}", run_results::readable(name)),
+        None => reason.to_owned(),
+    }
+}
+
+/// Whether each of these columns can still be chosen in this form.
+pub(in crate::studio) fn all_offered<'a>(
+    columns: &[(ColumnRef, String)],
+    keys: impl IntoIterator<Item = &'a ColumnRef>,
+) -> bool {
+    keys.into_iter()
+        .all(|key| columns.iter().any(|(column, _)| column.same_column(key)))
+}
 
 impl Picker {
     /// The tables with known columns that a step at this gap can read: those
@@ -92,6 +133,54 @@ impl Picker {
 }
 
 impl Studio {
+    /// The columns of one saved step as the present columns of its table, and
+    /// those whose name fits more than one. A column that is not found stays as
+    /// it was saved: the form names it and never puts another in its place.
+    pub(in crate::studio) fn present_columns(
+        &self,
+        step: Vec<ColumnRef>,
+    ) -> (Vec<ColumnRef>, Vec<ColumnRef>) {
+        let Some(attached) = &self.tabular_metadata else {
+            return (step, Vec::new());
+        };
+        let found = attached.attachment.find_saved_columns(&step);
+        let mut ambiguous = Vec::new();
+        let columns = step
+            .into_iter()
+            .zip(found)
+            .map(|(saved, found)| match found {
+                SavedColumn::Found(live) => live,
+                SavedColumn::Missing => saved,
+                SavedColumn::Ambiguous => {
+                    ambiguous.push(saved.clone());
+                    saved
+                }
+            })
+            .collect();
+        (columns, ambiguous)
+    }
+
+    /// Where the offered column names come from, if that is only the workflow.
+    pub(in crate::studio) fn recalled_note<'a>(
+        &self,
+        tables: impl IntoIterator<Item = &'a Id>,
+        locale: Locale,
+        theme: Theme,
+    ) -> Option<Stateful<Div>> {
+        let text = locale.label(FROM_WORKFLOW);
+        self.only_recalled(tables).then(|| {
+            div()
+                .id("columns-from-workflow")
+                .debug_selector(|| "columns-from-workflow".into())
+                .role(Role::Note)
+                .aria_label(text)
+                .whitespace_normal()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(text)
+        })
+    }
+
     /// Which table the offered steps read. Shown only when there is a choice.
     pub(in crate::studio) fn table_choice_button(
         &self,
@@ -200,27 +289,27 @@ impl Studio {
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
-        let mut active = self
-            .tabular_metadata
-            .as_ref()
-            .filter(|a| a.pin.matches(self));
+        let mut tables = Vec::new();
         for key in sources {
             let Some(Input::Variable(id)) = node.bindings().inputs.get(*key) else {
                 return None;
             };
             let var = vars.iter().find(|v| &v.id == id)?;
             panel = panel.child(file_form::variable_label(var, &names));
-            active = active.filter(|a| {
-                a.attachment
-                    .describe_schema(draft.document(), &self.document_session, id)
-                    .is_ok()
-            });
+            tables.push(id.clone());
         }
-        let Some(active) = active else {
+        if !tables.iter().all(|table| self.table_is_known(table)) {
             let panel = panel.child(self.locale.label(DEFINE)).children(notice);
             return Some(panel.into_any_element());
+        }
+        let origin = self.recalled_note(&tables, self.locale, theme);
+        let live = |s: &Studio| {
+            s.tabular_metadata
+                .as_ref()
+                .filter(|a| a.pin.matches(s))
+                .map(|a| a.lease.clone())
         };
-        let receipt = active.lease.clone();
+        let receipt = live(self);
         let bounds = self.edit_all_bounds.clone();
         let open = Rc::new(
             move |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
@@ -228,10 +317,11 @@ impl Studio {
                     || !w.is_window_active()
                     || !s.edit_all_focus.is_rendered(w)
                     || !pin.matches(s)
-                    || !s
-                        .tabular_metadata
-                        .as_ref()
-                        .is_some_and(|a| Rc::ptr_eq(&receipt, &a.lease))
+                    || match (&receipt, &live(s)) {
+                        (Some(painted), Some(now)) => !Rc::ptr_eq(painted, now),
+                        (None, None) => false,
+                        _ => true,
+                    }
                 {
                     return;
                 }
@@ -249,8 +339,12 @@ impl Studio {
                     revision: pin.revision,
                     node_id: selected.clone(),
                 };
+                let after = draft.target_after_selection();
+                for table in &tables {
+                    s.recall_columns(table);
+                }
                 s.open_picker(
-                    draft.target_after_selection(),
+                    after,
                     point(px(0.), px(0.)),
                     Some(s.edit_all_focus.clone()),
                     true,
@@ -304,7 +398,7 @@ impl Studio {
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c))),
         );
         // Below the button, which must stay in reach in a small window.
-        Some(panel.children(notice).into_any_element())
+        Some(panel.children(notice).children(origin).into_any_element())
     }
 
     pub(in crate::studio) fn table_selection_current(&self) -> bool {

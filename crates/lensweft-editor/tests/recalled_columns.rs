@@ -103,7 +103,7 @@ fn join(node: &str, left: &str, right: &str, to: [&str; 2]) -> Value {
 }
 
 /// Open a workflow with these tables: `i…` are Inputs, the rest are Local.
-fn open(tables: &[&str], body: Vec<Value>) -> WorkflowDraft {
+fn open(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
     let variables: Vec<_> = tables
         .iter()
         .map(|table| {
@@ -122,18 +122,19 @@ fn open(tables: &[&str], body: Vec<Value>) -> WorkflowDraft {
     });
     let bytes = serde_json::to_vec(&wire).unwrap();
     match saved::decode_for_run(&bytes).unwrap() {
-        OpenedWorkflow::Editable(draft) => draft,
+        OpenedWorkflow::Editable(draft) => Box::new(draft),
         OpenedWorkflow::ReadOnly(read) => panic!("read-only: {:?}", read.reason()),
     }
 }
 
 struct Session {
-    draft: WorkflowDraft,
+    // Live columns belong to a document that stays in its place.
+    draft: Box<WorkflowDraft>,
     session: Rc<()>,
     columns: NativeSortSchemaAttachment,
 }
 
-fn recall(mut draft: WorkflowDraft) -> Session {
+fn recall(mut draft: Box<WorkflowDraft>) -> Session {
     let before = (draft.to_bytes().unwrap(), draft.editor().undo_depth());
     let session = Rc::new(());
     let columns = draft.recall_saved_columns(&session).expect("named columns");

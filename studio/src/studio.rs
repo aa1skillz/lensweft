@@ -440,6 +440,9 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     known_columns: tabular_authoring::KnownColumns,
+    /// The system dialog that asks for the file with column names. It stays
+    /// open when the Studio dialog that asked is closed.
+    header_dialog: Option<Rc<()>>,
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
@@ -854,6 +857,7 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             known_columns: Default::default(),
+            header_dialog: None,
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,

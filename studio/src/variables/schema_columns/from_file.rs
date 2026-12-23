@@ -20,6 +20,10 @@ const DIALOG_FAILED: Msg = Msg::Source(
     "The system dialog could not open. Try again.",
     "Không mở được hộp thoại hệ thống. Hãy thử lại.",
 );
+const STILL_OPEN: Msg = Msg::Source(
+    "The earlier file dialog is still open. Close it, then try again.",
+    "Hộp thoại chọn tệp trước đó vẫn đang mở. Hãy đóng nó rồi thử lại.",
+);
 const NOT_TEXT: Msg = Msg::Source(
     "That path cannot be used. Choose another one.",
     "Không dùng được đường dẫn đó. Hãy chọn đường dẫn khác.",
@@ -36,7 +40,9 @@ pub(super) enum FromFile {
     Idle,
     /// The system dialog is open, or the chosen file is being read.
     Opening(Rc<()>),
-    /// The same, but an edit has won. Its answer only ends the wait: until
+    /// The system dialog of an earlier visit is still open.
+    Waiting,
+    /// The same as `Opening`, but an edit has won. Its answer only ends the wait: until
     /// then no second system dialog opens.
     Dropped(Rc<()>),
     Listed {
@@ -134,6 +140,7 @@ impl Studio {
         let Some(header) = editor.header.clone() else {
             return;
         };
+        let waiting = self.header_dialog.is_some();
         let ticket = Rc::new(());
         let editor = self
             .variables
@@ -141,7 +148,15 @@ impl Studio {
             .and_then(|form| form.schema_columns.as_mut())
             .expect("checked schema draft");
         editor.error = None;
+        // Cancel closes the Studio dialog, but only the user can close the
+        // system one. Until then no second one opens.
+        if waiting {
+            editor.from_file = FromFile::Waiting;
+            cx.notify();
+            return;
+        }
         editor.from_file = FromFile::Opening(Rc::clone(&ticket));
+        self.header_dialog = Some(Rc::clone(&ticket));
         cx.stop_active_drag(window);
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -196,15 +211,21 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let (theme, locale) = (self.theme(), self.locale);
-        let Some(editor) = self
+        self.header_dialog.take_if(|open| Rc::ptr_eq(open, ticket));
+        let mut editor = self
             .variables
             .as_mut()
-            .and_then(|form| form.schema_columns.as_mut())
-            .filter(|editor| {
-                matches!(&editor.from_file, FromFile::Opening(open) | FromFile::Dropped(open)
+            .and_then(|form| form.schema_columns.as_mut());
+        if let Some(editor) = &mut editor
+            && matches!(editor.from_file, FromFile::Waiting)
+        {
+            editor.from_file = FromFile::Idle;
+            cx.notify();
+        }
+        let Some(editor) = editor.filter(|editor| {
+            matches!(&editor.from_file, FromFile::Opening(open) | FromFile::Dropped(open)
                     if Rc::ptr_eq(open, ticket))
-            })
-        else {
+        }) else {
             return;
         };
         // Text that an input method still marks is typing too.
@@ -247,6 +268,11 @@ impl Studio {
         let locale = self.locale;
         let (text, tone, role) = match &editor.from_file {
             FromFile::Idle | FromFile::Dropped(_) => return None,
+            FromFile::Waiting => (
+                locale.label(STILL_OPEN).to_owned(),
+                theme.warning,
+                Role::Status,
+            ),
             FromFile::Opening(_) => (
                 locale.label(Msg::Source("Opening…", "Đang mở…")).to_owned(),
                 theme.muted,

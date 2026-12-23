@@ -12,8 +12,8 @@ use std::{
 
 use super::{
     derived::{is_table_step, reference, steps, text, variable},
-    AuthoringMetadataProvider, ColumnMetadata, ColumnSpec, NativeSortDefineState,
-    NativeSortSchemaAttachment, MAX_COLUMNS,
+    AuthoringMetadataProvider, ColumnMetadata, NativeSortDefineState, NativeSortSchemaAttachment,
+    MAX_COLUMNS,
 };
 use crate::workflow::{
     column_identity::{readable_table, saved, ColumnRef},

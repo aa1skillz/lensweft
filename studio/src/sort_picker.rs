@@ -20,7 +20,7 @@ use lensweft_editor::{
 };
 
 const TITLE: Msg = Msg::Source("Sort rows", "Sắp xếp hàng");
-use tabular_authoring::saved::{MISSING, RESELECT, STALE};
+use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
 const INCOMPLETE: Msg = Msg::Source(
     "Add a sort key and choose a distinct result table.",
     "Thêm khóa sắp xếp và chọn bảng kết quả khác với bảng nguồn.",
@@ -95,6 +95,8 @@ pub(super) struct SortPicker {
     direction: SortDirection,
     destination: Option<usize>,
     keys: Vec<SortKey>,
+    /// Saved keys whose name fits more than one column.
+    ambiguous: Vec<ColumnRef>,
     staged: Option<Staged>,
     focus: [FocusHandle; 5],
     scroll: ScrollHandle,
@@ -118,6 +120,20 @@ impl SortPicker {
             // First child is the read-only source; each following row owns
             // precisely one native focus handle.
             self.scroll.scroll_to_item(index + 1);
+        }
+    }
+
+    fn chosen_key(&mut self) -> Option<&mut SortKey> {
+        let column = &self.columns[self.column].0;
+        self.keys
+            .iter_mut()
+            .find(|key| key.column.same_column(column))
+    }
+
+    /// The direction shown is the one of the chosen column.
+    fn follow_key(&mut self) {
+        if let Some(direction) = self.chosen_key().map(|key| key.direction) {
+            self.direction = direction;
         }
     }
 
@@ -300,6 +316,16 @@ impl Studio {
             return;
         };
         self.start_sort_form(&offer, w, cx);
+        let (columns, ambiguous) =
+            self.present_columns(keys.iter().map(|key| key.column.clone()).collect());
+        let keys: Vec<_> = keys
+            .iter()
+            .zip(columns)
+            .map(|(saved, column)| SortKey {
+                column,
+                direction: saved.direction,
+            })
+            .collect();
         let picker = self.picker.as_mut().unwrap();
         let Some(state) = picker.sort.as_mut() else {
             return;
@@ -308,15 +334,19 @@ impl Studio {
             .destinations
             .iter()
             .position(|(id, _)| Some(id) == node.bindings().outputs.get("table"));
-        if keys.iter().any(|k| {
-            !state
-                .columns
-                .iter()
-                .any(|(key, _)| key.same_column(&k.column))
-        }) {
+        if !all_offered(&state.columns, keys.iter().map(|key| &key.column)) {
             picker.error = Some(offer.locale.label(RESELECT));
         }
+        // Start at the first key, so that its direction is one press away.
+        if let Some(index) = keys.iter().find_map(|key| {
+            let same = |(column, _): &(ColumnRef, String)| column.same_column(&key.column);
+            state.columns.iter().position(same)
+        }) {
+            state.column = index;
+        }
         state.keys = keys;
+        state.ambiguous = ambiguous;
+        state.follow_key();
     }
 
     fn start_sort_form(&mut self, offer: &Offer, window: &mut Window, cx: &mut Context<Self>) {
@@ -370,6 +400,7 @@ impl Studio {
             direction: SortDirection::Asc,
             destination: None,
             keys: Vec::new(),
+            ambiguous: Vec::new(),
             staged: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             scroll: ScrollHandle::new(),
@@ -453,12 +484,19 @@ impl Studio {
         let picker = self.picker.as_mut().unwrap();
         let state = picker.sort.as_mut().unwrap();
         match what {
-            Adjust::Column => state.column = (state.column + 1) % state.columns.len(),
+            Adjust::Column => {
+                state.column = (state.column + 1) % state.columns.len();
+                state.follow_key();
+            }
             Adjust::Direction => {
                 state.direction = match state.direction {
                     SortDirection::Asc => SortDirection::Desc,
                     SortDirection::Desc => SortDirection::Asc,
                 };
+                let direction = state.direction;
+                if let Some(key) = state.chosen_key() {
+                    key.direction = direction;
+                }
             }
             Adjust::AddKey => state.keys.push(SortKey {
                 column: state.columns[state.column].0.clone(),
@@ -483,6 +521,9 @@ impl Studio {
     }
 
     fn stage_native_sort(&self, state: &SortPicker, destination: &Id) -> Result<Staged, Msg> {
+        if !all_offered(&state.columns, state.keys.iter().map(|key| &key.column)) {
+            return Err(RESELECT);
+        }
         let draft = self.document.editable().ok_or(STALE)?;
         let document = draft.document();
         let attachment = &self.tabular_metadata.as_ref().ok_or(STALE)?.attachment;
@@ -722,7 +763,8 @@ impl Studio {
                         "{}: {}",
                         locale.label(Msg::Source("Input table", "Bảng đầu vào")),
                         state.source_caption
-                    )),
+                    ))
+                    .children(self.recalled_note([&state.table], locale, theme)),
             )
             .children(Adjust::ALL.into_iter().map(|what| {
                 let focus = state.focus[what as usize].clone();
@@ -765,11 +807,7 @@ impl Studio {
                 )
             })
             .children(state.keys.iter().enumerate().map(|(index, key)| {
-                let caption = state
-                    .columns
-                    .iter()
-                    .find(|(column, _)| column.same_column(&key.column))
-                    .map_or(locale.label(MISSING), |(_, label)| label.as_str());
+                let caption = column_label(&state.columns, &state.ambiguous, &key.column, locale);
 
                 div()
                     .id(("sort-picker-ordered-key", index))
