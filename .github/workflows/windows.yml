@@ -1,6 +1,9 @@
 name: Windows development build
-# Cutover: this workflow is run by `Lensweft CI` (ci.yml) as a called workflow so one gate sees its real
-# result for the tested merge commit. Standalone runs remain available through manual dispatch.
+# M7 NEGATIVE CONTROL ON HOSTED WINDOWS (branch-only copy of windows.yml for one manual dispatch; never merged).
+# HEAD = WAL-C v4 (tree c5763fd1) + the test-lab mutant switches (LW_MUTANT, off unless set) + this file.
+# M7 adds ten extra flushes of the database file inside the rotation (more durable work). The run measures how
+# often the v3 durable guard catches it on real hosted storage. M8 adds ten 4 KiB writes, each flushed, beside
+# the store (real added durable work). The unmutated runs are the control.
 on:
   workflow_dispatch:
   workflow_call:
@@ -13,175 +16,60 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-windows-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: w1-mutants-v4
+  cancel-in-progress: false
+
+env:
+  SHORT_TEST: bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one
 
 jobs:
   windows:
-    runs-on: windows-2025
-    timeout-minutes: ${{ inputs.v2_split_tests && 25 || 60 }}
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Development build only; not integration-verified or release-approved."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Cache Cargo registry and workspace dependency build outputs
-        id: cache_deps
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: rustc -vV
-      - name: Verify workspace formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy all workspace targets
-        run: cargo clippy --workspace --locked --all-targets -- -D warnings
-      # Ordinary CI runs the complementary Oracle harness in its own job.
-      - run: cargo test --workspace --locked -- --skip strict_equivalence_with_rotation --skip backpressure_equivalence_with_spool
-        if: ${{ !inputs.v2_split_tests }}
-      - name: Build Journal release
-        run: cargo build --locked --release -p lensweft-journal
-      - name: Smoke-test and hash the Windows x64 executable
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/lensweft-journal.exe dist/
-          Copy-Item crates/lensweft-journal/README.md dist/
-          ./dist/lensweft-journal.exe sqlite-info
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $digest = (Get-FileHash dist/lensweft-journal.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$digest  lensweft-journal.exe" | Set-Content dist/SHA256SUMS -Encoding ascii
-          (git rev-parse HEAD) | Set-Content dist/BUILD_COMMIT -Encoding ascii
-          Get-Content dist/SHA256SUMS
-      - name: Upload Windows x64 executable package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: lensweft-journal-dev-windows-x64
-          path: dist/
-          if-no-files-found: error
-          retention-days: 3
-      - name: Record cache metadata
-        if: always()
-        shell: bash
-        env:
-          DEPS_HIT: ${{ steps.cache_deps.outputs.cache-hit }}
-          WRITES_ALLOWED: ${{ github.ref == 'refs/heads/main' }}
-        run: |
-          {
-            echo "### Cache metadata (rust-cache; exact = full key match, a partial restore reports false)"
-            echo "- dependency cache exact hit: ${DEPS_HIT:-step did not run}"
-            echo "- cache writes allowed on this ref (main only): $WRITES_ALLOWED"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  format5-oracle:
-    if: ${{ !inputs.v2_split_tests }}
+    name: M7 and M8 negative controls
     runs-on: windows-2025
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: always
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Verify the only differences from WAL-C v4
         run: |
           set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Group 2 of 2: the serial Format 5 oracle tests only."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Cache Cargo registry and workspace dependency build outputs
+          base=$(git rev-list HEAD | while read -r c; do [ "$(git rev-parse "$c^{tree}")" = c5763fd1052b1a9f1a2fbd0cb2bb8094b588f0b8 ] && { echo "$c"; break; }; done)
+          test -n "$base"
+          git diff --name-only "$base" HEAD
+      - name: Restore trusted Rust dependencies (read only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: rustc -vV
-      - run: cargo test --workspace --locked --test format5_oracle
-
-  fixture:
-    runs-on: windows-2025
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Record tested revision identity
-        shell: bash
-        env:
-          EVENT: ${{ github.event_name }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          save-if: false
+      - name: Mutant M7 and control, alternating
         run: |
-          set -euo pipefail
-          head=$(git rev-parse HEAD)
-          tree=$(git rev-parse 'HEAD^{tree}')
-          if [ "$head" != "$EXPECTED_SHA" ]; then
-            echo "::error::checked-out HEAD $head does not match expected $EXPECTED_SHA"
-            exit 1
-          fi
-          {
-            echo "### Tested revision (tested merge/push result)"
-            echo "- event: $EVENT"
-            echo "- tested commit: $head"
-            echo "- tested tree: $tree"
-            echo "- PR head / base: ${PR_HEAD:-n/a} / ${PR_BASE:-n/a}"
-            echo "- Development build only; not integration-verified or release-approved."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Build WinForms fixture
-        run: dotnet build test-lab/windows/LensweftQa.csproj -c Release -warnaserror
-      - name: Smoke-test WinForms fixture
-        run: pwsh -NoProfile -File test-lab/windows/smoke-headless.ps1
-      - name: Upload synthetic WinForms fixture package
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: synthetic-winforms-qa-x64
-          path: |
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.exe
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.dll
-            test-lab/windows/bin/Release/net8.0-windows/LensweftQa.*.json
-          if-no-files-found: error
-          retention-days: 3
+          set +e -uo pipefail
+          out="$(pwd -W 2>/dev/null || pwd)/m7"; mkdir -p m7
+          cargo test -q -p lensweft-queue --locked --test format5_r8_walreader --no-run || exit 1
+          echo "variant,i,exit" > m7/runs.csv
+          for i in $(seq 1 15); do
+            for v in M7 M8 control; do
+              m=; [ "$v" != control ] && m=$v
+              LW_MUTANT=$m F4D_R8_WR_OUT="$out/$v.measure.txt" cargo test -q -p lensweft-queue --locked \
+                --test format5_r8_walreader -- --exact "$SHORT_TEST" > "m7/$v.$i.log" 2>&1
+              echo "$v,$i,$?" >> m7/runs.csv
+            done
+          done
+          cat m7/runs.csv
+          for v in M7 M8 control; do echo "### $v"; grep '^durable_min' "m7/$v.measure.txt"; done
+          python3 -I - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv
+          rows = list(csv.DictReader(open("m7/runs.csv")))
+          for v in ("M7", "M8", "control"):
+              r = [x for x in rows if x["variant"] == v]
+              print(f"- {v}: {sum(x['exit'] != '0' for x in r)}/{len(r)} runs failed")
+          PY
+          exit 0

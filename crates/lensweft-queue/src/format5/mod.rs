@@ -674,10 +674,25 @@ fn install_bounded_wait(
     if budget.is_zero() {
         return db.busy_timeout(Duration::ZERO);
     }
+    let mutant = std::env::var("LW_MUTANT").unwrap_or_default();
+    if mutant == "M1" {
+        // Stock behaviour: SQLite's nominal busy timeout, timed from outside.
+        M1_START.with(|m| m.replace(Some((Instant::now(), stats))));
+        return db.busy_timeout(budget);
+    }
     let start = Instant::now();
-    let deadline = start + budget;
+    let deadline = match mutant.as_str() {
+        "M4" => start + budget / 2,
+        "M6" => start + budget * 2,
+        _ => start + budget,
+    };
     let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
     db.busy_handler(Some(move |count: i32| -> bool {
+        if mutant == "M5" && count >= 2 {
+            stats.polls.fetch_add(1, Relaxed);
+            stats.wall_us.store(us(start.elapsed()), Relaxed);
+            return false;
+        }
         stats.polls.fetch_add(1, Relaxed);
         let now = Instant::now();
         let more = match bounded_wait_sleep(count, deadline.checked_duration_since(now)) {
@@ -691,6 +706,10 @@ fn install_bounded_wait(
         stats.wall_us.store(us(start.elapsed()), Relaxed);
         more
     }))
+}
+
+thread_local! {
+    static M1_START: std::cell::RefCell<Option<(Instant, std::sync::Arc<WaitStats>)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// `rotate_lineage` with a lab fault (R5 crash tests).
@@ -738,6 +757,12 @@ pub fn rotate_lineage_with(
     if nowait {
         db.busy_timeout(Duration::from_millis(prev_wait.max(0) as u64))?;
         use std::sync::atomic::Ordering::Relaxed;
+        if let Some((t0, st)) = M1_START.with(|m| m.borrow_mut().take()) {
+            let e = t0.elapsed().as_micros() as u64;
+            st.wall_us.store(e, Relaxed);
+            st.slept_us.store(e, Relaxed);
+            st.polls.store(99, Relaxed);
+        }
         r.step0_wait_us = u128::from(step0_waited.slept_us.load(Relaxed));
         r.step0_wait_wall_us = u128::from(step0_waited.wall_us.load(Relaxed));
         r.step0_polls = step0_waited.polls.load(Relaxed);
@@ -787,6 +812,25 @@ fn rotation_steps_b_to_d(
     fault: LineageFault,
     r: &mut LineageReport,
 ) -> Result<(), DError> {
+    if std::env::var("LW_MUTANT").as_deref() == Ok("M7") {
+        if let Some(p) = db.path() {
+            let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+            for _ in 0..10 {
+                f.sync_all().unwrap();
+            }
+        }
+    }
+    if std::env::var("LW_MUTANT").as_deref() == Ok("M8") {
+        // Test-lab mutant: ten extra durable writes (4 KiB written and flushed each) beside the store.
+        if let Some(p) = db.path() {
+            use std::io::Write;
+            let mut f = fs::File::create(format!("{p}.m8")).unwrap();
+            for i in 0..10u8 {
+                f.write_all(&[i; 4096]).unwrap();
+                f.sync_all().unwrap();
+            }
+        }
+    }
     // Step B.
     let cb = checkpoint_with_reader(db, fault == LineageFault::ReaderAtB)?;
     r.frames += cb.checkpointed.max(0);
