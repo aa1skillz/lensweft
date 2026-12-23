@@ -190,7 +190,7 @@ mod run_files_journey {
             .map(|step| {
                 (
                     step["action"].as_str().unwrap(),
-                    step["inputs"]["table"]["variable_id"].as_str(),
+                    step["inputs"]["table"]["id"].as_str(),
                     step["outputs"]["table"].as_str().unwrap(),
                 )
             })
@@ -345,7 +345,7 @@ mod run_files_journey {
         let folder = folder();
         let path = folder.path().join("orders.csv");
         std::fs::write(&path, ROWS).unwrap();
-        let input = json!({"kind":"variable","variable_id":"source"});
+        let input = json!({"kind":"variable","id":"source"});
         let variables = json!([
             {"id":"source","name":"Orders file","type":"FilePath","scope":"input"},
             table("first", "output"),
@@ -395,6 +395,11 @@ mod run_files_journey {
             let (studio, cx) = mount(app, &flow(variables, body), locale, false);
             setup(cx);
             click(cx, "run-file-confirm-0");
+            assert!(
+                says(cx, locale.label(Msg::Source("Ready:", "Sẵn sàng:"))),
+                "{}",
+                cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+            );
             std::fs::write(&path, "Region,Item\nWest,Secret\n").unwrap();
             click(cx, "runtime-v1-submit");
             wait_for(cx, "run-results-reading");

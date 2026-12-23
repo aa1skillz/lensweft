@@ -1096,6 +1096,26 @@ impl Studio {
         c.notify();
     }
 
+    /// The user's Run: a workflow that asks for nothing starts at once. Any
+    /// Input, file or finding keeps the setup open, so a grant is never implied.
+    pub(super) fn run_in_memory(
+        &mut self,
+        view_pin: Option<&DraftPin>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.in_memory.is_some() {
+            return;
+        }
+        self.open_in_memory(view_pin, w, c);
+        if self.in_memory.as_ref().is_some_and(|panel| {
+            panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
+        }) {
+            // Refuses by itself while a finding or an unsupported Input is open.
+            self.start_in_memory(w, c);
+        }
+    }
+
     fn close_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if let Some(panel) = self.in_memory.take() {
             if panel.pin.matches(self) {
@@ -1140,12 +1160,7 @@ impl Studio {
             return;
         }
         self.close_in_memory(w, c);
-        self.open_in_memory(None, w, c);
-        if self.in_memory.as_ref().is_some_and(|panel| {
-            panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
-        }) {
-            self.start_in_memory(w, c);
-        }
+        self.run_in_memory(None, w, c);
     }
 
     fn invoke_in_memory_action(

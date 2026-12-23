@@ -1094,11 +1094,11 @@ impl Studio {
                             && s.runtime_run_trigger.is_rendered(w)
                         {
                             w.focus(&s.runtime_run_trigger, c);
-                            s.open_in_memory(Some(&click), w, c);
+                            s.run_in_memory(Some(&click), w, c);
                         }
                     }))
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                        s.open_in_memory(Some(&pin), w, c);
+                        s.run_in_memory(Some(&pin), w, c);
                     }))
             } else {
                 run_button.tab_stop(false).cursor_default()

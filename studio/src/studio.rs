@@ -5068,7 +5068,7 @@ impl Render for Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.open_in_memory(None, w, c)))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.run_in_memory(None, w, c)))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
