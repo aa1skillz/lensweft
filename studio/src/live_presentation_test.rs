@@ -578,3 +578,29 @@ fn moved_controller_preview_resets_to_its_default_without_touching_a_window(
         });
     }
 }
+
+/// The effect is what may have happened outside Studio. It can be unknown
+/// while the result of the action is known, and must then still be named.
+#[test]
+fn review7_an_unknown_effect_does_not_deny_a_known_result() {
+    use lensweft_runtime::live_observation::Observation;
+    for (locale, denial) in [
+        (Locale::En, "result is not known"),
+        (Locale::Vi, "Chưa biết kết quả"),
+    ] {
+        let labels = Evidence::WaveK(WaveView::Observed(Observation {
+            stop: StopRequest::Unobserved,
+            terminal: Some(Terminal::Completed),
+            effect: Effect::Unknown,
+        }))
+        .labels(locale);
+        assert!(labels.needs_review);
+        let outcome = labels.outcome.unwrap();
+        for warning in [labels.heading, locale.label(Msg::DebuggerEvidenceUnknown)] {
+            assert!(
+                !warning.contains(denial),
+                "{warning:?} stands beside {outcome:?}"
+            );
+        }
+    }
+}
