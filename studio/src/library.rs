@@ -1244,6 +1244,7 @@ impl Studio {
     fn library_toggle(
         &self,
         kind: LibraryToggle,
+        compact: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -1274,6 +1275,7 @@ impl Studio {
             .aria_label(label)
             .aria_description(self.locale.label(detail))
             .aria_toggled(toggled(on))
+            .tooltip(commands::tip(theme, self.locale.label(detail)))
             .flex_none()
             .px_1()
             .text_size(px(metrics::CAPTION))
@@ -1284,9 +1286,16 @@ impl Studio {
             })
             .when(kind == LibraryToggle::Runs, |control| {
                 // The same mark as on the rows, so the filter explains it.
-                control.child(Icon::Start.glyph(theme.muted).size(px(12.)))
+                control
+                    .min_w(px(24.))
+                    .justify_center()
+                    .child(Icon::Start.glyph(theme.muted).size(px(12.)))
             })
-            .child(label)
+            // Beside Search there is only room for the mark. The name stays in
+            // the accessible label and the tooltip says what it does.
+            .when(!(compact && kind == LibraryToggle::Runs), |control| {
+                control.child(label)
+            })
             .capture_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
                 if kind.focus(studio).is_focused(w)
                     && matches!(event.keystroke.key.as_str(), "enter" | "space")
@@ -1810,10 +1819,16 @@ impl Studio {
                                 .when(!inline_filter, |row| {
                                     row.w_full().child(self.library_family_filter(theme, cx))
                                 })
-                                .child(self.library_toggle(LibraryToggle::Runs, theme, cx))
+                                .child(self.library_toggle(
+                                    LibraryToggle::Runs,
+                                    inline_filter,
+                                    theme,
+                                    cx,
+                                ))
                                 .when(draft.is_some(), |header| {
                                     header.child(self.library_toggle(
                                         LibraryToggle::CanAdd,
+                                        inline_filter,
                                         theme,
                                         cx,
                                     ))
@@ -2158,6 +2173,10 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, debug_assertions, any(target_os = "linux", windows)))]
+#[path = "library/run_support_test.rs"]
+mod run_support_test;
 
 #[cfg(test)]
 #[path = "library/drag_test.rs"]

@@ -1987,8 +1987,8 @@ mod tests {
                             .name(),
                     );
                     format!(
-                        "{} {} › {} · {}",
-                        locale.label(Msg::Source("Scope", "Phạm vi")),
+                        "{}: {} › {} · {}",
+                        locale.label(Msg::Source("Location", "Vị trí")),
                         locale.label(d.root().name()),
                         title,
                         branch_label
