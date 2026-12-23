@@ -116,8 +116,8 @@ fn library(bytes: &[u8]) -> Option<Shown> {
     let columns = cells.keys().map(|at| at.1);
     let (top, bottom) = (rows.clone().min()?, rows.max()?);
     let (left, right) = (columns.clone().min()?, columns.max()?);
-    let row =
-        |row| (left..=right).map(|column| cells.get(&(row, column)).cloned().unwrap_or_default());
+    let cell = |at| cells.get(&at).cloned().unwrap_or_default();
+    let row = |row| (left..=right).map(move |column| cell((row, column)));
     Some((top..=bottom).map(|n| row(n).collect()).collect())
 }
 

@@ -76,8 +76,8 @@ fn open_sheets(sheets: u32, records: usize) -> Vec<u8> {
     compound("Workbook", &stream)
 }
 
-/// Starts the read on a thread that is not joined, so that a read without end
-/// fails the test and does not hang it. Stop comes `wait` after the start.
+/// Reads on a thread that is not joined, so that a read without end fails the
+/// test and does not hang it. Stop comes `wait` after the start.
 fn stopped_after(bytes: Vec<u8>, wait: Duration) -> (Option<Terminal>, Duration) {
     let stop = StopSignal::default();
     let (ended, end) = mpsc::channel();
@@ -94,29 +94,25 @@ fn stopped_after(bytes: Vec<u8>, wait: Duration) -> (Option<Terminal>, Duration)
 
 #[test]
 fn stop_ends_the_reading_of_sheets_inside_one_another() {
-    let bytes = open_sheets(4000, 1_000_000);
-    println!("{} bytes", bytes.len());
-    // The same amount of data in few sheets says how long linear work takes.
-    let time = |bytes: Vec<u8>| {
+    let whole = |bytes: Vec<u8>| {
         let started = Instant::now();
-        let (terminal, _) = stopped_after(bytes, Duration::from_secs(8));
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ended.send(read_data(bytes, &StopSignal::default()).terminal);
+        });
+        let terminal = end.recv_timeout(Duration::from_secs(10));
         let empty = Terminal::Failed(Failure::File(ReadError::InvalidHeader));
-        assert_eq!(terminal, Some(empty), "a sheet without cells");
+        assert_eq!(terminal, Ok(empty), "a sheet without cells");
         started.elapsed()
     };
-    // `stopped_after` waits its time out, so measure the reads themselves.
-    let direct = |bytes: Vec<u8>| {
-        let started = Instant::now();
-        read_data(bytes, &StopSignal::default());
-        started.elapsed()
-    };
-    time(bytes.clone());
-    let (few, many) = (direct(open_sheets(2, 1_050_000)), direct(bytes.clone()));
+    // The same amount of data in few sheets says how long linear work takes.
+    let bytes = open_sheets(4000, 1_000_000);
+    let (few, many) = (whole(open_sheets(2, 1_050_000)), whole(bytes.clone()));
     println!("2 sheets {few:?}, 4000 sheets {many:?}");
     assert!(many < few * 3 + Duration::from_millis(200));
-    // Stop in the middle of it, which can also come too late.
     let (terminal, took) = stopped_after(bytes, many / 3);
     println!("{terminal:?} {took:?} after Stop");
+    assert_eq!(terminal, Some(Terminal::Stopped));
     assert!(took < Duration::from_secs(1));
 }
 
