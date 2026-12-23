@@ -34,7 +34,11 @@ use std::time::Duration;
 use structured::{MemoryStructured, StructuredOutput};
 
 const MAX_NODES: usize = 256;
-const MAX_DEPTH: usize = 32;
+pub const MAX_LOOP_ITEMS: usize = 1_000;
+/// Counts each visited node and each iteration, even with an empty body.
+/// Bounds both nested expansion and the value-free terminal trace.
+pub const MAX_EXECUTED_STEPS: usize = 10_000;
+const MAX_DEPTH: usize = lensweft_editor::MAX_CONTROL_DEPTH;
 const MAX_RUN_BYTES: usize = 64 * 1024;
 
 pub enum Value {
@@ -94,6 +98,8 @@ pub enum Failure {
     InvalidBinding,
     MissingValue,
     Limit,
+    LoopItemLimit,
+    ExecutedStepLimit,
     EmptyPattern,
     Wait(WaitError),
 }
@@ -136,6 +142,11 @@ pub enum Phase {
     Started,
     Completed,
     Selected(Branch),
+    /// One-based position in the loop's entry snapshot. No item payload.
+    Iteration {
+        number: usize,
+        total: usize,
+    },
 }
 
 #[derive(Clone)]
@@ -159,7 +170,7 @@ pub struct RunReport {
     pub revision: u64,
     pub generation: u64,
     pub terminal: Terminal,
-    /// Stable node identity for a rejected action or binding when known.
+    /// Stable node identity for a rejected step or a loop that hit a run limit.
     pub rejected_node: Option<Id>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
@@ -208,6 +219,12 @@ enum Step<'a> {
     Pure {
         id: &'a Id,
         operation: PureOperation<'a>,
+    },
+    ForEach {
+        id: &'a Id,
+        items: &'a Id,
+        item: &'a Id,
+        body: Vec<Step<'a>>,
     },
     If {
         id: &'a Id,
@@ -289,6 +306,31 @@ impl<'a> Planner<'a, '_> {
                     known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
                     plan.push(Step::Pure { id, operation });
                 }
+                Node::ForEach {
+                    id,
+                    items,
+                    item,
+                    body,
+                } => {
+                    self.require_source(items, Scalar::List, known)?;
+                    let mut inside = known.clone();
+                    if !self
+                        .variables
+                        .get(item)
+                        .is_some_and(|v| v.scope == Scope::Local && v.ty == Scalar::Text)
+                        || !inside.insert(item.clone())
+                    {
+                        return Err(Failure::InvalidBinding);
+                    }
+                    // Admit even an empty list's body, but never export its facts.
+                    let body = self.body(body, &mut inside, depth + 1)?;
+                    plan.push(Step::ForEach {
+                        id,
+                        items,
+                        item,
+                        body,
+                    });
+                }
                 Node::If {
                     id,
                     then_body,
@@ -304,7 +346,7 @@ impl<'a> Planner<'a, '_> {
                     let condition = match node {
                         Node::If { condition, .. } => IfV2Condition::Literal(*condition),
                         Node::IfV2 { condition, .. } => condition.clone(),
-                        Node::Action { .. } => unreachable!(),
+                        Node::Action { .. } | Node::ForEach { .. } => unreachable!(),
                     };
                     if let IfV2Condition::Variable(source) = &condition {
                         self.require_source(source, Scalar::Boolean, known)?;
@@ -334,18 +376,32 @@ struct Trace<'a> {
     revision: u64,
     generation: u64,
     events: &'a mut Vec<Event>,
-    sink: Option<&'a SyncSender<StepUpdate>>,
+    sink: Option<&'a dyn Fn(StepUpdate)>,
+    executed: usize,
+    last_loop: Option<Id>,
 }
 
 impl Trace<'_> {
+    fn step(&mut self, active_loop: Option<&Id>) -> Result<(), Failure> {
+        if let Some(id) = active_loop {
+            if self.last_loop.as_ref() != Some(id) {
+                self.last_loop = Some(id.clone());
+            }
+        }
+        if self.executed == MAX_EXECUTED_STEPS {
+            return Err(Failure::ExecutedStepLimit);
+        }
+        self.executed += 1;
+        Ok(())
+    }
+
     fn emit(&mut self, id: &Id, phase: Phase) {
         let event = Event {
             node: id.clone(),
             phase,
         };
         if let Some(sink) = self.sink {
-            // UI congestion or detachment cannot block work or grant effects.
-            let _ = sink.try_send(StepUpdate {
+            sink(StepUpdate {
                 workflow_id: self.workflow_id.clone(),
                 revision: self.revision,
                 generation: self.generation,
@@ -363,9 +419,11 @@ fn execute(
     values: &mut HashMap<Id, Value>,
     trace: &mut Trace<'_>,
     budget: &mut Budget<'_>,
+    active_loop: Option<&Id>,
 ) -> Result<(), Failure> {
     for step in steps {
         budget.check()?;
+        trace.step(active_loop)?;
         match step {
             Step::Pure { id, operation } => {
                 trace.emit(id, Phase::Started);
@@ -386,6 +444,43 @@ fn execute(
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     values.insert(destination.clone(), value);
                 }
+                trace.emit(id, Phase::Completed);
+            }
+            Step::ForEach {
+                id,
+                items,
+                item,
+                body,
+            } => {
+                trace.emit(id, Phase::Started);
+                // Snapshot once. Reassigning the source in the body cannot
+                // change the number, order or contents of these iterations.
+                let Some(Value::ListText(parts)) = values.get(*items) else {
+                    return Err(Failure::MissingValue);
+                };
+                let total = parts.len();
+                if total > MAX_LOOP_ITEMS {
+                    trace.last_loop = Some((*id).clone());
+                    return Err(Failure::LoopItemLimit);
+                }
+                for (index, text) in parts.clone().into_iter().enumerate() {
+                    budget.check()?;
+                    trace.step(Some(id))?;
+                    trace.emit(
+                        id,
+                        Phase::Iteration {
+                            number: index + 1,
+                            total,
+                        },
+                    );
+                    budget.check()?;
+                    budget.charge(text.len())?;
+                    values.insert((*item).clone(), Value::Text(text));
+                    let result = execute(body, host, values, trace, budget, Some(id));
+                    values.remove(*item);
+                    result?;
+                }
+                budget.check()?;
                 trace.emit(id, Phase::Completed);
             }
             Step::If {
@@ -410,7 +505,7 @@ fn execute(
                     (Branch::Else, else_steps)
                 };
                 trace.emit(id, Phase::Selected(branch));
-                execute(selected, host, values, trace, budget)?;
+                execute(selected, host, values, trace, budget, active_loop)?;
                 budget.check()?;
                 trace.emit(id, Phase::Completed);
             }
@@ -508,10 +603,16 @@ pub fn run(request: Request<'_>) -> RunReport {
 /// Observe the run through a bounded host-owned inbox. No Text is sent on it.
 /// The host owns generation admission and must ignore stale updates/results.
 pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunReport {
-    run_inner(request, Some(sink))
+    // UI congestion or detachment cannot block work or grant effects.
+    run_inner(
+        request,
+        Some(&|update| {
+            let _ = sink.try_send(update);
+        }),
+    )
 }
 
-fn run_inner(request: Request<'_>, sink: Option<&SyncSender<StepUpdate>>) -> RunReport {
+fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
@@ -548,8 +649,22 @@ fn run_inner(request: Request<'_>, sink: Option<&SyncSender<StepUpdate>>) -> Run
             generation: request.generation,
             events: &mut report.events,
             sink,
+            executed: 0,
+            last_loop: None,
         };
-        execute(&plan, request.inputs, &mut values, &mut trace, &mut budget)?;
+        if let Err(err) = execute(
+            &plan,
+            request.inputs,
+            &mut values,
+            &mut trace,
+            &mut budget,
+            None,
+        ) {
+            if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
+                report.rejected_node = trace.last_loop;
+            }
+            return Err(err);
+        }
         let pending = document
             .variables()
             .iter()
@@ -568,6 +683,7 @@ fn run_inner(request: Request<'_>, sink: Option<&SyncSender<StepUpdate>>) -> Run
 
 #[cfg(test)]
 mod tests {
+    mod for_each;
     use super::*;
     use lensweft_editor::{workflow::WorkflowDraft, Action, Bindings, EditorSession, Input};
     use lensweft_wait::StopSignal;
@@ -684,8 +800,18 @@ mod tests {
             generation: 12,
             events: &mut events,
             sink: None,
+            executed: 0,
+            last_loop: None,
         };
-        execute(&plan, &HashMap::new(), &mut values, &mut trace, &mut budget).unwrap();
+        execute(
+            &plan,
+            &HashMap::new(),
+            &mut values,
+            &mut trace,
+            &mut budget,
+            None,
+        )
+        .unwrap();
         assert!(
             matches!(values.get(&id("final")), Some(Value::Text(value)) if value == "Đơn-2026-08")
         );

@@ -3244,6 +3244,14 @@ impl Studio {
                     };
                     (label, value)
                 }
+                Node::ForEach { .. } => (
+                    locale.label(Msg::Source("For each", "Lặp từng phần tử")),
+                    Self::property_value(
+                        locale.label(Msg::Source("Loop container", "Khối vòng lặp")),
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(Msg::BooleanCondition),
                     Self::property_value(locale.label(typed_condition_caption(condition)), theme)
@@ -5291,7 +5299,7 @@ fn typed_condition_caption(condition: &lensweft_editor::IfV2Condition) -> Msg {
 
 fn node_icon(node: &Node) -> Icon {
     match node {
-        Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
+        Node::ForEach { .. } | Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::Action {
             action: Action::Log { .. },
             ..

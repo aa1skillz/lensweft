@@ -348,6 +348,23 @@ impl EditorSession {
                 Cursor::Before(id)
             }
         };
+        self.available_sources(cursor, kind, excluded)
+    }
+
+    /// Proven List<Text> inputs for a loop at this exact insertion gap.
+    /// Dispatch rechecks both the slot and provenance before publishing.
+    pub fn for_each_sources(&self, slot: &InsertionSlot) -> Result<Vec<&Id>, EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        self.available_sources(slot_cursor(self.document(), slot)?, Scalar::List, None)
+    }
+
+    fn available_sources(
+        &self,
+        cursor: Cursor<'_>,
+        kind: Scalar,
+        excluded: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
         let mut captured = None;
         validate_sequence(
             document,
@@ -406,16 +423,19 @@ impl EditorSession {
         };
         // A declared output is not a proof of a usable writer. This scan
         // exists solely to justify the negative no-declared-writer reason.
-        let declared_writers: HashSet<_> = all_nodes(document.body())
-            .filter_map(|node| match node {
+        let mut declared_writers = HashSet::new();
+        for node in all_nodes(document.body()) {
+            match node {
                 Node::Action {
                     action: Action::Catalog(action),
                     ..
-                } => Some(action.bindings().outputs.values()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
+                } => declared_writers.extend(action.bindings().outputs.values()),
+                Node::ForEach { item, .. } => {
+                    declared_writers.insert(item);
+                }
+                _ => {}
+            }
+        }
         Ok(document
             .variables()
             .iter()
@@ -462,15 +482,12 @@ pub(super) fn slot_cursor<'a>(
             .iter()
             .find(|node| node.id() == &step.parent)
             .ok_or(EditError::InvalidScope)?;
-        let (then_body, else_body) = parent.if_branches().ok_or(EditError::InvalidScope)?;
+
         location = Sequence::Branch {
             parent: parent.id(),
             branch: step.branch,
         };
-        body = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
-        };
+        body = parent.branch(step.branch).ok_or(EditError::InvalidScope)?;
     }
     let index = slot.index_in(body)?;
     Ok(body
@@ -618,14 +635,16 @@ fn action_has_read(document: &WorkflowDocument, action: &Action) -> bool {
 }
 
 pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
-    all_nodes(document.body()).any(|node| {
-        matches!(node, Node::Action { action, .. }
-        if action_has_read(document, action))
+    all_nodes(document.body()).any(|node| match node {
+        Node::ForEach { .. } => true,
+        Node::Action { action, .. } => action_has_read(document, action),
+        _ => false,
     })
 }
 
 pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) -> bool {
     match command {
+        Command::InsertForEach { .. } => true,
         Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
             action_has_read(document, action)
         }
@@ -656,6 +675,7 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), EditError> {
     if !has_reads(document) {
         return Ok(());
     }
+    validate_loop_declarations(document)?;
     let mut available = HashSet::new();
     validate_sequence(
         document,
@@ -665,6 +685,63 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), EditError> {
         0,
         &mut |_, _| {},
     )
+}
+
+// Item IDs are reserved for a single lexical binder, including on cold
+// decode. Only reads checked by the definite-assignment walk can use them.
+fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditError> {
+    let mut items = HashSet::new();
+    for node in all_nodes(document.body()) {
+        if let Node::ForEach {
+            id,
+            item,
+            items: source,
+            ..
+        } = node
+        {
+            let indexed = |id: &Id| {
+                document
+                    .variables
+                    .by_id
+                    .get(id)
+                    .map(|i| &document.variables.ordered[*i])
+            };
+            if !items.insert(item)
+                || item == document.id()
+                || id == source
+                || !indexed(item).is_some_and(|v| v.ty == Scalar::Text && v.scope == Scope::Local)
+                || !indexed(source).is_some_and(|v| v.ty == Scalar::List)
+            {
+                return Err(EditError::InvalidScope);
+            }
+        }
+    }
+    if !items.is_empty() {
+        for node in all_nodes(document.body()) {
+            if items.contains(node.id()) {
+                return Err(EditError::InvalidScope);
+            }
+            if let Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } = node
+            {
+                if action
+                    .bindings()
+                    .outputs
+                    .values()
+                    .any(|id| items.contains(id))
+                    || action.bindings().inputs.iter().any(|(key, input)| {
+                        matches!(input, Input::Variable(id) if items.contains(id))
+                            && !guarded_consumer_field(action.id, action.version, key)
+                    })
+                {
+                    return Err(EditError::InvalidScope);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_sequence<'a>(
@@ -770,6 +847,34 @@ fn validate_sequence<'a>(
                 action: Action::Log { .. },
                 ..
             } => (),
+            Node::ForEach {
+                id,
+                items,
+                item,
+                body,
+            } => {
+                // Only known List<Text> producers enter this set. A generic
+                // List declaration or a FilePath list does not qualify.
+                if !available.contains(items) || depth >= crate::MAX_CONTROL_DEPTH {
+                    return Err(EditError::InvalidScope);
+                }
+                let mut inside = available.clone();
+                inside.insert(item);
+                validate_sequence(
+                    document,
+                    body,
+                    &mut inside,
+                    Sequence::Branch {
+                        parent: id,
+                        branch: Branch::Body,
+                    },
+                    depth + 1,
+                    observe,
+                )?;
+                // The body may execute zero times. Retain only facts also
+                // true on the empty path, including revocation by a writer.
+                available.retain(|id| inside.contains(id));
+            }
             Node::If {
                 id,
                 then_body,

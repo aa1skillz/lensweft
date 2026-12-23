@@ -1373,6 +1373,9 @@ fn native_report_details(
         let phase = match event.phase {
             Phase::Started => label(locale, "Started", "Đã bắt đầu"),
             Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
+            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+                label(locale, "Loop iteration", "Lượt lặp")
+            }
             Phase::Selected(lensweft_editor::Branch::Then) => {
                 label(locale, "Then selected", "Đã chọn nhánh Thì")
             }

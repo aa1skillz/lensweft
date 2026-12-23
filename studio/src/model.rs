@@ -215,6 +215,7 @@ impl Target {
             key.push('/');
             key.push_str(step.parent.as_str());
             key.push_str(match step.branch {
+                Branch::Body => "/body",
                 Branch::Then => "/then",
                 Branch::Else => "/else",
             });
@@ -426,6 +427,7 @@ impl Draft {
         }
         match node {
             Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
+            Node::ForEach { .. } => Msg::Source("For each", "Lặp từng phần tử"),
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
         }
     }
@@ -2450,6 +2452,7 @@ pub fn node_detail(node: &Node) -> &str {
         Node::If {
             condition: true, ..
         } => "Condition · True",
+        Node::ForEach { .. } => "control.for_each",
         Node::If { .. } => "Condition · False",
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Literal(true),
@@ -2488,6 +2491,7 @@ impl<'a> Sequence<'a> {
 
     pub fn name(&self) -> Msg {
         match self.scope.last().map(|step| step.branch) {
+            Some(Branch::Body) => Msg::Source("Loop body", "Thân vòng lặp"),
             Some(Branch::Then) => Msg::ThenBranch,
             Some(Branch::Else) => Msg::ElseBranch,
             None => Msg::DraftMain,
