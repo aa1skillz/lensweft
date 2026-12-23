@@ -2,8 +2,8 @@ name: Windows development build
 # W1 TARGETED WAL QUALIFICATION (diagnostic branch copy only; never merged).
 # GitHub runs a dispatched workflow from the dispatched ref, so this branch-only copy of windows.yml replaces the
 # default-branch job for one manual run. It tests two exact trees, each checked out by commit and verified:
-#   stock control = main 7a3a1eb (tree 032e0fb4...), candidate = HEAD^ (WAL-C v2, tree f7db4784...).
-# The workflow file itself is the only difference between HEAD and HEAD^. Both trees build in the same target/
+#   stock control = main 7a3a1eb (tree 032e0fb4...), candidate = nearest ancestor with tree f7db4784... (WAL-C v2).
+# The workflow file itself is the only difference between that ancestor and HEAD. Both trees build in the same target/
 # directory one after the other, and each run first proves that its test binary lists the expected tests.
 # Results stay in the untracked w1-results/ directory, which the commit checkouts leave in place.
 on:
@@ -53,7 +53,9 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          cand=$(git rev-parse HEAD^)
+          # The candidate is the nearest ancestor with the candidate tree; only windows.yml may differ after it.
+          cand=$(git rev-list HEAD | while read -r c; do [ "$(git rev-parse "$c^{tree}")" = "$CANDIDATE_TREE" ] && { echo "$c"; break; }; done)
+          test -n "$cand"
           test "$(git rev-parse "$cand^{tree}")" = "$CANDIDATE_TREE"
           test "$(git rev-parse "$STOCK_COMMIT^{tree}")" = "$STOCK_TREE"
           test "$(git diff --name-only "$cand" HEAD)" = ".github/workflows/windows.yml"
@@ -99,7 +101,7 @@ jobs:
           PY
       - name: Stock control (main 7a3a1eb)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           git checkout -q --detach "$STOCK_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$STOCK_TREE" || exit 1
           cargo test -q -p lensweft-queue --locked --test format5_r8_walreader --no-run || exit 1
@@ -116,7 +118,7 @@ jobs:
           exit 0
       - name: Candidate (WAL-C v2)
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           git checkout -q --detach "$CAND_COMMIT"
           test "$(git rev-parse 'HEAD^{tree}')" = "$CANDIDATE_TREE" || exit 1
           cargo test -q -p lensweft-queue --locked --lib --test format5_r8_walreader --no-run || exit 1
@@ -136,6 +138,16 @@ jobs:
           cargo test -q -p lensweft-queue --locked --lib -- bounded_wait_tests > "$W1_OUT/cand-unit.log" 2>&1
           echo "cand-unit,1,$?,0" >> "$W1_OUT/runs.csv"
           git checkout -q --detach "$GITHUB_SHA"
+          exit 0
+      - name: Print raw W1 evidence into the job log
+        if: always()
+        run: |
+          set +e
+          echo "### runs.csv"; cat "$W1_OUT/runs.csv"
+          for f in "$W1_OUT"/*.measure.txt "$W1_OUT/flush-profile.csv"; do echo "### $f"; cat "$f"; done
+          for f in "$W1_OUT"/*.log; do
+            if grep -q "test result: FAILED\|panicked\|error" "$f"; then echo "### FAILED RUN $f"; tail -n 40 "$f"; fi
+          done
           exit 0
       - name: Upload raw W1 evidence
         if: always()
