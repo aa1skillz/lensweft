@@ -19,10 +19,7 @@ use lensweft_editor::{
 };
 
 const OPERATIONS: [Operation; 2] = [Operation::Group, Operation::Deduplicate];
-const STALE: Msg = Msg::Source(
-    "This schema or form changed. Close it and reopen the action.",
-    "Lược đồ hoặc biểu mẫu đã đổi. Hãy đóng rồi mở lại thao tác.",
-);
+use tabular_authoring::saved::STALE;
 const INCOMPLETE: Msg = Msg::Source(
     "Add a key and choose each result table.",
     "Thêm cột khóa và chọn từng bảng kết quả.",
@@ -228,6 +225,12 @@ fn issue(error: GroupingApplyIssue) -> Msg {
         GroupingApplyIssue::Group(
             lensweft_editor::workflow::group_join::DraftIssue::InvalidToken,
         ) => ALIAS,
+        GroupingApplyIssue::Group(
+            lensweft_editor::workflow::group_join::DraftIssue::OutputColumnCollision,
+        ) => Msg::Source(
+            "Choose different names for the grouped columns and count column.",
+            "Chọn tên khác nhau cho các cột nhóm và cột đếm.",
+        ),
         _ => REFUSED,
     }
 }
@@ -448,25 +451,7 @@ impl Studio {
                 .attachment
                 .grouping_schema(draft, session, &visit, &lease)
                 .ok()?;
-            let choices = proof.text_column_choices().ok()?;
-            let mut names = HashMap::new();
-            for column in &choices {
-                *names.entry(column.caption()).or_insert(0) += 1;
-            }
-            let columns = choices
-                .iter()
-                .enumerate()
-                .map(|(i, col)| {
-                    (
-                        col.reference().clone(),
-                        if names[col.caption()] == 1 {
-                            col.caption().to_owned()
-                        } else {
-                            format!("{} · {}", col.caption(), offer.locale.quantity(i + 1))
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
+            let columns = tabular_authoring::text_choices(&proof, offer.locale)?;
             (!columns.is_empty()).then_some((lease, columns))
         })();
         let Some((lease, columns)) = configured else {

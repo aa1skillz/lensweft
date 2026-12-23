@@ -524,27 +524,7 @@ impl Studio {
                     .attachment
                     .predicate_schema(draft, session, &visit, &lease)
                     .ok()?;
-                let choices = proof.text_column_choices().ok()?;
-                let mut counts = HashMap::new();
-                for choice in &choices {
-                    *counts.entry(choice.caption()).or_insert(0) += 1;
-                }
-                choices
-                    .iter()
-                    .enumerate()
-                    .map(|(index, choice)| {
-                        let caption = if counts[choice.caption()] > 1 {
-                            format!(
-                                "{} · {}",
-                                choice.caption(),
-                                offer.locale.quantity(index + 1)
-                            )
-                        } else {
-                            choice.caption().to_owned()
-                        };
-                        (choice.reference().clone(), caption)
-                    })
-                    .collect::<Vec<_>>()
+                tabular_authoring::text_choices(&proof, offer.locale)?
             };
             (!columns.is_empty()).then_some((visit, lease, columns))
         })();
@@ -616,6 +596,7 @@ impl Studio {
             && self.debugger.is_none()
             && self.test_panel.is_none()
             && self.live_presentation.is_none()
+            && self.in_memory.is_none()
             && !state.is_composing(cx)
             && self.picker.as_ref().is_some_and(|p| {
                 p.sort.is_none()
@@ -636,6 +617,17 @@ impl Studio {
                 attached.pin.matches(self)
                     && attached.table == state.offer.table
                     && Rc::ptr_eq(&attached.lease, &state.offer.lease)
+                    && self.document.editable().is_some_and(|d| {
+                        attached
+                            .attachment
+                            .predicate_schema(
+                                d.workflow_draft(),
+                                &self.document_session,
+                                &state.visit,
+                                &state.lease,
+                            )
+                            .is_ok()
+                    })
             })
     }
 

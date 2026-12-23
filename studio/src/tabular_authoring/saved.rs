@@ -59,7 +59,15 @@ impl Studio {
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
         let Some(active) = self.tabular_metadata.as_ref().filter(|a| {
             a.pin.matches(self)
-                && sources.iter().all(|key|matches!(node.bindings().inputs.get(*key),Some(Input::Variable(id)) if (join || &a.table==id) && a.attachment.describe_schema(draft.document(),&self.document_session,id).is_ok()))
+                && sources.iter().all(|key| {
+                    let Some(Input::Variable(id)) = node.bindings().inputs.get(*key) else {
+                        return false;
+                    };
+                    (join || &a.table == id)
+                        && a.attachment
+                            .describe_schema(draft.document(), &self.document_session, id)
+                            .is_ok()
+                })
         }) else {
             return Some(panel.child(self.locale.label(DEFINE)).into_any_element());
         };

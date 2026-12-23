@@ -77,6 +77,61 @@ fn insert(
     }
 }
 
+// Replace the real issued schema while Apply is pressed. Keep the same
+// captions and IDs in a different order, invalidating the revision only.
+fn reject_stale(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    submit: &'static str,
+    table: &str,
+) {
+    use lensweft_editor::workflow::column_identity::authoring_provider::{
+        ColumnChange, SchemaChange,
+    };
+    let before = studio.read_with(cx, |s, _| snapshot(s));
+    let point = cx.debug_bounds(submit).unwrap().center();
+    cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    studio.update(cx, |s, c| {
+        let d = s.document.editable().unwrap().document();
+        let table = Id::new(table).unwrap();
+        let owner = &mut s.tabular_metadata.as_mut().unwrap().attachment;
+        let schema = owner
+            .describe_schema(d, &s.document_session, &table)
+            .unwrap();
+        let change = SchemaChange::Replace {
+            expected: schema.revision().clone(),
+            columns: schema
+                .columns()
+                .iter()
+                .rev()
+                .map(|col| ColumnChange::Keep {
+                    id: col.id().clone(),
+                    spec: col.spec().clone(),
+                })
+                .collect(),
+        };
+        owner
+            .change_described_schema(d, &s.document_session, &table, change)
+            .unwrap();
+        c.notify();
+    });
+    cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(snapshot(s), before);
+        let picker = s.picker.as_ref().expect("keep the form open");
+        assert_eq!(
+            picker.error,
+            Some(s.locale.label(tabular_authoring::saved::STALE))
+        );
+        if let Some(p) = &picker.predicate {
+            assert_eq!(p.draft_choices_for_test().1, 1);
+        }
+    });
+    assert!(cx.debug_bounds(submit).is_some());
+    exit(cx);
+}
+
 fn journey(app: &mut TestAppContext, id: &str) {
     for (locale, dark, width, height) in [
         (Locale::En, false, 1440., 900.),
@@ -165,6 +220,11 @@ fn journey(app: &mut TestAppContext, id: &str) {
         settle(cx);
         let reopened = Document::open(path).unwrap();
         assert_eq!(reopened.editable().unwrap().workflow_bytes(), after.0);
+        if width == 1440. {
+            properties(cx);
+            click(cx, submit);
+            reject_stale(&studio, cx, submit, "source");
+        }
         cx.simulate_keystrokes("ctrl-z");
         settle(cx);
         let restored = studio.read_with(cx, |s, _| snapshot(s));
@@ -297,6 +357,12 @@ fn join(app: &mut TestAppContext) {
                 .workflow_bytes(),
             after.0
         );
+        if width == 1440. {
+            properties(cx);
+            click(cx, "join-submit");
+            click(cx, "join-submit");
+            reject_stale(&studio, cx, "join-submit", "right");
+        }
         cx.simulate_keystrokes("ctrl-z");
         settle(cx);
         let restored = studio.read_with(cx, |s, _| snapshot(s));

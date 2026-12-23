@@ -327,27 +327,7 @@ impl Studio {
                     .attachment
                     .authenticated_schema(document, session, &visit, &table, &lease)
                     .ok()?;
-                let choices = proof.text_column_choices().ok()?;
-                let mut counts = HashMap::new();
-                for choice in &choices {
-                    *counts.entry(choice.caption()).or_insert(0) += 1;
-                }
-                choices
-                    .iter()
-                    .enumerate()
-                    .map(|(index, choice)| {
-                        let caption = if counts[choice.caption()] > 1 {
-                            format!(
-                                "{} · {}",
-                                choice.caption(),
-                                offer.locale.quantity(index + 1)
-                            )
-                        } else {
-                            choice.caption().to_owned()
-                        };
-                        (choice.reference().clone(), caption)
-                    })
-                    .collect::<Vec<_>>()
+                tabular_authoring::text_choices(&proof, offer.locale)?
             };
             (!columns.is_empty() && !destinations.is_empty()).then_some((visit, lease, columns))
         })();
@@ -388,11 +368,13 @@ impl Studio {
             && self.settings.is_none()
             && self.palette.is_none()
             && self.property.is_none()
+            && self.typed_json_edit.is_none()
             && self.variables.is_none()
             && self.binding_lens.is_none()
             && self.debugger.is_none()
             && self.test_panel.is_none()
             && self.live_presentation.is_none()
+            && self.in_memory.is_none()
             && self.picker.as_ref().is_some_and(|picker| {
                 !picker.family_menu_open
                     && picker.action_preview.is_none()
@@ -405,6 +387,18 @@ impl Studio {
                 attached.pin.matches(self)
                     && attached.table == state.table
                     && Rc::ptr_eq(&attached.lease, &state.app_lease)
+                    && self.document.editable().is_some_and(|d| {
+                        attached
+                            .attachment
+                            .authenticated_schema(
+                                d.document(),
+                                &self.document_session,
+                                &state.visit,
+                                &state.table,
+                                &state.lease,
+                            )
+                            .is_ok()
+                    })
             })
     }
 
