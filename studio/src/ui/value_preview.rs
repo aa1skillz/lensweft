@@ -9,7 +9,7 @@ pub struct Preview {
     pub bytes: usize,
 }
 
-fn unsafe_format(character: char) -> bool {
+pub(crate) fn unsafe_format(character: char) -> bool {
     character.is_control()
         || matches!(character,
             '\u{061c}' | '\u{200e}' | '\u{200f}' |

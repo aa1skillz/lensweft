@@ -68,6 +68,18 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
                 })
             );
             assert!(report.events.is_empty());
+            if ordinal == 2 {
+                let ax = w.debug_a11y_tree_json().unwrap();
+                for profile in [
+                    "text.trim v1",
+                    "number.add v1",
+                    "var.set v2",
+                    "data.extract_json v2",
+                ] {
+                    assert!(ax.contains(profile), "{profile}");
+                }
+                assert!(!ax.contains("file.read_text v1"));
+            }
             let summary = active.summary.as_ref().unwrap();
             assert_eq!(summary.steps.len(), ordinal.min(256));
             assert_eq!(summary.steps[0].id, id("refused"));

@@ -1099,6 +1099,40 @@ fn unavailable_debugger_controls(locale: Locale, theme: Theme) -> Stateful<Div> 
             "Runtime V1 chạy đến hết hoặc khi bị dừng. Chưa hỗ trợ tạm dừng và chạy từng bước.")))
 }
 
+/// List exact adapter profiles, never infer availability from Studio authoring.
+fn supported_actions(locale: Locale) -> String {
+    let profiles = lensweft_catalog::ENTRIES
+        .iter()
+        .flat_map(|entry| {
+            // The catalog currently carries v1 and v2 profiles for the same ID.
+            [1, 2]
+                .into_iter()
+                .filter(move |&version| {
+                    lensweft_runtime::runtime_v1::is_supported(entry.id, version)
+                })
+                .map(move |version| format!("{} v{version}", entry.id))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let heading = label(
+        locale,
+        "Check both If branches. Supported in-memory actions",
+        "Kiểm tra cả hai nhánh If. Các thao tác hỗ trợ chạy trong bộ nhớ",
+    );
+    format!("{heading}: {profiles}")
+}
+
+fn output_type(value: &Value) -> &'static str {
+    match value {
+        Value::Text(_) => "Text",
+        Value::Boolean(_) => "Boolean",
+        Value::Integer(_) => "Integer",
+        Value::Date(_) => "Date",
+        Value::Json(_) => "JSON",
+        Value::ListText(_) => "List<Text>",
+    }
+}
+
 fn native_report_details(
     native: NativeReport<'_>,
     locale: Locale,
@@ -1122,15 +1156,10 @@ fn native_report_details(
         );
     }
     let remediation = match report.terminal {
-        NativeTerminal::Rejected(Failure::UnsupportedAction) => Some(label(
-            locale,
-            "Use only supported in-memory Trim, Replace, or literal If steps; review both branches.",
-            "Chỉ dùng bước Trim, Replace hoặc If với điều kiện cố định đã hỗ trợ; kiểm tra cả hai nhánh.",
-        )),
         NativeTerminal::Rejected(Failure::InvalidBinding | Failure::MissingValue) => Some(label(
             locale,
-            "Check typed inputs and make sure each Text source is available before this step.",
-            "Kiểm tra kiểu đầu vào và bảo đảm nguồn Văn bản có trước bước này.",
+            "Check typed inputs and make sure each source is available before this step.",
+            "Kiểm tra kiểu đầu vào và bảo đảm từng nguồn có trước bước này.",
         )),
         NativeTerminal::Rejected(Failure::EmptyPattern)
         | NativeTerminal::Failed(Failure::EmptyPattern) => Some(label(
@@ -1141,13 +1170,24 @@ fn native_report_details(
         NativeTerminal::Rejected(Failure::Limit) | NativeTerminal::Failed(Failure::Limit) => {
             Some(label(
                 locale,
-                "Reduce the workflow size or the amount of Text supplied to this run.",
-                "Giảm kích thước quy trình hoặc lượng Văn bản đưa vào lượt chạy này.",
+                "Reduce the workflow size or the amount of data supplied to this run.",
+                "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này.",
             ))
         }
         _ => None,
     };
-    if let Some(remediation) = remediation {
+    if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
+        let message = supported_actions(locale);
+        details = details.child(
+            div()
+                .id("run-results-remediation")
+                .debug_selector(|| "run-results-supported-actions".into())
+                .role(Role::Status)
+                .aria_label(message.clone())
+                .whitespace_normal()
+                .child(message),
+        );
+    } else if let Some(remediation) = remediation {
         details = details.child(
             div()
                 .id("run-results-remediation")
@@ -1179,11 +1219,7 @@ fn native_report_details(
     if report.terminal == NativeTerminal::Succeeded && !report.outputs.is_empty() {
         let reveal = native.outputs_visible && native.stop == StopProgress::Unrequested;
         for (index, (id, value)) in report.outputs.iter().enumerate() {
-            let kind = match value {
-                // Type names stay identical to the catalog and Properties.
-                Value::Text(_) => "Text",
-                Value::Boolean(_) => "Boolean",
-            };
+            let kind = output_type(value);
             let state = if reveal {
                 (label(locale, "Published", "Đã công bố"), theme.success)
             } else {
@@ -1212,17 +1248,42 @@ fn native_report_details(
                     });
                     value_text(value_id, &preview, locale)
                 }
-                Value::Boolean(flag) => {
-                    let text = if *flag {
-                        label(locale, "True", "Đúng")
-                    } else {
-                        label(locale, "False", "Sai")
+                value => {
+                    let text = match value {
+                        Value::Boolean(flag) => if *flag {
+                            label(locale, "True", "Đúng")
+                        } else {
+                            label(locale, "False", "Sai")
+                        }
+                        .to_owned(),
+                        Value::Integer(n) => n.to_string(),
+                        Value::Date(date) => date.to_string(),
+                        Value::Json(json) => {
+                            serde_json::to_string_pretty(json.as_value()).expect("JSON value")
+                        }
+                        Value::ListText(parts) => {
+                            serde_json::to_string_pretty(parts).expect("Text list")
+                        }
+                        Value::Text(_) => unreachable!(),
                     };
+                    // Keep the real newlines of the pretty printer and escape
+                    // formatting controls inside strings. The reading scroll
+                    // owns the entire value, including keyboard paging.
+                    let mut visible = String::with_capacity(text.len());
+                    for ch in text.chars() {
+                        if ch != '\n' && crate::value_preview::unsafe_format(ch) {
+                            use std::fmt::Write as _;
+                            let _ = write!(visible, "\\u{:04x}", u32::from(ch));
+                        } else {
+                            visible.push(ch);
+                        }
+                    }
                     div()
                         .id(value_id)
                         .role(Role::Label)
-                        .aria_label(text)
-                        .child(text)
+                        .aria_label(visible.clone())
+                        .whitespace_normal()
+                        .child(visible)
                         .into_any_element()
                 }
             };
