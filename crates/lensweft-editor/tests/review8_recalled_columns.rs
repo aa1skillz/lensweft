@@ -5,7 +5,8 @@ use std::rc::Rc;
 use lensweft_editor::workflow::{
     column_identity::{
         authoring_provider::{
-            ColumnSpec, MetadataError, NativeSortSchemaAttachment, SavedColumn, SchemaChange,
+            ColumnChange, ColumnSpec, MetadataError, NativeSortSchemaAttachment, SavedColumn,
+            SchemaChange,
         },
         saved, ColumnRef,
     },
@@ -80,6 +81,14 @@ fn sort(node: &str, from: &str, to: &str, columns: &[(u64, &str)]) -> Value {
         .collect();
     json!({"kind":"action","id":node,"action":"data.sort","version":1,
         "inputs":{"table":variable(from),"columns":literal("List", json!(keys))},
+        "outputs":{"table":to}})
+}
+
+fn group(node: &str, from: &str, to: &str, columns: &[(u64, &str)]) -> Value {
+    let keys: Vec<_> = columns.iter().map(|(s, n)| record(from, *s, n)).collect();
+    json!({"kind":"action","id":node,"action":"data.group","version":1,
+        "inputs":{"table":variable(from),"keys":literal("List", json!(keys)),
+            "aggregations":literal("JSON", json!({"op":"count_rows","alias":"Orders"}))},
         "outputs":{"table":to}})
 }
 
@@ -266,4 +275,176 @@ fn recalling_one_input_does_not_shut_out_another_that_is_defined_later() {
         )
         .unwrap();
     assert_eq!(lease(&mut looked), Ok(()), "after a look at the first step");
+}
+
+impl Session {
+    fn issued(&self, table: &str) -> Vec<String> {
+        let document = self.draft.editor().document();
+        let schema = self
+            .columns
+            .describe_schema(document, &self.session, &id(table))
+            .unwrap();
+        schema.columns().iter().map(|c| c.saved_id()).collect()
+    }
+
+    /// The user gives a table exactly these columns. Each one is new.
+    fn define_anew(&mut self, table: &str, names: &[&str]) {
+        let document = self.draft.editor().document();
+        let table = id(table);
+        let schema = self
+            .columns
+            .describe_schema(document, &self.session, &table)
+            .unwrap();
+        let change = SchemaChange::Replace {
+            expected: schema.revision().clone(),
+            columns: names
+                .iter()
+                .map(|name| ColumnChange::New(spec(name)))
+                .collect(),
+        };
+        self.columns
+            .change_described_schema(document, &self.session, &table, change)
+            .unwrap();
+    }
+}
+
+fn either(yes: Value, no: Value) -> Value {
+    json!({"kind":"if","id":"either","condition":literal("Boolean", json!(true)),
+        "then":[yes],"else":[no]})
+}
+
+/// The user adds a step on Region, removes the column, types it again (or
+/// presses Undo) and adds another step. The schema stays the same one, but its
+/// revision and the identity of Region are new. There never were two columns
+/// of that name at one time.
+#[test]
+fn a_column_removed_and_added_again_between_two_steps_is_still_one() {
+    // First that the issuer really does so.
+    let any = sort("one", "input", "sorted", &[(3, "Region")]);
+    let mut now = recall(open(&["input", "sorted"], vec![any]));
+    let tokens = |now: &Session| {
+        let document = now.draft.editor().document();
+        let table = now
+            .columns
+            .describe_schema(document, &now.session, &id("input"))
+            .unwrap();
+        [
+            table.id().as_str().to_owned(),
+            table.revision().as_str().to_owned(),
+            table.columns()[0].saved_id(),
+        ]
+    };
+    let first = tokens(&now);
+    now.define_anew("input", &["Note"]);
+    now.define_anew("input", &["Region"]);
+    let second = tokens(&now);
+    assert_eq!(first[0], second[0], "one schema");
+    assert!(first[1] != second[1] && first[2] != second[2]);
+
+    // Two steps that were saved before and after.
+    let later = sort("two", "input", "last", &[(9, "Region")])
+        .to_string()
+        .replace("revision_session_7", "revision_session_7_later");
+    let body = vec![
+        sort("one", "input", "sorted", &[(3, "Region")]),
+        serde_json::from_str(&later).unwrap(),
+    ];
+    let now = recall(open(&["input", "sorted", "last"], body));
+    assert_eq!(
+        (now.names("input").unwrap(), now.find(0), now.find(1)),
+        (
+            vec!["Region".into()],
+            vec!["found Region".into()],
+            vec!["found Region".into()]
+        ),
+        "one column at any time, so the name is clear"
+    );
+}
+
+/// Both branches read tables whose columns the user has defined since, and
+/// they differ. The reader keeps the name it was saved with, as documented.
+#[test]
+fn a_reader_of_two_defined_sources_can_still_be_edited() {
+    let body = vec![
+        either(
+            filter("yes", "input", "kept", &[(3, "Region")]),
+            filter("no", "ids", "kept", &[(4, "Zone")]),
+        ),
+        sort("two", "kept", "sorted", &[(8, "Item")]),
+    ];
+    let mut now = recall(open(&["input", "ids", "kept", "sorted"], body));
+    assert_eq!(now.find(1), ["found Item"]);
+    now.define_anew("input", &["Region", "Item"]);
+    now.define_anew("ids", &["Zone", "Item"]);
+    // What "Edit table step" does.
+    let document = now.draft.editor().document();
+    now.columns
+        .add_recalled_columns(document, &now.session, Some(&id("two")));
+    assert_eq!(now.find(1), ["found Item"], "{:?}", now.names("kept"));
+}
+
+/// A change of one table issues no new identities for another, also where a
+/// table has several writers or a loop reads it before it is written again.
+#[test]
+fn an_unrelated_change_keeps_every_identity() {
+    let body = vec![
+        either(
+            filter("yes", "input", "kept", &[(3, "Region")]),
+            filter("no", "ids", "kept", &[(4, "Zone")]),
+        ),
+        sort("early", "kept", "sorted", &[(8, "Item")]),
+        filter("again", "input", "kept", &[(3, "Region")]),
+        group("sum", "sorted", "grouped", &[(12, "Item")]),
+        sort("else", "iother", "last", &[(20, "Price")]),
+    ];
+    let tables = [
+        "input", "ids", "kept", "sorted", "grouped", "iother", "last",
+    ];
+    let mut now = recall(open(&tables, body));
+    let all = |now: &Session| ["input", "ids", "kept", "sorted", "grouped"].map(|t| now.issued(t));
+    let before = all(&now);
+    for names in [&["Price", "Note"][..], &["Price"], &["Other"]] {
+        now.define_anew("iother", names);
+        assert_eq!(all(&now), before, "{names:?}");
+    }
+}
+
+/// After a recall every Input may lend its columns. A table that no step can
+/// read, and a definition that has changed, still may not.
+#[test]
+fn a_recall_lends_no_unreadable_table_and_no_old_schema() {
+    let body = vec![sort("one", "input", "sorted", &[(3, "Region")])];
+    let mut now = recall(open(&["input", "ids", "sorted", "unwritten"], body));
+    let document = now.draft.editor().document();
+    let visit = now
+        .columns
+        .begin_sort_visit(document, &now.session)
+        .unwrap();
+    for table in ["ids", "unwritten", "nowhere"] {
+        assert!(
+            now.columns
+                .sort_lease(document, &now.session, &visit, &id(table))
+                .is_err(),
+            "{table}"
+        );
+    }
+    let table = id("input");
+    let lease = now
+        .columns
+        .sort_lease(document, &now.session, &visit, &table)
+        .unwrap();
+    now.define_anew("input", &["Other"]);
+    let document = now.draft.editor().document();
+    assert!(now
+        .columns
+        .authenticated_schema(document, &now.session, &visit, &table, &lease)
+        .is_err());
+    let visit = now
+        .columns
+        .begin_sort_visit(document, &now.session)
+        .unwrap();
+    assert!(now
+        .columns
+        .authenticated_schema(document, &now.session, &visit, &table, &lease)
+        .is_err());
 }

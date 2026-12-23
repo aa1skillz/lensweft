@@ -291,3 +291,148 @@ fn a_file_dialog_of_an_earlier_workflow_ends_the_wait_and_fills_nothing(app: &mu
     settle(cx);
     assert!(cx.debug_bounds("schema-from-file-state").is_none());
 }
+
+/// "Define columns" shows the names of the workflow. Who accepts them with
+/// Apply can add a step on this table.
+#[gpui::test]
+fn accepting_the_recalled_names_makes_them_known(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    save_flow(&file, &saved_flow("data.sort"));
+    let (studio, cx) = reopen(app, &file, (Locale::En, false));
+    resize(cx, (1440., 900.));
+    open_columns(&studio, cx, "define-columns-raw");
+    assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
+    click(cx, "schema-apply");
+    keys(cx, "escape");
+    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+    settle(cx);
+    keys(cx, "a");
+    cx.simulate_input("data.sort");
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+    assert!(
+        cx.debug_bounds("picker-sort-authorized").is_some(),
+        "Apply was pressed, but the columns are unknown again"
+    );
+}
+
+/// Two branches write the table, and only its reader names Item. Dropping the
+/// key and applying is an ordinary edit: the column can be chosen again.
+#[gpui::test]
+fn a_dropped_key_can_be_added_again_after_apply(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    for branches in [false, true] {
+        let mut wire = saved_flow("data.filter");
+        let branch = |id: &str| {
+            let mut filter = saved_step("data.filter");
+            filter["id"] = json!(id);
+            filter["outputs"] = json!({"table":"rest"});
+            filter
+        };
+        wire["body"][1] = if branches {
+            json!({"kind":"if","id":"either",
+                "condition":value("Boolean", json!(true)),
+                "then":[branch("yes")],"else":[branch("no")]})
+        } else {
+            branch("yes")
+        };
+        let keys_of_step = [(7, "Region"), (8, "Item")];
+        wire["body"][2] = sort_step("step", "rest", &keys_of_step, "result");
+        save_flow(&file, &wire);
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (1440., 900.));
+        open_form(&studio, cx, true);
+        for control in [
+            "sort-picker-remove-key",
+            "sort-picker-submit",
+            "sort-picker-submit",
+        ] {
+            click(cx, control);
+        }
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+        open_form(&studio, cx, true);
+        click(cx, "sort-picker-column");
+        assert!(
+            says(cx, "2 · Item"),
+            "Item is no longer offered; two branches: {branches}"
+        );
+    }
+}
+
+/// The user defines the tables that both branches read. "Edit table step" of
+/// the step after them must not lead back to "define the columns first".
+#[gpui::test]
+fn a_step_after_two_defined_branches_still_opens(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    let tables = json!([
+        table("raw", "input"),
+        table("places", "input"),
+        table("rest", "local"),
+        table("result", "output")
+    ]);
+    let body = json!([
+        {"kind":"if","id":"either","condition":value("Boolean", json!(true)),
+            "then":[sort_step("yes", "raw", &[(3, "Region")], "rest")],
+            "else":[sort_step("no", "places", &[(4, "Name")], "rest")]},
+        sort_step("step", "rest", &[(8, "Item")], "result")
+    ]);
+    save_flow(&file, &flow(tables, body));
+    let (studio, cx) = reopen(app, &file, (Locale::En, false));
+    resize(cx, (1440., 900.));
+    studio.update_in(cx, |s, w, c| s.open_variables(w, c));
+    settle(cx);
+    keys(cx, "alt-i");
+    for table in ["define-columns-raw", "define-columns-places"] {
+        click(cx, table);
+        click(cx, "schema-add");
+        cx.simulate_input("Item");
+        settle(cx);
+        click(cx, "schema-apply");
+    }
+    keys(cx, "escape");
+    if cx.debug_bounds("properties-scroll").is_none() {
+        keys(cx, "ctrl-alt-b");
+    }
+    click(cx, "saved-table-edit");
+    assert!(
+        studio.read_with(cx, |s, _| s
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.sort.is_some())),
+        "the button is offered but the form does not open"
+    );
+}
+
+/// Cancel drops what the form recalled, never what the user defined.
+#[gpui::test]
+fn cancel_keeps_the_columns_that_the_user_defined(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    for kind in ["data.sort", "data.join"] {
+        save_flow(&file, &saved_flow(kind));
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (1440., 900.));
+        open_form(&studio, cx, true);
+        keys(cx, "escape");
+        open_columns(&studio, cx, "define-columns-raw");
+        click(cx, "schema-add");
+        cx.simulate_input("Price");
+        settle(cx);
+        click(cx, "schema-apply");
+        keys(cx, "escape");
+        let mine = defined(&studio, cx);
+        assert_eq!(names(&mine), ["Region", "Item", "Price"]);
+        for _ in 0..2 {
+            open_form(&studio, cx, true);
+            keys(cx, "escape");
+            open_columns(&studio, cx, "define-columns-raw");
+            click(cx, "schema-cancel");
+            keys(cx, "escape");
+            assert_eq!(defined(&studio, cx), mine, "{kind}");
+        }
+        assert!(!studio.read_with(cx, |s, _| s.run_columns().is_empty()));
+    }
+}
