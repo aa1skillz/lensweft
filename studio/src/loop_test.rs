@@ -18,7 +18,7 @@ fn draw(cx: &mut VisualTestContext) {
     }
 }
 
-fn keys(cx: &mut VisualTestContext, strokes: &str) {
+fn keys(cx: &mut VisualTestContext, strokes: &'static str) {
     for stroke in strokes.split(' ') {
         cx.simulate_keystrokes(stroke);
         // Cards and + slots act when the key is let go, as on a real keyboard.

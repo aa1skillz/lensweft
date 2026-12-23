@@ -1141,7 +1141,7 @@ fn supported_actions(locale: Locale) -> String {
 
 /// One wording for the live observer and the terminal trace. A loop's own
 /// event names its item number and total.
-pub(super) fn phase_label(phase: Phase, locale: Locale) -> SharedString {
+pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
     match phase {
         Phase::Started => label(locale, "Started", "Đã bắt đầu"),
         Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
