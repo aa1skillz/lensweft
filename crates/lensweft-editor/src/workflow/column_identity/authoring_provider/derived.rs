@@ -174,126 +174,210 @@ pub(super) fn steps<'a>(nodes: Vec<&'a Node>, found: &mut Vec<&'a CatalogAction>
     }
 }
 
+/// Why a table has the columns that are known. A table that the user defined
+/// has no such entry.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Follows {
+    /// A table step writes it. Otherwise the learned names are all there is.
+    pub(super) result: bool,
+    /// The table can have more columns.
+    pub(super) open: bool,
+    /// A name comes from a saved step and not from a definition.
+    pub(super) told: bool,
+}
+
+impl Follows {
+    pub(super) const WORKFLOW: Self = Self {
+        result: false,
+        open: true,
+        told: true,
+    };
+}
+
 /// What the steps that write one table tell about it, up to here.
 struct Written {
     /// `None` if a source is unknown, or if two steps write different columns.
     columns: Option<Vec<ColumnSpec>>,
-    conflict: bool,
-    /// The table can have more columns.
-    open: bool,
-    /// A name comes from a saved step and not from a definition.
-    told: bool,
+    follows: Follows,
+    writers: usize,
 }
 
+/// A loop can read a table before the step that writes it. Each round brings
+/// such a chain one step further. Real workflows settle in two.
+const MAX_ROUNDS: usize = 16;
+
 impl NativeSortSchemaAttachment {
-    /// Bring every result table up to date after an accepted schema or table
-    /// step edit. An unchanged result keeps its issued column identities.
-    /// Two steps that write different columns to one table leave it undefined,
-    /// except for the names that its own readers were saved with.
-    pub(super) fn derive_step_schemas(&mut self, document: &WorkflowDocument) {
+    /// Bring every table that does not stand on a definition of the user up to
+    /// date. The rule is in ARCHITECTURE.md, "Column names in saved table
+    /// steps". A column that stays keeps its issued identity. Returns whether
+    /// a table changed.
+    pub(super) fn settle(&mut self, document: &WorkflowDocument) -> bool {
+        self.learned.learn(document);
         let mut nodes = Vec::new();
         steps(document.body().iter().collect(), &mut nodes);
-        let names = RecalledNames::of(document, self.edited.as_ref());
+        let mut writers: HashMap<&Id, usize> = HashMap::new();
         // Nothing is known about the columns that any other step writes.
-        let foreign: HashSet<&Id> = nodes
+        let mut foreign = HashSet::new();
+        for node in &nodes {
+            for output in node.bindings.outputs.values() {
+                if is_table_step(node) {
+                    *writers.entry(output).or_default() += 1;
+                } else {
+                    foreign.insert(output);
+                }
+            }
+        }
+        let mut changed = false;
+        self.follows.retain(|table, follows| {
+            let keep = !follows.result || writers.contains_key(table);
+            if !keep {
+                self.authority.issuer.tables.remove(table);
+                changed = true;
+            }
+            keep
+        });
+        let learned: Vec<_> = self
+            .follows
             .iter()
-            .filter(|node| !is_table_step(node))
-            .flat_map(|node| node.bindings.outputs.values())
+            .filter(|(_, follows)| !follows.result)
+            .map(|(table, _)| table.clone())
             .collect();
+        for table in learned {
+            let mut columns = self.authority.issuer.specs(&table).unwrap_or_default();
+            if self.learned.complete(&table, &mut columns) {
+                changed |= self.set_columns(document, &table, columns);
+            }
+        }
+        for _ in 0..MAX_ROUNDS {
+            if !self.settle_results(document, &nodes, &writers, &foreign) {
+                break;
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    fn settle_results(
+        &mut self,
+        document: &WorkflowDocument,
+        nodes: &[&CatalogAction],
+        writers: &HashMap<&Id, usize>,
+        foreign: &HashSet<&Id>,
+    ) -> bool {
+        let mut changed = false;
         let mut written: HashMap<Id, Written> = HashMap::new();
-        let mut before: HashMap<Id, TableMetadata> = HashMap::new();
         for node in nodes {
-            let source_in = |tables: &HashSet<Id>| {
+            let source_is = |what: fn(&Follows) -> bool| {
                 ["table", "left", "right"]
                     .iter()
-                    .filter_map(|key| variable(node, key))
-                    .any(|source| tables.contains(source))
+                    .filter_map(|key| self.follows.get(variable(node, key)?))
+                    .any(what)
             };
-            let (open, told) = (source_in(&self.partial), source_in(&self.told));
+            let (open, told) = (source_is(|f| f.open), source_is(|f| f.told));
             for (table, columns) in self.authority.issuer.step_columns(node) {
                 let joined =
                     node.id == join::ID && node.bindings.outputs.get("table") == Some(&table);
                 let diagnostic = node.id == join::ID && !joined;
                 // The step itself says all columns of a Group and of the
                 // rows that a Join leaves over.
-                let open = columns.is_none()
-                    || foreign.contains(&table)
-                    || (open && !diagnostic && node.id != group::ID);
-                let told = told && !diagnostic;
+                let follows = Follows {
+                    result: true,
+                    open: foreign.contains(&table) || (open && !diagnostic && node.id != group::ID),
+                    told: told && !diagnostic,
+                };
                 let all = match written.entry(table.clone()) {
                     Entry::Vacant(first) => first.insert(Written {
                         columns,
-                        conflict: false,
-                        open,
-                        told,
+                        follows,
+                        writers: 1,
                     }),
                     Entry::Occupied(earlier) => {
                         let all = earlier.into_mut();
-                        all.open |= open;
-                        all.told |= told;
-                        if all.conflict || all.columns != columns {
-                            all.conflict = true;
+                        all.writers += 1;
+                        all.follows.open |= follows.open;
+                        all.follows.told |= follows.told;
+                        if all.columns != columns {
                             all.columns = None;
                         }
                         all
                     }
                 };
-                let mut told = all.told;
-                let mut columns = all.columns.clone();
-                if all.conflict && all.open && self.recalled.contains(&table) {
-                    columns = Some(Vec::new());
-                }
-                if let Some(columns) = columns.as_mut().filter(|_| all.open) {
-                    told |= names.complete(&table, columns);
-                }
-                let columns = columns.filter(|columns| !columns.is_empty());
-                if columns.is_none() && !all.conflict && !self.derived.contains(&table) {
-                    continue;
-                }
-                for (flags, on) in [(&mut self.partial, all.open), (&mut self.told, told)] {
-                    if on && columns.is_some() {
-                        flags.insert(table.clone());
-                    } else {
-                        flags.remove(&table);
-                    }
-                }
-                let issuer = &mut self.authority.issuer;
-                if columns.is_some() && issuer.specs(&table) == columns {
-                    continue;
-                }
-                if let Some(old) = issuer.tables.remove(&table) {
-                    before.entry(table.clone()).or_insert(old);
-                }
-                self.derived.remove(&table);
-                let Some(columns) = columns else {
-                    continue;
-                };
-                let unchanged = |old: &TableMetadata| {
-                    old.columns().iter().map(ColumnMetadata::spec).eq(&columns)
-                };
-                if before.get(&table).is_some_and(unchanged) {
-                    let old = before.remove(&table).expect("checked");
-                    issuer.tables.insert(table.clone(), old);
-                    self.derived.insert(table);
-                    continue;
-                }
-                let session = issuer.session.clone();
-                if issuer
-                    .register_schema(document, &session, &table, columns)
-                    .is_ok()
-                {
-                    self.derived.insert(table);
+                if writers.get(&table) == Some(&all.writers) {
+                    let Written {
+                        columns, follows, ..
+                    } = written.remove(&table).expect("just written");
+                    changed |= self.settle_result(document, table, columns, follows);
                 }
             }
         }
-        let issuer = &mut self.authority.issuer;
-        self.derived.retain(|table| {
-            let keep = written.contains_key(table);
-            if !keep {
-                issuer.tables.remove(table);
-            }
-            keep
+        changed
+    }
+
+    fn settle_result(
+        &mut self,
+        document: &WorkflowDocument,
+        table: Id,
+        columns: Option<Vec<ColumnSpec>>,
+        mut follows: Follows,
+    ) -> bool {
+        if columns.is_none() {
+            follows.open = true;
+        }
+        let known = self.authority.issuer.tables.contains_key(&table);
+        if columns.is_none() && known && !self.follows.contains_key(&table) {
+            // The user has told what no step does.
+            return false;
+        }
+        let mut columns = columns.unwrap_or_else(|| {
+            follows.told = false;
+            Vec::new()
         });
+        if follows.open {
+            follows.told |= self.learned.complete(&table, &mut columns);
+        }
+        let changed = self.set_columns(document, &table, columns);
+        if self.authority.issuer.tables.contains_key(&table) {
+            self.follows.insert(table, follows) != Some(follows) || changed
+        } else {
+            self.follows.remove(&table).is_some() || changed
+        }
+    }
+
+    /// Give a table these columns. One that it has already stays the same
+    /// column. Without any, or with too many, the table is unknown.
+    pub(super) fn set_columns(
+        &mut self,
+        document: &WorkflowDocument,
+        table: &Id,
+        columns: Vec<ColumnSpec>,
+    ) -> bool {
+        let issuer = &mut self.authority.issuer;
+        let Some(known) = issuer.tables.get(table) else {
+            let session = issuer.session.clone();
+            return issuer
+                .register_schema(document, &session, table, columns)
+                .is_ok();
+        };
+        if !(1..=MAX_COLUMNS).contains(&columns.len()) || !columns.iter().all(ColumnSpec::valid) {
+            issuer.tables.remove(table);
+            return true;
+        }
+        let revision = known.revision().clone();
+        let mut left: Vec<_> = known.columns().iter().collect();
+        let columns = columns
+            .into_iter()
+            .map(|spec| match left.iter().position(|c| c.spec() == &spec) {
+                Some(index) => ColumnChange::Keep {
+                    id: left.remove(index).id().clone(),
+                    spec,
+                },
+                None => ColumnChange::New(spec),
+            })
+            .collect();
+        matches!(
+            issuer.replace_session_columns(table, revision, columns),
+            Ok(SchemaChangeOutcome::Changed { .. })
+        )
     }
 
     /// The caption behind every column identity this issuer can currently

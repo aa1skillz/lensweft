@@ -4,7 +4,7 @@ use std::rc::Rc;
 use lensweft_editor::Id;
 use lensweft_editor::workflow::column_identity::{
     ColumnRef,
-    authoring_provider::{NativeSortSchemaAttachment, recalls_columns},
+    authoring_provider::{BeforeLook, NativeSortSchemaAttachment, recalls_columns},
 };
 
 use super::{DraftPin, Studio};
@@ -24,6 +24,15 @@ pub(super) struct AttachedTabularMetadata {
     // draft, install this issuer.
     pub(super) attachment: NativeSortSchemaAttachment,
     native_definitions: define_columns::NativeDefinitions,
+}
+
+/// What an open form has changed by looking at the names of the workflow.
+/// `lease` is that of the columns it found: an edit that uses them rotates it.
+pub(super) struct Look {
+    lease: Rc<()>,
+    known: usize,
+    /// `None` if there were no live columns.
+    before: Option<BeforeLook>,
 }
 
 /// The caption behind each column identity issued since this file was opened.
@@ -80,45 +89,74 @@ impl Studio {
         let Some(draft) = self.document.editable_mut() else {
             return;
         };
-        if let Some(attached) = self.tabular_metadata.as_mut().filter(|_| live) {
+        let known = self.known_columns.0.len();
+        let before = if let Some(attached) = self.tabular_metadata.as_mut().filter(|_| live) {
+            let before = attached.attachment.before_look();
             attached.attachment.add_recalled_columns(
                 draft.document(),
                 &self.document_session,
                 edited,
             );
             attached.lease = Rc::new(());
+            Some(before)
         } else {
             // What is left belongs to another state of the draft. It is of no
             // use, but it would keep its place until it is dropped.
             self.tabular_metadata = None;
-            self.tabular_metadata = draft
+            let attachment = draft
                 .workflow_draft_mut()
-                .recall_columns_for_step(&self.document_session, edited)
-                .map(|attachment| AttachedTabularMetadata {
-                    pin,
-                    lease: Rc::new(()),
-                    table: attachment.table().clone(),
-                    attachment,
-                    native_definitions: Default::default(),
-                });
-            self.looked = self
-                .tabular_metadata
-                .as_ref()
-                .map(|attached| (attached.lease.clone(), self.known_columns.0.len()));
-        }
+                .recall_columns_for_step(&self.document_session, edited);
+            self.tabular_metadata = attachment.map(|attachment| AttachedTabularMetadata {
+                pin,
+                lease: Rc::new(()),
+                table: attachment
+                    .table(draft.document())
+                    .unwrap_or(table)
+                    .clone(),
+                attachment,
+                native_definitions: Default::default(),
+            });
+            None
+        };
+        self.looked = self.tabular_metadata.as_ref().map(|attached| Look {
+            lease: attached.lease.clone(),
+            known,
+            before,
+        });
         self.remember_columns();
     }
 
     /// A form that recalled the columns closes. If nothing was applied, the
     /// session is again as it was before the form opened.
     pub(super) fn forget_look(&mut self) {
-        let Some((lease, known)) = self.looked.take() else {
+        let Some(look) = self.looked.take() else {
             return;
         };
-        let unused = |attached: &AttachedTabularMetadata| Rc::ptr_eq(&attached.lease, &lease);
-        if self.tabular_metadata.as_ref().is_some_and(unused) {
-            self.tabular_metadata = None;
-            self.known_columns.0.truncate(known);
+        let unused = |attached: &&mut AttachedTabularMetadata| {
+            Rc::ptr_eq(&attached.lease, &look.lease)
+        };
+        if let Some(attached) = self.tabular_metadata.as_mut().filter(unused) {
+            if let Some(before) = look.before {
+                attached.attachment.cancel_look(before);
+                attached.lease = Rc::new(());
+            } else {
+                self.tabular_metadata = None;
+            }
+            self.known_columns.0.truncate(look.known);
+        }
+    }
+
+    /// Apply without a change: the user takes the names of the workflow.
+    pub(super) fn accept_look(&mut self, table: &Id) {
+        self.looked = None;
+        if let Some(draft) = self.document.editable()
+            && let Some(attached) = self.tabular_metadata.as_mut()
+            && attached.attachment.told_by_steps(table)
+        {
+            attached
+                .attachment
+                .accept_recalled(draft.document(), table);
+            attached.lease = Rc::new(());
         }
     }
 

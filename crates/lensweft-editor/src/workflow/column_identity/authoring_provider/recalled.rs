@@ -11,9 +11,9 @@ use std::{
 };
 
 use super::{
-    derived::{is_table_step, reference, steps, text, variable},
+    derived::{is_table_step, reference, steps, text, variable, Follows},
     AuthoringMetadataProvider, ColumnMetadata, ColumnSpec, NativeSortDefineState,
-    NativeSortSchemaAttachment, MAX_COLUMNS,
+    NativeSortSchemaAttachment, TableMetadata, MAX_COLUMNS,
 };
 use crate::workflow::{
     column_identity::{readable_table, saved, ColumnRef},
@@ -32,93 +32,72 @@ pub enum SavedColumn {
     Ambiguous,
 }
 
-/// The names that the steps of a workflow save for each table, in the order of
-/// the steps.
-#[derive(Default)]
-pub(super) struct RecalledNames {
-    tables: Vec<(Id, Vec<String>)>,
-    /// A table had more names than a definition can hold.
-    cut: bool,
-}
+/// Names learned from the steps of a workflow, for each table in the order of
+/// the steps. They are only added to.
+#[derive(Clone, Default)]
+pub(super) struct LearnedNames(Vec<(Id, Vec<String>)>);
 
-impl RecalledNames {
-    /// In the order of the steps. If not all names fit, those of the step
-    /// being edited go first.
-    pub(super) fn of(document: &WorkflowDocument, edited: Option<&Id>) -> Self {
+impl LearnedNames {
+    pub(super) fn learn(&mut self, document: &WorkflowDocument) {
         let mut found = Vec::new();
         steps(document.body().iter().collect(), &mut found);
-        let edited: Vec<_> = edited
-            .and_then(|id| step(document, id))
-            .and_then(saved::references)
-            .unwrap_or_default();
         let columns: Vec<_> = found
             .iter()
             .flat_map(|node| saved::references(node).unwrap_or_default())
             .collect();
+        let same_name = same_name_counts(&columns);
+        for column in &columns {
+            if let Some(name) = column.saved_name() {
+                let count = same_name[&(&column.table_id, name)];
+                self.at_least(&column.table_id, name, count);
+            }
+        }
         let mut writers: HashMap<&Id, usize> = HashMap::new();
         for output in found.iter().flat_map(|node| node.bindings.outputs.values()) {
             *writers.entry(output).or_default() += 1;
         }
         // These steps pass every column on, so a name in the result is also a
         // name in the source. A table with two writers does not tell which.
-        let passed: Vec<_> = found
-            .iter()
-            .rev()
-            .filter(|node| keeps_columns(node))
-            .filter_map(|node| Some((node, variable(node, "table")?)))
-            .flat_map(|(node, source)| node.bindings.outputs.values().map(move |to| (to, source)))
-            .filter(|(result, _)| writers.get(result) == Some(&1))
-            .collect();
-        let same_name = same_name_counts(&columns);
-        let collect = |order: &[&[ColumnRef]]| {
-            let mut names = Self::default();
-            for columns in order {
-                for column in *columns {
-                    if let Some(name) = column.saved_name() {
-                        let count = same_name.get(&(&column.table_id, name)).copied();
-                        names.at_least(&column.table_id, name, count.unwrap_or(1));
+        for node in found.iter().rev().filter(|node| keeps_columns(node)) {
+            let Some(source) = variable(node, "table") else {
+                continue;
+            };
+            for result in node.bindings.outputs.values() {
+                if writers.get(result) == Some(&1) {
+                    let names = self.get(result).to_vec();
+                    for name in &names {
+                        let count = names.iter().filter(|other| *other == name).count();
+                        self.at_least(source, name, count);
                     }
                 }
-                for (result, source) in &passed {
-                    names.pass_on(result, source);
-                }
             }
-            names
-        };
-        let names = collect(&[&columns]);
-        if names.cut && !edited.is_empty() {
-            return collect(&[&edited, &columns]);
         }
-        names
+    }
+
+    fn of_table(&mut self, table: &Id) -> &mut Vec<String> {
+        let index = self.0.iter().position(|(id, _)| id == table);
+        let index = index.unwrap_or_else(|| {
+            self.0.push((table.clone(), Vec::new()));
+            self.0.len() - 1
+        });
+        &mut self.0[index].1
     }
 
     fn at_least(&mut self, table: &Id, name: &str, count: usize) {
-        let index = self
-            .tables
-            .iter()
-            .position(|(id, _)| id == table)
-            .unwrap_or_else(|| {
-                self.tables.push((table.clone(), Vec::new()));
-                self.tables.len() - 1
-            });
-        let names = &mut self.tables[index].1;
+        let names = self.of_table(table);
         let known = names.iter().filter(|known| *known == name).count();
-        let more = count.saturating_sub(known);
-        let room = MAX_COLUMNS - names.len();
-        self.cut |= more > room;
-        names.extend(std::iter::repeat_n(name.to_owned(), more.min(room)));
+        names.extend(std::iter::repeat_n(
+            name.to_owned(),
+            count.saturating_sub(known),
+        ));
     }
 
-    fn pass_on(&mut self, from: &Id, to: &Id) {
-        let names = self.get(from).to_vec();
-        for name in &names {
-            let count = names.iter().filter(|other| *other == name).count();
-            self.at_least(to, name, count);
-        }
+    fn put_first(&mut self, table: &Id, first: &str) {
+        self.of_table(table).sort_by_key(|name| name != first);
     }
 
     pub(super) fn get(&self, table: &Id) -> &[String] {
-        self.tables
+        self.0
             .iter()
             .find(|(id, _)| id == table)
             .map_or(&[], |(_, names)| names)
@@ -129,18 +108,20 @@ impl RecalledNames {
     pub(super) fn complete(&self, table: &Id, columns: &mut Vec<ColumnSpec>) -> bool {
         let names = self.get(table);
         let mut known: Vec<_> = columns.iter().map(|c| c.caption.clone()).collect();
-        let mut added = false;
+        let before = columns.len();
         for name in names {
             if let Some(index) = known.iter().position(|known| known == name) {
                 known.swap_remove(index);
             } else {
                 columns.push(text(name));
-                added = true;
             }
         }
+        let added = columns.len() > before;
         if columns.len() > MAX_COLUMNS {
-            // The columns that a step uses stay.
-            columns.sort_by_key(|column| !names.contains(&column.caption));
+            columns.sort_by_key(|column| {
+                let place = names.iter().position(|name| name == &column.caption);
+                place.unwrap_or(names.len())
+            });
             columns.truncate(MAX_COLUMNS);
         }
         added
@@ -148,15 +129,19 @@ impl RecalledNames {
 }
 
 /// How many different columns of a table have this name, in the one schema
-/// that has the most of them. Each reopening issues new identities for the
-/// same columns, so two schemas do not add up.
+/// revision that has the most of them. A column that was removed and added
+/// again, or issued anew after a reopening, has another revision.
 fn same_name_counts(columns: &[ColumnRef]) -> HashMap<(&Id, &str), usize> {
     let mut issued: HashMap<_, HashSet<&str>> = HashMap::new();
     for column in columns {
         if let Some(name) = column.saved_name() {
-            let schema = (&column.provider_id, &column.schema_id);
+            let snapshot = (
+                &column.provider_id,
+                &column.schema_id,
+                &column.schema_revision,
+            );
             issued
-                .entry((&column.table_id, name, schema))
+                .entry((&column.table_id, name, snapshot))
                 .or_default()
                 .insert(column.issued());
         }
@@ -189,7 +174,9 @@ fn keeps_columns(node: &CatalogAction) -> bool {
 
 /// Whether the steps of this workflow name at least one column of this table.
 pub fn recalls_columns(document: &WorkflowDocument, table: &Id) -> bool {
-    readable_table(document, table) && !RecalledNames::of(document, None).get(table).is_empty()
+    let mut names = LearnedNames::default();
+    names.learn(document);
+    readable_table(document, table) && !names.get(table).is_empty()
 }
 
 impl AuthoringMetadataProvider {
@@ -255,28 +242,14 @@ impl WorkflowDraft {
         if self.native_sort_define.occupied_at(document) {
             return None;
         }
-        let names = RecalledNames::of(document, None);
-        let known = |scope: Option<Scope>| {
-            names.tables.iter().map(|(id, _)| id).find(|id| {
-                readable_table(document, id)
-                    && scope.is_none_or(|scope| {
-                        document
-                            .variables()
-                            .iter()
-                            .any(|v| &v.id == *id && v.scope == scope)
-                    })
-            })
-        };
-        let table = known(Some(Scope::Input)).or_else(|| known(None))?.clone();
         let issuer = AuthoringMetadataProvider::new(document, Rc::clone(session)).ok()?;
         let installation = Arc::new(());
         let mut attachment = NativeSortSchemaAttachment::from_issuer(
             issuer,
             document.id().clone(),
-            table,
+            None,
             Arc::clone(&installation),
         );
-        attachment.from_recall = true;
         if !attachment.add_recalled_columns(document, session, edited) {
             return None;
         }
@@ -288,105 +261,142 @@ impl WorkflowDraft {
     }
 }
 
+/// What the live columns were before a look at the names of the workflow.
+pub struct BeforeLook {
+    tables: HashMap<Id, TableMetadata>,
+    follows: HashMap<Id, Follows>,
+    learned: LearnedNames,
+}
+
 impl NativeSortSchemaAttachment {
+    /// Keep this before `add_recalled_columns`, for a look that is cancelled.
+    pub fn before_look(&self) -> BeforeLook {
+        BeforeLook {
+            tables: self.authority.issuer.tables.clone(),
+            follows: self.follows.clone(),
+            learned: self.learned.clone(),
+        }
+    }
+
+    /// Nothing was accepted since `before_look`.
+    pub fn cancel_look(&mut self, before: BeforeLook) {
+        self.authority.issuer.tables = before.tables;
+        self.authority.issuer.schema_lifecycle = Rc::new(());
+        self.follows = before.follows;
+        self.learned = before.learned;
+        self.invalidate_sort_visits();
+    }
+
     /// Give each table without known columns the ones that saved steps name.
-    /// Known columns stay as they are. Returns whether a table got columns.
+    /// The definitions of the user stay as they are. The names of the step
+    /// being edited always fit. Returns whether a table got columns.
     pub fn add_recalled_columns(
         &mut self,
         document: &WorkflowDocument,
         session: &Rc<()>,
         edited: Option<&Id>,
     ) -> bool {
-        if self
-            .authority
-            .issuer
-            .check_session(document, session)
-            .is_err()
-        {
+        let issuer = &self.authority.issuer;
+        if issuer.check_session(document, session).is_err() {
             return false;
         }
-        if edited.is_some_and(|step| self.lacks_names_of(document, step)) {
-            // Make room. The user has changed none of these tables.
-            for table in self.recalled.intersection(&self.told) {
-                self.authority.issuer.tables.remove(table);
-                self.derived.remove(table);
+        self.learned.learn(document);
+        if let Some(id) = edited.filter(|id| self.lacks_names_of(document, id)) {
+            let step = step(document, id).and_then(saved::references);
+            for column in step.iter().flatten().rev() {
+                if let Some(name) = column.saved_name() {
+                    self.learned.put_first(&column.table_id, name);
+                }
             }
         }
-        self.edited = edited.cloned();
-        let names = RecalledNames::of(document, edited);
-        self.cut = names.cut;
-        let mut results = HashSet::new();
         let mut found = Vec::new();
         steps(document.body().iter().collect(), &mut found);
-        for node in found.iter().filter(|node| is_table_step(node)) {
-            results.extend(node.bindings.outputs.values());
-        }
-        // The columns of a result follow from its source where that is known,
-        // and only otherwise from what later steps say about it.
+        let results: HashSet<_> = found
+            .iter()
+            .filter(|node| is_table_step(node))
+            .flat_map(|node| node.bindings.outputs.values())
+            .collect();
         let mut added = false;
-        for derived in [false, true] {
-            for (table, names) in &names.tables {
-                if results.contains(table) != derived {
-                    continue;
-                }
-                let specs: Vec<_> = names.iter().map(|name| text(name)).collect();
-                if self
-                    .authority
-                    .issuer
-                    .register_schema(document, session, table, specs)
-                    .is_ok()
-                {
-                    self.recalled.insert(table.clone());
-                    self.partial.insert(table.clone());
-                    self.told.insert(table.clone());
+        for (table, _) in self.learned.0.clone() {
+            if !results.contains(&table)
+                && !self.authority.issuer.tables.contains_key(&table)
+                && readable_table(document, &table)
+            {
+                let mut columns = Vec::new();
+                self.learned.complete(&table, &mut columns);
+                if self.set_columns(document, &table, columns) {
+                    self.follows.insert(table, Follows::WORKFLOW);
                     added = true;
                 }
             }
-            self.derive_step_schemas(document);
         }
+        added |= self.settle(document);
         if added {
             self.invalidate_sort_visits();
         }
         added
     }
 
-    /// Whether a name of this step was left out, because the steps name more
-    /// columns of one table than a definition can hold.
+    /// Whether a name of this step is not among the known columns, although
+    /// these came from the workflow. Then not all names had room.
     pub fn lacks_names_of(&self, document: &WorkflowDocument, id: &Id) -> bool {
-        let named = |column: &ColumnRef| {
-            let Some(name) = column.saved_name() else {
-                return true;
-            };
-            let known = self.authority.issuer.tables.get(&column.table_id);
-            !self.told.contains(&column.table_id)
-                || known.is_some_and(|t| t.columns().iter().any(|c| c.spec().caption == name))
+        let lacks = |column: &ColumnRef| {
+            let table = &column.table_id;
+            let known = self.authority.issuer.tables.get(table);
+            self.follows.get(table).is_some_and(|follows| follows.open)
+                && column.saved_name().is_some_and(|name| {
+                    !known.is_some_and(|t| t.columns().iter().any(|c| c.spec().caption == name))
+                })
         };
-        self.cut
-            && step(document, id)
-                .and_then(saved::references)
-                .is_some_and(|columns| !columns.iter().all(named))
+        step(document, id)
+            .and_then(saved::references)
+            .is_some_and(|columns| columns.iter().any(lacks))
+    }
+
+    /// The user takes the learned names as the definition of this table. If
+    /// not all of them had room, the table stays open for the others.
+    pub fn accept_recalled(&mut self, document: &WorkflowDocument, table: &Id) {
+        let known = self.authority.issuer.tables.get(table);
+        if self.follows.get(table).is_some_and(|f| !f.result)
+            && known.is_some_and(|t| t.columns().len() >= self.learned.get(table).len())
+        {
+            self.follows.remove(table);
+            self.settle(document);
+            self.invalidate_sort_visits();
+        }
     }
 
     /// Undo has brought back a definition that nobody but the steps of the
     /// workflow gave.
     pub fn restore_recalled(&mut self, document: &WorkflowDocument, table: &Id) {
         if self.authority.issuer.tables.contains_key(table) {
-            self.partial.insert(table.clone());
-            self.told.insert(table.clone());
-            self.derive_step_schemas(document);
+            self.follows.insert(table.clone(), Follows::WORKFLOW);
+            self.settle(document);
             self.invalidate_sort_visits();
         }
     }
 
-    /// The workflow Input, or the first table, that a new step reads.
-    pub fn table(&self) -> &Id {
-        &self.table
+    /// The table that a new step reads if no earlier step writes one: the
+    /// original definition, or else the first workflow Input of the steps.
+    pub fn table(&self, document: &WorkflowDocument) -> Option<&Id> {
+        let input = |id: &&Id| {
+            let mut variables = document.variables().iter();
+            variables.any(|v| &&v.id == id && v.scope == Scope::Input)
+        };
+        let known = || {
+            let tables = self.learned.0.iter().map(|(id, _)| id);
+            tables.filter(|id| self.authority.issuer.tables.contains_key(id))
+        };
+        self.original
+            .as_ref()
+            .or_else(|| known().find(input))
+            .or_else(|| known().next())
     }
 
     /// Whether the steps of the workflow, and no file or user, tell at least
     /// some of the known columns of this table.
     pub fn told_by_steps(&self, table: &Id) -> bool {
-        self.told.contains(table)
+        self.follows.get(table).is_some_and(|follows| follows.told)
     }
 
     /// What the columns of one saved step mean now, in the same order.

@@ -440,9 +440,8 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     known_columns: tabular_authoring::KnownColumns,
-    /// The columns that an open form recalled, by their lease, and how many
-    /// known columns there were before.
-    looked: Option<(Rc<()>, usize)>,
+    /// The open form recalled columns. Closing it takes them back.
+    looked: Option<tabular_authoring::Look>,
     /// The system dialog that asks for the file with column names, and then
     /// the reading of that file. Both outlive the Studio dialog that asked.
     header_dialog: Option<variables::HeaderDialog>,

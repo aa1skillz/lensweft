@@ -471,7 +471,10 @@ impl Studio {
                 let result = match action {
                     SchemaAction::Apply => match editor.proposal(cx) {
                         Some(proposal) => self.apply_define_columns(&request, proposal, cx),
-                        None => return self.close_schema_columns(token, window, cx),
+                        None => {
+                            self.accept_look(&request.table);
+                            return self.close_schema_columns(token, window, cx);
+                        }
                     },
                     SchemaAction::Undo if editor.can_undo && !editor.dirty(cx) => {
                         self.undo_define_columns(&request, cx)

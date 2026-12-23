@@ -13,7 +13,7 @@ use super::{readable_table, saved_column_token, AuthenticatedSchema, ColumnEvide
 mod derived;
 pub(super) use derived::is_table_step;
 mod recalled;
-pub use recalled::{recalls_columns, SavedColumn};
+pub use recalled::{recalls_columns, BeforeLook, SavedColumn};
 mod schema_change;
 pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,
@@ -91,6 +91,7 @@ impl ColumnSpec {
     }
 }
 
+#[derive(Clone)]
 pub struct ColumnMetadata {
     id: ColumnId,
     spec: ColumnSpec,
@@ -112,6 +113,7 @@ impl ColumnMetadata {
     }
 }
 
+#[derive(Clone)]
 pub struct TableMetadata {
     id: SchemaId,
     revision: SchemaRevision,
@@ -497,10 +499,10 @@ impl WorkflowDraft {
         let mut attachment = NativeSortSchemaAttachment::from_issuer(
             issuer,
             request.workflow,
-            request.table,
+            Some(request.table),
             Arc::clone(&installation),
         );
-        attachment.derive_step_schemas(document);
+        attachment.settle(document);
         // Only an accepted real Define retires pending receipts or claims the
         // vacancy. The weak record does not keep a dropped attachment alive.
         self.native_sort_define = NativeSortDefineState {
@@ -533,7 +535,7 @@ impl NativeSortSchemaAttachment {
         self.invalidate_sort_visits();
         let revision = draft.editor.document().revision();
         self.authority.issuer.workflow_revision = revision;
-        self.derive_step_schemas(draft.editor.document());
+        self.settle(draft.editor.document());
         draft.native_sort_define.installed = Some((revision, Arc::downgrade(&self.installation)));
     }
 
@@ -545,7 +547,11 @@ impl NativeSortSchemaAttachment {
         session: &Rc<()>,
         table: &Id,
     ) -> Result<&TableMetadata, MetadataError> {
-        if table != &self.table {
+        if self
+            .original
+            .as_ref()
+            .is_some_and(|original| original != table)
+        {
             return Err(MetadataError::InvalidTable);
         }
         self.describe_schema(document, session, table)
@@ -573,7 +579,11 @@ impl NativeSortSchemaAttachment {
         table: &Id,
         change: SchemaChange,
     ) -> Result<SchemaChangeOutcome, MetadataError> {
-        if table != &self.table {
+        if self
+            .original
+            .as_ref()
+            .is_some_and(|original| original != table)
+        {
             return Err(MetadataError::InvalidTable);
         }
         self.change_described_schema(document, session, table, change)
@@ -596,9 +606,8 @@ impl NativeSortSchemaAttachment {
         let outcome = issuer.apply_schema_change(document, session, change)?;
         if !matches!(outcome, SchemaChangeOutcome::Unchanged { .. }) {
             // From now on the user says which columns this table has.
-            self.partial.remove(table);
-            self.told.remove(table);
-            self.derive_step_schemas(document);
+            self.follows.remove(table);
+            self.settle(document);
             self.invalidate_sort_visits();
         }
         Ok(outcome)
