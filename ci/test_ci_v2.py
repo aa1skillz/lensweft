@@ -56,6 +56,25 @@ class WindowsRootBuildParity(unittest.TestCase):
         self.assertNotEqual(flags_digest("D:/original"), flags_digest("E:/other"))
 
 
+class CommittedDigest(unittest.TestCase):
+    def test_lock_digest_ignores_checkout_line_ending_conversion(self):
+        lf = b'version = 4\n\n[[package]]\nname = "a"\n'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=true"]
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            (root / ".gitattributes").write_text("* text=auto\n")
+            (root / "Cargo.lock").write_bytes(lf)
+            subprocess.run(git + ["add", "."], cwd=root, check=True)
+            subprocess.run(git + ["commit", "-qm", "fixture"], cwd=root, check=True)
+            (root / "Cargo.lock").unlink()
+            subprocess.run(git + ["checkout", "--", "Cargo.lock"], cwd=root, check=True)
+            crlf = (root / "Cargo.lock").read_bytes()
+            self.assertEqual(crlf, lf.replace(b"\n", b"\r\n"), "fixture must reproduce the Windows checkout")
+            self.assertEqual(policy.committed_sha256("Cargo.lock", root), hashlib.sha256(lf).hexdigest())
+            self.assertNotEqual(hashlib.sha256(crlf).hexdigest(), hashlib.sha256(lf).hexdigest())
+
+
 class Planner(unittest.TestCase):
     def test_windows_rust_timeout_budget_has_exact_queue_shards(self):
         workflow = (policy.ROOT / ".github/workflows/ci-v2-rust.yml").read_text(encoding="utf-8")

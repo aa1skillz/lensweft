@@ -127,8 +127,8 @@ def configure_windows_root_build(env, workspace, cargo_home):
 def build_inputs(command):
     """Identity of non-path inputs shared by the Windows root test jobs."""
     return {
-        "lock": hashlib.sha256(Path("Cargo.lock").read_bytes()).hexdigest(),
-        "toolchain": hashlib.sha256(Path("rust-toolchain.toml").read_bytes()).hexdigest(),
+        "lock": policy.committed_sha256("Cargo.lock", Path.cwd()),
+        "toolchain": policy.committed_sha256("rust-toolchain.toml", Path.cwd()),
         "rustc": capture(["rustc", "-vV"]).strip(),
         "cargo": capture(["cargo", "-Vv"]).strip(),
         "command": command,

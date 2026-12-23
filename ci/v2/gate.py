@@ -1,6 +1,5 @@
 """Fail closed on plan, dependency outcome, exact identity and coverage mismatches."""
 from datetime import datetime
-import hashlib
 import json
 import os
 import subprocess
@@ -333,7 +332,7 @@ def main():
             name = path.name[len(prefix):-(len(attempt) + 1)]
             receipts[name] = load(path / "coverage.json")
         pinned_build = {
-            key: hashlib.sha256((policy.ROOT / filename).read_bytes()).hexdigest()
+            key: policy.committed_sha256(filename)
             for key, filename in (("lock", "Cargo.lock"), ("toolchain", "rust-toolchain.toml"))
         }
         output["coverage"] = coverage(expected, receipts, source, target_floor(policy.ROOT),
