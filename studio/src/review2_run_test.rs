@@ -1,0 +1,195 @@
+// Independent review: running an opened workflow that repeats steps over a list,
+// and telling the typed inputs of one run apart.
+fn review2_action(key: &str, action: &str, inputs: &[(&str, Input)], output: (&str, &str)) -> Node {
+    Node::Action {
+        id: Id::new(key).unwrap(),
+        action: Action::catalog(
+            action,
+            1,
+            Bindings {
+                inputs: inputs
+                    .iter()
+                    .map(|(key, value)| ((*key).into(), value.clone()))
+                    .collect(),
+                outputs: [(output.0.into(), Id::new(output.1).unwrap())].into(),
+            },
+        )
+        .unwrap(),
+    }
+}
+
+fn review2_loop(body: Vec<Node>) -> WorkflowDocument {
+    let id = |s: &str| Id::new(s).unwrap();
+    let vars = [
+        ("prefix", Scalar::Text, Scope::Input),
+        ("parts", Scalar::List, Scope::Local),
+        ("part", Scalar::Text, Scope::Local),
+        ("clean", Scalar::Text, Scope::Local),
+    ]
+    .into_iter()
+    .map(|(key, ty, scope)| Variable {
+        id: id(key),
+        name: key.into(),
+        ty,
+        scope,
+    })
+    .collect();
+    let split = review2_action(
+        "split",
+        "text.split",
+        &[
+            ("text", Input::Text("a,b".into())),
+            ("delimiter", Input::Text(",".into())),
+        ],
+        ("parts", "parts"),
+    );
+    let each = Node::ForEach {
+        id: id("each"),
+        items: id("parts"),
+        item: id("part"),
+        body,
+    };
+    WorkflowDocument::with_variables(id("loop"), 0, vec![split, each], vars).unwrap()
+}
+
+/// Save, reopen from disk like a user, then open Run setup.
+fn review2_setup<'a>(
+    app: &'a mut TestAppContext,
+    doc: WorkflowDocument,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("review.lwflow");
+    Draft::new(WorkflowDraft::new("Review", EditorSession::new(doc)))
+        .save_as(&path)
+        .unwrap();
+    let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    test.simulate_resize(size(px(1024.), px(768.)));
+    test.simulate_accessibility_activation();
+    studio.update_in(test, |s, w, c| {
+        s.locale = Locale::En;
+        w.activate_window();
+        s.load_file(path, w, c);
+        assert!(s.document.editable().is_some(), "opens for editing");
+    });
+    test.run_until_parked();
+    test.simulate_keystrokes("ctrl-f5");
+    test.run_until_parked();
+    (studio, test)
+}
+
+fn review2_run(test: &mut VisualTestContext) {
+    let submit = test.debug_bounds("runtime-v1-submit").unwrap();
+    test.simulate_click(submit.center(), Default::default());
+    test.run_until_parked();
+    for _ in 0..16 {
+        test.executor().advance_clock(Duration::from_millis(20));
+        test.run_until_parked();
+        if test.debug_bounds("run-results-reading").is_some() {
+            break;
+        }
+    }
+}
+
+#[gpui::test]
+fn review2_run_setup_asks_for_an_input_used_only_inside_a_loop(app: &mut TestAppContext) {
+    let prefix = Input::Variable(Id::new("prefix").unwrap());
+    let doc = review2_loop(vec![review2_action(
+        "trim",
+        "text.trim",
+        &[("text", prefix)],
+        ("text", "clean"),
+    )]);
+    let (studio, test) = review2_setup(app, doc);
+    let asked: Vec<_> = studio.read_with(test, |s, _| {
+        let panel = s.in_memory.as_ref().unwrap();
+        panel.inputs.iter().map(|i| i.name.clone()).collect()
+    });
+    test.simulate_input("Q4");
+    review2_run(test);
+    studio.read_with(test, |s, _| {
+        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let report = active.report.as_ref().unwrap();
+        assert_eq!(
+            (asked, report.terminal),
+            (vec!["prefix".to_owned()], runtime_v1::Terminal::Succeeded),
+            "LOOP_INPUT_NOT_ASKED"
+        );
+    });
+}
+
+#[gpui::test]
+fn review2_run_refused_inside_a_loop_offers_that_step(app: &mut TestAppContext) {
+    let refused = Id::new("refused").unwrap();
+    let doc = review2_loop(vec![Node::Action {
+        id: refused.clone(),
+        action: Action::Log {
+            message: "never run".into(),
+        },
+    }]);
+    let (studio, test) = review2_setup(app, doc);
+    review2_run(test);
+    studio.read_with(test, |s, _| {
+        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let report = active.report.as_ref().unwrap();
+        assert_eq!(report.rejected_node.as_ref(), Some(&refused));
+        let steps: Vec<_> = active
+            .summary
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .map(|step| step.id.as_str().to_owned())
+            .collect();
+        assert!(
+            steps.iter().any(|step| step == "refused"),
+            "REFUSED_LOOP_STEP_NOT_OFFERED: {steps:?}"
+        );
+    });
+}
+
+#[gpui::test]
+fn review2_run_inputs_of_one_type_have_their_own_names(app: &mut TestAppContext) {
+    let id = |s: &str| Id::new(s).unwrap();
+    let vars = [
+        ("price", Scope::Input),
+        ("fee", Scope::Input),
+        ("total", Scope::Output),
+    ]
+    .into_iter()
+    .map(|(key, scope)| Variable {
+        id: id(key),
+        name: key.into(),
+        ty: Scalar::Integer,
+        scope,
+    })
+    .collect();
+    let body = vec![review2_action(
+        "add",
+        "number.add",
+        &[
+            ("left", Input::Variable(id("price"))),
+            ("right", Input::Variable(id("fee"))),
+        ],
+        ("result", "total"),
+    )];
+    let doc = WorkflowDocument::with_variables(id("sum"), 0, body, vars).unwrap();
+    let (_studio, test) = review2_setup(app, doc);
+    let tree: serde_json::Value =
+        test.update(|w, _| serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap());
+    let names: Vec<_> = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|n| n["aria"]["role"] == "TextInput")
+        .filter_map(|n| n["aria"]["label"].as_str())
+        .filter(|label| {
+            label.contains("Integer") || label.contains("price") || label.contains("fee")
+        })
+        .collect();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert_ne!(names[0], names[1], "SAME_ACCESSIBLE_NAME");
+}

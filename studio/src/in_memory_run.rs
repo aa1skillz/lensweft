@@ -2799,6 +2799,7 @@ mod tests {
 
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
+    include!("review2_run_test.rs");
 
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
