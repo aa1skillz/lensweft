@@ -264,6 +264,38 @@ impl Studio {
                 }))
                 .on_click(c.listener(move |s, _, w, c| s.choose_run_tool(identity, tool, w, c)))
         });
+        // The report has its own Return to editing. The other views need one too.
+        let way_back = (panel.tools.chosen != Tool::Run).then(|| {
+            let back = panel.controls.back.clone();
+            let click = back.clone();
+            let key = back.clone();
+            let name = locale.label(Msg::Source("Return to editing", "Quay lại chỉnh sửa"));
+            button(theme, (ElementId::from(&back), "run-tool-back"))
+                .debug_selector(|| "run-tool-back".into())
+                .track_focus(&back)
+                .aria_label(name)
+                .ml_auto()
+                .px_2()
+                .text_color(rgb(theme.accent))
+                .child(name)
+                .on_click(c.listener(move |s, _, w, c| s.invoke_in_memory_back(&click, true, w, c)))
+                .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "enter" | "space" if !event.is_held => {
+                            s.invoke_in_memory_back(&key, true, w, c);
+                        }
+                        "escape" if !event.is_held => {
+                            s.choose_run_tool(identity, Tool::Run, w, c);
+                        }
+                        _ => return,
+                    }
+                    w.prevent_default();
+                    c.stop_propagation();
+                }))
+        });
         Some(
             div()
                 .id("run-dock-tools")
@@ -279,6 +311,7 @@ impl Studio {
                 .border_b_1()
                 .border_color(rgb(theme.border))
                 .children(tabs)
+                .children(way_back)
                 .into_any_element(),
         )
     }
@@ -347,6 +380,7 @@ impl Studio {
             .child(body);
         let mut order = vec![panel.controls.reading.clone()];
         order.extend(links.iter().map(|(_, focus)| focus.clone()));
+        order.push(panel.controls.back.clone());
         let mut navigation = DockNavigation::new(order);
         navigation.rows = Some((panel.tools.scroll.clone(), links));
         Some((host.into_any_element(), navigation))

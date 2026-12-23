@@ -1184,9 +1184,7 @@ impl Studio {
             }
         };
         let stop = self.toolbar_stop_control(metrics::BUTTON.max(shell.line + 4.), theme, cx);
-        let terminal_return =
-            self.toolbar_return_control(metrics::BUTTON.max(shell.line + 4.), theme, cx);
-        let has_execution_slot = stop.is_some() || terminal_return.is_some();
+        let has_execution_slot = stop.is_some();
         let unlocked = if has_execution_slot {
             in_memory_run::EXECUTION_SLOT_WIDTH
         } else {
@@ -1244,28 +1242,26 @@ impl Studio {
                     |bar| bar.child(run()),
                 )
         };
-        bar.children(stop)
-            .children(terminal_return)
-            .when(self.in_memory.is_some(), |bar| {
-                bar.child(
-                    div()
-                        .id("runtime-v1-toolbar-authoring-scrim")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .right(px(if unlocked > 0. { unlocked + 12. } else { 0. }))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, w, c| {
-                            w.prevent_default();
-                            c.stop_propagation();
-                        })
-                        .on_mouse_down(MouseButton::Right, |_, w, c| {
-                            w.prevent_default();
-                            c.stop_propagation();
-                        }),
-                )
-            })
+        bar.children(stop).when(self.in_memory.is_some(), |bar| {
+            bar.child(
+                div()
+                    .id("runtime-v1-toolbar-authoring-scrim")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .right(px(if unlocked > 0. { unlocked + 12. } else { 0. }))
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, w, c| {
+                        w.prevent_default();
+                        c.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, w, c| {
+                        w.prevent_default();
+                        c.stop_propagation();
+                    }),
+            )
+        })
     }
 }
 

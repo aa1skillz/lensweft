@@ -549,90 +549,6 @@ impl Studio {
         )
     }
 
-    fn toolbar_return_available(&self) -> bool {
-        self.in_memory
-            .as_ref()
-            .is_some_and(|panel| panel.current(self) && panel.report_ready())
-    }
-
-    fn invoke_toolbar_return(
-        &mut self,
-        identity: RunIdentity,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !self.runtime_run_trigger.is_rendered(w)
-            || !self.in_memory.as_ref().is_some_and(|panel| {
-                panel.current(self)
-                    && panel.controls.back == *painted
-                    && panel.active.as_ref().is_some_and(|active| {
-                        active.identity == identity && active.report.is_some()
-                    })
-            })
-        {
-            return;
-        }
-        // Same exact terminal Back retires the entire current raw Panel.
-        // Nothing is unlocked before this guarded transition succeeds.
-        self.invoke_in_memory_back(painted, true, w, c);
-    }
-
-    pub(super) fn toolbar_return_control(
-        &self,
-        height: f32,
-        theme: Theme,
-        c: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let panel = self
-            .in_memory
-            .as_ref()
-            .filter(|_| self.toolbar_return_available())?;
-        let active = panel.active.as_ref()?;
-        let identity = active.identity;
-        let painted = panel.controls.back.clone();
-        let keyboard = painted.clone();
-        let name = self
-            .locale
-            .label(Msg::Source("Return to editing", "Quay lại chỉnh sửa"));
-        let caption = self.locale.label(Msg::Source("Edit", "Sửa"));
-        Some(
-            button(
-                theme,
-                (ElementId::from(&painted), "runtime-v1-toolbar-return"),
-            )
-            .debug_selector(|| "runtime-v1-toolbar-return".into())
-            .track_focus(&self.runtime_run_trigger)
-            .aria_label(name)
-            .tooltip(super::commands::tip(theme, name))
-            .h(px(height))
-            .w(px(EXECUTION_SLOT_WIDTH))
-            .flex_none()
-            .justify_center()
-            .border_1()
-            .border_color(rgb(theme.accent))
-            .text_color(rgb(theme.accent))
-            .child(Icon::Close.glyph(theme.accent))
-            .child(caption)
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(
-                c.listener(move |s, _, w, c| s.invoke_toolbar_return(identity, &painted, w, c)),
-            )
-            .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
-                if !event.is_held
-                    && event.keystroke.modifiers == Modifiers::default()
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                {
-                    s.invoke_toolbar_return(identity, &keyboard, w, c);
-                    w.prevent_default();
-                    c.stop_propagation();
-                }
-            }))
-            .into_any_element(),
-        )
-    }
-
     fn toolbar_can_expand_dock(&self) -> bool {
         self.in_memory
             .as_ref()
@@ -2063,9 +1979,6 @@ impl Studio {
         }
         if self.toolbar_can_expand_dock() {
             order.push(panel.dock_chip.clone());
-        }
-        if self.toolbar_return_available() {
-            order.push(self.runtime_run_trigger.clone());
         }
         if !compact && self.live_reveal_receipt(panel).is_some() {
             order.push(panel.reveal_observation.clone());
@@ -4163,25 +4076,14 @@ mod tests {
                 let back = test
                     .debug_bounds("run-results-back")
                     .expect("actual Return to editing");
-                let toolbar_return = test
-                    .debug_bounds("runtime-v1-toolbar-return")
-                    .expect("actual same-slot Return to editing");
-                assert_eq!(toolbar_return.size.width, px(EXECUTION_SLOT_WIDTH));
+                // One way back: the toolbar offers no second button for it.
+                assert!(test.debug_bounds("runtime-v1-toolbar-return").is_none());
                 assert!(test.debug_bounds("runtime-v1-run").is_none());
                 assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
-                let (retired_run, retired_back) = studio.read_with(test, |s, _| {
-                    let panel = s.in_memory.as_ref().unwrap();
-                    (
-                        panel.active.as_ref().unwrap().identity,
-                        panel.controls.back.clone(),
-                    )
+                let retired_back = studio.read_with(test, |s, _| {
+                    s.in_memory.as_ref().unwrap().controls.back.clone()
                 });
-                if locale == Locale::En {
-                    test.simulate_click(toolbar_return.center(), Default::default());
-                } else {
-                    // Exercise the actual dock equivalent in the other locale.
-                    test.simulate_click(back.center(), Default::default());
-                }
+                test.simulate_click(back.center(), Default::default());
                 draw(test);
                 assert!(
                     test.debug_bounds("runtime-terminal-shared-workbench")
@@ -4218,7 +4120,7 @@ mod tests {
                     assert!(!w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
                 });
                 studio.update_in(test, |s, w, c| {
-                    s.invoke_toolbar_return(retired_run, &retired_back, w, c);
+                    s.invoke_in_memory_back(&retired_back, true, w, c);
                     assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
                 });
                 test.simulate_keystrokes("escape");
@@ -4234,6 +4136,7 @@ mod tests {
             assert!(test.debug_bounds("run-tool-reading").is_some());
             assert!(test.debug_bounds("run-problem-0").is_none());
             assert!(test.debug_bounds("run-results-reading").is_none());
+            assert!(test.debug_bounds("run-tool-back").is_some());
             test.simulate_keystrokes("right");
             draw(test);
             // The selected Trim step binds one declared output.
