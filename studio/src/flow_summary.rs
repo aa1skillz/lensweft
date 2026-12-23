@@ -28,6 +28,11 @@ fn counts(draft: &Draft) -> SummaryCounts {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                then_body,
+                else_body,
+                ..
             } => {
                 result.branches += 1;
                 pending.extend(then_body);

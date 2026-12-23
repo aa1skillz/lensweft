@@ -293,6 +293,11 @@ fn steps(draft: &Draft, nodes: &[Node], locale: Locale, left: &mut usize) -> Opt
                     then_body,
                     else_body,
                     ..
+                }
+                | Node::IfV2 {
+                    then_body,
+                    else_body,
+                    ..
                 } => StepKind::If {
                     then_body: steps(draft, then_body, locale, left)?,
                     else_body: steps(draft, else_body, locale, left)?,
@@ -311,6 +316,11 @@ fn append_authored_order(nodes: &[Node], ids: &mut Vec<Id>) {
     for node in nodes {
         ids.push(node.id().clone());
         if let Node::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | Node::IfV2 {
             then_body,
             else_body,
             ..
@@ -389,6 +399,11 @@ impl Studio {
                             *left = next;
                             match node {
                                 Node::If {
+                                    then_body,
+                                    else_body,
+                                    ..
+                                }
+                                | Node::IfV2 {
                                     then_body,
                                     else_body,
                                     ..

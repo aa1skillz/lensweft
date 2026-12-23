@@ -9,6 +9,7 @@ license = "Apache-2.0"
 lensweft-catalog = { path = "../lensweft-catalog" }
 lensweft-editor = { path = "../lensweft-editor" }
 lensweft-wait = { path = "../lensweft-wait" }
+regex = "=1.13.2"
 sha2 = "=0.10.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]

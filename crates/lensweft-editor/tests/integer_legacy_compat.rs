@@ -156,14 +156,21 @@ fn signed_integer_literal_never_unlocks_other_action_inputs_or_conditions() {
 }
 
 #[test]
-fn signed_integer_does_not_create_a_declaration_or_coerce_legacy_wire_kinds() {
+fn approved_integer_input_does_not_coerce_other_scopes_or_legacy_wire_kinds() {
     let mixed = legacy_mixed();
     for scope in ["input", "local", "output"] {
         let mut mutated = mixed.clone();
         mutated["variables"].as_array_mut().unwrap().push(json!({
             "id":"held_number","name":"Held number","type":"Integer","scope":scope
         }));
-        v1_read_only(&serde_json::to_vec(&mutated).unwrap(), scope);
+        let bytes = serde_json::to_vec(&mutated).unwrap();
+        if scope == "input" {
+            let saved = editable(&bytes, scope).to_bytes().unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), mutated);
+            assert_eq!(editable(&saved, scope).to_bytes().unwrap(), saved);
+        } else {
+            v1_read_only(&bytes, scope);
+        }
     }
 
     // A new outer kind is not an alternative spelling for a typed literal.

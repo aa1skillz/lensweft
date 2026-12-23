@@ -496,3 +496,87 @@ fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
         assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_none());
     }
 }
+
+#[gpui::test]
+fn branch_names_stay_clear_of_every_wire_card_and_insertion_control(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, orientation) in [
+        (Locale::En, Orientation::Vertical),
+        (Locale::Vi, Orientation::Vertical),
+        (Locale::En, Orientation::Horizontal),
+        (Locale::Vi, Orientation::Horizontal),
+    ] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(1440.), px(900.)));
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.replace_document(
+                Document::Editable(Box::new(Draft::sample())),
+                "Fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+        });
+        test.simulate_keystrokes(if orientation == Orientation::Vertical {
+            "alt-1"
+        } else {
+            "alt-2"
+        });
+        for zoom in [1., 0.75, 0.5, 0.4] {
+            studio.update(test, |s, c| {
+                s.camera = Camera::Manual(zoom);
+                c.notify();
+            });
+            test.run_until_parked();
+            test.update(|w, c| w.draw(c).clear(c));
+            let names = ["flowchart-branch-then", "flowchart-branch-else"]
+                .map(|id| test.debug_bounds(id).expect(id));
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.editor().orientation(), orientation);
+                let graph = Graph::new(d.root(), orientation);
+                let accepted = Id::new("accepted").unwrap();
+                let card = graph
+                    .items
+                    .iter()
+                    .find(
+                        |item| matches!(&item.kind, Kind::Node(node, _) if node.id() == &accepted),
+                    )
+                    .unwrap();
+                let controls = s.canvas_controls.borrow();
+                let zero = controls["node-accepted"].bounds.get().center()
+                    - point(
+                        px((card.origin.0 + card.size.0 / 2.) * zoom),
+                        px((card.origin.1 + card.size.1 / 2.) * zoom),
+                    );
+                for (arm, name) in names.iter().enumerate() {
+                    let at = format!("{locale:?} {orientation:?} {zoom} arm {arm} {name:?}");
+                    assert!(
+                        name.size.width > px(0.) && name.size.height >= px(11.),
+                        "{at}"
+                    );
+                    for ((x1, y1), (x2, y2)) in &graph.segments {
+                        let (left, right) = (x1.min(*x2) * zoom - 1., x1.max(*x2) * zoom + 1.);
+                        let (top, bottom) = (y1.min(*y2) * zoom - 1., y1.max(*y2) * zoom + 1.);
+                        let wire = gpui::Bounds::from_corners(
+                            zero + point(px(left), px(top)),
+                            zero + point(px(right), px(bottom)),
+                        );
+                        assert!(!name.intersects(&wire), "wire {wire:?} under {at}");
+                    }
+                    for (key, control) in controls.iter() {
+                        let bounds = control.bounds.get();
+                        assert!(!name.intersects(&bounds), "{key} {bounds:?} under {at}");
+                    }
+                }
+                assert!(!names[0].intersects(&names[1]));
+            });
+        }
+    }
+}

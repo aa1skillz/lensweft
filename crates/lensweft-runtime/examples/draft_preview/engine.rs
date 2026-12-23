@@ -17,7 +17,11 @@ struct Entry<'a> {
     via: Option<(usize, bool)>,
 }
 
-fn index<'a>(body: &'a [Node], via: Option<(usize, bool)>, entries: &mut Vec<Entry<'a>>) {
+fn index<'a>(
+    body: &'a [Node],
+    via: Option<(usize, bool)>,
+    entries: &mut Vec<Entry<'a>>,
+) -> Result<()> {
     for node in body {
         let parent = entries.len();
         match node {
@@ -32,16 +36,20 @@ fn index<'a>(body: &'a [Node], via: Option<(usize, bool)>, entries: &mut Vec<Ent
                     condition: Some(*condition),
                     via,
                 });
-                index(then_body, Some((parent, true)), entries);
-                index(else_body, Some((parent, false)), entries);
+                index(then_body, Some((parent, true)), entries)?;
+                index(else_body, Some((parent, false)), entries)?;
             }
             Node::Action { id, .. } => entries.push(Entry {
                 id,
                 condition: None,
                 via,
             }),
+            // Even if the plan ever expands, this legacy index must not
+            // register or traverse a typed condition as a Boolean toggle.
+            Node::IfV2 { .. } => return Err("action unsupported in simulation"),
         }
     }
+    Ok(())
 }
 
 fn message(problems: Vec<Problem>) -> &'static str {
@@ -129,7 +137,7 @@ pub(super) fn preview(input: impl Read, target: Option<usize>, stop: &StopSignal
     let plan = Plan::validate_all(source, &[]).map_err(message)?;
     // Index only after validation has bounded both branches and literal text.
     let mut entries = Vec::new();
-    index(source.body(), None, &mut entries);
+    index(source.body(), None, &mut entries)?;
     let baseline = trace(plan, &entries, stop, deadline)?;
     let inactive: Vec<_> = (1..=entries.len())
         .filter(|n| !baseline.iter().any(|(i, _)| i == n))

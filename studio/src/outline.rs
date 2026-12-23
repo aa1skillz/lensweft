@@ -88,7 +88,9 @@ fn path_fold_projection(draft: &Draft, selected: &Id) -> Option<HashSet<Id>> {
     Some(
         rows.into_iter()
             .filter_map(|row| match row.node() {
-                Some(Node::If { id, .. }) if !ancestors.contains(id) => Some(id.clone()),
+                Some(node) if node.if_branches().is_some() && !ancestors.contains(node.id()) => {
+                    Some(node.id().clone())
+                }
                 _ => None,
             })
             .collect(),
@@ -116,6 +118,11 @@ fn hidden_steps(node: &Node) -> usize {
             then_body,
             else_body,
             ..
+        }
+        | Node::IfV2 {
+            then_body,
+            else_body,
+            ..
         } => then_body
             .iter()
             .chain(else_body.iter())
@@ -138,6 +145,12 @@ fn collect<'a>(
             scope: sequence.name(),
         });
         if let Node::If {
+            id,
+            then_body,
+            else_body,
+            ..
+        }
+        | Node::IfV2 {
             id,
             then_body,
             else_body,
@@ -171,15 +184,8 @@ impl Row<'_> {
 
 fn outline_branch_start(sequence: Sequence<'_>, condition: &Id, arm: Branch) -> Option<Target> {
     sequence.nodes.iter().find_map(|node| {
-        let Node::If {
-            id,
-            then_body,
-            else_body,
-            ..
-        } = node
-        else {
-            return None;
-        };
+        let id = node.id();
+        let (then_body, else_body) = node.if_branches()?;
         if id == condition {
             let body = match arm {
                 Branch::Then => then_body,
@@ -940,10 +946,10 @@ impl Studio {
         }
         let mut rows = vec![];
         collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
-        if !rows
-            .iter()
-            .any(|row| matches!(row.node(), Some(Node::If { id, .. }) if id == &target.node))
-        {
+        if !rows.iter().any(|row| {
+            row.node()
+                .is_some_and(|node| node.id() == &target.node && node.if_branches().is_some())
+        }) {
             return;
         }
 
@@ -1080,13 +1086,10 @@ impl Studio {
             let current = current_row(&rows, self.live_outline_cursor(), draft.selected.as_ref());
             if let Some(arm) = enter_arm {
                 if !e.is_held
-                    && let Some(Node::If {
-                        id,
-                        then_body,
-                        else_body,
-                        ..
-                    }) = current.and_then(|index| rows[index].node())
+                    && let Some(node) = current.and_then(|index| rows[index].node())
+                    && let Some((then_body, else_body)) = node.if_branches()
                 {
+                    let id = node.id();
                     let target = TargetNode {
                         session: self.outline_nav.scope.clone(),
                         workflow: draft.document().id().clone(),
@@ -1105,8 +1108,10 @@ impl Studio {
                 return;
             }
             if matches!(key, "left" | "right")
-                && let Some(Node::If { id, .. }) = current.and_then(|index| rows[index].node())
+                && let Some(node) = current.and_then(|index| rows[index].node())
+                && node.if_branches().is_some()
             {
+                let id = node.id();
                 if !e.is_held {
                     let target = TargetNode {
                         session: self.outline_nav.scope.clone(),
@@ -1231,7 +1236,7 @@ impl Studio {
                     && cursor
                         .and_then(|index| rows.get(index))
                         .and_then(Row::node)
-                        .is_some_and(|node| matches!(node, Node::If { .. }))
+                        .is_some_and(|node| node.if_branches().is_some())
             })
             .cloned();
         let empty = rows.is_empty();
@@ -1358,7 +1363,7 @@ impl Studio {
                         },
                     )
                     .on_click(cx.listener(move |s, _, w, c| s.visit_outline(&target, false, w, c)));
-                if !matches!(node, Node::If { .. }) {
+                if node.if_branches().is_none() {
                     return row.into_any_element();
                 }
                 let row = row.when(folded, |row| {

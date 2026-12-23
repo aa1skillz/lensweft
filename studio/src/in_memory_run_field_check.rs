@@ -245,7 +245,7 @@ impl Studio {
                 .flex()
                 .items_center()
                 .w_full()
-                .h(px(32.))
+                .h(px(super::super::draft_test::RECHECK_HEIGHT))
                 .flex_none()
                 .min_w_0()
                 .px_3()

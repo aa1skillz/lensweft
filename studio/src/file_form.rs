@@ -58,8 +58,16 @@ mod excel_session_insert;
 mod field_anatomy;
 #[path = "file_form/mode_presentation.rs"]
 mod mode_presentation;
+#[path = "file_form/path_browse.rs"]
+mod path_browse;
 #[path = "file_form/prior_text_picker.rs"]
 mod prior_text_picker;
+#[path = "file_form/saved_all.rs"]
+mod saved_all;
+#[path = "file_form/saved_fields.rs"]
+mod saved_fields;
+#[path = "file_form/saved_values.rs"]
+mod saved_values;
 #[path = "file_form/shared_field_edit.rs"]
 mod shared_field_edit;
 #[path = "file_form/wait_duration_units.rs"]
@@ -70,6 +78,7 @@ use lensweft_catalog::{Field, FieldType, MonthBoundary, Role as FieldRole};
 use lensweft_editor::{
     Binding, Bindings, Change, EditError, Id, Input, Scalar, Scope, TextField, Variable,
 };
+use saved_fields::SavedField;
 
 // This submission is consumed only by the full Studio BindingForm.
 impl crate::catalog::action_factory::ActionPresentation {
@@ -432,6 +441,9 @@ fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field
 
     if let Some(field) = saved_request_input::selected_field(entry, mode) {
         return Some(vec![field]);
+    }
+    if let Some(fields) = saved_all::fields(entry, mode) {
+        return Some(fields);
     }
     if entry.rename_insert() && !matches!(mode, FormMode::Insert) {
         return match mode {
@@ -2590,6 +2602,8 @@ pub(super) struct BindingForm {
     wraps_required_output: bool,
     destination_filter: Option<Box<DestinationFilter>>,
     rows: Vec<Row>,
+    path_browse: path_browse::PathBrowse,
+    saved_values: Option<saved_values::SavedValues>,
     wait_display_units: Option<Box<wait_duration_units::Visit>>,
     inline_refusal: Option<Box<inline_configuration_refusal::InlineRefusal>>,
     pub(super) scroll: ScrollHandle,
@@ -3112,10 +3126,11 @@ impl BindingForm {
             return vec![local.toggle.clone(), local.name.focus_handle(cx)];
         }
         let mut controls = Vec::new();
-        for row in &self.rows {
+        for (index, row) in self.rows.iter().enumerate() {
             if let Some(input) = row.literal() {
                 controls.push(input.focus_handle(cx));
             }
+            controls.extend(self.path_browse.focus(index, row).cloned());
             let excel = ExcelSessionRow::for_field(self.entry, row.field);
             if excel == Some(ExcelSessionRow::ClosePolicy)
                 || (row.has_choices() && excel != Some(ExcelSessionRow::CreateLocal))
@@ -3217,8 +3232,12 @@ impl BindingForm {
                 return;
             }
         }
-        if let Some(index) = self.rows.iter().position(|row| {
+        if let Some((index, _)) = self.rows.iter().enumerate().find(|(index, row)| {
             Self::row_has_focus(row, window, cx)
+                || self
+                    .path_browse
+                    .focus(*index, row)
+                    .is_some_and(|focus| focus.is_focused(window))
                 || self
                     .wait_display_units
                     .as_ref()
@@ -4316,7 +4335,9 @@ impl BindingForm {
             return Err(stale);
         }
         let insert_only = self.entry.factory_insert_only();
+        let saved_all = self.saved_all();
         if insert_only
+            && !saved_all
             && (self.editing()
                 || &target.slot.workflow != draft.document().id()
                 || target.slot.revision != draft.document().revision())
@@ -4351,6 +4372,7 @@ impl BindingForm {
         }
         if let Some(edit) = &self.edit
             && self.rows.len() == 1
+            && !saved_all
         {
             // Even an omitted optional field can only be a no-op on the
             // exact step and revision from which the form was opened.
@@ -4717,6 +4739,9 @@ impl BindingForm {
                 }
                 _ => (),
             }
+        }
+        if saved_all {
+            return self.apply_saved_all(draft, bindings, document_session, locale, window, cx);
         }
         if clipboard_read_insert {
             let [output] = self.rows.as_slice() else {
@@ -5990,62 +6015,66 @@ impl Studio {
         } else {
             None
         };
-        let request_fields = (matches!(mode, FormMode::Insert) && entry.request_input_insert())
+        // Edit All of a listed Action lays out the insertion rows, then seeds them.
+        let layout = saved_all::layout(entry, mode);
+        let saved_all = edit.is_some() && saved_all::supported(entry);
+        let request_fields = (matches!(layout, FormMode::Insert) && entry.request_input_insert())
             .then(crate::catalog::request_input_v2_fields)
             .flatten();
         let request_display_fields = request_fields
             .or_else(|| request_saved.and_then(|_| crate::catalog::request_input_v2_fields()));
-        let clipboard_read_field = (matches!(mode, FormMode::Insert)
+        let clipboard_read_field = (matches!(layout, FormMode::Insert)
             && entry.clipboard_read_insert())
         .then(crate::catalog::clipboard_read_v1_field)
         .flatten();
-        let clipboard_write_field = (matches!(mode, FormMode::Insert)
+        let clipboard_write_field = (matches!(layout, FormMode::Insert)
             && entry.clipboard_write_insert())
         .then(crate::catalog::clipboard_write_v1_field)
         .flatten();
-        let set_variable_fields = (matches!(mode, FormMode::Insert)
+        let set_variable_fields = (matches!(layout, FormMode::Insert)
             && entry.set_variable_text_insert())
         .then(lensweft_editor::set_variable_text_fields)
         .flatten();
-        let wait_insert = matches!(mode, FormMode::Insert) && entry.wait_v2_insert();
-        let confirm_fields = if matches!(mode, FormMode::Insert) && entry.confirm_insert() {
+        let wait_insert = matches!(layout, FormMode::Insert) && entry.wait_v2_insert();
+        let confirm_fields = if matches!(layout, FormMode::Insert) && entry.confirm_insert() {
             crate::catalog::confirm_v2_fields()
         } else {
             None
         };
-        let rename_fields = if matches!(mode, FormMode::Insert) && entry.rename_insert() {
+        let rename_fields = if matches!(layout, FormMode::Insert) && entry.rename_insert() {
             crate::catalog::rename_v2_fields()
         } else {
             None
         };
-        let pdf_fields = if matches!(mode, FormMode::Insert) && entry.pdf_pages_insert() {
+        let pdf_fields = if matches!(layout, FormMode::Insert) && entry.pdf_pages_insert() {
             crate::catalog::pdf_pages_v1_fields(entry.id)
         } else {
             None
         };
         let collection_fields =
-            if matches!(mode, FormMode::Insert) && entry.file_collection_insert() {
+            if matches!(layout, FormMode::Insert) && entry.file_collection_insert() {
                 crate::catalog::file_collection_v1_fields(entry.id)
             } else {
                 None
             };
-        let choose_folder_field = (matches!(mode, FormMode::Insert)
+        let choose_folder_field = (matches!(layout, FormMode::Insert)
             && entry.choose_folder_insert())
         .then(crate::catalog::system_choose_folder_authoring_field)
         .flatten();
-        let choose_file_fields = (matches!(mode, FormMode::Insert) && entry.choose_file_insert())
+        let choose_file_fields = (matches!(layout, FormMode::Insert) && entry.choose_file_insert())
             .then(crate::catalog::system_choose_file_authoring_fields)
             .flatten();
-        let file_info_fields = (matches!(mode, FormMode::Insert) && entry.file_info_insert())
+        let file_info_fields = (matches!(layout, FormMode::Insert) && entry.file_info_insert())
             .then(crate::catalog::file_info_v1_fields)
             .flatten();
-        let transfer_fields = (matches!(mode, FormMode::Insert) && entry.file_transfer_insert())
+        let transfer_fields = (matches!(layout, FormMode::Insert) && entry.file_transfer_insert())
             .then(|| file_transfer_authoring_fields(entry.id, entry.version))
             .flatten();
-        let csv_write_fields = (matches!(mode, FormMode::Insert) && entry.csv_write_insert())
+        let csv_write_fields = (matches!(layout, FormMode::Insert) && entry.csv_write_insert())
             .then(crate::catalog::csv_write_v1_fields)
             .flatten();
-        let excel_session_staged = matches!(mode, FormMode::Insert) && entry.excel_session_insert();
+        let excel_session_staged =
+            matches!(layout, FormMode::Insert) && entry.excel_session_insert();
         let excel_session_ids = if excel_session_staged {
             match excel_session_insert::choices(entry, draft, &picker.target) {
                 Ok(ids) => ids,
@@ -6058,43 +6087,44 @@ impl Studio {
         } else {
             Vec::new()
         };
-        let excel_read_fields = (matches!(mode, FormMode::Insert)
+        let excel_read_fields = (matches!(layout, FormMode::Insert)
             && entry.excel_read_file_insert())
         .then(lensweft_editor::excel_read_file_v1_fields)
         .flatten();
-        let excel_create_fields = (matches!(mode, FormMode::Insert)
+        let excel_create_fields = (matches!(layout, FormMode::Insert)
             && entry.excel_create_file_insert())
         .then(crate::catalog::excel_create_file_v1_fields)
         .flatten();
-        let unzip_fields = (matches!(mode, FormMode::Insert) && entry.file_unzip_insert())
+        let unzip_fields = (matches!(layout, FormMode::Insert) && entry.file_unzip_insert())
             .then(file_unzip_authoring_fields)
             .flatten();
-        let mkdir_fields = (matches!(mode, FormMode::Insert) && entry.file_mkdir_insert())
+        let mkdir_fields = (matches!(layout, FormMode::Insert) && entry.file_mkdir_insert())
             .then(file_mkdir_authoring_fields)
             .flatten();
-        let file_list_fields = (matches!(mode, FormMode::Insert) && entry.file_list_insert())
+        let file_list_fields = (matches!(layout, FormMode::Insert) && entry.file_list_insert())
             .then(file_list_authoring_fields)
             .flatten();
-        let write_text_fields = (matches!(mode, FormMode::Insert)
+        let write_text_fields = (matches!(layout, FormMode::Insert)
             && entry.file_write_text_insert())
         .then(crate::catalog::file_write_text_authoring_fields)
         .flatten();
-        let extract_fields = (matches!(mode, FormMode::Insert) && entry.extract_json_insert())
+        let extract_fields = (matches!(layout, FormMode::Insert) && entry.extract_json_insert())
             .then(crate::catalog::extract_json_v1_fields)
             .flatten();
-        let parse_insert = matches!(mode, FormMode::Insert)
+        let parse_insert = matches!(layout, FormMode::Insert)
             .then(|| parse_json_insert_fields(entry))
             .flatten();
-        let date_add_fields = (matches!(mode, FormMode::Insert) && entry.date_add_insert())
+        let date_add_fields = (matches!(layout, FormMode::Insert) && entry.date_add_insert())
             .then(crate::catalog::date_add_v1_fields)
             .flatten();
-        let date_format_fields = (matches!(mode, FormMode::Insert) && entry.date_format_insert())
+        let date_format_fields = (matches!(layout, FormMode::Insert) && entry.date_format_insert())
             .then(crate::catalog::date_format_v1_fields)
             .flatten();
-        let session_insert = matches!(mode, FormMode::Insert) && entry.system_session_insert();
+        let session_insert = matches!(layout, FormMode::Insert) && entry.system_session_insert();
         let prior_text_insert =
-            matches!(mode, FormMode::Insert) && prior_text_picker::action(entry);
-        let inert_insert_pin = (prior_text_insert
+            matches!(layout, FormMode::Insert) && prior_text_picker::action(entry);
+        let inert_insert_pin = (saved_all
+            || prior_text_insert
             || date_add_fields.is_some()
             || date_format_fields.is_some()
             || parse_insert.is_some()
@@ -6238,10 +6268,10 @@ impl Studio {
             }
         }
         let names = name_counts(vars);
-        let business_insert = matches!(mode, FormMode::Insert)
+        let business_insert = matches!(layout, FormMode::Insert)
             && entry.factory_insert_only()
             && (entry.id, entry.version) == (BUSINESS_ID, 1);
-        let date_parse_fields = (matches!(mode, FormMode::Insert)
+        let date_parse_fields = (matches!(layout, FormMode::Insert)
             && (entry.id, entry.version) == ("date.parse", 1)
             && entry.factory_insert_only())
         .then(crate::catalog::date_parse_v1_fields)
@@ -6313,7 +6343,7 @@ impl Studio {
                     transfer_fields.is_some_and(|[_, _, policy, _]| std::ptr::eq(f, policy));
                 let unzip_policy =
                     unzip_fields.is_some_and(|[_, _, policy, _]| std::ptr::eq(f, policy));
-                let collision = CollisionChoice::for_field(entry, mode, f);
+                let collision = CollisionChoice::for_field(entry, layout, f);
                 let excel_row = ExcelSessionRow::for_field(entry, f);
                 let row_vars = if excel_row.is_some_and(|kind| kind != ExcelSessionRow::Table)
                     || saved_rename_kind == Some(saved_rename::RowKind::Name)
@@ -6458,7 +6488,8 @@ impl Studio {
                         .and_then(|id| row.choices.iter().position(|(choice, _)| choice == id))
                         .map_or(0, |index| index + 1);
                 }
-                if matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, f))
+                if (matches!(mode, FormMode::All)
+                    || matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, f)))
                     && (saved_legacy_file_path_field(entry, f)
                         || saved_csv_read_path_field(entry, f))
                     && let Some(bindings) = current
@@ -6799,7 +6830,7 @@ impl Studio {
                     csv_write_fields.is_some_and(|[_, path, _, _]| std::ptr::eq(f, path));
                 let excel_create_path =
                     excel_create_fields.is_some_and(|[_, path, _, _, _]| std::ptr::eq(path, f));
-                if (uses_text_mode_drafts(entry, mode, f)
+                if (uses_text_mode_drafts(entry, layout, f)
                     || choose_file_filter
                     || business_insert
                     || date_parse_text
@@ -6876,6 +6907,9 @@ impl Studio {
                         previous_existing: None,
                     });
                 }
+                if saved_all {
+                    saved_all::seed(&mut row, current?, window, cx);
+                }
                 Some(row)
             })
             .collect()
@@ -6883,6 +6917,11 @@ impl Studio {
             return;
         };
         if rows.is_empty() {
+            return;
+        }
+        if saved_all && !current.is_some_and(|saved| saved_all::holds(&rows, saved, locale, cx)) {
+            picker.error = Some(locale.label(Msg::BindingUnavailable));
+            cx.notify();
             return;
         }
         // Saved Single only: keep these required destinations bound while cycling
@@ -7004,7 +7043,7 @@ impl Studio {
                         phase: Phase::Bindings(form),
                         ..
                     }) = &studio.picker
-                        && !form.editing()
+                        && form.insertion_rows()
                         && parse_json_insert_literal(form.entry, &form.rows)
                             .is_some_and(|input| input == &changed)
                     {
@@ -7029,6 +7068,8 @@ impl Studio {
             }
             _ => None,
         };
+        let wait_display_units =
+            wait_duration_units::Visit::new(entry, mode, &rows, cx).map(Box::new);
         let form = BindingForm {
             batch: None,
             entry,
@@ -7037,13 +7078,19 @@ impl Studio {
             single_properties_caller,
             inert_insert_pin: inert_insert_pin.map(Box::new),
             _parse_syntax_watch: parse_syntax_watch,
-            wait_display_units: wait_duration_units::Visit::new(entry, mode, &rows, cx)
-                .map(Box::new),
+            saved_values: saved_values::SavedValues::new(
+                mode,
+                &rows,
+                wait_display_units.is_some(),
+                cx,
+            ),
+            wait_display_units,
             format_record_review: (matches!(mode, FormMode::Insert)
                 && (entry.id, entry.version) == (FORMAT_ID, 1))
                 .then(|| cx.focus_handle().tab_stop(true)),
             wraps_required_output,
             destination_filter: destination_filter.map(Box::new),
+            path_browse: path_browse::PathBrowse::new(entry, &rows, cx),
             rows,
             inline_refusal,
             scroll: ScrollHandle::new(),
@@ -7245,7 +7292,7 @@ impl Studio {
         let pinned_insert_choice = prior_text_mode
             || transfer_insert
             || mkdir_insert
-            || (form.entry.file_info_insert() && !form.editing())
+            || (form.entry.file_info_insert() && form.insertion_rows())
             || file_list_insert
             || choose_file_insert
             || unzip_insert
@@ -7258,7 +7305,7 @@ impl Studio {
             || form.entry.date_format_insert()
             || form.entry.excel_create_file_insert()
             || form.entry.excel_read_file_insert()
-            || (form.entry.set_variable_text_insert() && !form.editing())
+            || (form.entry.set_variable_text_insert() && form.insertion_rows())
             || form.entry.clipboard_read_insert()
             || form.entry.clipboard_write_insert()
             || form.entry.system_session_insert();
@@ -8147,7 +8194,9 @@ impl Studio {
             }
             let node = draft.selected_node()?;
             matches!(node, Node::Action { action, .. }
-                if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, form.entry)))
+                if binding_entry(action).is_some_and(|entry| std::ptr::eq(entry, form.entry))
+                    || (form.saved_all()
+                        && (action.id(), action.version()) == (form.entry.id, form.entry.version)))
             .then(|| draft.localized_title(node, locale))
         });
         let section_visit = self
@@ -8283,7 +8332,7 @@ impl Studio {
             );
         // A syntax status is presentation only, never a validation or Insert gate.
         let parse_syntax = if self.file_busy
-            || form.editing()
+            || !form.insertion_rows()
             || self.document.editable().is_none_or(|draft| {
                 form.inert_insert_pin
                     .as_ref()
@@ -8367,8 +8416,8 @@ impl Studio {
             let unzip_output = unzip_insert && unzip_output_field(row.field);
             let mkdir_insert = form.entry.file_mkdir_insert() && !form.editing();
             let mkdir_output = mkdir_insert && mkdir_output_field(row.field);
-            let extract_insert = form.entry.extract_json_insert() && !form.editing();
-            let date_format_insert = form.entry.date_format_insert() && !form.editing();
+            let extract_insert = form.entry.extract_json_insert() && form.insertion_rows();
+            let date_format_insert = form.entry.date_format_insert() && form.insertion_rows();
             let transfer_insert = form.entry.file_transfer_insert() && !form.editing();
             let transfer_output = transfer_insert && file_transfer_output_field(row.field);
             let csv_write = form.entry.csv_write_insert() && !form.editing();
@@ -8382,7 +8431,7 @@ impl Studio {
             let request_output = form.entry.request_input_insert()
                 && crate::catalog::request_input_v2_fields()
                     .is_some_and(|[_, _, values]| std::ptr::eq(row.field, values));
-            let file_info_choice = (form.entry.file_info_insert() && !form.editing())
+            let file_info_choice = (form.entry.file_info_insert() && form.insertion_rows())
                 .then(crate::catalog::file_info_v1_fields)
                 .flatten()
                 .and_then(|[path, output]| {
@@ -8428,7 +8477,7 @@ impl Studio {
             });
             let saved_date =
                 saved_date_parse::saved_date_parse_destination_field(form.entry).is_some();
-            let date_add_choice = (!form.editing() && form.entry.date_add_insert())
+            let date_add_choice = (form.insertion_rows() && form.entry.date_add_insert())
                 .then(crate::catalog::date_add_v1_fields)
                 .flatten()
                 .and_then(|[value, _, _, output]| {
@@ -8565,9 +8614,11 @@ impl Studio {
                     )
                 })
                 .when(!form.editing() || form.rows.len() > 1, |line| {
-                    line.child(field_anatomy::heading(
+                    let heading = field_anatomy::heading(
                         i, row.field, name, display_name, locale, theme,
-                    ))
+                    );
+                    self.reset_by_key(form, i, line, cx)
+                        .child(self.changed_heading(form, i, heading, theme, cx))
                 })
                 ;
             if let Some(local) = form.saved_local.as_ref().filter(|local| local.active) {
@@ -9425,57 +9476,71 @@ impl Studio {
                 );
             }
             if let Some(input) = row.literal() {
-                line = line.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .children(form.exact_control_reveal(&input.focus_handle(cx)))
-                        .when_some(excel_row.map(ExcelSessionRow::selector), |row, selector| {
-                            row.debug_selector(move || selector.into())
+                let editor = div()
+                    .relative()
+                    .flex_none()
+                    .children(form.exact_control_reveal(&input.focus_handle(cx)))
+                    .when_some(excel_row.map(ExcelSessionRow::selector), |row, selector| {
+                        row.debug_selector(move || selector.into())
+                    })
+                    .when(transfer_insert, |input| {
+                        input.debug_selector(move || {
+                            let row = if i == 0 {
+                                "source-literal"
+                            } else {
+                                "target-literal"
+                            };
+                            format!("{transfer_prefix}-{row}")
                         })
-                        .when(transfer_insert, |input| {
-                            input.debug_selector(move || {
-                                let row = if i == 0 {
-                                    "source-literal"
-                                } else {
-                                    "target-literal"
-                                };
-                                format!("{transfer_prefix}-{row}")
-                            })
+                    })
+                    .when(unzip_insert, |input| {
+                        input.debug_selector(move || {
+                            if i == 0 {
+                                "file-unzip-source-literal".into()
+                            } else {
+                                "file-unzip-folder-literal".into()
+                            }
                         })
-                        .when(unzip_insert, |input| {
-                            input.debug_selector(move || {
-                                if i == 0 {
-                                    "file-unzip-source-literal".into()
-                                } else {
-                                    "file-unzip-folder-literal".into()
-                                }
-                            })
+                    })
+                    .when(mkdir_insert, |input| {
+                        input.debug_selector(|| "file-mkdir-literal".into())
+                    })
+                    .when(file_list_insert, |input| {
+                        input.debug_selector(move || {
+                            if i == 0 {
+                                "file-list-folder-literal".into()
+                            } else {
+                                "file-list-pattern-literal".into()
+                            }
                         })
-                        .when(mkdir_insert, |input| {
-                            input.debug_selector(|| "file-mkdir-literal".into())
-                        })
-                        .when(file_list_insert, |input| {
-                            input.debug_selector(move || {
-                                if i == 0 {
-                                    "file-list-folder-literal".into()
-                                } else {
-                                    "file-list-pattern-literal".into()
-                                }
-                            })
-                        })
-                        .when(
-                            form.entry.choose_file_insert()
-                                && !form.editing()
-                                && crate::catalog::system_choose_file_authoring_fields()
-                                    .is_some_and(|[filter, _]| std::ptr::eq(filter, row.field)),
-                            |row| row.debug_selector(|| "resource-choice-filter".into()),
+                    })
+                    .when(
+                        form.entry.choose_file_insert()
+                            && !form.editing()
+                            && crate::catalog::system_choose_file_authoring_fields()
+                                .is_some_and(|[filter, _]| std::ptr::eq(filter, row.field)),
+                        |row| row.debug_selector(|| "resource-choice-filter".into()),
+                    )
+                    .when(form.entry.wait_v2_insert(), |row| {
+                        row.debug_selector(|| "wait-v2-duration".into())
+                    })
+                    .child(input.clone());
+                line = match self.path_browse_button(form, i, theme, cx) {
+                    Some(browse) => line
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .flex_wrap()
+                                .items_start()
+                                .gap_2()
+                                .min_w_0()
+                                .child(editor.flex_1().min_w(px(160.)))
+                                .child(browse),
                         )
-                        .when(form.entry.wait_v2_insert(), |row| {
-                            row.debug_selector(|| "wait-v2-duration".into())
-                        })
-                        .child(input.clone()),
-                );
+                        .children(form.path_browse.note(i, theme)),
+                    None => line.child(editor),
+                };
                 if let Some(units) = form
                     .wait_display_units
                     .as_ref()
@@ -9560,6 +9625,110 @@ impl Studio {
         body.children(form.batch_preview(self, locale, theme, cx))
     }
 
+    fn edit_all_button(
+        &self,
+        entry: &'static Entry,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let locale = self.locale;
+        let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+            this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
+        };
+        let title = locale.label(Msg::FormEditAllMenu);
+        let bounds = Rc::clone(&self.edit_all_bounds);
+        button(theme, "edit-all-fields")
+            .debug_selector(|| "edit-all-fields".into())
+            .bg(rgb(theme.panel))
+            .border_color(rgb(theme.border))
+            .px_2()
+            .child(Icon::Properties.glyph(theme.accent))
+            .track_focus(&self.edit_all_focus)
+            .relative()
+            .child(
+                canvas(
+                    // The absolute child measures the padding box, inside the 1 DIP border.
+                    move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .key_context("ActivateChoice")
+            .aria_label(title)
+            .child(title)
+            .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
+            .on_click(cx.listener(move |this, _, w, c| open(this, w, c)))
+    }
+
+    fn step_header(
+        &self,
+        draft: &Draft,
+        entry: &'static Entry,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let locale = self.locale;
+        configuration_header::Header {
+            entry,
+            authored: draft
+                .selected_node()
+                .map(|node| draft.localized_title(node, locale)),
+            locale,
+            theme,
+            surface: "r4-properties",
+            compact: false,
+            step: draft
+                .selected
+                .as_ref()
+                .and_then(|id| prior_text_picker::position(draft, id)),
+            identity: ElementId::Name(
+                format!(
+                    "properties-action-header-{:p}-{}-{}-{}-{}",
+                    Rc::as_ptr(&self.document_session),
+                    draft.document().revision(),
+                    draft.selected.as_ref().map_or("", Id::as_str),
+                    locale.name(),
+                    theme.panel
+                )
+                .into(),
+            ),
+            show_tip: !self.blocked(cx),
+        }
+        .render()
+    }
+
+    /// The header and notice of any saved step the library knows.
+    pub(super) fn step_heading(
+        &self,
+        draft: &Draft,
+        entry: &'static Entry,
+        status: &'static str,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let notice = format!(
+            "{} · {}: {status}",
+            notice(entry, self.locale),
+            self.locale.label(Msg::Execution)
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .child(self.step_header(draft, entry, theme, cx))
+            .child(
+                div()
+                    .id("saved-step-notice")
+                    .role(Role::Label)
+                    .aria_label(notice.clone())
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(notice),
+            )
+    }
+
     pub(super) fn binding_properties(
         &self,
         draft: &Draft,
@@ -9584,35 +9753,7 @@ impl Studio {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(
-                configuration_header::Header {
-                    entry,
-                    authored: draft
-                        .selected_node()
-                        .map(|node| draft.localized_title(node, locale)),
-                    locale,
-                    theme,
-                    surface: "r4-properties",
-                    compact: false,
-                    step: draft
-                        .selected
-                        .as_ref()
-                        .and_then(|id| prior_text_picker::position(draft, id)),
-                    identity: ElementId::Name(
-                        format!(
-                            "properties-action-header-{:p}-{}-{}-{}-{}",
-                            Rc::as_ptr(&self.document_session),
-                            draft.document().revision(),
-                            draft.selected.as_ref().map_or("", Id::as_str),
-                            locale.name(),
-                            theme.panel
-                        )
-                        .into(),
-                    ),
-                    show_tip: !self.blocked(cx),
-                }
-                .render(),
-            )
+            .child(self.step_header(draft, entry, theme, cx))
             .child(
                 div()
                     .id("properties-support-notice")
@@ -9632,21 +9773,7 @@ impl Studio {
         for (i, field) in entry.fields().enumerate() {
             let group = properties_sections::Kind::from_role(&field.role);
             if previous_group != Some(group) {
-                let heading = group.label(locale);
-                panel = panel.child(
-                    div()
-                        .id(("properties-role-heading", i))
-                        .when(i > 0, |h| h.border_t_1().border_color(rgb(theme.border)))
-                        .debug_selector(move || format!("properties-role-heading-{i}"))
-                        .role(Role::Heading)
-                        .aria_level(2)
-                        .aria_label(heading)
-                        .pt_1()
-                        .text_size(px(metrics::CAPTION))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.muted))
-                        .child(heading),
-                );
+                panel = panel.child(properties_sections::heading(i, group, locale, theme));
                 previous_group = Some(group);
             }
             let prior = bindings.inputs.get(field.key).and_then(|input| {
@@ -9798,37 +9925,7 @@ impl Studio {
             }
             panel = panel.child(field_row);
         }
-        if matches!(entry.group, Group::Text | Group::Data) {
-            let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-                this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
-            };
-            let title = locale.label(Msg::FormEditAllMenu);
-            let bounds = Rc::clone(&self.edit_all_bounds);
-            panel = panel.child(
-                button(theme, "edit-all-fields")
-                    .debug_selector(|| "edit-all-fields".into())
-                    .bg(rgb(theme.panel))
-                    .border_color(rgb(theme.border))
-                    .px_2()
-                    .child(Icon::Properties.glyph(theme.accent))
-                    .track_focus(&self.edit_all_focus)
-                    .relative()
-                    .child(
-                        canvas(
-                            // The absolute child measures the padding box, inside the 1 DIP border.
-                            move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .key_context("ActivateChoice")
-                    .aria_label(title)
-                    .child(title)
-                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
-                    .on_click(cx.listener(move |this, _, w, c| open(this, w, c))),
-            );
-        }
+        panel = panel.child(self.edit_all_button(entry, theme, cx));
         #[cfg(all(test, target_os = "linux"))]
         if draft.step.is_some() {
             return panel;
@@ -9860,34 +9957,16 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let route = saved_date_parse::saved_date_parse_binding(
-            action,
-            draft.document().variables(),
-            saved_date_parse::SavedDateParseInput::DateFormatPattern,
-        )?;
-        let edit =
-            self.pinned_saved_field_button(draft, route, "edit-date-format-pattern", 1, theme, cx)?;
-        let value = saved_date_parse::saved_date_parse_binding(
-            action,
-            draft.document().variables(),
-            saved_date_parse::SavedDateParseInput::DateFormatValue,
-        )
-        .and_then(|route| {
-            self.pinned_saved_field_button(draft, route, "edit-date-format-value", 0, theme, cx)
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::property_value(
-                    execution_status(action, self.locale),
-                    theme,
-                ))
-                .children(value)
-                .child(edit)
-                .into_any_element(),
-        )
+        let variables = draft.document().variables();
+        let route = |input| saved_date_parse::saved_date_parse_binding(action, variables, input);
+        let (entry, pattern) = route(saved_date_parse::SavedDateParseInput::DateFormatPattern)?;
+        let mut fields =
+            vec![SavedField::new(pattern).open(Some(entry), "edit-date-format-pattern", 1)];
+        if let Some((entry, value)) = route(saved_date_parse::SavedDateParseInput::DateFormatValue)
+        {
+            fields.push(SavedField::new(value).open(Some(entry), "edit-date-format-value", 0));
+        }
+        self.saved_fields(draft, fields, theme, cx)
     }
 
     pub(super) fn saved_date_parse_input_properties(
@@ -9899,292 +9978,163 @@ impl Studio {
     ) -> Option<AnyElement> {
         let variables = draft.document().variables();
         // The donor exposes Source only inside the existing exact Format projection.
-        let format = crate::saved_date_parse::saved_date_parse_format(action, variables)?;
-        let format_button =
-            self.pinned_saved_field_button(draft, format, "edit-date-parse-format", 1, theme, cx)?;
-        let source_button = crate::saved_date_parse::saved_date_parse_binding(
+        let (entry, format) = saved_date_parse::saved_date_parse_format(action, variables)?;
+        let mut fields = vec![
+            SavedField::new(format).open(Some(entry), "edit-date-parse-format", 1),
+            SavedField::new(crate::catalog::date_parse_v1_fields()?[2]).own(
+                self.saved_date_parse_timezone_summary(draft, action, theme)
+                    .map(IntoElement::into_any_element),
+            ),
+        ];
+        if let Some((entry, source)) = saved_date_parse::saved_date_parse_binding(
             action,
             variables,
-            crate::saved_date_parse::SavedDateParseInput::Source,
-        )
-        .and_then(|source| {
-            self.pinned_saved_field_button(draft, source, "edit-date-parse-source", 0, theme, cx)
-        });
-        let destination_button = saved_date_parse::saved_date_parse_destination(action, variables)
-            .and_then(|destination| {
-                self.pinned_saved_field_button(
-                    draft,
-                    destination,
-                    "edit-date-parse-destination",
-                    2,
-                    theme,
-                    cx,
-                )
-            });
-        let singleton = saved_date_parse::saved_date_parse_singleton_destination(action, variables)
-            .map(|(field, variable)| {
-                let caption = binding_choice_label(
-                    self.locale.label(saved_date_parse::DESTINATION_LABEL),
-                    &saved_parse_json_destination::caption(variable),
-                    binding_relationship(variable, field, self.locale),
-                );
-                div()
-                    .id("saved-date-parse-output-passive")
-                    .role(Role::Label)
-                    .aria_label(caption.clone())
-                    .debug_selector(|| "saved-date-parse-output-passive".into())
-                    .child(caption)
-            });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::property_value(
-                    execution_status(action, self.locale),
-                    theme,
-                ))
-                .children(source_button)
-                .child(format_button)
-                .children(destination_button)
-                .children(singleton)
-                .into_any_element(),
-        )
+            saved_date_parse::SavedDateParseInput::Source,
+        ) {
+            fields.push(SavedField::new(source).open(Some(entry), "edit-date-parse-source", 0));
+        }
+        if let Some((entry, destination)) =
+            saved_date_parse::saved_date_parse_destination(action, variables)
+        {
+            fields.push(SavedField::new(destination).open(
+                Some(entry),
+                "edit-date-parse-destination",
+                2,
+            ));
+        } else if let Some((destination, _)) =
+            saved_date_parse::saved_date_parse_singleton_destination(action, variables)
+        {
+            fields.push(
+                SavedField::new(destination)
+                    .name(self.locale.label(saved_date_parse::DESTINATION_LABEL))
+                    .passive("saved-date-parse-output-passive"),
+            );
+        }
+        self.saved_fields(draft, fields, theme, cx)
     }
 
     pub(super) fn saved_excel_read_destination_properties(
         &self,
         draft: &Draft,
-        action: &Action,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (field, destination) = saved_excel_read_destination::current(draft)?;
-        let caption = binding_choice_label(
-            self.locale.label(saved_excel_read_destination::LABEL),
-            &saved_parse_json_destination::caption(destination),
-            binding_relationship(destination, field, self.locale),
-        );
-        let edit = saved_excel_read_destination::editable(draft).and_then(|route| {
-            self.pinned_saved_field_button(
-                draft,
-                route,
-                "edit-excel-read-destination",
-                0,
-                theme,
-                cx,
-            )
-        });
-        let inputs = [
+        let (field, _) = saved_excel_read_destination::current(draft)?;
+        let mut fields = vec![
+            SavedField::new(field)
+                .name(self.locale.label(saved_excel_read_destination::LABEL))
+                .passive("excel-read-saved-table-declaration")
+                .open(
+                    saved_excel_read_destination::editable(draft).map(|(entry, _)| entry),
+                    "edit-excel-read-destination",
+                    0,
+                ),
+        ];
+        for input in [
             saved_excel_read_destination::SavedInput::Worksheet,
             saved_excel_read_destination::SavedInput::Range,
             saved_excel_read_destination::SavedInput::Path,
-        ]
-        .into_iter()
-        .filter_map(|input| {
-            let (_, prior) = input.current(draft)?;
+        ] {
+            let Some((field, prior)) = input.current(draft) else {
+                continue;
+            };
             // Passive metadata only. An unrelated field never renders source text.
             let mode = match prior {
                 Some(Input::Text(text)) if text.is_empty() => Msg::EmptyText,
-                Some(Input::Text(_)) => Msg::EaModeValue,
-                Some(Input::FilePath(_)) => Msg::EaModeValue,
+                Some(Input::Text(_) | Input::FilePath(_)) => Msg::EaModeValue,
                 Some(Input::Variable(_)) => Msg::EaModeVariable,
                 None => Msg::NotSet,
-                Some(_) => return None,
+                Some(_) => continue,
             };
-            let selector = input.selector();
-            let passive = format!("{selector}-mode");
-            let edit = self.pinned_saved_field_button(
-                draft,
-                input.editable(draft)?,
-                selector,
-                input.slot(),
-                theme,
-                cx,
+            fields.push(
+                SavedField::new(field)
+                    .name(self.locale.label(input.label()))
+                    .value(self.locale.label(mode))
+                    .passive(input.mode_selector())
+                    .open(
+                        input.editable(draft).map(|(entry, _)| entry),
+                        input.selector(),
+                        input.slot(),
+                    ),
             );
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id(passive.clone())
-                            .role(Role::Label)
-                            .debug_selector(move || passive.clone())
-                            .child(format!(
-                                "{} · {}",
-                                self.locale.label(input.label()),
-                                self.locale.label(mode)
-                            )),
-                    )
-                    .children(edit),
-            )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::property_value(
-                    execution_status(action, self.locale),
-                    theme,
-                ))
-                .child(
-                    div()
-                        .id("excel-read-saved-table-declaration")
-                        .role(Role::Label)
-                        .debug_selector(|| "excel-read-saved-table-declaration".into())
-                        .child(caption),
-                )
-                .children(edit)
-                .children(inputs)
-                .into_any_element(),
-        )
+        }
+        self.saved_fields(draft, fields, theme, cx)
     }
 
     pub(super) fn saved_map_columns_destination_properties(
         &self,
         draft: &Draft,
-        action: &Action,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let destination = saved_map_destination::current(draft).and_then(|field| {
-            self.pinned_saved_field_button(
-                draft,
-                field,
-                "edit-map-columns-destination",
-                0,
-                theme,
-                cx,
-            )
-        });
-        let inputs = [MapInputRow::Source, MapInputRow::Mapping];
-        if destination.is_none() && inputs.iter().all(|input| input.current(draft).is_none()) {
+        let destination = saved_map_destination::current(draft);
+        let output = destination.map_or(crate::catalog::map_columns_v1_fields()?[2], |(_, f)| f);
+        let mut fields = vec![
+            SavedField::new(output)
+                .name(self.locale.label(saved_map_destination::LABEL))
+                .open(
+                    destination.map(|(entry, _)| entry),
+                    "edit-map-columns-destination",
+                    0,
+                ),
+        ];
+        for input in [MapInputRow::Source, MapInputRow::Mapping] {
+            if let Some((field, _)) = input.current(draft) {
+                let (selector, slot) = input.editor();
+                fields.push(
+                    SavedField::new(field)
+                        .name(self.locale.label(input.label()))
+                        .passive(input.disclosure())
+                        .open(
+                            input.editable(draft).map(|(entry, _)| entry),
+                            selector,
+                            slot,
+                        ),
+                );
+            }
+        }
+        if destination.is_none() && fields.len() == 1 {
             return None;
         }
-        let input_rows = inputs.into_iter().filter_map(|input| {
-            let (field, variable) = input.current(draft)?;
-            let caption = binding_choice_label(
-                self.locale.label(input.label()),
-                &saved_parse_json_destination::caption(variable),
-                binding_relationship(variable, field, self.locale),
-            );
-            let selector = input.disclosure();
-            let declaration = div()
-                .id(selector)
-                .role(Role::Label)
-                .debug_selector(move || selector.into())
-                .child(caption);
-            let edit = input.editable(draft).and_then(|field| {
-                let (selector, slot) = input.editor();
-                self.pinned_saved_field_button(draft, field, selector, slot, theme, cx)
-            });
-            Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(declaration)
-                    .children(edit),
-            )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::property_value(
-                    execution_status(action, self.locale),
-                    theme,
-                ))
-                .children(destination)
-                .children(input_rows)
-                .into_any_element(),
-        )
+        self.saved_fields(draft, fields, theme, cx)
     }
 
     pub(super) fn saved_format_destination_properties(
         &self,
         draft: &Draft,
-        action: &Action,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let current = saved_format_destination::current(draft)?;
-        let variables = draft.document().variables();
-        let chosen = variable_label(current.chosen, &name_counts(variables));
-        let scope = binding_relationship(current.chosen, current.field, self.locale);
-        let caption = binding_choice_label(
-            self.locale.label(saved_format_destination::LABEL),
-            &chosen,
-            scope,
-        );
-        let mut panel = div().flex().flex_col().gap_2().child(Self::property_value(
-            execution_status(action, self.locale),
-            theme,
-        ));
-        if current.has_alternative {
-            let field = saved_format_destination::editable(draft)?;
-            panel = panel.child(self.pinned_saved_field_button(
-                draft,
-                field,
-                "edit-text-format-output",
-                0,
-                theme,
-                cx,
-            )?);
+        let output =
+            SavedField::new(current.field).name(self.locale.label(saved_format_destination::LABEL));
+        let mut fields = vec![if current.has_alternative {
+            let (entry, _) = saved_format_destination::editable(draft)?;
+            output.open(Some(entry), "edit-text-format-output", 0)
+        } else {
+            output.passive("saved-format-output-passive")
+        }];
+        if let Some((entry, template)) = saved_format_template::editable(draft) {
+            fields.push(SavedField::new(template).open(
+                Some(entry),
+                "edit-text-format-template",
+                1,
+            ));
         }
-        let template_button = saved_format_template::editable(draft).and_then(|field| {
-            self.pinned_saved_field_button(draft, field, "edit-text-format-template", 1, theme, cx)
-        });
-        let values = saved_format_values::current(draft).map(|current| {
-            let caption = binding_choice_label(
-                self.locale.label(saved_format_values::LABEL),
-                &saved_parse_json_destination::caption(current.chosen),
-                binding_relationship(current.chosen, current.field, self.locale),
-            );
-            let edit = saved_format_values::editable(draft).and_then(|field| {
-                self.pinned_saved_field_button(
-                    draft,
-                    field,
+        if let Some(current) = saved_format_values::current(draft) {
+            let values =
+                SavedField::new(current.field).name(self.locale.label(saved_format_values::LABEL));
+            fields.push(if current.has_alternative {
+                values.open(
+                    saved_format_values::editable(draft).map(|(entry, _)| entry),
                     "edit-text-format-values",
                     2,
-                    theme,
-                    cx,
                 )
+            } else {
+                values.passive("saved-format-values-passive")
             });
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .id("saved-format-values-caption")
-                        .role(Role::Label)
-                        .when(!current.has_alternative, |d| {
-                            d.debug_selector(|| "saved-format-values-passive".into())
-                        })
-                        .child(caption),
-                )
-                .children(edit)
-        });
-        Some(
-            panel
-                .child(
-                    div()
-                        .id("saved-format-output-caption")
-                        .role(Role::Label)
-                        .when(!current.has_alternative, |d| {
-                            d.debug_selector(|| "saved-format-output-passive".into())
-                        })
-                        .child(caption),
-                )
-                .children(template_button)
-                .children(values)
-                .into_any_element(),
-        )
+        }
+        self.saved_fields(draft, fields, theme, cx)
     }
 
     pub(super) fn saved_request_input_properties(
@@ -10203,37 +10153,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let saved = saved_parse_json_source::current(draft)?;
-        let caption = binding_choice_label(
-            self.locale.label(saved_parse_json_source::LABEL),
-            &saved_parse_json_destination::caption(saved.input),
-            binding_relationship(saved.input, saved.field, self.locale),
-        );
-        let change = saved_parse_json_source::editable(draft).and_then(|(entry, current)| {
-            self.pinned_saved_field_button(
-                draft,
-                (entry, current.field),
-                "edit-saved-parse-json-source",
-                1,
-                theme,
-                cx,
-            )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .id("saved-parse-json-source")
-                        .debug_selector(|| "saved-parse-json-source".into())
-                        .role(Role::Label)
-                        .aria_label(caption.clone())
-                        .child(caption),
-                )
-                .children(change)
-                .into_any_element(),
-        )
+        let entry = saved_parse_json_source::editable(draft).map(|(entry, _)| entry);
+        let row = SavedField::new(saved.field)
+            .name(self.locale.label(saved_parse_json_source::LABEL))
+            .passive("saved-parse-json-source")
+            .open(entry, "edit-saved-parse-json-source", 1);
+        self.saved_field_row(draft, self.selected_entry(draft)?, 1, row, theme, cx)
     }
 
     pub(super) fn saved_parse_json_destination_property(
@@ -10242,37 +10167,13 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (field, chosen) = saved_parse_json_destination::current(draft)?;
-        let caption = binding_choice_label(
-            self.locale.label(saved_parse_json_destination::LABEL),
-            &saved_parse_json_destination::caption(chosen),
-            binding_relationship(chosen, field, self.locale),
-        );
-        let button = saved_parse_json_destination::editable(draft).and_then(|saved| {
-            self.pinned_saved_field_button(
-                draft,
-                saved,
-                "edit-saved-parse-json-destination",
-                0,
-                theme,
-                cx,
-            )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .id("saved-parse-json-destination")
-                        .debug_selector(|| "saved-parse-json-destination".into())
-                        .role(Role::Label)
-                        .child(caption),
-                )
-                .children(button)
-                .into_any_element(),
-        )
+        let (field, _) = saved_parse_json_destination::current(draft)?;
+        let entry = saved_parse_json_destination::editable(draft).map(|(entry, _)| entry);
+        let row = SavedField::new(field)
+            .name(self.locale.label(saved_parse_json_destination::LABEL))
+            .passive("saved-parse-json-destination")
+            .open(entry, "edit-saved-parse-json-destination", 0);
+        self.saved_field_row(draft, self.selected_entry(draft)?, 0, row, theme, cx)
     }
 
     pub(super) fn saved_extract_json_destination_button(
@@ -10291,7 +10192,12 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (_, chosen) = saved_set_variable_destination::current(draft)?;
+        let (field, _) = saved_set_variable_destination::current(draft)?;
+        let entry = saved_set_variable_destination::editable(draft).map(|(entry, _)| entry);
+        let row = SavedField::new(field)
+            .name(self.locale.label(saved_set_variable_destination::LABEL))
+            .passive("saved-set-variable-text-destination")
+            .open(entry, "edit-set-variable-text-destination", 0);
         let literal = saved_set_variable_destination::editable_literal(draft).and_then(
             |(entry, field, _)| {
                 self.pinned_saved_field_button(
@@ -10304,45 +10210,25 @@ impl Studio {
                 )
             },
         );
-        let scope = match chosen.scope {
-            Scope::Local => Msg::BindingLocal,
-            Scope::Output => Msg::BindingOutput,
-            Scope::Input => return None,
-        };
-        let caption = binding_choice_label(
-            self.locale.label(saved_set_variable_destination::LABEL),
-            &saved_parse_json_destination::caption(chosen),
-            Some(self.locale.label(scope)),
-        );
-        let opener = saved_set_variable_destination::editable(draft).and_then(|field| {
-            self.pinned_saved_field_button(
-                draft,
-                field,
-                "edit-set-variable-text-destination",
-                0,
-                theme,
-                cx,
-            )
-        });
         Some(
             div()
                 .flex()
                 .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .id("saved-set-variable-text-destination")
-                        .debug_selector(|| "saved-set-variable-text-destination".into())
-                        .role(Role::Label)
-                        .child(caption),
-                )
-                .children(opener)
+                .gap_2()
+                .child(self.saved_field_row(
+                    draft,
+                    self.selected_entry(draft)?,
+                    0,
+                    row,
+                    theme,
+                    cx,
+                )?)
                 .children(literal)
                 .into_any_element(),
         )
     }
 
-    fn pinned_saved_field_button(
+    fn pinned_saved_field_control(
         &self,
         draft: &Draft,
         (entry, field): (&'static Entry, &'static Field),
@@ -10350,7 +10236,7 @@ impl Studio {
         slot: usize,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<Stateful<Div>> {
         let target = draft.binding_target()?;
         let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
         let handle = self.file_focus[slot].clone();
@@ -10449,21 +10335,19 @@ impl Studio {
             form_label(entry, field, self.locale)
         };
         Some(
-            button(theme, button_id)
+            field_anatomy::named_property_control(theme, button_id)
                 .debug_selector(move || selector.into())
+                .w_full()
+                .min_w_0()
                 .when(!native_release, |button| {
-                    button.key_context("ActivateChoice")
+                    button.key_context("ActivateChoice").on_action(
+                        cx.listener(move |this, _: &ActivateChoice, w, cx| activate(this, w, cx)),
+                    )
                 })
                 .track_focus(&handle)
                 .anchor_scroll(Some(self.binding_scroll.fields[slot].clone()))
                 .px_2()
                 .aria_label(caption)
-                .child(caption)
-                .when(!native_release, |button| {
-                    button.on_action(
-                        cx.listener(move |this, _: &ActivateChoice, w, cx| activate(this, w, cx)),
-                    )
-                })
                 .on_click(cx.listener(move |this, click, w, cx| {
                     if native_release
                         && let gpui::ClickEvent::Keyboard(key) = click
@@ -10472,8 +10356,7 @@ impl Studio {
                         return;
                     }
                     open(this, w, cx)
-                }))
-                .into_any_element(),
+                })),
         )
     }
 

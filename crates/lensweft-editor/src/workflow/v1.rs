@@ -8,8 +8,8 @@ use crate::{
         is_file_list_insert_profile, is_file_mkdir_insert_profile, is_file_unzip_insert_profile,
         is_request_input_v2_profile, FileCollectionInsert, PdfPagesInsert,
     },
-    all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, Input, Node, Orientation,
-    Scalar, Scope, Variable, WorkflowDocument,
+    all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input,
+    Node, Orientation, Scalar, Scope, Variable, WorkflowDocument,
 };
 
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
@@ -33,10 +33,18 @@ pub(super) struct Metadata {
 // so intervening binding edits, ID reuse and divergent histories stay safe.
 struct DeletedMetadata {
     state: HistoryStateId,
+    removed: RemovedNodeMetadata,
+}
+
+struct RemovedNodeMetadata {
+    nodes: Vec<DeletedNodeMetadata>,
+    memberships: Vec<(usize, usize, Value)>,
+}
+
+struct DeletedNodeMetadata {
     id: Id,
     fields: Option<Object>,
     positions: [Option<Value>; 2],
-    memberships: Vec<(usize, usize)>,
 }
 
 const POSITION_MAPS: [&str; 2] = ["positions", "horizontal_positions"];
@@ -51,36 +59,61 @@ impl Metadata {
         }
     }
 
-    pub fn remove_node(&mut self, state: HistoryStateId, id: Id) {
-        let fields = self.nodes.remove(&id);
-        let positions = POSITION_MAPS.map(|key| {
-            self.layout
-                .get_mut(key)?
-                .as_object_mut()?
-                .remove(id.as_str())
-        });
+    /// Preview only live metadata in the detached encode preflight. Never
+    /// copy the historical metadata stack or publish a deletion on refusal.
+    pub(super) fn without_nodes(&self, ids: &[Id]) -> Self {
+        let mut projected = Self {
+            name: self.name.clone(),
+            layout: self.layout.clone(),
+            nodes: self.nodes.clone(),
+            deleted: Vec::new(),
+        };
+        projected.take_nodes(ids);
+        projected
+    }
+
+    pub(super) fn remove_nodes(&mut self, state: HistoryStateId, ids: &[Id]) {
+        let removed = self.take_nodes(ids);
+        self.deleted.push(DeletedMetadata { state, removed });
+    }
+
+    fn take_nodes(&mut self, ids: &[Id]) -> RemovedNodeMetadata {
+        let nodes = ids
+            .iter()
+            .map(|id| {
+                let fields = self.nodes.remove(id);
+                let positions = POSITION_MAPS.map(|key| {
+                    self.layout
+                        .get_mut(key)?
+                        .as_object_mut()?
+                        .remove(id.as_str())
+                });
+                DeletedNodeMetadata {
+                    id: id.clone(),
+                    fields,
+                    positions,
+                }
+            })
+            .collect();
+        let removals: HashSet<_> = ids.iter().map(Id::as_str).collect();
         let mut memberships = Vec::new();
         if let Some(groups) = self.layout.get_mut("groups").and_then(Value::as_array_mut) {
             for (group_index, group) in groups.iter_mut().enumerate() {
                 let members = group["members"].as_array_mut().expect("validated group");
                 let mut index = 0;
                 members.retain(|member| {
-                    let remove = member == id.as_str();
+                    let remove = member
+                        .as_str()
+                        .is_some_and(|value| removals.contains(value));
                     if remove {
-                        memberships.push((group_index, index));
+                        memberships.push((group_index, index, member.clone()));
                     }
                     index += 1;
                     !remove
                 });
             }
         }
-        self.deleted.push(DeletedMetadata {
-            state,
-            id,
-            fields,
-            positions,
-            memberships,
-        });
+        RemovedNodeMetadata { nodes, memberships }
     }
 
     pub fn restore_node(&mut self, state: HistoryStateId) {
@@ -88,26 +121,29 @@ impl Metadata {
             return;
         }
         let entry = self.deleted.pop().expect("matched deletion");
-        for (key, position) in POSITION_MAPS.into_iter().zip(entry.positions) {
-            if let Some(point) = position {
-                self.layout[key][entry.id.as_str()] = point;
+        for node in entry.removed.nodes {
+            for (key, position) in POSITION_MAPS.into_iter().zip(node.positions) {
+                if let Some(point) = position {
+                    self.layout[key][node.id.as_str()] = point;
+                }
+            }
+            if let Some(fields) = node.fields {
+                self.nodes.insert(node.id, fields);
             }
         }
-        // Rebuild each affected group once, even for repeated member IDs.
-        for removed in entry.memberships.chunk_by(|a, b| a.0 == b.0) {
+        // Rebuild each affected group once, in the original order, including
+        // interleaved members removed from different descendants and repeats.
+        for removed in entry.removed.memberships.chunk_by(|a, b| a.0 == b.0) {
             let members = self.layout["groups"][removed[0].0]["members"]
                 .as_array_mut()
                 .expect("validated group");
             let mut remaining = std::mem::take(members).into_iter();
             members.reserve(remaining.len() + removed.len());
-            for &(_, index) in removed {
-                members.extend(remaining.by_ref().take(index - members.len()));
-                members.push(json!(entry.id.as_str()));
+            for (_, index, member) in removed {
+                members.extend(remaining.by_ref().take(*index - members.len()));
+                members.push(member.clone());
             }
             members.extend(remaining);
-        }
-        if let Some(fields) = entry.fields {
-            self.nodes.insert(entry.id, fields);
         }
     }
 
@@ -331,6 +367,7 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                     "id",
                     "label",
                     "disabled",
+                    "version",
                     "condition",
                     "then",
                     "else",
@@ -338,10 +375,21 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
             )?;
             let then_body = array(required(node, "then")?)?;
             let else_body = array(required(node, "else")?)?;
-            let condition = boolean_literal(required(node, "condition")?)?;
-            Ok(Node::If {
+            let condition = required(node, "condition")?;
+            let Some(version) = node.get("version") else {
+                return Ok(Node::If {
+                    id,
+                    condition: boolean_literal(condition)?,
+                    then_body: project_body(then_body, metadata)?,
+                    else_body: project_body(else_body, metadata)?,
+                });
+            };
+            if unsigned_integer(version)?.as_str() != "2" {
+                return Err(ProjectionError::Unsupported("If version"));
+            }
+            Ok(Node::IfV2 {
                 id,
-                condition,
+                condition: project_if_v2_condition(condition)?,
                 then_body: project_body(then_body, metadata)?,
                 else_body: project_body(else_body, metadata)?,
             })
@@ -358,6 +406,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
     let ty = match text(required(var, "type")?)? {
         "Text" => Scalar::Text,
         "Boolean" => Scalar::Boolean,
+        "Integer" => Scalar::Integer,
         "FilePath" => Scalar::FilePath,
         "FolderPath" => Scalar::FolderPath,
         "Date" => Scalar::Date,
@@ -375,7 +424,9 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
-    if matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local {
+    if (matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local)
+        || (ty == Scalar::Integer && scope != Scope::Input)
+    {
         return Err(unsupported);
     }
     Ok(Variable {
@@ -447,6 +498,18 @@ fn project_action_input(
             }
         }
         _ => Err(ProjectionError::Unsupported("binding kind")),
+    }
+}
+
+fn project_if_v2_condition(value: &Value) -> Projection<IfV2Condition> {
+    let binding = object(value)?;
+    match text(required(binding, "kind")?)? {
+        "literal" => Ok(IfV2Condition::Literal(boolean_literal(value)?)),
+        "variable" => {
+            only(binding, &["kind", "id"])?;
+            Ok(IfV2Condition::Variable(id(required(binding, "id")?)?))
+        }
+        _ => Err(ProjectionError::Unsupported("If condition binding kind")),
     }
 }
 
@@ -577,6 +640,7 @@ fn encode_with_depth(
             "type":match var.ty {
                 Scalar::Text => "Text",
                 Scalar::Boolean => "Boolean",
+                Scalar::Integer => "Integer",
                 Scalar::FilePath => "FilePath",
                 Scalar::FolderPath => "FolderPath",
                 Scalar::Date => "Date",
@@ -660,7 +724,15 @@ fn encode_body(
                     }
                     (levels, bytes)
                 }
-                Node::If { .. } => (3, 0),
+                Node::If { .. }
+                | Node::IfV2 {
+                    condition: IfV2Condition::Literal(_),
+                    ..
+                } => (3, 0),
+                Node::IfV2 {
+                    condition: IfV2Condition::Variable(id),
+                    ..
+                } => (2, id.as_str().len()),
             };
             if depth + wire_depth > MAX_JSON_DEPTH
                 && !(depth_check == EncodeDepth::TextInsertCapacity
@@ -687,33 +759,25 @@ fn encode_body(
                     wire.insert("inputs".into(), inputs);
                     wire.insert("outputs".into(), outputs);
                 }
-                Node::If {
-                    condition,
-                    then_body,
-                    else_body,
-                    ..
-                } => {
+                Node::If { condition, .. } => {
                     wire.insert("kind".into(), json!("if"));
                     wire.insert("condition".into(), typed_literal("Boolean", condition));
+                }
+                Node::IfV2 { condition, .. } => {
+                    wire.insert("kind".into(), json!("if"));
+                    wire.insert("version".into(), json!(2));
+                    let condition = match condition {
+                        IfV2Condition::Literal(value) => typed_literal("Boolean", value),
+                        IfV2Condition::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
+                    };
+                    wire.insert("condition".into(), condition);
+                }
+            }
+            if let Some((then_body, else_body)) = node.if_branches() {
+                for (role, body) in [("then", then_body), ("else", else_body)] {
                     wire.insert(
-                        "then".into(),
-                        Value::Array(encode_body(
-                            then_body,
-                            metadata,
-                            depth + 2,
-                            budget,
-                            depth_check,
-                        )?),
-                    );
-                    wire.insert(
-                        "else".into(),
-                        Value::Array(encode_body(
-                            else_body,
-                            metadata,
-                            depth + 2,
-                            budget,
-                            depth_check,
-                        )?),
+                        role.into(),
+                        Value::Array(encode_body(body, metadata, depth + 2, budget, depth_check)?),
                     );
                 }
             }

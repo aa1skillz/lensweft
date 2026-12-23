@@ -1047,7 +1047,7 @@ impl Studio {
                 "designer-toolbar-document",
                 Msg::Source("Document", "Tài liệu"),
             )
-            .child(control(Cmd::Save, Icon::File, None, true).aria_keyshortcuts("Control+S"))
+            .child(control(Cmd::Save, Icon::File, None, full).aria_keyshortcuts("Control+S"))
             .child(control(Cmd::Undo, Icon::Undo, None, false).aria_keyshortcuts("Control+Z"))
         };
         let insert = || control(Cmd::Insert, Icon::Plus, None, full);
@@ -1218,8 +1218,9 @@ impl Studio {
                     |bar| bar.child(run()),
                 )
         } else {
-            bar.when(full, |bar| bar.child(document()))
-                .when(!full, |bar| {
+            // The middle band keeps Save as an icon; only the icon band drops it.
+            bar.when(modes, |bar| bar.child(document()))
+                .when(!modes, |bar| {
                     bar.child(control(Cmd::Undo, Icon::Undo, None, false))
                 })
                 .child(insert())
@@ -1701,6 +1702,77 @@ mod tests {
             assert!(test.debug_bounds(Cmd::Save.id()).is_none());
             assert!(test.debug_bounds(Cmd::Undo.id()).is_some());
             assert!(test.debug_bounds(Cmd::Test.id()).is_some());
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn middle_toolbar_keeps_an_icon_save_that_writes_and_never_overlaps(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test) =
+                cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+            studio.update_in(test, |s, w, _| {
+                s.locale = locale;
+                w.activate_window();
+            });
+            let mut modes = std::collections::BTreeSet::new();
+            for width in (352..=1440).step_by(16) {
+                test.simulate_resize(size(px(width as f32), px(430.)));
+                test.run_until_parked();
+                let mode =
+                    test.update(|w, c| studio.read(c).measure_shell(w, 1., "").layout.toolbar);
+                modes.insert(mode);
+                let toolbar = test.debug_bounds("designer-toolbar").unwrap();
+                let save = test.debug_bounds(Cmd::Save.id());
+                assert_eq!(save.is_some(), mode != "icons", "{locale:?} {width} {mode}");
+                let row: Vec<_> = save
+                    .into_iter()
+                    .chain(
+                        [
+                            Cmd::Undo.id(),
+                            Cmd::Insert.id(),
+                            Cmd::Test.id(),
+                            "runtime-v1-run",
+                        ]
+                        .map(|id| test.debug_bounds(id).expect(id)),
+                    )
+                    .collect();
+                assert!(
+                    row.windows(2).all(|pair| pair[0].right() < pair[1].left())
+                        && row[0].left() >= toolbar.left()
+                        && row[row.len() - 1].right() <= toolbar.right(),
+                    "{locale:?} {width} {mode}: {row:?}"
+                );
+            }
+            assert_eq!(
+                modes.into_iter().collect::<Vec<_>>(),
+                ["full", "icons", "overflow"]
+            );
+
+            test.simulate_resize(size(px(640.), px(430.)));
+            test.run_until_parked();
+            let save = test.debug_bounds(Cmd::Save.id()).expect("Save at 640");
+            assert!(save.size.width >= px(32.) && save.size.width <= px(40.));
+            test.simulate_keystrokes("a enter x enter");
+            test.run_until_parked();
+            assert!(studio.read_with(test, |s, _| s.document.editable().unwrap().is_dirty()));
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("middle.lwflow");
+            let save = test.debug_bounds(Cmd::Save.id()).expect("Save at 640");
+            test.simulate_click(save.center(), gpui::Modifiers::default());
+            assert!(test.did_prompt_for_new_path());
+            test.simulate_new_path_selection(|_| Some(path.clone()));
+            test.run_until_parked();
+            let saved = Document::open(path).unwrap();
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert!(!draft.is_dirty() && draft.editor().can_undo());
+                assert_eq!(saved.editable().unwrap().document(), draft.document());
+            });
         }
     }
 

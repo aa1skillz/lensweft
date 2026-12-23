@@ -38,13 +38,12 @@ pub(super) fn writable_destination<'a>(
     presentation.selected_writable_destination(field, variables, id)
 }
 
-pub(super) struct Current<'a> {
+pub(super) struct Current {
     pub field: &'static Field,
-    pub chosen: &'a Variable,
     pub has_alternative: bool,
 }
 
-pub(super) fn current(draft: &Draft) -> Option<Current<'_>> {
+pub(super) fn current(draft: &Draft) -> Option<Current> {
     let Node::Action {
         action: action @ Action::Catalog(node),
         ..
@@ -58,13 +57,12 @@ pub(super) fn current(draft: &Draft) -> Option<Current<'_>> {
     let (presentation, field) = projection()?;
     let variables = draft.document().variables();
     let selected = node.bindings().outputs.get(field.key)?;
-    let chosen = presentation.selected_writable_destination(field, variables, selected)?;
+    presentation.selected_writable_destination(field, variables, selected)?;
     let has_alternative = variables
         .iter()
         .any(|variable| &variable.id != selected && variable.validate_reference(field).is_ok());
     Some(Current {
         field,
-        chosen,
         has_alternative,
     })
 }

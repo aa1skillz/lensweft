@@ -828,10 +828,6 @@ impl Studio {
         }
         let pin = Pin::current(&self.document_session, draft)?;
         let edit_label = self.locale.label(Msg::FormEditBinding);
-        let Node::Action { action, .. } = draft.selected_node()? else {
-            return None;
-        };
-        let status = execution_status(action, self.locale);
         let (_, field) = fields()?;
         let variables = draft.document().variables();
         let current = declared(variables, &pin.output, field)?;
@@ -872,7 +868,6 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(Self::property_value(status, theme))
                 .child(
                     div()
                         .id("file-info-path-source")

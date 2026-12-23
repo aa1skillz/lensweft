@@ -315,11 +315,10 @@ pub(super) fn check_gap(
     }
     let mut body = document.body();
     for step in &slot.scope {
-        let Some(Node::If {
-            then_body,
-            else_body,
-            ..
-        }) = body.iter().find(|node| node.id() == &step.parent)
+        let Some((then_body, else_body)) = body
+            .iter()
+            .find(|node| node.id() == &step.parent)
+            .and_then(Node::if_branches)
         else {
             return Err(EditError::InvalidScope);
         };

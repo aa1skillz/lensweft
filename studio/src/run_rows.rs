@@ -3,8 +3,8 @@
 //! Nothing here reads a run, grants inspection or owns a callback.
 use crate::style::{Icon, Theme, metrics};
 use gpui::{
-    AnyElement, Div, ElementId, FontWeight, Hsla, Role, Stateful, div, prelude::*, px, relative,
-    rgb,
+    AnyElement, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful, div, prelude::*,
+    px, relative, rgb,
 };
 
 /// One dense row; 28 DIP still exceeds the 24 DIP target floor.
@@ -42,7 +42,7 @@ pub(super) fn note(theme: Theme, text: &'static str) -> Div {
         .child(text)
 }
 
-pub(super) fn badge(theme: Theme, title: &'static str, tone: u32) -> Div {
+pub(super) fn badge(theme: Theme, title: impl Into<SharedString>, tone: u32) -> Div {
     div()
         .flex_none()
         .px_1()
@@ -51,7 +51,7 @@ pub(super) fn badge(theme: Theme, title: &'static str, tone: u32) -> Div {
         .border_color(rgb(theme.border))
         .text_size(px(metrics::CAPTION))
         .text_color(rgb(tone))
-        .child(title)
+        .child(title.into())
 }
 
 /// Meaning is never colour alone: the glyph differs per outcome and the caller
@@ -66,6 +66,17 @@ pub(super) fn disc(icon: Icon, tone: u32) -> Div {
         .justify_center()
         .bg(tint(tone))
         .child(icon.glyph(tone))
+}
+
+/// One text tab of a header strip. The caller adds role, name, focus and keys.
+/// Consumers: Actions / Outline, Properties / Variables, Run / Problems / Data Lens.
+pub(super) fn strip_tab(theme: Theme, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
+    super::button(theme, id)
+        .relative()
+        .h_full()
+        .px_2()
+        .text_color(rgb(if active { theme.accent } else { theme.muted }))
+        .when(active, |tab| tab.child(tab_mark(theme)))
 }
 
 /// The one mark of the active tab. The tab itself must be `relative`.

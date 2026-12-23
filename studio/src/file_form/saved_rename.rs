@@ -45,7 +45,6 @@ struct Current<'a> {
     bindings: &'a Bindings,
     variables: &'a [Variable],
     source: &'static Field,
-    result: &'static Field,
     destination: &'a Variable,
 }
 
@@ -93,7 +92,6 @@ fn current<'a>(draft: &'a Draft, entry: &Entry) -> Option<Current<'a>> {
         bindings,
         variables,
         source,
-        result,
         destination,
     })
 }
@@ -204,17 +202,7 @@ impl Studio {
         let entry = saved_rename_entry(action)?;
         let saved = current(draft, entry)?;
         let [source, name, _, result] = crate::catalog::rename_v2_fields()?;
-        let names = name_counts(saved.variables);
-        let destination = variable_label(saved.destination, &names);
-        let caption = binding_choice_label(
-            label(saved.result, self.locale),
-            &destination,
-            binding_relationship(saved.destination, saved.result, self.locale),
-        );
-        let mut panel = div().flex().flex_col().gap_2().child(Self::property_value(
-            execution_status(action, self.locale),
-            theme,
-        ));
+        let mut fields = Vec::new();
         for (slot, (field, kind)) in [
             (source, RowKind::Source),
             (name, RowKind::Name),
@@ -223,31 +211,18 @@ impl Studio {
         .into_iter()
         .enumerate()
         {
-            if kind == RowKind::Result {
-                panel = panel.child(
-                    Self::property_value(&caption, theme)
-                        .debug_selector(|| "file-rename-saved-destination-passive".into()),
-                );
+            let route = editable(draft, entry, field).then_some(entry);
+            let row = SavedField::new(field).open(route, kind.opener(), slot);
+            fields.push(if kind == RowKind::Result {
+                row.passive("file-rename-saved-destination-passive")
             } else {
                 let mode = match saved.bindings.inputs.get(field.key)? {
                     Input::Variable(_) => Msg::EaModeVariable,
                     _ => Msg::EaModeValue,
                 };
-                let mode_caption =
-                    binding_choice_label(label(field, self.locale), self.locale.label(mode), None);
-                panel = panel.child(Self::property_value(&mode_caption, theme));
-            }
-            if editable(draft, entry, field) {
-                panel = panel.children(self.pinned_saved_field_button(
-                    draft,
-                    (entry, field),
-                    kind.opener(),
-                    slot,
-                    theme,
-                    cx,
-                ));
-            }
+                row.value(self.locale.label(mode))
+            });
         }
-        Some(panel.into_any_element())
+        self.saved_fields(draft, fields, theme, cx)
     }
 }

@@ -1,7 +1,6 @@
 //! R4-16: present the existing directed TextModeDraft without widening
 //! authoring. The existing row button owns focus, keys, pin and mutation.
 use super::*;
-use herogpui_components::{Chip, ChipLabel, ChipVariant, Color, Size};
 
 pub(super) fn description(
     locale: Locale,
@@ -66,13 +65,7 @@ pub(super) fn content(
             div()
                 .debug_selector(move || format!("r4-binding-mode-current-{index}"))
                 .flex_none()
-                .child(
-                    Chip::new()
-                        .size(Size::Sm)
-                        .variant(ChipVariant::Soft)
-                        .color(Color::Default)
-                        .child(ChipLabel::new().child(current)),
-                ),
+                .child(run_rows::badge(theme, current, theme.muted)),
         )
         .child(
             div()

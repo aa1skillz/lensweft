@@ -98,6 +98,12 @@ impl<'a> Graph<'a> {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                id,
+                then_body,
+                else_body,
+                ..
             } = node
             {
                 let then_seq = sequence.branch(id, Branch::Then, then_body);
@@ -142,6 +148,11 @@ impl<'a> Graph<'a> {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                then_body,
+                else_body,
+                ..
             } = node
             {
                 let right = self.measure(else_body, widths);
@@ -162,6 +173,12 @@ impl<'a> Graph<'a> {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                id,
+                then_body,
+                else_body,
+                ..
             } = node
             {
                 let both = self.lane_width(&sequence.branch(id, Branch::Then, then_body))
@@ -174,13 +191,11 @@ impl<'a> Graph<'a> {
     }
 
     fn branch_label(&mut self, p: f32, c: f32, label: Msg) {
-        let (origin, size) = match self.orientation {
-            Orientation::Vertical => ((c + 9., p - 19.), (42., 17.)),
-            Orientation::Horizontal => ((p - 23., c - 22.), (42., 17.)),
-        };
+        // Only the corner where the arm leaves the fork. Text keeps a readable
+        // size at every zoom, so `flowchart_paint::branch_caption` places it.
         self.items.push(Item {
-            origin,
-            size,
+            origin: self.xy(p, c),
+            size: (0., 0.),
             kind: Kind::Branch(label),
         });
     }

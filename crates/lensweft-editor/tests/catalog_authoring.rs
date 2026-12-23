@@ -435,6 +435,8 @@ fn scalar_binding_round_trips_match_the_supported_pairs() {
         ("system.log", "literal"),
         ("system.notify", "literal"),
         ("system.notify", "variable"),
+        ("text.case", "literal"),
+        ("text.compare", "literal"),
         ("text.replace", "literal"),
         ("text.replace", "variable"),
         ("text.sanitize_filename", "literal"),
@@ -918,7 +920,15 @@ fn rejected_input_declarations_do_not_change_the_draft_or_history() {
             EditError::InvalidScope,
         );
     }
-    for ty in [Scalar::Boolean, Scalar::Json, Scalar::List] {
+    // V35 explicitly authorizes Boolean and Integer declarations; keep
+    // unsupported types on the exact original refusal path.
+    for ty in [
+        Scalar::Date,
+        Scalar::FolderPath,
+        Scalar::ExcelSession,
+        Scalar::Json,
+        Scalar::List,
+    ] {
         reject(declare(workflow_input(ty), 8), EditError::InvalidBinding);
     }
     for collision in ["flow", "step", "parent", "out", "src", "dest"] {

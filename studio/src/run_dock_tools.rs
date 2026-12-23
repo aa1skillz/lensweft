@@ -47,6 +47,7 @@ impl Tool {
 pub(super) struct Tools {
     chosen: Tool,
     tabs: [FocusHandle; 3],
+    problems: Vec<FocusHandle>,
     scroll: ScrollHandle,
 }
 
@@ -55,6 +56,9 @@ impl Tools {
         Self {
             chosen: Tool::Run,
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            problems: (0..ROWS)
+                .map(|_| cx.focus_handle().tab_stop(true))
+                .collect(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -151,6 +155,31 @@ impl Studio {
         problems
     }
 
+    pub(super) fn reveal_run_problem(
+        &mut self,
+        identity: RunIdentity,
+        index: usize,
+        node: &Id,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(panel) = self.in_memory.as_ref().filter(|panel| {
+            w.is_window_active() && panel.current(self) && panel.tool(w) == Tool::Problems
+        }) else {
+            return;
+        };
+        let painted = panel.tools.problems[index].clone();
+        let current = panel
+            .active
+            .as_ref()
+            .filter(|active| active.identity == identity)
+            .and_then(|active| Some((active, active.report.as_ref()?)))
+            .and_then(|(active, report)| self.run_problems(active, report).into_iter().nth(index));
+        if painted.is_rendered(w) && current.is_some_and(|p| p.step.as_ref() == Some(node)) {
+            self.reveal_reported_step(node, &painted, w, c);
+        }
+    }
+
     pub(super) fn run_tool_strip(
         &self,
         panel: &Panel,
@@ -174,7 +203,7 @@ impl Studio {
             let focus = &panel.tools.tabs[tool as usize];
             let key_focus = focus.clone();
             let back = panel.controls.back.clone();
-            button(theme, (ElementId::from(focus), tool.selector()))
+            run_rows::strip_tab(theme, (ElementId::from(focus), tool.selector()), selected)
                 .debug_selector(move || tool.selector().into())
                 .role(Role::Tab)
                 .aria_selected(selected)
@@ -182,11 +211,6 @@ impl Studio {
                 .aria_keyshortcuts("Left Right Home End Enter Space")
                 .track_focus(focus)
                 .tab_stop(selected)
-                .relative()
-                .h_full()
-                .px_2()
-                .text_color(rgb(tone))
-                .when(selected, |tab| tab.child(run_rows::tab_mark(theme)))
                 .child(tool.icon().glyph(tone))
                 .child(caption)
                 .when(tool == Tool::Problems, |tab| {
@@ -259,10 +283,10 @@ impl Studio {
         let report = active.report.as_ref()?;
         let theme = self.theme();
         let tool = panel.tool(window);
-        let rows = match tool {
+        let (rows, links) = match tool {
             Tool::Run => return None,
-            Tool::Problems => self.problem_rows(active, report, theme),
-            Tool::DataLens => self.data_lens_rows(theme),
+            Tool::Problems => self.problem_rows(panel, active, report, window, c),
+            Tool::DataLens => (self.data_lens_rows(theme), Vec::new()),
         };
         let identity = active.identity;
         let reading = panel.controls.reading.clone();
@@ -310,13 +334,25 @@ impl Studio {
                 }
             }))
             .child(body);
-        Some((
-            host.into_any_element(),
-            DockNavigation::new(vec![panel.controls.reading.clone()]),
-        ))
+        let mut order = vec![panel.controls.reading.clone()];
+        order.extend(links.iter().map(|(_, focus)| focus.clone()));
+        let mut navigation = DockNavigation::new(order);
+        navigation.rows = Some((panel.tools.scroll.clone(), links));
+        Some((host.into_any_element(), navigation))
     }
 
-    fn problem_rows(&self, active: &Active, report: &RunReport, theme: Theme) -> Vec<AnyElement> {
+    /// The rows, and those that lead to a step now in the Designer.
+    fn problem_rows(
+        &self,
+        panel: &Panel,
+        active: &Active,
+        report: &RunReport,
+        window: &Window,
+        c: &Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<(usize, FocusHandle)>) {
+        let theme = self.theme();
+        let identity = active.identity;
+        let mut links = Vec::new();
         let locale = self.locale;
         let problems = self.run_problems(active, report);
         if problems.is_empty() {
@@ -332,7 +368,8 @@ impl Studio {
                     "Lượt chạy kết thúc sớm. Không có vấn đề nào được báo.",
                 )
             };
-            return vec![run_rows::note(theme, locale.label(text)).into_any_element()];
+            let note = run_rows::note(theme, locale.label(text)).into_any_element();
+            return (vec![note], links);
         }
         let titles = active
             .summary
@@ -340,11 +377,15 @@ impl Studio {
             .map(run_summary::Summary::titles)
             .unwrap_or_default();
         let more = more_row(theme, locale, problems.len());
-        problems
+        let rows = problems
             .into_iter()
             .take(ROWS)
             .enumerate()
             .map(|(index, problem)| {
+                let target = problem
+                    .step
+                    .clone()
+                    .filter(|step| self.run_summary_reveal_bounds(step, window).is_some());
                 let (tone, source) = if problem.run {
                     (theme.danger, Msg::Source("Run", "Chạy"))
                 } else {
@@ -362,33 +403,70 @@ impl Studio {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                run_rows::row(
-                    theme,
-                    ("run-problem", index),
-                    format!("run-problem-{index}"),
-                    name,
-                )
-                .child(Icon::Warning.glyph(tone))
-                .children(step.map(|step| {
-                    div()
-                        .flex_none()
-                        .max_w(gpui::relative(0.4))
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(step)
-                }))
-                .child(
-                    div()
-                        .flex_1()
+                let row = if let Some(node) = target {
+                    let focus = panel.tools.problems[index].clone();
+                    let key_focus = focus.clone();
+                    let key_node = node.clone();
+                    links.push((index, focus.clone()));
+                    let reveal = locale.label(Msg::Source(
+                        "Reveal in Designer",
+                        "Hiện trong trình thiết kế",
+                    ));
+                    button(theme, ("run-problem", index))
+                        .debug_selector(move || format!("run-problem-{index}"))
+                        .aria_label(format!("{name} · {reveal}"))
+                        .aria_keyshortcuts("Enter Space")
+                        .track_focus(&focus)
+                        .h_auto()
+                        .min_h(px(run_rows::ROW))
                         .min_w_0()
-                        .whitespace_normal()
-                        .child(problem.text),
-                )
-                .child(run_rows::badge(theme, source, tone))
-                .into_any_element()
+                        .px_2()
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .on_click(c.listener(move |s, _, w, c| {
+                            s.reveal_run_problem(identity, index, &node, w, c)
+                        }))
+                        .capture_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
+                            if key_focus.is_focused(w)
+                                && !event.keystroke.modifiers.modified()
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                w.prevent_default();
+                                c.stop_propagation();
+                                if !event.is_held {
+                                    s.reveal_run_problem(identity, index, &key_node, w, c);
+                                }
+                            }
+                        }))
+                } else {
+                    run_rows::row(
+                        theme,
+                        ("run-problem", index),
+                        format!("run-problem-{index}"),
+                        name,
+                    )
+                };
+                row.child(Icon::Warning.glyph(tone))
+                    .children(step.map(|step| {
+                        div()
+                            .flex_none()
+                            .max_w(gpui::relative(0.4))
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(step)
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(problem.text),
+                    )
+                    .child(run_rows::badge(theme, source, tone))
+                    .into_any_element()
             })
             .chain(more)
-            .collect()
+            .collect();
+        (rows, links)
     }
 
     /// The selected step's bound fields, or every declaration when the step
@@ -499,13 +577,17 @@ impl Studio {
 }
 
 /// Says how many rows a bounded view leaves out.
-fn more_row(theme: Theme, locale: Locale, total: usize) -> Option<AnyElement> {
+fn more_text(locale: Locale, total: usize) -> Option<String> {
     let more = total.checked_sub(ROWS).filter(|more| *more > 0)?;
-    let text = format!(
+    Some(format!(
         "{}: {}",
         locale.label(Msg::Source("Not shown", "Chưa hiển thị")),
         locale.quantity(more)
-    );
+    ))
+}
+
+fn more_row(theme: Theme, locale: Locale, total: usize) -> Option<AnyElement> {
+    let text = more_text(locale, total)?;
     Some(
         div()
             .debug_selector(|| "run-tool-more".into())
@@ -515,4 +597,24 @@ fn more_row(theme: Theme, locale: Locale, total: usize) -> Option<AnyElement> {
             .child(text)
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bounded_view_names_what_it_leaves_out() {
+        for total in [0, ROWS] {
+            assert_eq!(more_text(Locale::En, total), None);
+        }
+        assert_eq!(
+            more_text(Locale::En, ROWS + 1).as_deref(),
+            Some("Not shown: 1")
+        );
+        assert_eq!(
+            more_text(Locale::Vi, ROWS + 7).as_deref(),
+            Some("Chưa hiển thị: 7")
+        );
+    }
 }

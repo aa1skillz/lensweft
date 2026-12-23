@@ -22,7 +22,7 @@ pub(super) fn selected_field(entry: &Entry, mode: FormMode) -> Option<&'static F
     owns_field(entry, field).then_some(field)
 }
 
-fn current(draft: &Draft) -> Option<(&'static Entry, &Variable)> {
+pub(super) fn current(draft: &Draft) -> Option<(&'static Entry, &Variable)> {
     let entry = request_input_saved_entry()?;
     let [schema, timeout, values] = crate::catalog::request_input_v2_fields()?;
     let Node::Action {

@@ -91,7 +91,7 @@ fn map_saved_source_rebinds_only_a_distinct_declared_input_in_batch_v(cx: &mut T
     load(&studio, cx, &seed);
     let before = snapshot(&studio, cx);
     assert!(cx.debug_bounds("edit-map-columns-destination").is_some());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     assert!(
         cx.debug_bounds("edit-map-columns-source").is_some(),
         "saved Map needs the actual Source control"
@@ -201,7 +201,7 @@ fn map_saved_mapping_rebinds_only_an_opaque_declared_record_in_batch_v(cx: &mut 
         "two eligible Workflow Input Records need the exact saved Mapping control"
     );
     assert!(cx.debug_bounds("map-saved-mapping-declaration").is_some());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
 
     let assert_mapping = |cx: &mut VisualTestContext, wanted| {
         assert!(cx.debug_bounds("map-saved-mapping-scope").is_some());
@@ -445,7 +445,7 @@ fn saved_map_destination_search_stages_only_existing_writable_datatables(cx: &mu
     let before = snapshot(&studio, cx);
     let opener = "edit-map-columns-destination";
     let hit = "binding-destination-match-dest_next";
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     let selected = |cx: &mut VisualTestContext, expected: &str| {
         studio.read_with(cx, |s, _| {
             let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {

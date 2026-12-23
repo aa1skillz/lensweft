@@ -464,6 +464,29 @@ impl Settings {
         self.controls.last()
     }
 
+    fn manager_browse_save_origin(&self, studio: &Studio) -> Option<&FocusHandle> {
+        let view = self.manager_view().filter(|view| view.current(studio))?;
+        if !self.is_manager_workspace()
+            || view.search.is_some()
+            || view.failed_recent.is_some()
+            || view.explicit_open_error.is_some()
+            || !self
+                .rows
+                .first()
+                .is_some_and(|row| row.intent == Intent::Close)
+            || studio.document.path().is_none()
+            || studio
+                .document
+                .editable()
+                .is_none_or(|draft| !draft.is_dirty())
+        {
+            return None;
+        }
+        // The freshly painted Close control identifies this exact Browse
+        // visit; it is not repurposed as the Save action or focus target.
+        self.controls.last()
+    }
+
     fn manager_find_save_origin<'a>(
         &'a self,
         studio: &Studio,
@@ -1384,12 +1407,21 @@ impl Studio {
         let Some(state) = self.settings.as_ref() else {
             return;
         };
-        let Some((save, row)) = state.manager_find_save_origin(self, cx) else {
-            return;
-        };
-        if save != painted {
+        let browsing = state.manager_browse_save_origin(self) == Some(painted);
+        if browsing && !window.is_window_active() {
             return;
         }
+        let row = if browsing {
+            0
+        } else {
+            let Some((save, row)) = state.manager_find_save_origin(self, cx) else {
+                return;
+            };
+            if save != painted {
+                return;
+            }
+            row
+        };
         let Some(path) = self.document.path().map(PathBuf::from) else {
             return;
         };
@@ -1424,6 +1456,34 @@ impl Studio {
                 else {
                     return;
                 };
+                if browsing {
+                    if state.controls.first() != Some(&caller)
+                        || state.controls.last() != Some(&receipt)
+                        || !state.is_manager_workspace()
+                    {
+                        return;
+                    }
+                    let Some(view) = state
+                        .manager_view_mut()
+                        .filter(|view| view.search.is_none())
+                    else {
+                        return;
+                    };
+                    // A durable in-place Save changes the saved marker and
+                    // possibly MRU order. The existing projection is rebuilt;
+                    // the deliberately parked query/result remains usable.
+                    let parked = view.parked_find.take();
+                    studio.restore_manager_browse(w, c);
+                    if let Some(view) = studio
+                        .settings
+                        .as_mut()
+                        .and_then(Settings::manager_view_mut)
+                    {
+                        view.parked_find = parked;
+                    }
+                    c.notify();
+                    return;
+                }
                 let Some(view) = state
                     .rows
                     .first_mut()
@@ -1467,9 +1527,16 @@ impl Studio {
             if let Some(view) = self
                 .settings
                 .as_mut()
+                .filter(|state| !browsing || state.controls.last() == Some(painted))
                 .and_then(|state| state.rows.first_mut())
                 .and_then(|field| field.manager.as_mut())
-                .filter(|view| view.find_save.as_ref() == Some(painted))
+                .filter(|view| {
+                    if browsing {
+                        view.search.is_none()
+                    } else {
+                        view.find_save.as_ref() == Some(painted)
+                    }
+                })
             {
                 view.find_save_error = Some(message);
                 cx.notify();
@@ -2273,6 +2340,17 @@ impl Studio {
                     ..Default::default()
                 })
         {
+            if let Some(paint) = state.manager_browse_save_origin(self).cloned() {
+                if !state.controls[0].is_focused(window) || !state.controls[0].is_rendered(window) {
+                    return;
+                }
+                if !event.is_held {
+                    self.save_manager_find_existing(&paint, window, cx);
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
             let mode = FindSave::for_path(self.document.path().is_some());
             let Some((paint, row)) = state.manager_find_save_route(self, mode, cx) else {
                 return;
@@ -2685,6 +2763,7 @@ impl Studio {
         let failed_recent = current_manager.and_then(|view| view.failed_recent.as_deref());
         let explicit_open_error = current_manager.and_then(|view| view.explicit_open_error);
         let save_as_occupied = current_manager.is_some_and(|view| view.save_as_occupied);
+        let manager_browse_save = state.manager_browse_save_origin(self).cloned();
         let find_save_mode = FindSave::for_path(self.document.path().is_some());
         let find_save = state
             .manager_find_save_route(self, find_save_mode, cx)
@@ -3313,6 +3392,33 @@ impl Studio {
                                 .child(self.locale.label(MANAGER_DESIGNER_SHORT))
                                 .on_click(cx.listener(move |s, _, w, c| {
                                     s.return_from_manager_to_designer(&paint, w, c);
+                                })),
+                        )
+                    })
+                    .when_some(manager_browse_save, |footer, paint| {
+                        let label = self.locale.label(Msg::SaveWorkflow);
+                        let hint = format!("{label} · Alt+S");
+                        let id = gpui::ElementId::from((
+                            gpui::ElementId::from(&paint), "manager-browse-save"
+                        ));
+                        footer.flex_wrap().child(
+                            button_base(theme, id)
+                                .debug_selector(|| "manager-browse-save".into())
+                                .tab_stop(false)
+                                .aria_label(label)
+                                .aria_keyshortcuts("Alt+S")
+                                .tooltip(tip(theme, &hint))
+                                .px_3()
+                                .border_color(rgb(theme.control_outline))
+                                .hover(move |d| d.bg(rgb(theme.hover)))
+                                .capture_any_mouse_down(|event, w, _| {
+                                    if event.button == gpui::MouseButton::Left {
+                                        w.prevent_default();
+                                    }
+                                })
+                                .child(self.locale.label(Msg::Source("Save", "Lưu")))
+                                .on_click(cx.listener(move |s, _, w, c| {
+                                    s.save_manager_find_existing(&paint, w, c);
                                 })),
                         )
                     })

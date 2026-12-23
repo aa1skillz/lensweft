@@ -92,6 +92,11 @@ pub(super) fn position(draft: &Draft, id: &Id) -> Option<usize> {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                then_body,
+                else_body,
+                ..
             } = node
                 && let Some(found) = visit(then_body, id, row).or_else(|| visit(else_body, id, row))
             {

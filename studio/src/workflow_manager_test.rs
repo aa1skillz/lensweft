@@ -6127,3 +6127,133 @@ fn manager_browse_malformed_open_reports_inline_and_keeps_exact_retry(cx: &mut T
     assert_eq!(fs::read(malformed).unwrap(), invalid_bytes);
     assert_eq!(fs::read(known).unwrap(), valid_bytes);
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn manager_browse_saves_exact_current_workflow_without_losing_parked_find(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    for (locale, width, height, drift) in [
+        (Locale::En, 1320., 820., false),
+        (Locale::Vi, 352., 320., false),
+        (Locale::Vi, 352., 320., true),
+    ] {
+        let path = folder
+            .path()
+            .join(format!("workspace-active-{locale:?}-{drift}.lwflow"));
+        Draft::sample().save_as(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        let (studio, cx) = workspace(cx);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::open(path.clone()).unwrap(), "Fixture", w, c);
+            s.remember_workflow();
+            c.notify();
+        });
+        cx.simulate_keystrokes("a enter x enter");
+        repaint_workspace_visit(cx);
+        let snapshot = |s: &Studio| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+            )
+        };
+        let (before, session) = studio.read_with(cx, |s, _| {
+            assert!(s.document.editable().unwrap().is_dirty());
+            (snapshot(s), s.document_session.clone())
+        });
+        let authored_id = studio.read_with(cx, |s, _| {
+            s.document
+                .editable()
+                .unwrap()
+                .document()
+                .id()
+                .as_str()
+                .to_owned()
+        });
+        manager_from_workbench(&studio, cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input(&authored_id);
+        cx.simulate_keystrokes("enter");
+        repaint_workspace_visit(cx);
+        let query = studio.read_with(cx, |s, _| {
+            s.settings
+                .as_ref()
+                .unwrap()
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone()
+        });
+        cx.simulate_keystrokes("ctrl-shift-f");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("home");
+        repaint_workspace_visit(cx);
+        let save = cx
+            .debug_bounds("manager-browse-save")
+            .expect("MANAGER_BROWSE_SAVE_CURRENT_CONTROL_MISSING");
+        let old = cx.update(|w, c| {
+            let state = studio.read(c).settings.as_ref().unwrap();
+            assert!(state.rows[0].intent == Intent::Close && state.controls[0].is_focused(w));
+            state.controls[0].clone()
+        });
+        let other = Example::OrderCode.draft().unwrap().to_bytes().unwrap();
+        if drift {
+            fs::write(&path, &other).unwrap();
+        }
+        if locale == Locale::En {
+            cx.simulate_click(save.center(), Default::default());
+        } else {
+            cx.simulate_keystrokes("alt-s");
+        }
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            let view = state.manager_view().unwrap();
+            assert!(view.current(s) && view.search.is_none());
+            assert!(view.parked_find.as_ref().unwrap().search.input == query);
+            assert_eq!(snapshot(s), before);
+            assert!(Rc::ptr_eq(&session, &s.document_session));
+            assert_eq!(s.document.path(), Some(path.as_path()));
+            assert!(state.controls[0].is_focused(w) && state.controls[0].is_rendered(w));
+            assert_eq!(s.document.editable().unwrap().is_dirty(), drift);
+            if drift {
+                assert!(state.controls[0] == old);
+                assert_eq!(
+                    view.find_save_error.as_deref(),
+                    Some(locale.label(Msg::SaveExternalChange))
+                );
+            } else {
+                assert!(state.controls[0] != old && !old.is_rendered(w));
+                assert!(view.find_save_error.is_none());
+            }
+        });
+        if drift {
+            assert_eq!(fs::read(&path).unwrap(), other);
+            assert!(cx.debug_bounds("manager-save-error").is_some());
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), before.0);
+            assert!(cx.debug_bounds("manager-browse-save").is_none());
+            cx.simulate_keystrokes("ctrl-shift-f");
+            repaint_workspace_visit(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                let state = s.settings.as_ref().unwrap();
+                assert!(state.manager_view().unwrap().search.as_ref().unwrap().input == query);
+                assert!(state.rows[1].intent == Intent::Close && state.controls[1].is_focused(w));
+                assert_eq!(snapshot(s), before);
+            });
+        }
+        assert!(
+            !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
+        );
+    }
+}

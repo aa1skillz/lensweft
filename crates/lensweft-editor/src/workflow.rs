@@ -11,6 +11,7 @@ pub mod excel_session;
 pub mod excel_session_lifecycle;
 mod file_path_list;
 pub mod group_join;
+mod if_duplicate;
 mod json;
 mod pdf_pages;
 pub mod predicate;
@@ -34,6 +35,7 @@ use crate::{Command, EditError, EditorSession, Id, Orientation};
 
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
 pub use file_path_list::FilePathList;
+pub use if_duplicate::DuplicateIfV2Error;
 pub use pdf_pages::PdfPageList;
 pub use wait_milliseconds::WaitDurationMillis;
 
@@ -284,12 +286,28 @@ impl WorkflowDraft {
 
     pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
         let previous = self.editor.orientation();
+        let mut projected_metadata = None;
         let deleted = match &command {
-            Command::DeleteAction { node_id, .. } => Some(node_id.clone()),
+            Command::DeleteAction { node_id, .. } => Some(vec![node_id.clone()]),
+            Command::DeleteIfV2 {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            } => {
+                let ids = self
+                    .editor
+                    .if_v2_deletion_ids(workflow, *revision, scope, node_id)
+                    .map_err(DraftEditError::Edit)?;
+                // Check the exact eventual wire, not stale layout references
+                // to the subtree. History and the live metadata stay untouched.
+                projected_metadata = Some(self.metadata.without_nodes(&ids));
+                Some(ids)
+            }
             _ => None,
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
-        let metadata = &self.metadata;
+        let metadata = projected_metadata.as_ref().unwrap_or(&self.metadata);
         // Preserve the existing depth-only authoring contract for these ordinary
         // Inserts; still count the full wire when size and depth both overflow.
         let capacity_only = matches!(
@@ -316,8 +334,9 @@ impl WorkflowDraft {
                     DraftEditError::Edit(error)
                 }
             })?;
-        if let Some(id) = deleted {
-            self.metadata.remove_node(self.editor.history_state(), id);
+        if let Some(ids) = deleted {
+            self.metadata
+                .remove_nodes(self.editor.history_state(), &ids);
         } else if let Some(state) = undo {
             self.metadata.restore_node(state);
         }

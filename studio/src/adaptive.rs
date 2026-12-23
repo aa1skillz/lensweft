@@ -549,6 +549,9 @@ impl Studio {
         (w, h): (i32, i32),
     ) -> Shell {
         let scale = scale.clamp(1., 2.25);
+        // The panels and the Canvas share what the notices leave.
+        let above = self.disk_conflict_height(scale) as i32;
+        let h = h - above - self.recheck_height.get().ceil() as i32;
         let font = metrics::BODY * scale;
         let caption = metrics::CAPTION * scale;
         let shape_with_weight = |text: &str, size: f32, weight| {
@@ -642,13 +645,14 @@ impl Studio {
             + flow
             + steps;
         let full = overflow + focus + 22. + 4. * 8. + undo + insert + actions + properties;
-        let layout = self.presentation().solve_r4_measured(
+        let mut layout = self.presentation().solve_r4_measured(
             w,
             h,
             chrome,
             full.ceil() as i32,
             overflow.ceil() as i32,
         );
+        layout.canvas.y += above;
         let available = (w - layout.rail) as f32;
         // The title Focus control uses the same measured text system as
         // every other actual title menu. Reserve the wider of its two labels
@@ -1164,7 +1168,7 @@ mod tests {
             &s.picker.as_ref().unwrap().phase,
             Phase::Bindings(form) if !form.editing()
         )));
-        cx.simulate_keystrokes("x tab space tab tab enter");
+        cx.simulate_keystrokes("x tab tab space tab tab enter");
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(matches!(

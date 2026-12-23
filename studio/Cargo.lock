@@ -3701,6 +3701,7 @@ dependencies = [
  "lensweft-catalog",
  "lensweft-editor",
  "lensweft-wait",
+ "regex",
  "rustix",
  "sha2 0.10.9",
  "windows-sys 0.61.2",

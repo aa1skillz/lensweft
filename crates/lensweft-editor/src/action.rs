@@ -9,6 +9,8 @@ use EditError::InvalidBinding;
 pub enum Scalar {
     Text,
     Boolean,
+    /// Canonical signed Integer Workflow Input declaration only.
+    Integer,
     FilePath,
     /// Existing typed declaration for the exact admitted inert folder fields.
     FolderPath,
@@ -166,7 +168,7 @@ pub enum Input {
 }
 
 impl Input {
-    fn file_path_literal_allowed(value: &str, incumbent: Option<&Self>) -> bool {
+    pub(super) fn file_path_literal_allowed(value: &str, incumbent: Option<&Self>) -> bool {
         !value.trim().is_empty()
             || matches!(incumbent, Some(Self::FilePath(original)) if original.as_str() == value)
     }
@@ -1680,6 +1682,45 @@ impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
+        if id == "text.case" {
+            let [source, setting, output] =
+                catalog::text_transform_fields(id, version).ok_or(InvalidBinding)?;
+            if bindings.inputs.len() != 2 || bindings.outputs.len() != 1 {
+                return Err(InvalidBinding);
+            }
+            let destination = bindings.outputs.get(output.key).ok_or(InvalidBinding)?;
+            if !matches!((bindings.inputs.get(setting.key), &setting.choices),
+                (Some(Input::Text(value)), Choices::Known(choices)) if choices.contains(&value.as_str()))
+            {
+                return Err(InvalidBinding);
+            }
+            match bindings.inputs.get(source.key) {
+                Some(Input::Text(text)) if text.len() <= catalog::TEXT_TRANSFORM_MAX_BYTES => {}
+                Some(Input::Variable(reference)) if reference != destination => {}
+                _ => return Err(InvalidBinding),
+            }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if id == catalog::TEXT_COMPARE_ID
+            && (version != 1
+                || catalog::text_compare_fields().is_none()
+                || !["left", "right"]
+                    .iter()
+                    .all(|key| match bindings.inputs.get(*key) {
+                        Some(Input::Text(text)) => text.len() <= catalog::TEXT_COMPARE_MAX_BYTES,
+                        Some(Input::Variable(_)) => true,
+                        _ => false,
+                    })
+                || !matches!(bindings.inputs.get("operator"), Some(Input::Text(op))
+                    if catalog::TEXT_COMPARE_OPERATORS.contains(&op.as_str())))
+        {
+            return Err(InvalidBinding);
+        }
         if crate::workflow::tabular_successor_requires_active_route(id, version) {
             return Err(InvalidBinding);
         }
@@ -2203,8 +2244,12 @@ impl Action {
         {
             return Err(EditError::InvalidScope);
         }
-        // Date Add may only target an already declared writable Date.
-        if (node.id, node.version) == ("date.add", 1) && local.is_some() {
+        // Date Add, Text Case and Text Compare target already declared writable variables.
+        if matches!(
+            (node.id, node.version),
+            ("date.add" | "text.case" | catalog::TEXT_COMPARE_ID, 1)
+        ) && local.is_some()
+        {
             return Err(EditError::InvalidScope);
         }
         if local.is_some()
@@ -2246,7 +2291,7 @@ impl Action {
                 // Context-free shape only: the enclosing document/transaction
                 // proves definite assignment before admitting a produced Text
                 // reference. Every other field retains the original scope rules.
-                if crate::prior_text::profile(node.id, node.version)
+                if crate::prior_text::consumer_field(node.id, node.version, field.key)
                     && field.role == Role::Input
                     && field.ty == FieldType::Text
                     && matches!(variable.scope, Scope::Local | Scope::Output)
@@ -2366,7 +2411,7 @@ impl Action {
             return Err(InvalidBinding);
         }
         let (id, version, change) = match binding {
-            Binding::Condition(_) => return Err(InvalidBinding),
+            Binding::Condition(_) | Binding::ConditionV2(_) => return Err(InvalidBinding),
             Binding::Catalog(node) => {
                 if node.id != self.id()
                     || node.version != self.version()

@@ -1,12 +1,16 @@
 //! The Variables tab of the right panel: the authored declarations beside the
 //! canvas. Rows open the existing Variables manager at the exact declaration.
+//! Each row also names the step that fills the variable and counts the steps
+//! that read it. Both are authored bindings, never a claim that a step ran.
 //! Nothing here edits, reads a run or shows a value.
 use super::*;
-use lensweft_editor::{Scope, Variable};
-use std::collections::HashSet;
+use lensweft_editor::{Input, Scope, Variable};
+use std::collections::{HashMap, HashSet};
 
 /// A long contract stays bounded; the manager pages through all of it.
 const ROWS: usize = 60;
+/// Extra height of a row for its line of binding facts.
+const FACTS: f32 = 16.;
 
 /// The step whose Properties the tab stands in for. Any other selection shows
 /// that step's Properties again, so an edit can never happen out of sight.
@@ -29,6 +33,65 @@ impl RightTabs {
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
     }
+}
+
+/// Which steps bind one variable, both branches of every If included.
+#[derive(Default)]
+struct Bound<'a> {
+    writers: usize,
+    first_writer: Option<&'a Node>,
+    readers: usize,
+}
+
+/// One pass over the document, so a long contract never rescans the workflow.
+fn bound_variables(body: &[Node]) -> HashMap<&Id, Bound<'_>> {
+    let mut bound: HashMap<&Id, Bound<'_>> = HashMap::new();
+    let mut pending: Vec<&Node> = body.iter().rev().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            Node::If {
+                then_body,
+                else_body,
+                ..
+            } => pending.extend(then_body.iter().chain(else_body).rev()),
+            Node::IfV2 {
+                condition,
+                then_body,
+                else_body,
+                ..
+            } => {
+                if let lensweft_editor::IfV2Condition::Variable(id) = condition {
+                    bound.entry(id).or_default().readers += 1;
+                }
+                pending.extend(then_body.iter().chain(else_body).rev());
+            }
+            Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } => {
+                let bindings = action.bindings();
+                // A step counts once, however many of its fields share the variable.
+                let read: HashSet<&Id> = bindings
+                    .inputs
+                    .values()
+                    .filter_map(|input| match input {
+                        Input::Variable(id) => Some(id),
+                        _ => None,
+                    })
+                    .collect();
+                for id in read {
+                    bound.entry(id).or_default().readers += 1;
+                }
+                for id in bindings.outputs.values().collect::<HashSet<_>>() {
+                    let entry = bound.entry(id).or_default();
+                    entry.writers += 1;
+                    entry.first_writer.get_or_insert(node);
+                }
+            }
+            Node::Action { .. } => {}
+        }
+    }
+    bound
 }
 
 impl Studio {
@@ -108,7 +171,7 @@ impl Studio {
         let open = self.variables_tab_open();
         let tab = |label: &'static str, variables: bool| {
             let active = open == variables;
-            button(theme, ("right-tab", usize::from(variables)))
+            run_rows::strip_tab(theme, ("right-tab", usize::from(variables)), active)
                 .debug_selector(move || {
                     if variables {
                         "right-tab-variables".into()
@@ -120,11 +183,6 @@ impl Studio {
                 .role(Role::Tab)
                 .aria_label(label)
                 .aria_selected(active)
-                .relative()
-                .h_full()
-                .px_2()
-                .text_color(rgb(if active { theme.accent } else { theme.muted }))
-                .when(active, |tab| tab.child(run_rows::tab_mark(theme)))
                 .child(label)
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
@@ -167,6 +225,7 @@ impl Studio {
         let locale = self.locale;
         let all = draft.document().variables();
         let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
+        let bound = bound_variables(draft.document().body());
         let section = |scope: Scope, title: Msg| {
             let rows: Vec<_> = all.iter().filter(|row| row.scope == scope).collect();
             let heading = format!("{} ({})", locale.label(title), locale.quantity(rows.len()));
@@ -188,11 +247,10 @@ impl Studio {
                         locale.label(Msg::Source("None declared", "Chưa khai báo")),
                     ))
                 })
-                .children(
-                    rows.into_iter()
-                        .take(ROWS)
-                        .map(|row| self.declaration_row(row, &pin, theme, cx)),
-                )
+                .children(rows.into_iter().take(ROWS).map(|row| {
+                    let facts = self.binding_facts(draft, row, bound.get(&row.id));
+                    self.declaration_row(row, facts, &pin, theme, cx)
+                }))
                 .when(more > 0, |list| {
                     list.child(
                         div()
@@ -252,39 +310,109 @@ impl Studio {
             )
     }
 
+    /// Where the value comes from, then who reads it. An input is filled by the
+    /// person who runs the workflow, and an output is read outside of it.
+    fn binding_facts(
+        &self,
+        draft: &Draft,
+        variable: &Variable,
+        bound: Option<&Bound<'_>>,
+    ) -> (Option<String>, Option<String>) {
+        let locale = self.locale;
+        let source = (variable.scope != Scope::Input).then(|| {
+            match bound.and_then(|bound| Some((bound.first_writer?, bound.writers))) {
+                None => locale
+                    .label(Msg::Source("No step fills it", "Chưa có bước ghi"))
+                    .to_owned(),
+                Some((node, 1)) => format!(
+                    "{}: {}",
+                    locale.label(Msg::Source("From", "Từ")),
+                    draft.localized_title(node, locale)
+                ),
+                Some((_, writers)) => format!(
+                    "{}: {}",
+                    locale.label(Msg::Source("Filled by steps", "Số bước ghi")),
+                    locale.quantity(writers)
+                ),
+            }
+        });
+        let readers = bound.map_or(0, |bound| bound.readers);
+        let read = if readers > 0 {
+            Some(format!(
+                "{}: {}",
+                locale.label(Msg::Source("Read by steps", "Số bước đọc")),
+                locale.quantity(readers)
+            ))
+        } else {
+            (variable.scope != Scope::Output).then(|| {
+                locale
+                    .label(Msg::Source("Not read", "Chưa được đọc"))
+                    .to_owned()
+            })
+        };
+        (source, read)
+    }
+
     fn declaration_row(
         &self,
         variable: &Variable,
+        (source, read): (Option<String>, Option<String>),
         pin: &Rc<DraftPin>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
         let kind = variables::type_label(variable.ty);
         let id = variable.id.clone();
-        let name = if variable.name == id.as_str() {
+        let mut name = if variable.name == id.as_str() {
             format!("{} · {kind}", variable.name)
         } else {
             format!("{} · {} · {kind}", variable.name, id.as_str())
         };
+        for fact in source.iter().chain(&read) {
+            name.push_str(" · ");
+            name.push_str(fact);
+        }
         let selector = format!("variables-tab-row-{}", id.as_str());
         let face = |row: Stateful<Div>| {
             row.flex()
-                .items_center()
-                .gap_2()
+                .flex_col()
+                .items_stretch()
+                .gap_0()
+                .justify_center()
                 .w_full()
                 .min_w_0()
                 .px_1()
-                .h(px(self.row_height()))
+                .h(px(self.row_height() + FACTS))
                 .aria_label(name.clone())
                 .tooltip(commands::tip(theme, &name))
                 .child(
                     div()
-                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .min_w_0()
-                        .truncate()
-                        .child(variable.name.clone()),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(variable.name.clone()),
+                        )
+                        .child(run_rows::badge(theme, kind, theme.muted)),
                 )
-                .child(run_rows::badge(theme, kind, theme.muted))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .min_w_0()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        // The step's title gives way first; the count stays whole.
+                        .children(
+                            source.map(|text| div().flex_1().min_w_0().truncate().child(text)),
+                        )
+                        .children(read.map(|text| div().flex_none().child(text))),
+                )
         };
         // The manager declares inputs and locals. Outputs are read only.
         if variable.scope == Scope::Output {
@@ -307,22 +435,27 @@ mod tests {
 
     fn fixture() -> Draft {
         let id = |s: &str| Id::new(s).unwrap();
-        let variable = |s: &str, name: &str, ty, scope| Variable {
-            id: id(s),
-            name: name.into(),
-            ty,
-            scope,
-        };
         let log = |s: &str| Node::Action {
             id: id(s),
             action: Action::Log {
                 message: "synthetic".into(),
             },
         };
+        fixture_with(vec![log("one"), log("two")])
+    }
+
+    fn fixture_with(body: Vec<Node>) -> Draft {
+        let id = |s: &str| Id::new(s).unwrap();
+        let variable = |s: &str, name: &str, ty, scope| Variable {
+            id: id(s),
+            name: name.into(),
+            ty,
+            scope,
+        };
         let document = WorkflowDocument::with_variables(
             id("tabs"),
             1,
-            vec![log("one"), log("two")],
+            body,
             vec![
                 variable("raw", "RawCode", Scalar::Text, Scope::Input),
                 variable("trimmed", "TrimmedCode", Scalar::Text, Scope::Local),
@@ -366,7 +499,16 @@ mod tests {
     fn mount(
         cx: &mut TestAppContext,
         locale: Locale,
+        viewport: (f32, f32),
+    ) -> (Entity<Studio>, &mut VisualTestContext) {
+        mount_draft(cx, locale, viewport, fixture())
+    }
+
+    fn mount_draft(
+        cx: &mut TestAppContext,
+        locale: Locale,
         (width, height): (f32, f32),
+        draft: Draft,
     ) -> (Entity<Studio>, &mut VisualTestContext) {
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
@@ -379,7 +521,7 @@ mod tests {
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.apply_theme(locale == Locale::Vi, c);
-            s.replace_document(Document::Editable(Box::new(fixture())), "fixture", w, c);
+            s.replace_document(Document::Editable(Box::new(draft)), "fixture", w, c);
             w.activate_window();
             s.document.editable_mut().unwrap().selected = Some(Id::new("one").unwrap());
             if !s.show_panel(Panel::Properties, w) {
@@ -415,6 +557,77 @@ mod tests {
             click(cx, "right-tab-properties");
             assert!(cx.debug_bounds("properties-scroll").is_some());
             assert_eq!(state(cx), before);
+        }
+    }
+
+    fn trim(node: &str, from: &str, to: &str) -> Node {
+        let id = |s: &str| Id::new(s).unwrap();
+        let bindings = lensweft_editor::Bindings {
+            inputs: [("text".into(), Input::Variable(id(from)))].into(),
+            outputs: [("text".into(), id(to))].into(),
+        };
+        Node::Action {
+            id: id(node),
+            action: Action::catalog("text.trim", 1, bindings).unwrap(),
+        }
+    }
+
+    #[gpui::test]
+    fn each_declaration_names_its_writer_and_counts_its_readers(cx: &mut TestAppContext) {
+        for (locale, viewport) in [(Locale::En, (1440., 900.)), (Locale::Vi, (640., 480.))] {
+            // Both arms write `answer`; `order` is bound nowhere.
+            let choice = Node::If {
+                id: Id::new("choice").unwrap(),
+                condition: true,
+                then_body: vec![trim("yes", "trimmed", "answer")],
+                else_body: vec![trim("no", "raw", "answer")],
+            };
+            let draft = fixture_with(vec![trim("one", "raw", "trimmed"), choice]);
+            let (studio, cx) = mount_draft(cx, locale, viewport, draft);
+            click(cx, "right-tab-variables");
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let title = draft.localized_title(&draft.document().body()[0], locale);
+                let bound = bound_variables(draft.document().body());
+                let facts = |id: &str| {
+                    let row = draft.document().variables().iter();
+                    let row = row.into_iter().find(|row| row.id.as_str() == id).unwrap();
+                    s.binding_facts(draft, row, bound.get(&row.id))
+                };
+                let text = |en: &str, vi: &str| {
+                    Some(if locale == Locale::En { en } else { vi }.to_owned())
+                };
+                assert_eq!(
+                    facts("raw"),
+                    (None, text("Read by steps: 2", "Số bước đọc: 2"))
+                );
+                assert_eq!(
+                    facts("trimmed"),
+                    (
+                        text(&format!("From: {title}"), &format!("Từ: {title}")),
+                        text("Read by steps: 1", "Số bước đọc: 1")
+                    )
+                );
+                assert_eq!(
+                    facts("order"),
+                    (
+                        text("No step fills it", "Chưa có bước ghi"),
+                        text("Not read", "Chưa được đọc")
+                    )
+                );
+                assert_eq!(
+                    facts("answer"),
+                    (text("Filled by steps: 2", "Số bước ghi: 2"), None)
+                );
+            });
+            // Rows stay whole, apart and inside the panel at the narrow width.
+            let panel = cx.debug_bounds("variables-tab").unwrap();
+            let rows = ["variables-tab-row-trimmed", "variables-tab-row-order"]
+                .map(|row| cx.debug_bounds(row).unwrap());
+            assert!(rows[0].bottom() <= rows[1].top());
+            assert!(rows.iter().all(|row| row.right() <= panel.right()
+                && row.left() >= panel.left()
+                && row.size.height >= px(40.)));
         }
     }
 
@@ -514,31 +727,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn undo_and_canvas_delete_keep_working_around_the_right_tabs(cx: &mut TestAppContext) {
-        for (locale, viewport) in [(Locale::En, (1440., 900.)), (Locale::Vi, (640., 480.))] {
-            let (studio, cx) = mount(cx, locale, viewport);
-            let steps = |cx: &mut VisualTestContext| {
-                studio.read_with(cx, |s, _| {
-                    let draft = s.document.editable().unwrap();
-                    (draft.document().body().len(), draft.editor().undo_depth())
-                })
-            };
-            assert_eq!(steps(cx), (2, 0));
-            // Delete still edits the selected step from the canvas itself.
-            cx.update(|w, c| w.focus(&studio.read(c).focus.clone(), c));
-            settle(cx);
-            press(cx, "delete");
-            assert_eq!(steps(cx), (1, 1));
-            // Undo is a workflow command, so it also works from a panel tab.
-            let tab = studio.read_with(cx, |s, _| s.right_tabs.tabs[0].clone());
-            cx.update(|w, c| w.focus(&tab, c));
-            settle(cx);
-            press(cx, "ctrl-z");
-            assert_eq!(steps(cx), (2, 0));
-        }
-    }
-
-    #[gpui::test]
     fn properties_opens_closes_and_returns_focus_from_the_keyboard(cx: &mut TestAppContext) {
         for (locale, viewport) in [(Locale::En, (640., 480.)), (Locale::Vi, (640., 480.))] {
             let (studio, cx) = mount(cx, locale, viewport);
@@ -565,6 +753,31 @@ mod tests {
                 assert!(s.show_panel(Panel::Properties, w));
                 assert!(s.message_focus.is_focused(w) && s.message_focus.is_rendered(w));
             });
+        }
+    }
+
+    #[gpui::test]
+    fn undo_and_canvas_delete_keep_working_around_the_right_tabs(cx: &mut TestAppContext) {
+        for (locale, viewport) in [(Locale::En, (1440., 900.)), (Locale::Vi, (640., 480.))] {
+            let (studio, cx) = mount(cx, locale, viewport);
+            let steps = |cx: &mut VisualTestContext| {
+                studio.read_with(cx, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    (draft.document().body().len(), draft.editor().undo_depth())
+                })
+            };
+            assert_eq!(steps(cx), (2, 0));
+            // Delete still edits the selected step from the canvas itself.
+            cx.update(|w, c| w.focus(&studio.read(c).focus.clone(), c));
+            settle(cx);
+            press(cx, "delete");
+            assert_eq!(steps(cx), (1, 1));
+            // Undo is a workflow command, so it also works from a panel tab.
+            let tab = studio.read_with(cx, |s, _| s.right_tabs.tabs[0].clone());
+            cx.update(|w, c| w.focus(&tab, c));
+            settle(cx);
+            press(cx, "ctrl-z");
+            assert_eq!(steps(cx), (2, 0));
         }
     }
 

@@ -12,6 +12,10 @@ pub(super) struct InlineRefusal {
 }
 
 impl InlineRefusal {
+    pub(super) fn is_shown(&self) -> bool {
+        self.refused.get().is_some()
+    }
+
     pub(super) fn for_form(
         entry: &Entry,
         mode: FormMode,

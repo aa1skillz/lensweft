@@ -3142,8 +3142,25 @@ impl Studio {
                         .child(label),
                 )
             })
+            .when(current && lens.typed_if_conditions > 0, |dialog| {
+                let caption = self.locale.label(Msg::Source(
+                    "Typed If condition references",
+                    "Tham chiếu điều kiện Nếu có kiểu",
+                ));
+                let label = format!("{caption}: {}", lens.typed_if_conditions);
+                dialog.child(
+                    div()
+                        .id("binding-lens-typed-if-conditions")
+                        .debug_selector(|| "binding-lens-typed-if-conditions".into())
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .text_color(rgb(theme.muted))
+                        .child(label),
+                )
+            })
             .when(
-                current && lens.uses.is_empty() && !declared_json && !declared_extract,
+                current && lens.uses.is_empty() && !declared_json && !declared_extract
+                    && lens.typed_if_conditions == 0,
                 |dialog| {
                     let guidance = match lens.variable.scope {
                         Scope::Input => Msg::VariableLensEmptyInput,

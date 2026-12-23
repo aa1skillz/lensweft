@@ -1,0 +1,225 @@
+//! Exact typed If authoring facts. This is not an executor or a provider grant.
+
+use super::prior_text::{slot_cursor, Cursor, Sequence};
+use super::{
+    all_nodes, Action, Branch, EditError, EditorSession, Id, Input, InsertionSlot, Node, Scalar,
+    Scope, Variable, WorkflowDocument,
+};
+use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum IfV2Condition {
+    Literal(bool),
+    Variable(Id),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum IfV2Target<'a> {
+    Insert(&'a InsertionSlot),
+    Saved {
+        workflow: &'a Id,
+        revision: u64,
+        node: &'a Id,
+    },
+}
+
+impl EditorSession {
+    /// Exact Boolean references visible at the pinned coordinate, in declaration
+    /// order. This is a read-only authoring query, not an Apply ticket or a value.
+    pub fn if_v2_sources(&self, target: IfV2Target<'_>) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
+        let (cursor, self_id) = match target {
+            IfV2Target::Insert(slot) => {
+                self.check_target(&slot.workflow, slot.revision)?;
+                if !slot.scope.is_empty() {
+                    return Err(EditError::InvalidScope);
+                }
+                (slot_cursor(document, slot)?, None)
+            }
+            IfV2Target::Saved {
+                workflow,
+                revision,
+                node,
+            } => {
+                self.check_target(workflow, revision)?;
+                let Some(Node::IfV2 { id, .. }) =
+                    all_nodes(document.body()).find(|candidate| candidate.id() == node)
+                else {
+                    return Err(EditError::InvalidScope);
+                };
+                (Cursor::Before(id), Some(id))
+            }
+        };
+        let mut captured = None;
+        validate_sequence(
+            document,
+            document.body(),
+            &mut HashSet::new(),
+            Sequence::Root,
+            0,
+            &mut |here, available| {
+                if here == cursor {
+                    captured = Some(available.clone());
+                }
+            },
+        )?;
+        let available = captured.ok_or(EditError::InvalidScope)?;
+        Ok(document
+            .variables()
+            .iter()
+            .filter(|variable| {
+                self_id != Some(&variable.id) && reference_is_available(variable, &available)
+            })
+            .map(|variable| &variable.id)
+            .collect())
+    }
+}
+
+pub(super) fn is_present(document: &WorkflowDocument) -> bool {
+    all_nodes(document.body()).any(|node| matches!(node, Node::IfV2 { .. }))
+}
+
+pub(super) fn validate(document: &WorkflowDocument) -> Result<(), EditError> {
+    if !is_present(document) {
+        return Ok(());
+    }
+    validate_sequence(
+        document,
+        document.body(),
+        &mut HashSet::new(),
+        Sequence::Root,
+        0,
+        &mut |_, _| {},
+    )
+}
+
+fn reference_is_available(variable: &Variable, available: &HashSet<&Id>) -> bool {
+    variable.ty == Scalar::Boolean
+        && (variable.scope == Scope::Input || available.contains(&variable.id))
+}
+
+fn declared<'a>(document: &'a WorkflowDocument, id: &Id) -> Option<&'a Variable> {
+    document
+        .variables
+        .by_id
+        .get(id)
+        .map(|index| &document.variables.ordered[*index])
+}
+
+/// Recognize only authored outputs that already have an exact Boolean Catalog
+/// contract. No new callable action, file access, prompt, or execution permission.
+fn approved_boolean_destination(action: &super::CatalogAction) -> Option<&Id> {
+    let key = match (action.id, action.version) {
+        (catalog::TEXT_COMPARE_ID, 1) => {
+            // Construction and the separate prior Text guard already proved
+            // the canonical input contract. Only this exact output is new.
+            let [_, _, _, result] = catalog::text_compare_fields()?;
+            return action.bindings().outputs.get(result.key);
+        }
+        ("file.exists", 1) => {
+            // A loaded blank opaque path remains editable, but cannot prove
+            // this new If reference. Never normalize the original path bytes.
+            match action.bindings().inputs.get("path") {
+                Some(Input::FilePath(path)) if Input::file_path_literal_allowed(path, None) => {}
+                Some(Input::Variable(_)) => {}
+                _ => return None,
+            }
+            "exists"
+        }
+        (catalog::SYSTEM_CONFIRM_ID, catalog::SYSTEM_CONFIRM_AUTHORING_VERSION) => "approved",
+        _ => return None,
+    };
+    let entry = catalog::resolve(action.id, Some(action.version)).ok()?;
+    let Kind::Action(descriptor) = &entry.kind else {
+        return None;
+    };
+    descriptor.fields.iter().find(|field| {
+        field.key == key
+            && field.role == Role::Output
+            && field.ty == FieldType::Boolean
+            && field.required
+            && field.choices == Choices::Unspecified
+    })?;
+    action.bindings().outputs.get(key)
+}
+
+fn validate_sequence<'a>(
+    document: &WorkflowDocument,
+    body: &'a [Node],
+    available: &mut HashSet<&'a Id>,
+    location: Sequence<'a>,
+    depth: usize,
+    observe: &mut impl FnMut(Cursor<'a>, &HashSet<&'a Id>),
+) -> Result<(), EditError> {
+    if depth > crate::workflow::MAX_JSON_DEPTH {
+        return Err(EditError::InvalidScope);
+    }
+    for node in body {
+        observe(Cursor::Before(node.id()), available);
+        if let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = node
+        {
+            let approved = approved_boolean_destination(action);
+            for id in action.bindings().outputs.values() {
+                // Any unrelated write revokes earlier evidence for that ID.
+                available.remove(id);
+            }
+            if let Some(id) = approved {
+                if !declared(document, id).is_some_and(|variable| {
+                    variable.ty == Scalar::Boolean
+                        && matches!(variable.scope, Scope::Local | Scope::Output)
+                }) {
+                    return Err(EditError::InvalidScope);
+                }
+                available.insert(id);
+            }
+        }
+        if let Node::IfV2 {
+            id,
+            condition: IfV2Condition::Variable(source),
+            ..
+        } = node
+        {
+            if id == source
+                || !declared(document, source)
+                    .is_some_and(|variable| reference_is_available(variable, available))
+            {
+                return Err(EditError::InvalidScope);
+            }
+        }
+        if let Some((then_body, else_body)) = node.if_branches() {
+            let mut then_available = available.clone();
+            let mut else_available = available.clone();
+            validate_sequence(
+                document,
+                then_body,
+                &mut then_available,
+                Sequence::Branch {
+                    parent: node.id(),
+                    branch: Branch::Then,
+                },
+                depth + 1,
+                observe,
+            )?;
+            validate_sequence(
+                document,
+                else_body,
+                &mut else_available,
+                Sequence::Branch {
+                    parent: node.id(),
+                    branch: Branch::Else,
+                },
+                depth + 1,
+                observe,
+            )?;
+            // A literal condition cannot exempt the untaken arm from admission.
+            then_available.retain(|id| else_available.contains(id));
+            *available = then_available;
+        }
+    }
+    observe(Cursor::End(location), available);
+    Ok(())
+}

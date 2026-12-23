@@ -73,10 +73,14 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     for (action, keys, view) in [
         ("system.log", "x enter", "alt-1"),
-        ("file.checksum", "x tab space tab tab enter", "alt-2"),
-        ("file.read_text", "x tab tab space tab tab enter", "alt-3"),
-        ("file.exists", "x tab space tab tab enter", "alt-1"),
-        ("csv.read", "x tab tab tab space tab tab enter", "alt-1"),
+        ("file.checksum", "x tab tab space tab tab enter", "alt-2"),
+        (
+            "file.read_text",
+            "x tab tab tab space tab tab enter",
+            "alt-3",
+        ),
+        ("file.exists", "x tab tab space tab tab enter", "alt-1"),
+        ("csv.read", "x tab tab tab tab space tab tab enter", "alt-1"),
     ] {
         cx.simulate_keystrokes(view);
         if view != "alt-3" {

@@ -160,7 +160,7 @@ impl Visit {
         let [row] = rows else {
             return None;
         };
-        let (profile, field) = match mode {
+        let (profile, field) = match saved_all::layout(entry, mode) {
             FormMode::Insert if entry.wait_v2_insert() => (
                 Profile::WaitInsert,
                 crate::catalog::wait_v2_authoring_field()?,
@@ -203,7 +203,7 @@ impl Visit {
     fn current(&self, studio: &Studio, form: &BindingForm, row: &Row) -> bool {
         match self.profile {
             Profile::WaitInsert => {
-                !form.editing()
+                form.insertion_rows()
                     && form.entry.wait_v2_insert()
                     && form
                         .inert_insert_pin

@@ -273,7 +273,7 @@ impl<'a> Planner<'a, '_> {
                         destination,
                     });
                 }
-                Node::Action { .. } => return Err(Failure::UnsupportedAction),
+                Node::Action { .. } | Node::IfV2 { .. } => return Err(Failure::UnsupportedAction),
                 Node::If {
                     id,
                     condition,
@@ -783,6 +783,47 @@ mod tests {
         assert_eq!(report.rejected_node, Some(id("log")));
         assert!(report.events.is_empty());
         assert!(report.outputs.is_empty());
+    }
+
+    #[test]
+    fn authored_typed_if_refuses_before_events_outputs_or_branch_selection() {
+        for nested_in_inactive_branch in [false, true] {
+            let typed = Node::IfV2 {
+                id: id("typed"),
+                condition: lensweft_editor::IfV2Condition::Literal(false),
+                then_body: vec![],
+                else_body: vec![],
+            };
+            let branch = if nested_in_inactive_branch {
+                Node::If {
+                    id: id("legacy"),
+                    condition: false,
+                    then_body: vec![typed],
+                    else_body: vec![],
+                }
+            } else {
+                typed
+            };
+            let draft = draft(
+                vec![
+                    text_step("trim", "text.trim", &[("text", literal(" one "))], "final"),
+                    branch,
+                ],
+                vec![variable("final", Scope::Output)],
+            );
+            let wire = draft.to_bytes().unwrap();
+            let workflow = id("labels");
+            let control = StopSignal::default().control();
+            let report = run(request(&wire, &workflow, &control, &HashMap::new()));
+            assert_eq!(
+                report.terminal,
+                Terminal::Rejected(Failure::UnsupportedAction)
+            );
+            assert_eq!(report.rejected_node, Some(id("typed")));
+            assert!(report.events.is_empty());
+            assert!(report.outputs.is_empty());
+            assert_eq!(draft.to_bytes().unwrap(), wire);
+        }
     }
 
     #[test]
