@@ -388,6 +388,12 @@ pub struct LineageReport {
     /// bounded wait (`F4D_WAL_RETRY_MS`), in microseconds. 0 when no wait was configured
     /// or the checkpoint never found the -wal busy.
     pub step0_wait_us: u128,
+    /// Wall-clock time from the start of the bounded step-0 wait to its last decision
+    /// (sleeps, the lock attempts between them and any late wake-up), in microseconds.
+    /// 0 when the checkpoint never found the -wal busy or no wait was configured.
+    pub step0_wait_wall_us: u128,
+    /// Busy-handler calls during the bounded step-0 wait.
+    pub step0_polls: u32,
     pub us: u128,
 }
 
@@ -629,36 +635,61 @@ pub static WAL_BOUND_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// (`sqliteDefaultBusyCallback`), so readers are polled as often as before.
 const BOUNDED_WAIT_STEPS_MS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
 
+/// What the bounded step-0 wait did, shared with the busy handler.
+#[derive(Default)]
+struct WaitStats {
+    /// Sum of the handler's sleeps (what the handler asked the OS for, as slept).
+    slept_us: std::sync::atomic::AtomicU64,
+    /// Wall-clock time from the start of step 0 to the handler's last return: sleeps
+    /// plus the lock attempts between them plus any late wake-up.
+    wall_us: std::sync::atomic::AtomicU64,
+    /// Handler calls (each one follows a busy lock attempt).
+    polls: std::sync::atomic::AtomicU32,
+}
+
+/// One decision of the bounded wait: how long to sleep before the next attempt, or None
+/// once no time is left. Never longer than the time left, so the handler does not sleep
+/// past the deadline; a late OS wake-up can still end one sleep after it, and then the
+/// handler allows exactly one more lock attempt and gives up on its next call.
+fn bounded_wait_sleep(count: i32, left: Option<Duration>) -> Option<Duration> {
+    let left = left.filter(|d| !d.is_zero())?;
+    let step = BOUNDED_WAIT_STEPS_MS[usize::try_from(count)
+        .unwrap_or(0)
+        .min(BOUNDED_WAIT_STEPS_MS.len() - 1)];
+    Some(Duration::from_millis(step).min(left))
+}
+
 /// R8-C bounded wait for step 0 with a wall-clock deadline. SQLite's built-in busy
 /// timeout counts its nominal sleep requests, not elapsed time; where the OS rounds each
 /// short sleep up to a timer tick (Win32 `Sleep` at the default 15.6 ms resolution) a
 /// 40 ms budget can last about six ticks. This handler measures elapsed time from the
-/// start of step 0, never sleeps past the deadline, and records the time it waited.
+/// start of step 0, never sleeps past the deadline, and records what it did.
 /// A zero budget keeps the R7 no-wait (no handler at all).
 fn install_bounded_wait(
     db: &mut Connection,
     budget: Duration,
-    waited_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    stats: std::sync::Arc<WaitStats>,
 ) -> rusqlite::Result<()> {
+    use std::sync::atomic::Ordering::Relaxed;
     if budget.is_zero() {
         return db.busy_timeout(Duration::ZERO);
     }
-    let deadline = Instant::now() + budget;
+    let start = Instant::now();
+    let deadline = start + budget;
+    let us = |d: Duration| u64::try_from(d.as_micros()).unwrap_or(u64::MAX);
     db.busy_handler(Some(move |count: i32| -> bool {
+        stats.polls.fetch_add(1, Relaxed);
         let now = Instant::now();
-        let Some(left) = deadline
-            .checked_duration_since(now)
-            .filter(|d| !d.is_zero())
-        else {
-            return false;
+        let more = match bounded_wait_sleep(count, deadline.checked_duration_since(now)) {
+            Some(sleep) => {
+                std::thread::sleep(sleep);
+                stats.slept_us.fetch_add(us(now.elapsed()), Relaxed);
+                true
+            }
+            None => false,
         };
-        let step = BOUNDED_WAIT_STEPS_MS[usize::try_from(count)
-            .unwrap_or(0)
-            .min(BOUNDED_WAIT_STEPS_MS.len() - 1)];
-        std::thread::sleep(Duration::from_millis(step).min(left));
-        let slept = u64::try_from(now.elapsed().as_micros()).unwrap_or(u64::MAX);
-        waited_us.fetch_add(slept, std::sync::atomic::Ordering::Relaxed);
-        true
+        stats.wall_us.store(us(start.elapsed()), Relaxed);
+        more
     }))
 }
 
@@ -686,7 +717,7 @@ pub fn rotate_lineage_with(
     }
     // Step 0 (RESTART under the fence: the copied frames stay in the -wal).
     let nowait = STEP0_NOWAIT.with(Cell::get);
-    let step0_waited = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let step0_waited = std::sync::Arc::new(WaitStats::default());
     let prev_wait: i64 = if nowait {
         let v = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
         // R8-C: bounded wait (F4D_WAL_RETRY_MS, default 0 = R7 no-wait).
@@ -706,7 +737,10 @@ pub fn rotate_lineage_with(
     };
     if nowait {
         db.busy_timeout(Duration::from_millis(prev_wait.max(0) as u64))?;
-        r.step0_wait_us = u128::from(step0_waited.load(std::sync::atomic::Ordering::Relaxed));
+        use std::sync::atomic::Ordering::Relaxed;
+        r.step0_wait_us = u128::from(step0_waited.slept_us.load(Relaxed));
+        r.step0_wait_wall_us = u128::from(step0_waited.wall_us.load(Relaxed));
+        r.step0_polls = step0_waited.polls.load(Relaxed);
     }
     let c0 = c0?;
     r.frames += c0.checkpointed.max(0);
@@ -4279,3 +4313,42 @@ pub fn initialize_target(path: &Path) -> Result<Connection, DError> {
     Ok(target)
 }
 pub use integrity::*;
+
+#[cfg(test)]
+mod bounded_wait_tests {
+    use super::{bounded_wait_sleep, BOUNDED_WAIT_STEPS_MS};
+    use std::time::Duration;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn follows_sqlite_schedule_while_time_is_left() {
+        for (count, step) in BOUNDED_WAIT_STEPS_MS.iter().enumerate() {
+            let got = bounded_wait_sleep(count as i32, Some(Duration::from_secs(1)));
+            assert_eq!(got, Some(MS * *step as u32), "poll {count}");
+        }
+        // Past the table the last interval repeats; a negative count is the first poll.
+        assert_eq!(
+            bounded_wait_sleep(500, Some(Duration::from_secs(1))),
+            Some(MS * 100)
+        );
+        assert_eq!(
+            bounded_wait_sleep(-1, Some(Duration::from_secs(1))),
+            Some(MS)
+        );
+    }
+
+    #[test]
+    fn never_sleeps_past_the_deadline() {
+        assert_eq!(bounded_wait_sleep(9, Some(MS * 7)), Some(MS * 7));
+        let tiny = Duration::from_micros(300);
+        assert_eq!(bounded_wait_sleep(3, Some(tiny)), Some(tiny));
+    }
+
+    #[test]
+    fn gives_up_at_or_after_the_deadline() {
+        assert_eq!(bounded_wait_sleep(0, Some(Duration::ZERO)), None);
+        // `checked_duration_since` is None once the deadline is behind us (late wake-up).
+        assert_eq!(bounded_wait_sleep(4, None), None);
+    }
+}
