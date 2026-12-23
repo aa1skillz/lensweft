@@ -175,19 +175,22 @@ impl Summary {
                         if let Some((yes, no)) = node.if_branches() {
                             self.nodes(yes, false);
                             self.nodes(no, false);
+                        } else if let Node::ForEach { body, .. } = node {
+                            self.nodes(body, false);
                         }
                         continue;
                     }
                     let facts = self.facts.get(node.id()).copied().unwrap_or_default();
                     let state = if rejected {
                         State::Rejected
-                    } else if facts.completed {
-                        State::Completed
                     } else if facts.started
                         && matches!(node, Node::Action { .. })
                         && self.failed_action == Some(node.id())
                     {
+                        // Before Completed: a loop may have finished this step for earlier items.
                         State::Failed
+                    } else if facts.completed {
+                        State::Completed
                     } else if facts.started {
                         State::Started
                     } else if facts.selected.is_some() {
@@ -214,6 +217,8 @@ impl Summary {
                     if let Some((then_body, else_body)) = node.if_branches() {
                         self.nodes(then_body, not_taken || facts.selected == Some(Branch::Else));
                         self.nodes(else_body, not_taken || facts.selected == Some(Branch::Then));
+                    } else if let Node::ForEach { body, .. } = node {
+                        self.nodes(body, not_taken);
                     }
                 }
             }

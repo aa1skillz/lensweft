@@ -946,6 +946,10 @@ impl Studio {
                     pending.extend(then_body);
                     pending.extend(else_body);
                 }
+                Node::ForEach { items, body, .. } => {
+                    references.insert(items.clone());
+                    pending.extend(body);
+                }
                 _ => {}
             }
         }
@@ -988,6 +992,7 @@ impl Studio {
                         } else {
                             TextInput::single_line(theme, "", label, cx)
                         }
+                        .with_accessible_name(format!("{} · {label}", var.name))
                     });
                     let watch =
                         TextInput::observe_committed_changes(&field, c, |_, cx| cx.notify());

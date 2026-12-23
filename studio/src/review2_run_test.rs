@@ -152,6 +152,52 @@ fn review2_run_refused_inside_a_loop_offers_that_step(app: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn review2_run_failed_on_the_second_item_is_not_shown_as_completed(app: &mut TestAppContext) {
+    // The items are "x" and "": Replace refuses the second, an empty Find value.
+    let item = Input::Variable(Id::new("part").unwrap());
+    let mut doc = review2_loop(vec![review2_action(
+        "replace",
+        "text.replace",
+        &[
+            ("text", Input::Text("b".into())),
+            ("from", item),
+            ("to", Input::Text("c".into())),
+        ],
+        ("text", "clean"),
+    )]);
+    let mut body = doc.body().to_vec();
+    body[0] = review2_action(
+        "split",
+        "text.split",
+        &[
+            ("text", Input::Text("x,".into())),
+            ("delimiter", Input::Text(",".into())),
+        ],
+        ("parts", "parts"),
+    );
+    doc = WorkflowDocument::with_variables(
+        Id::new("loop").unwrap(),
+        0,
+        body,
+        doc.variables().to_vec(),
+    )
+    .unwrap();
+    let (studio, test) = review2_setup(app, doc);
+    review2_run(test);
+    studio.read_with(test, |s, _| {
+        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        assert_eq!(
+            active.report.as_ref().unwrap().terminal,
+            runtime_v1::Terminal::Failed(runtime_v1::Failure::EmptyPattern)
+        );
+        assert_eq!(
+            active.summary.as_ref().unwrap().failed_step(),
+            Some(&Id::new("replace").unwrap())
+        );
+    });
+}
+
+#[gpui::test]
 fn review2_run_inputs_of_one_type_have_their_own_names(app: &mut TestAppContext) {
     let id = |s: &str| Id::new(s).unwrap();
     let vars = [

@@ -730,6 +730,10 @@ impl Studio {
         if let Some(store) = &mut self.recent_history.store {
             if let Err(reason) = store.edit(&edit) {
                 self.recent_history.warning = Some(reason);
+                // Visits warn once a session; each removal the user asked for is reported.
+                if matches!(edit, RecentEdit::Forget(_)) {
+                    self.recent_history.warned = false;
+                }
             }
             let entries = store.entries.clone();
             self.install_recents(entries);
@@ -1439,10 +1443,15 @@ impl Studio {
     ) -> impl IntoElement {
         let (message, shortcut, name) = action.label();
         let title = self.locale.label(message);
+        let row = self.settings.as_ref().and_then(|s| s.rows.get(index));
+        let accessible = match row.map(|row| &row.intent) {
+            Some(Intent::Recent(path)) => format!("{title} · {}", path.display()),
+            _ => title.to_owned(),
+        };
         button_base(theme, ElementId::from((ElementId::from(&paint), name)))
             .debug_selector(move || format!("manager-{name}-{index}"))
             .tab_stop(false)
-            .aria_label(title)
+            .aria_label(accessible)
             .aria_keyshortcuts(shortcut)
             .tooltip(tip(theme, &format!("{title} · {shortcut}")))
             .px_2()

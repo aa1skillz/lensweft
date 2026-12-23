@@ -71,6 +71,9 @@ pub(in crate::studio) struct RecentStore {
     pub(in crate::studio) entries: Recents,
     pub(in crate::studio) access: Access,
     session_only: Recents,
+    /// Removals not yet on disk, with the time of the visit they removed. A
+    /// later visit from another window is newer and stays.
+    unsaved_removals: Recents,
 }
 
 impl RecentStore {
@@ -84,6 +87,7 @@ impl RecentStore {
             entries,
             access,
             session_only: Vec::new(),
+            unsaved_removals: Vec::new(),
         }
     }
 
@@ -118,6 +122,7 @@ impl RecentStore {
         };
         match result {
             Ok(mut latest) => {
+                self.unsaved_removals.clear();
                 match edit {
                     RecentEdit::Forget(_) => edit.apply(&mut self.session_only),
                     RecentEdit::Visit(path, _, old) => self
@@ -133,6 +138,16 @@ impl RecentStore {
                 Ok(())
             }
             Err(reason) => {
+                let removed: Recents = self
+                    .entries
+                    .iter()
+                    .filter(|(path, _)| match edit {
+                        RecentEdit::Visit(_, _, old) => Some(path.as_path()) == *old,
+                        RecentEdit::Forget(paths) => paths.contains(path),
+                    })
+                    .cloned()
+                    .collect();
+                self.unsaved_removals.extend(removed);
                 edit.apply(&mut self.session_only);
                 edit.apply(&mut self.entries);
                 Err(reason)
@@ -158,6 +173,12 @@ impl RecentStore {
         if access != Access::Writable {
             return Err(access);
         }
+        entries.retain(|(path, time)| {
+            !self
+                .unsaved_removals
+                .iter()
+                .any(|(removed, seen)| removed == path && time <= seen)
+        });
         edit.apply(&mut entries);
         let bytes =
             serde_json::to_vec(&json!({"version":1,"recents":entries})).map_err(|_| Failed)?;
