@@ -220,7 +220,10 @@ fn review5_closing_the_window_with_an_invalid_value_asks(cx: &mut TestAppContext
     click_row(&studio, cx, 1);
     replace(cx, "12x");
     assert!(!studio.update_in(cx, |s, w, c| s.should_close(w, c)));
-    assert!(cx.has_pending_prompt(), "the user can still discard and close");
+    assert!(
+        cx.has_pending_prompt(),
+        "the user can still discard and close"
+    );
 }
 
 #[gpui::test]
