@@ -267,6 +267,49 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     let nowait_busy = rep.map(|r| r.busy);
     r.execute_batch("COMMIT").unwrap();
     drop(r);
+    assert_eq!(nowait_busy, Some(true));
+    assert!(nowait_ms_bound < 50.0, "{nowait_ms_bound} ms");
+    // Short reader, measured DURABLE_ROUNDS times on fresh stores. Every round must show the
+    // bounded wait catching the reader within its wall-clock budget. The durable steps after
+    // the wait (A to D: two commits and two TRUNCATE checkpoints, ten synchronous flushes when
+    // traced) are storage-bound; hosted Windows runners show single flushes of 50-290 ms
+    // (W1-B run 51260992491), so their budget applies to the fastest round: a regression that
+    // adds durable work or CPU slows every round, a storage stall slows one.
+    let mut rounds = Vec::new();
+    for round in 0..DURABLE_ROUNDS {
+        rounds.push(short_reader_round(
+            round,
+            nowait_ms,
+            nowait_ms_bound,
+            nowait_busy,
+        ));
+    }
+    let durable_min = rounds.iter().map(|r| r.0).fold(f64::INFINITY, f64::min);
+    let mut flushes: Vec<f64> = rounds.iter().map(|r| r.1).collect();
+    flushes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let flush_ms = flushes[flushes.len() / 2];
+    let budget_ms = 20.0 + DURABLE_FLUSHES * flush_ms;
+    out(&format!(
+        "durable_min,rounds={DURABLE_ROUNDS},durable_min_ms={durable_min:.2},flush_ms={flush_ms:.3},budget_ms={budget_ms:.2}"
+    ));
+    assert!(
+        durable_min < budget_ms,
+        "fastest durable rotation of {DURABLE_ROUNDS} rounds {durable_min} ms over {budget_ms} ms \
+         ({DURABLE_FLUSHES} flushes of {flush_ms} ms + 20 ms); rounds {rounds:?}"
+    );
+}
+
+/// Rounds of the short-reader rotation; the durable budget applies to the fastest one.
+const DURABLE_ROUNDS: usize = 5;
+
+/// One short-reader rotation on a fresh store: checks the bounded wait and returns
+/// (durable ms after the wait, median flush ms of this store's volume, whole call ms).
+fn short_reader_round(
+    round: usize,
+    nowait_ms: f64,
+    nowait_ms_bound: f64,
+    nowait_busy: Option<bool>,
+) -> (f64, f64, f64) {
     // Seed the WAL with no retry. Only the measured call uses the 40 ms reader retry; a
     // successful early bound must not make it a no-op (from PR #195, 91aba64).
     set_wal_retry_for_tests(Some(0));
@@ -294,52 +337,34 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     let waited_ms = t.elapsed().as_secs_f64() * 1e3;
     h.join().unwrap();
     out(&format!(
-        "retry,nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={:?}",
+        "retry,round={round},nowait_rotate_ms={nowait_ms:.2},nowait_bound_ms={nowait_ms_bound:.2},nowait_busy={nowait_busy:?},bounded40_ms={waited_ms:.2},bounded40_busy={:?}",
         rep.as_ref().map(|r| r.busy)
     ));
     set_wal_retry_for_tests(Some(0));
-    assert_eq!(nowait_busy, Some(true));
-    assert!(nowait_ms_bound < 50.0, "{nowait_ms_bound} ms");
-    // The bound may already have run inside the admission (S5) before the thread started;
-    // then the explicit call finds the -wal small and does nothing.
-    assert!(rep.is_some(), "the measured call must exercise the bound");
-    match rep {
-        Some(r) => {
-            assert!(!r.busy, "the bounded wait outlasted the short reader");
-            // The bounded wait is a wall-clock budget on step 0 only: the short reader is
-            // caught before the 40 ms budget runs out, measured as elapsed wall time (the
-            // sum of sleeps can only be smaller).
-            let wall_ms = r.step0_wait_wall_us as f64 / 1e3;
-            let slept_ms = r.step0_wait_us as f64 / 1e3;
-            assert!(
-                slept_ms <= wall_ms,
-                "slept {slept_ms} ms > wall {wall_ms} ms"
-            );
-            assert!(
-                wall_ms < 40.0,
-                "the short reader was not caught before the budget ran out: wall {wall_ms} ms, \
-                 whole call {waited_ms} ms, steps {:?}",
-                r.steps_us
-            );
-            // The durable steps after a caught reader (A to D: two commits and two TRUNCATE
-            // checkpoints, ten synchronous flushes when traced) are storage-bound. Their
-            // budget is stated in flushes of this volume, measured here, plus the original
-            // 20 ms CPU allowance; a regression that adds durable work or CPU still fails.
-            let flush_ms = median_flush_ms(l2.tmp.path());
-            let durable_ms = waited_ms - wall_ms;
-            let budget_ms = 20.0 + DURABLE_FLUSHES * flush_ms;
-            out(&format!(
-                "durable,whole_ms={waited_ms:.2},wait_wall_ms={wall_ms:.2},durable_ms={durable_ms:.2},flush_ms={flush_ms:.3},budget_ms={budget_ms:.2}"
-            ));
-            assert!(
-                durable_ms < budget_ms,
-                "durable rotation {durable_ms} ms over {budget_ms} ms ({DURABLE_FLUSHES} flushes \
-                 of {flush_ms} ms + 20 ms); whole call {waited_ms} ms, steps {:?}",
-                r.steps_us
-            );
-        }
-        None => assert!(l2.wal_len() * 100 <= main_len(&l2) * 5),
-    }
+    let r = rep.expect("the measured call must exercise the bound");
+    assert!(!r.busy, "the bounded wait outlasted the short reader");
+    // The bounded wait is a wall-clock budget on step 0 only: the short reader is caught
+    // before the 40 ms budget runs out, measured as elapsed wall time (the sum of sleeps can
+    // only be smaller).
+    let wall_ms = r.step0_wait_wall_us as f64 / 1e3;
+    let slept_ms = r.step0_wait_us as f64 / 1e3;
+    assert!(
+        slept_ms <= wall_ms,
+        "slept {slept_ms} ms > wall {wall_ms} ms"
+    );
+    assert!(
+        wall_ms < 40.0,
+        "the short reader was not caught before the budget ran out: wall {wall_ms} ms, \
+         whole call {waited_ms} ms, steps {:?}",
+        r.steps_us
+    );
+    let flush_ms = median_flush_ms(l2.tmp.path());
+    let durable_ms = waited_ms - wall_ms;
+    out(&format!(
+        "durable,round={round},whole_ms={waited_ms:.2},wait_wall_ms={wall_ms:.2},durable_ms={durable_ms:.2},flush_ms={flush_ms:.3},steps_us={:?}",
+        r.steps_us
+    ));
+    (durable_ms, flush_ms, waited_ms)
 }
 
 /// Flush allowance of the durable rotation steps: ten synchronous flushes traced on Linux
