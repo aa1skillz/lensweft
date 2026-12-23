@@ -1,8 +1,8 @@
 //! Edit one saved field right where Properties shows it. This is a second host
-//! for the existing BindingForm, not a second form: the staged rows, every
-//! validator and the one typed command stay those of the dialog. What a field
-//! row cannot hold (a variable, a path chooser, a refusal in another field)
-//! moves to the dialog with the same staged text.
+//! for the existing forms, not a second form: the staged rows, every validator
+//! and the one typed command stay those of the dialog. What a field row cannot
+//! hold (a variable, a path chooser, a refusal in another field) moves to the
+//! dialog with the same staged text.
 use super::*;
 use gpui::EntityInputHandler;
 
@@ -102,16 +102,20 @@ impl BindingForm {
 }
 
 impl Studio {
-    fn inline_form(&self) -> Option<(&Picker, &BindingForm)> {
-        let picker = self.picker.as_ref()?;
-        match &picker.phase {
-            Phase::Bindings(form) if form.inline.is_some() => Some((picker, form)),
+    /// The open row and its text input, when it is a text field.
+    fn inline_field(&self) -> Option<(&FocusHandle, Option<&Entity<TextInput>>)> {
+        match &self.picker.as_ref()?.phase {
+            Phase::Bindings(form) => {
+                let (visit, row) = form.inline_visit()?;
+                Some((&visit.scope, row.literal()))
+            }
+            Phase::Loop(form) => form.inline_field(),
             _ => None,
         }
     }
 
     pub(in crate::studio) fn editing_inline(&self) -> bool {
-        self.inline_form().is_some()
+        self.inline_field().is_some()
     }
 
     /// Open a field from its own Properties row: in place when it holds a plain
@@ -173,37 +177,7 @@ impl Studio {
             unset = mode.mode == TextMode::Unset;
             mode.mode = TextMode::Value;
         }
-        let mut watch = vec![cx.on_focus_out(&scope, window, |s, _, w, c| {
-            // Assistive technology can move focus without a key or a click.
-            if !w.is_window_active() || !s.editing_inline() {
-                return;
-            }
-            let next = w.focused(c);
-            if s.leave_inline(w, c)
-                && let Some(next) = next
-            {
-                w.focus(&next, c);
-            }
-        })];
-        if let Some(input) = row.literal().cloned() {
-            input.update(cx, |input, cx| input.fit_field_row(cx));
-            let mut prior = input.read(cx).value().to_owned();
-            watch.push(cx.observe_in(&input, window, move |s, input, w, c| {
-                let input = input.read(c);
-                if input.is_composing() || input.value() == prior {
-                    return;
-                }
-                let opens_variable = prior.is_empty() && input.value() == "{";
-                input.value().clone_into(&mut prior);
-                if let Some(picker) = &mut s.picker {
-                    picker.error = None;
-                }
-                if opens_variable {
-                    s.inline_to_variable(w, c);
-                }
-                c.notify();
-            }));
-        }
+        let watch = Self::watch_inline(&scope, row.literal(), window, cx);
         let visit = Visit {
             row: index,
             scope,
@@ -221,6 +195,48 @@ impl Studio {
         cx.notify();
     }
 
+    /// Whatever moves the focus away, the field is saved, and typing drops the
+    /// reason of the last refusal.
+    pub(in crate::studio) fn watch_inline(
+        scope: &FocusHandle,
+        input: Option<&Entity<TextInput>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::Subscription> {
+        let mut watch = vec![cx.on_focus_out(scope, window, |s, _, w, c| {
+            // Assistive technology can move focus without a key or a click.
+            if !w.is_window_active() || !s.editing_inline() {
+                return;
+            }
+            let next = w.focused(c);
+            if s.leave_inline(w, c)
+                && let Some(next) = next
+            {
+                w.focus(&next, c);
+            }
+        })];
+        if let Some(input) = input {
+            input.update(cx, |input, cx| input.fit_field_row(true, cx));
+            let mut prior = input.read(cx).value().to_owned();
+            watch.push(cx.observe_in(input, window, move |s, input, w, c| {
+                let input = input.read(c);
+                if input.is_composing() || input.value() == prior {
+                    return;
+                }
+                let opens_variable = prior.is_empty() && input.value() == "{";
+                input.value().clone_into(&mut prior);
+                if let Some(picker) = &mut s.picker {
+                    picker.error = None;
+                }
+                if opens_variable {
+                    s.inline_to_variable(w, c);
+                }
+                c.notify();
+            }));
+        }
+        watch
+    }
+
     /// Close the field, committing what changed. False means that its value was
     /// refused: the field is still open and holds its text and the reason.
     pub(in crate::studio) fn leave_inline(
@@ -228,12 +244,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((_, form)) = self.inline_form() else {
+        let Some((_, input)) = self.inline_field() else {
             return true;
         };
         // Leaving ends a composition with the text it shows, as any field does.
-        if let Some((_, row)) = form.inline_visit()
-            && let Some(input) = row.literal().cloned()
+        if let Some(input) = input.cloned()
             && input.read(cx).is_composing()
         {
             input.update(cx, |input, cx| input.unmark_text(window, cx));
@@ -248,12 +263,19 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let unchanged = self.inline_form().is_some_and(|(_, form)| {
-            !form.composing(cx)
-                && form
-                    .inline_visit()
-                    .is_some_and(|(visit, row)| !visit.held.differs(row, cx))
-        });
+        let unchanged = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| match &picker.phase {
+                Phase::Bindings(form) => {
+                    !form.composing(cx)
+                        && form
+                            .inline_visit()
+                            .is_some_and(|(visit, row)| !visit.held.differs(row, cx))
+                }
+                Phase::Loop(form) => form.inline_field().is_some() && form.unchanged(cx),
+                _ => false,
+            });
         if unchanged {
             self.close_picker(window, cx);
         }
@@ -298,13 +320,12 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some((visit, row)) = self.inline_form().and_then(|(_, form)| form.inline_visit())
-        else {
+        let Some((scope, input)) = self.inline_field() else {
             return true;
         };
-        let edge = match row.literal() {
+        let edge = match input {
             Some(input) if !backward => input.focus_handle(cx),
-            _ => visit.scope.clone(),
+            _ => scope.clone(),
         };
         if !self.leave_inline(window, cx) {
             return false;
@@ -333,12 +354,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Picker {
-            phase: Phase::Bindings(form),
-            ..
-        }) = &mut self.picker
-        else {
-            return;
+        let form = match self.picker.as_mut().map(|picker| &mut picker.phase) {
+            Some(Phase::Bindings(form)) => form,
+            Some(Phase::Loop(form)) => return form.continue_in_dialog(window, cx),
+            _ => return,
         };
         let Some(visit) = form.inline.take() else {
             return;
@@ -349,6 +368,11 @@ impl Studio {
             && let Some(mode) = &mut row.text_modes
         {
             mode.mode = TextMode::Unset;
+        }
+        if let Some(input) = &row.input {
+            input
+                .entity()
+                .update(cx, |input, cx| input.fit_field_row(false, cx));
         }
         let focus = match row.literal() {
             Some(input) => input.focus_handle(cx),
@@ -381,27 +405,41 @@ impl Studio {
         else {
             return;
         };
-        if let Some(input) = row.literal().cloned()
+        let variables = !row.choices.is_empty();
+        if variables
+            && let Some(input) = row.literal().cloned()
             && input.read(cx).value() == "{"
-            && !row.choices.is_empty()
         {
             input.update(cx, |input, cx| input.restore_value("", window, cx));
         }
-        if row.choices.is_empty() {
-            self.continue_inline_in_dialog(window, cx);
+        *error = None;
+        self.continue_inline_in_dialog(window, cx);
+        if !variables {
             return;
         }
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        let Some(index) = form
+            .rows
+            .iter()
+            .position(|row| BindingForm::row_has_focus(row, window, cx))
+        else {
+            return;
+        };
+        let row = &mut form.rows[index];
         if let Some(mode) = &mut row.text_modes {
             mode.choose_mode(TextMode::Variable, true);
         } else {
             row.index = row.options.len() + 1;
         }
         let focus = row.variable_focus().unwrap_or(&row.focus).clone();
-        form.inline = None;
-        *error = None;
         window.focus(&focus, cx);
         form.reveal_focus(window, cx);
-        cx.notify();
     }
 
     fn stage_inline_choice(
@@ -411,25 +449,30 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Picker {
-            phase: Phase::Bindings(form),
-            error,
-            ..
-        }) = &mut self.picker
-        else {
+        let Some(picker) = &mut self.picker else {
             return;
         };
-        let Some(visit) = &form.inline else {
-            return;
+        let focus = match &mut picker.phase {
+            Phase::Bindings(form) => {
+                let Some(visit) = &form.inline else {
+                    return;
+                };
+                let row = &mut form.rows[visit.row];
+                let staged = choices(row, Locale::En).get(at).map(|(index, _)| *index);
+                let (Some(index), Some(focus)) = (staged, visit.options.get(at)) else {
+                    return;
+                };
+                row.index = index;
+                focus.clone()
+            }
+            Phase::Loop(form) => match form.choose_at(at) {
+                Some(focus) => focus,
+                None => return,
+            },
+            _ => return,
         };
-        let row = &mut form.rows[visit.row];
-        let staged = choices(row, Locale::En).get(at).map(|(index, _)| *index);
-        let (Some(index), Some(focus)) = (staged, visit.options.get(at)) else {
-            return;
-        };
-        row.index = index;
-        *error = None;
-        window.focus(focus, cx);
+        picker.error = None;
+        window.focus(&focus, cx);
         if commit {
             self.submit(window, cx);
         }
@@ -458,7 +501,7 @@ impl Studio {
     /// The control under a press that has just closed another field. Committing
     /// repaints the panel under the pointer, so the release may no longer be a
     /// click on the same control: open it from the press instead.
-    pub(super) fn follow_inline_press(
+    pub(in crate::studio) fn follow_inline_press(
         &self,
         control: Stateful<Div>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + Clone + 'static,
@@ -483,19 +526,88 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let (picker, form) = self.inline_form()?;
+        let Phase::Bindings(form) = &self.picker.as_ref()?.phase else {
+            return None;
+        };
         let (visit, row) = form.inline_visit()?;
         if self.file_focus.get(slot) != Some(&visit.scope) {
             return None;
         }
         let locale = self.locale;
-        let more = offers_more(row);
-        let (more_label, more_icon) = if row.choices.is_empty() {
-            (Msg::Source("More options", "Tùy chọn khác"), Icon::Right)
-        } else {
-            (Msg::Source("Use a variable", "Dùng biến"), Icon::Variable)
+        let control = match row.literal() {
+            Some(input) => div().flex_1().min_w_0().child(input.clone()),
+            None => {
+                let choices = choices(row, locale);
+                let current = choices.iter().position(|(index, _)| *index == row.index);
+                let options = choices
+                    .into_iter()
+                    .zip(&visit.options)
+                    .map(|((_, label), focus)| (label.into(), focus.clone()))
+                    .collect();
+                self.inline_choices(slot, name, options, current, theme, cx)
+            }
         };
-        let guidance = if row.literal().is_some() {
+        let mut line = div().flex().items_start().gap_1().min_w_0().child(control);
+        if offers_more(row) {
+            let (label, icon) = if row.choices.is_empty() {
+                (Msg::Source("More options", "Tùy chọn khác"), Icon::Right)
+            } else {
+                (Msg::Source("Use a variable", "Dùng biến"), Icon::Variable)
+            };
+            let label = locale.label(label);
+            line = line
+                .child(
+                    button(theme, ("field-use-variable", slot))
+                        .debug_selector(move || format!("field-use-variable-{slot}"))
+                        // Out of the Tab ring: Tab still walks from field to field.
+                        .tab_stop(false)
+                        .track_focus(&visit.variable)
+                        .size(px(metrics::BUTTON))
+                        .justify_center()
+                        .aria_label(format!("{label}: {name}"))
+                        .aria_keyshortcuts("Alt+B")
+                        .tooltip(super::super::commands::tip(
+                            theme,
+                            &format!("{label} (Alt+B)"),
+                        ))
+                        .child(icon.glyph(theme.accent))
+                        .key_context("ActivateChoice")
+                        .on_action(cx.listener(|s, _: &ActivateChoice, w, c| {
+                            c.stop_propagation();
+                            s.inline_to_variable(w, c);
+                        }))
+                        .on_click(cx.listener(|s, _, w, c| s.inline_to_variable(w, c))),
+                )
+                .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+                    if event.keystroke.key == "b"
+                        && event.keystroke.modifiers == gpui::Modifiers::alt()
+                    {
+                        w.prevent_default();
+                        c.stop_propagation();
+                        if !event.is_held {
+                            s.inline_to_variable(w, c);
+                        }
+                    }
+                }));
+        }
+        Some(
+            self.inline_frame(slot, name, line, theme, cx)?
+                .anchor_scroll(Some(self.binding_scroll.fields[slot].clone()))
+                .into_any_element(),
+        )
+    }
+
+    /// What every open row shares: its keys, how it is left, and its reason.
+    pub(in crate::studio) fn inline_frame(
+        &self,
+        slot: usize,
+        name: &'static str,
+        control: Div,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (scope, input) = self.inline_field()?;
+        let guidance = if input.is_some() {
             Msg::Source(
                 "Enter or leaving the field saves. Escape restores.",
                 "Nhấn Enter hoặc rời trường để lưu. Nhấn Escape để khôi phục.",
@@ -506,42 +618,15 @@ impl Studio {
                 "Dùng phím mũi tên để chọn. Nhấn Enter hoặc rời trường để lưu. Nhấn Escape để khôi phục.",
             )
         };
-        let use_variable = more.then(|| {
-            let label = locale.label(more_label);
-            button(theme, ("field-use-variable", slot))
-                .debug_selector(move || format!("field-use-variable-{slot}"))
-                // Out of the Tab ring: Tab still walks from field to field.
-                .tab_stop(false)
-                .track_focus(&visit.variable)
-                .size(px(metrics::BUTTON))
-                .justify_center()
-                .aria_label(format!("{label}: {name}"))
-                .aria_keyshortcuts("Alt+B")
-                .tooltip(super::super::commands::tip(
-                    theme,
-                    &format!("{label} (Alt+B)"),
-                ))
-                .child(more_icon.glyph(theme.accent))
-                .key_context("ActivateChoice")
-                .on_action(cx.listener(|s, _: &ActivateChoice, w, c| {
-                    c.stop_propagation();
-                    s.inline_to_variable(w, c);
-                }))
-                .on_click(cx.listener(|s, _, w, c| s.inline_to_variable(w, c)))
-        });
-        let control = match row.literal() {
-            Some(input) => div().flex_1().min_w_0().child(input.clone()),
-            None => self.inline_choices(visit, row, slot, name, theme, cx),
-        };
+        let error = self.picker.as_ref().and_then(|picker| picker.error);
         Some(
             div()
                 .id(("field-inline", slot))
                 .debug_selector(move || format!("field-inline-{slot}"))
                 .role(Role::Group)
                 .aria_label(name)
-                .aria_description(locale.label(guidance))
-                .track_focus(&visit.scope)
-                .anchor_scroll(Some(self.binding_scroll.fields[slot].clone()))
+                .aria_description(self.locale.label(guidance))
+                .track_focus(scope)
                 // The dialog's own contexts: Enter submits, canvas keys stay out.
                 .key_context("ActionPicker ActionConfiguration")
                 .flex()
@@ -554,29 +639,8 @@ impl Studio {
                 .on_mouse_down_out(
                     cx.listener(|s, event, w, c| s.press_outside_inline(event, w, c)),
                 )
-                .when(more, |group| {
-                    group.on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
-                        if event.keystroke.key == "b"
-                            && event.keystroke.modifiers == gpui::Modifiers::alt()
-                        {
-                            w.prevent_default();
-                            c.stop_propagation();
-                            if !event.is_held {
-                                s.inline_to_variable(w, c);
-                            }
-                        }
-                    }))
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_1()
-                        .min_w_0()
-                        .child(control)
-                        .children(use_variable),
-                )
-                .children(picker.error.map(|error| {
+                .child(control)
+                .children(error.map(|error| {
                     div()
                         .id(("field-inline-error", slot))
                         .debug_selector(move || format!("field-inline-error-{slot}"))
@@ -585,23 +649,22 @@ impl Studio {
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.danger))
                         .child(error)
-                }))
-                .into_any_element(),
+                })),
         )
     }
 
-    fn inline_choices(
+    /// A small closed set, all of it visible. Arrows stage, Enter saves.
+    pub(in crate::studio) fn inline_choices(
         &self,
-        visit: &Visit,
-        row: &Row,
         slot: usize,
         name: &'static str,
+        options: Vec<(SharedString, FocusHandle)>,
+        current: Option<usize>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let choices = choices(row, self.locale);
-        let count = choices.len();
-        let current = choices.iter().position(|(index, _)| *index == row.index);
+        let count = options.len();
+        let handles: Vec<_> = options.iter().map(|(_, focus)| focus.clone()).collect();
         div().flex_1().min_w_0().child(
             div()
                 .id(("field-inline-choices", slot))
@@ -615,7 +678,7 @@ impl Studio {
                 .border_color(rgb(theme.control_outline))
                 .bg(rgb(theme.canvas))
                 .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
-                    if event.keystroke.modifiers != gpui::Modifiers::none() {
+                    if event.keystroke.modifiers != gpui::Modifiers::none() || count == 0 {
                         return;
                     }
                     let (at, commit) = match event.keystroke.key.as_str() {
@@ -626,25 +689,27 @@ impl Studio {
                         ),
                         "home" => (0, false),
                         "end" => (count - 1, false),
-                        "enter" | "space" => match s.focused_inline_choice(w) {
-                            Some(at) => (at, true),
-                            None => return,
-                        },
+                        "enter" | "space" => {
+                            match handles.iter().position(|option| option.is_focused(w)) {
+                                Some(at) => (at, true),
+                                None => return,
+                            }
+                        }
                         _ => return,
                     };
                     w.prevent_default();
                     c.stop_propagation();
                     s.stage_inline_choice(at, commit, w, c);
                 }))
-                .children(choices.into_iter().enumerate().map(|(at, (_, label))| {
+                .children(options.into_iter().enumerate().map(|(at, (label, focus))| {
                     let chosen = current == Some(at);
                     div()
                         .id(("field-inline-choice", at))
                         .debug_selector(move || format!("field-inline-choice-{slot}-{at}"))
                         .role(Role::RadioButton)
-                        .aria_label(label)
+                        .aria_label(label.clone())
                         .aria_toggled(toggled(chosen))
-                        .track_focus(&visit.options[at])
+                        .track_focus(&focus)
                         .flex()
                         .items_center()
                         .gap_2()
@@ -670,14 +735,5 @@ impl Studio {
                         }))
                 })),
         )
-    }
-
-    fn focused_inline_choice(&self, window: &Window) -> Option<usize> {
-        let (_, form) = self.inline_form()?;
-        let (visit, _) = form.inline_visit()?;
-        visit
-            .options
-            .iter()
-            .position(|option| option.is_focused(window))
     }
 }

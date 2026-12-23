@@ -158,11 +158,13 @@ impl TextInput {
     }
 
     /// Take the place of a one-line field control: its height while the text is
-    /// one line, and the caret after the text.
-    pub(crate) fn fit_field_row(&mut self, cx: &mut Context<Self>) {
-        self.fit_lines = true;
-        self.selected_range = self.content.len()..self.content.len();
-        self.selection_reversed = false;
+    /// one line, and the caret after the text. False gives back its own height.
+    pub(crate) fn fit_field_row(&mut self, fit: bool, cx: &mut Context<Self>) {
+        self.fit_lines = fit;
+        if fit {
+            self.selected_range = self.content.len()..self.content.len();
+            self.selection_reversed = false;
+        }
         cx.notify();
     }
 
