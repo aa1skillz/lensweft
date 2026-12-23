@@ -1414,7 +1414,7 @@ fn native_report_details(
             Phase::Started => label(locale, "Started", "Đã bắt đầu"),
             Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
             Phase::Iteration { number, total } => {
-                item = loop_progress::text(&[(number, total)], locale).expect("one item");
+                item = super::loop_progress::text(&[(number, total)], locale).expect("one item");
                 &item
             }
             Phase::Selected(lensweft_editor::Branch::Body) => {
