@@ -99,6 +99,16 @@ struct Checked<'a> {
     refused: &'a Cell<Option<ReadError>>,
 }
 
+impl<'a> Checked<'a> {
+    fn new(bytes: &'a [u8], check: &'a Check<'a>, refused: &'a Cell<Option<ReadError>>) -> Self {
+        Self {
+            bytes: Cursor::new(bytes),
+            check,
+            refused,
+        }
+    }
+}
+
 impl Read for Checked<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         // Once refused, stay refused, whatever the library makes of the error.
@@ -132,20 +142,20 @@ pub(crate) fn sheet(
         return Err(ReadError::TooLarge);
     }
     let refused = Cell::new(None);
-    let reader = |bytes| Checked {
-        bytes: Cursor::new(bytes),
-        check,
-        refused: &refused,
-    };
     // A broken file must end this step, not the application.
     let read = catch_unwind(AssertUnwindSafe(|| {
         let mut grid = Grid::new(area);
         if bytes.starts_with(b"PK\x03\x04") {
-            unpacks_within_limits(reader(bytes))?;
-            read_xlsx(reader(bytes), name, &mut grid, check)?;
+            unpacks_within_limits(Checked::new(bytes, check, &refused))?;
+            read_xlsx(Checked::new(bytes, check, &refused), name, &mut grid, check)?;
         } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-            let bounded = xls::bounded(reader(bytes), check)?;
-            read_xls(reader(&bounded), name, &mut grid, check)?;
+            let bounded = xls::bounded(Checked::new(bytes, check, &refused), check)?;
+            read_xls(
+                Checked::new(&bounded, check, &refused),
+                name,
+                &mut grid,
+                check,
+            )?;
         } else {
             return Err(ReadError::InvalidWorkbook);
         }
