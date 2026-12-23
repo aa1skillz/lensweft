@@ -3759,7 +3759,7 @@ impl Studio {
                             }));
                         if !recent && !clear { return row.into_any_element(); }
                         let button = |action| self.recent_button(action, state.controls[i].clone(), i, theme, cx);
-                        div().w_full().flex().flex_none().items_center().gap_2()
+                        div().id(("manager-actions", i)).w_full().flex().flex_none().items_center().gap_2()
                             .child(row.flex_1().min_w_0())
                             .child(div().flex().flex_col().gap_1().flex_none()
                                 .when(missing, |d| d.child(button(RecentAction::Locate)))
