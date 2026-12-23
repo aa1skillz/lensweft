@@ -1209,6 +1209,16 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.load_recent_or_file(path, None, window, cx)
+    }
+
+    fn load_recent_or_file(
+        &mut self,
+        path: PathBuf,
+        relocated_from: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match Document::open(path) {
             Ok(document) => {
                 let title = document.title();
@@ -1219,9 +1229,7 @@ impl Studio {
                     }
                 };
                 self.replace_document(document, status, window, cx);
-                self.remember_workflow();
-                self.recent_history
-                    .opened_now(self.document.path().unwrap());
+                self.remember_opened(relocated_from);
                 true
             }
             Err(error) => {
@@ -1455,13 +1463,13 @@ impl Studio {
         match result {
             Ok(()) => {
                 self.disk_conflict = None;
-                self.remember_workflow();
                 self.set_status(
                     self.locale.format(Pattern::Saved {
                         title: self.document.title(),
                     }),
                     false,
                 );
+                self.remember_workflow();
             }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 // These bytes are in place, so nothing on disk is in the way.
