@@ -412,6 +412,7 @@ impl Studio {
     ) {
         if self.library_search.is_composing(cx)
             || self.file_busy
+            || !self.leave_inline(window, cx)
             || self.picker.is_some()
             || self.palette.is_some()
         {
@@ -711,6 +712,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Undo in an open field must not reach past it into the document.
+        if self.editing_inline() && (command == Undo || !self.leave_inline(window, cx)) {
+            return;
+        }
         if self.blocked(cx) {
             return;
         }

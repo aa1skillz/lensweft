@@ -503,6 +503,8 @@ pub struct Studio {
     scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
+    /// Where a press closed an inline field, for the control under it.
+    inline_left: Option<Point<Pixels>>,
     edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
     typed_json_edit: Option<typed_json_editor::Edit>,
@@ -891,6 +893,7 @@ impl Studio {
             typed_condition_opener_bounds: Rc::default(),
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            inline_left: None,
             edit_all_focus: cx.focus_handle().tab_stop(true),
             edit_all_bounds: Rc::default(),
             property: None,
@@ -1012,6 +1015,8 @@ impl Studio {
         if self.file_busy {
             return false;
         }
+        // A refused value stays pending, so the question below still asks.
+        self.leave_inline(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_))
                 || picker.sort.is_some()
@@ -1828,6 +1833,7 @@ impl Studio {
                 .as_ref()
                 .is_some_and(Picker::authorizing_tabular_insert)
             || self.configure_picker_preview(window, cx)
+            || self.close_unchanged_inline(window, cx)
         {
             return;
         }
@@ -1885,6 +1891,7 @@ impl Studio {
                 }
                 Err(error) => {
                     picker.error = Some(error);
+                    self.settle_refused_inline(window, cx);
                     cx.notify();
                 }
             }
@@ -2033,7 +2040,9 @@ impl Studio {
             }
             return;
         }
-        if self.dismiss_picker_family_menu(window, cx) {
+        if self.dismiss_picker_family_menu(window, cx)
+            || !self.leave_inline_by_tab(backward, window, cx)
+        {
             return;
         }
         if let Some(picker) = &self.picker {
@@ -4985,6 +4994,7 @@ impl Render for Studio {
                 .into_any_element();
         }
         self.reconcile_right_tabs(window);
+        self.reconcile_inline(window);
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
         self.reconcile_properties_support(window, cx);
@@ -5052,7 +5062,11 @@ impl Render for Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.open_in_memory(None, w, c)))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
+                if this.leave_inline(w, c) {
+                    this.open_in_memory(None, w, c)
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -5319,9 +5333,10 @@ impl Render for Studio {
             .when_some(self.palette.as_ref(), |root, palette| {
                 root.child(self.command_palette(palette, theme, cx))
             })
-            .when_some(self.picker.as_ref(), |root, picker| {
-                root.child(self.picker(picker, theme, window, cx))
-            });
+            .when_some(
+                self.picker.as_ref().filter(|_| !self.editing_inline()),
+                |root, picker| root.child(self.picker(picker, theme, window, cx)),
+            );
         self.canvas_controls
             .get_mut()
             .retain(|_, control| control.drawn);

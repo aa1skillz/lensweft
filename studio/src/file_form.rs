@@ -56,6 +56,8 @@ mod csv_preview_view;
 mod excel_session_insert;
 #[path = "file_form/field_anatomy.rs"]
 mod field_anatomy;
+#[path = "file_form/inline_edit.rs"]
+mod inline_edit;
 #[path = "file_form/mode_presentation.rs"]
 mod mode_presentation;
 #[path = "file_form/path_browse.rs"]
@@ -2668,6 +2670,8 @@ pub(super) struct BindingForm {
     // taller than the sticky-footer aperture, so row scroll alone is insufficient.
     reveal_control: Rc<RefCell<Option<ControlRevealRequest>>>,
     saved_local: Option<saved_local_ui::SavedLocal>,
+    /// Set while a Properties row, not the dialog, shows this form.
+    inline: Option<Box<inline_edit::Visit>>,
 }
 
 impl BindingForm {
@@ -7189,6 +7193,7 @@ impl Studio {
             scroll: ScrollHandle::new(),
             reveal_control: Rc::default(),
             saved_local,
+            inline: None,
         };
         if form.controls(cx).is_empty() {
             // Keep search focused when there is no usable form. Use the same
@@ -9857,7 +9862,7 @@ impl Studio {
         };
         let title = locale.label(Msg::FormEditAllMenu);
         let bounds = Rc::clone(&self.edit_all_bounds);
-        button(theme, "edit-all-fields")
+        let control = button(theme, "edit-all-fields")
             .debug_selector(|| "edit-all-fields".into())
             .bg(rgb(theme.panel))
             .border_color(rgb(theme.border))
@@ -9878,7 +9883,8 @@ impl Studio {
             .aria_label(title)
             .child(title)
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
-            .on_click(cx.listener(move |this, _, w, c| open(this, w, c)))
+            .on_click(cx.listener(move |this, _, w, c| open(this, w, c)));
+        self.follow_inline_press(control, open, cx)
     }
 
     fn step_header(
@@ -10063,9 +10069,10 @@ impl Studio {
                     value_label.into_any_element()
                 };
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-                this.edit_fields(
+                this.open_property_field(
                     entry,
                     FormMode::Single(field),
+                    field,
                     this.file_focus[i].clone(),
                     w,
                     c,
@@ -10097,39 +10104,48 @@ impl Studio {
                     ),
                     !self.blocked(cx),
                 ))
-                .child(properties_sections::section_keys(
-                    field_anatomy::property_control(theme, i)
-                        .debug_selector(move || format!("file-edit-{i}"))
-                        .w_full()
-                        .min_w_0()
-                        .when(bound_caption, |row| {
-                            row.h_auto()
-                                .min_h(px(metrics::BUTTON))
-                                .py_1()
-                                .bg(rgb(theme.selection))
-                                .child(Icon::Variable.glyph(theme.accent).flex_none())
-                        })
-                        .when(unavailable, |row| {
-                            row.border_color(rgb(theme.danger))
-                                .child(Icon::Warning.glyph(theme.danger).flex_none())
-                        })
-                        .track_focus(&self.file_focus[i])
-                        .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
-                        .px_2()
-                        .key_context("ActivateChoice")
-                        .aria_label(accessible)
-                        .child(value_label)
-                        .child(Icon::Right.glyph(theme.accent))
-                        .on_action(
-                            cx.listener(move |this, _: &ActivateChoice, w, cx| open(this, w, cx)),
+                .child(match self.inline_editor(i, name, theme, cx) {
+                    Some(editor) => editor,
+                    None => self
+                        .follow_inline_press(
+                            properties_sections::section_keys(
+                                field_anatomy::property_control(theme, i)
+                                    .debug_selector(move || format!("file-edit-{i}"))
+                                    .w_full()
+                                    .min_w_0()
+                                    .when(bound_caption, |row| {
+                                        row.h_auto()
+                                            .min_h(px(metrics::BUTTON))
+                                            .py_1()
+                                            .bg(rgb(theme.selection))
+                                            .child(Icon::Variable.glyph(theme.accent).flex_none())
+                                    })
+                                    .when(unavailable, |row| {
+                                        row.border_color(rgb(theme.danger))
+                                            .child(Icon::Warning.glyph(theme.danger).flex_none())
+                                    })
+                                    .track_focus(&self.file_focus[i])
+                                    .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
+                                    .px_2()
+                                    .key_context("ActivateChoice")
+                                    .aria_label(accessible)
+                                    .child(value_label)
+                                    .child(Icon::Right.glyph(theme.accent))
+                                    .on_action(cx.listener(
+                                        move |this, _: &ActivateChoice, w, cx| open(this, w, cx),
+                                    ))
+                                    .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
+                                self,
+                                draft,
+                                entry,
+                                i,
+                                cx,
+                            ),
+                            open,
+                            cx,
                         )
-                        .on_click(cx.listener(move |this, _, w, cx| open(this, w, cx))),
-                    self,
-                    draft,
-                    entry,
-                    i,
-                    cx,
-                ));
+                        .into_any_element(),
+                });
             if let Some(hint) = relationship {
                 field_row = field_row.child(
                     div()
@@ -10542,10 +10558,28 @@ impl Studio {
                 {
                     return;
                 }
-                this.edit_fields(entry, FormMode::Single(field), handle.clone(), window, cx);
+                this.open_property_field(
+                    entry,
+                    FormMode::Single(field),
+                    field,
+                    handle.clone(),
+                    window,
+                    cx,
+                );
             }
         };
         let activate = open.clone();
+        // That press has itself moved the revision, so the pin above is spent.
+        // The form still checks the selected step and field.
+        let follow = {
+            let handle = handle.clone();
+            move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if !this.blocked(cx) {
+                    let mode = FormMode::Single(field);
+                    this.open_property_field(entry, mode, field, handle.clone(), window, cx);
+                }
+            }
+        };
         let caption = if parse_source {
             self.locale.label(Msg::Source(
                 "Change workflow input",
@@ -10555,28 +10589,34 @@ impl Studio {
             form_label(entry, field, self.locale)
         };
         Some(
-            field_anatomy::named_property_control(theme, button_id)
-                .debug_selector(move || selector.into())
-                .w_full()
-                .min_w_0()
-                .when(!native_release, |button| {
-                    button.key_context("ActivateChoice").on_action(
-                        cx.listener(move |this, _: &ActivateChoice, w, cx| activate(this, w, cx)),
-                    )
-                })
-                .track_focus(&handle)
-                .anchor_scroll(Some(self.binding_scroll.fields[slot].clone()))
-                .px_2()
-                .aria_label(caption)
-                .on_click(cx.listener(move |this, click, w, cx| {
-                    if native_release
-                        && let gpui::ClickEvent::Keyboard(key) = click
-                        && (key.bounds.size.width <= px(0.) || key.bounds.size.height <= px(0.))
-                    {
-                        return;
-                    }
-                    open(this, w, cx)
-                })),
+            self.follow_inline_press(
+                field_anatomy::named_property_control(theme, button_id)
+                    .debug_selector(move || selector.into())
+                    .w_full()
+                    .min_w_0()
+                    .when(!native_release, |button| {
+                        button.key_context("ActivateChoice").on_action(
+                            cx.listener(move |this, _: &ActivateChoice, w, cx| {
+                                activate(this, w, cx)
+                            }),
+                        )
+                    })
+                    .track_focus(&handle)
+                    .anchor_scroll(Some(self.binding_scroll.fields[slot].clone()))
+                    .px_2()
+                    .aria_label(caption)
+                    .on_click(cx.listener(move |this, click, w, cx| {
+                        if native_release
+                            && let gpui::ClickEvent::Keyboard(key) = click
+                            && (key.bounds.size.width <= px(0.) || key.bounds.size.height <= px(0.))
+                        {
+                            return;
+                        }
+                        open(this, w, cx)
+                    })),
+                follow,
+                cx,
+            ),
         )
     }
 

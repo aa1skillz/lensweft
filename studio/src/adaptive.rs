@@ -64,7 +64,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.blocked(cx) {
+        if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
         }
         let (w, h) = viewport(window);
@@ -146,7 +146,7 @@ impl Studio {
     }
 
     pub(super) fn toggle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.blocked(cx) {
+        if !self.leave_inline(window, cx) || self.blocked(cx) {
             return;
         }
         if !self.workbench.focus {

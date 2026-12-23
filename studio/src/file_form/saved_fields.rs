@@ -221,7 +221,9 @@ impl Studio {
             .truncate()
             .child(value.clone())
             .into_any_element();
+        let inline = open.and_then(|(_, _, slot)| self.inline_editor(slot, name, theme, cx));
         let control = match open {
+            Some(_) if inline.is_some() => inline?,
             Some((route, selector, slot)) => self
                 .pinned_saved_field_control(draft, (route, field), selector, slot, theme, cx)?
                 .aria_description(match &scope {

@@ -324,7 +324,7 @@ impl Studio {
     }
 
     /// Edit All opened on the field it was asked from.
-    fn edit_all_at(
+    pub(super) fn edit_all_at(
         &mut self,
         entry: &'static Entry,
         index: usize,
@@ -399,7 +399,8 @@ impl Studio {
             let (value, scope) = summary(entry, field, node.bindings(), vars, &names, locale);
             let bound = scope.is_some();
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-                this.edit_all_at(entry, i, w, c);
+                let scope = this.file_focus[i].clone();
+                this.open_property_field(entry, FormMode::All, field, scope, w, c);
             };
             let identity = ElementId::Name(
                 format!(
@@ -444,9 +445,18 @@ impl Studio {
                         identity,
                         !self.blocked(cx),
                     ))
-                    .child(properties_sections::section_keys(
-                        control, self, draft, entry, i, cx,
-                    ))
+                    .child(match self.inline_editor(i, name, theme, cx) {
+                        Some(editor) => editor,
+                        None => self
+                            .follow_inline_press(
+                                properties_sections::section_keys(
+                                    control, self, draft, entry, i, cx,
+                                ),
+                                open,
+                                cx,
+                            )
+                            .into_any_element(),
+                    })
                     .children(scope.map(|scope| {
                         div()
                             .min_w_0()
