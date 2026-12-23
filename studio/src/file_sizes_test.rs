@@ -3,6 +3,25 @@ mod tables {
     include!("../../crates/lensweft-runtime/tests/support/tables.rs");
 }
 
+/// Open `wire` from a file, as a user does, and choose both files for the run.
+fn open_and_choose<'a>(
+    app: &'a mut TestAppContext,
+    file: &std::path::Path,
+    locale: Locale,
+    dark: bool,
+    bounds: (f32, f32),
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    let (studio, cx) = mount(app, &flow(json!([]), json!([])), locale, dark);
+    resize(cx, bounds);
+    keys(cx, "ctrl-o");
+    cx.simulate_path_prompt_response(|_| Some(vec![file.to_owned()]));
+    settle(cx);
+    setup(cx);
+    click(cx, "run-file-confirm-0");
+    click(cx, "run-file-confirm-1");
+    (studio, cx)
+}
+
 /// 50,000 orders of 20 columns: a unique order, one of 1,000 customers, one of
 /// 7 states and numbers. The customers have a town, except every tenth.
 fn write_orders(folder: &std::path::Path) -> [PathBuf; 2] {
@@ -34,7 +53,8 @@ fn write_orders(folder: &std::path::Path) -> [PathBuf; 2] {
 }
 
 /// Read, Filter, Sort, Group and Join, as saved with the names of the columns.
-fn orders_flow([orders, people]: &[PathBuf; 2]) -> Wire {
+fn orders_flow(folder: &std::path::Path) -> PathBuf {
+    let [orders, people] = &write_orders(folder);
     let named = |name: &str| format!("column_p_00000000000000af:{name}");
     let (order, customer) = (named("order"), named("customer"));
     let body = json!([
@@ -71,20 +91,17 @@ fn orders_flow([orders, people]: &[PathBuf; 2]) -> Wire {
         table("joined", "output"),
         table("alone", "local"),
     ]);
-    flow(variables, body)
+    let file = folder.join("orders.lwflow");
+    std::fs::write(&file, flow(variables, body).to_string()).unwrap();
+    file
 }
 
 #[gpui::test]
 fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppContext) {
     let folder = folder();
-    let paths = write_orders(folder.path());
-    let wire = orders_flow(&paths);
+    let file = orders_flow(folder.path());
     for (locale, dark, bounds) in [SIZES[0], SIZES[1]] {
-        let (studio, cx) = mount(app, &wire, locale, dark);
-        resize(cx, bounds);
-        setup(cx);
-        click(cx, "run-file-confirm-0");
-        click(cx, "run-file-confirm-1");
+        let (studio, cx) = open_and_choose(app, &file, locale, dark, bounds);
         click(cx, "runtime-v1-submit");
         assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
 
@@ -121,13 +138,10 @@ fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppCon
 #[gpui::test]
 fn stop_ends_a_run_on_a_large_file_soon_and_keeps_nothing(app: &mut TestAppContext) {
     let folder = folder();
-    let wire = orders_flow(&write_orders(folder.path()));
+    let file = orders_flow(folder.path());
     // The first event of Read and of Sort.
     for (step, after, locale) in [("read", 0, Locale::En), ("sort", 4, Locale::Vi)] {
-        let (studio, cx) = mount(app, &wire, locale, false);
-        setup(cx);
-        click(cx, "run-file-confirm-0");
-        click(cx, "run-file-confirm-1");
+        let (studio, cx) = open_and_choose(app, &file, locale, false, (1440., 900.));
         let (reached, worker_reached) = mpsc::channel();
         let (resume, worker_resume) = mpsc::channel();
         studio.read_with(cx, |s, _| {
