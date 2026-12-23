@@ -3,16 +3,6 @@
 use super::*;
 use gpui::EntityInputHandler;
 
-/// For tests about the full form: Properties opens a plain value in its row,
-/// and the dialog takes over the same staged field. Nothing else changes.
-pub(in crate::studio) fn full_form(cx: &mut VisualTestContext) {
-    cx.update(|w, app| {
-        let studio = w.root::<Studio>().flatten().expect("Studio window");
-        studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
-    });
-    cx.run_until_parked();
-}
-
 /// A real click that leaves an open field where it is.
 fn press(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx

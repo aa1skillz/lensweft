@@ -1,5 +1,5 @@
 #[cfg(debug_assertions)]
-use super::tests::inline_edit_test::full_form;
+use super::tests::full_form;
 use super::{factory_rows::factory_fields, *};
 use crate::catalog::action_factory::{ActionIdentity, FieldIdentity};
 use gpui::{TestAppContext, VisualTestContext};
