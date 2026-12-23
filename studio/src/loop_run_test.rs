@@ -271,6 +271,11 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         });
         click_on(test, "run-dock-debugger");
         loop_draw(test);
+        // The results also say which list the loop reads.
+        let caption = locale.label(Msg::Source("File in Files", "File trong Files"));
+        let row = |number: usize, round: &str| {
+            format!("{number} · {title} · {caption} · outer · {round}")
+        };
         let shown = loop_tree(test);
         assert!(shown.contains(&row(6, first)), "the trace names item 1");
         assert!(shown.contains(&row(14, second)), "the trace names item 2");
