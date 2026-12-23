@@ -32,7 +32,7 @@ fn read_data(bytes: &[u8]) -> RunReport {
 }
 
 #[test]
-fn one_very_long_text_is_counted_but_never_copied() {
+fn a_file_with_one_very_long_text_is_refused_before_it_is_copied() {
     const MIB: usize = 1024 * 1024;
     // Three copies of it are more than the limit below.
     const LONG: usize = 64 * MIB;
@@ -49,17 +49,17 @@ fn one_very_long_text_is_counted_but_never_copied() {
     let book = |data: &str, text: &str| workbook::xlsx(&[("Data", data)], &[text, "Name"]);
     let used = |count| [names, &cells(count)].concat();
     let shapes = [
-        ("not used", book(&used(0), &long), 0),
-        ("used often", book(&used(1000), &long), 1000 * LONG),
-        ("with a comment", book(&used(1), &split), LONG),
-        ("as it is", book(&used(1), &quoted), LONG),
-        ("in the sheet", book(&[names, &inline].concat(), ""), LONG),
+        ("not used", book(&used(0), &long)),
+        ("used often", book(&used(1000), &long)),
+        ("with a comment", book(&used(1), &split)),
+        ("as it is", book(&used(1), &quoted)),
+        ("in the sheet", book(&[names, &inline].concat(), "")),
     ];
     // The code of the program is loaded before anything is measured.
     let small = workbook::xlsx(&[("Data", names)], &["", "Name"]);
     assert_eq!(read_data(&small).terminal, Terminal::Succeeded);
     let mut worst = 0;
-    for (name, bytes, text) in shapes {
+    for (name, bytes) in shapes {
         let before = review9::memory("VmRSS:");
         review9::reset_peak();
         let report = read_data(&bytes);
@@ -67,15 +67,10 @@ fn one_very_long_text_is_counted_but_never_copied() {
         println!("{name}: {:?}, {took} MiB more", report.terminal);
         worst = worst.max(took);
         let Terminal::Failed(Failure::File(ReadError::OverLimit(excess))) = report.terminal else {
-            assert_eq!((report.terminal, text), (Terminal::Succeeded, 0), "{name}");
-            continue;
+            panic!("{name}: {:?}", report.terminal);
         };
         assert_eq!(excess.what, Quantity::TableText, "{name}");
-        // The names, and marks that belong to the file and not to the text.
-        assert!(
-            excess.found.abs_diff(text as u64) < 100,
-            "{name}: {excess:?}"
-        );
+        assert_eq!(excess.found, LONG as u64, "{name}");
     }
     // The largest table by the estimate, its text and its file.
     let table = MAX_TABLE_CELLS * 56 + MAX_TABLE_TEXT + MAX_TABLE_FILE_BYTES;

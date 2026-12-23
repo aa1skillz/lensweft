@@ -458,6 +458,7 @@ dependencies = [
  "lensweft-catalog",
  "lensweft-editor",
  "lensweft-wait",
+ "quick-xml",
  "regex",
  "rustix",
  "serde_json",

@@ -87,10 +87,14 @@ pub(super) fn read(
                 Some(string) => strings[string].decoded(&stream).ok_or(BROKEN)?,
                 None => match values.next_if(|(found, _)| *found == place) {
                     Some((_, value)) => text(value.clone()),
-                    None => continue,
+                    None => String::new(),
                 },
             };
-            grid.add(at, value.into());
+            if value.is_empty() {
+                grid.clear(at);
+            } else {
+                grid.add(at, value.into());
+            }
         }
         Ok(())
     };
@@ -189,7 +193,9 @@ impl<'a> Book<'a> {
             check()?;
             match kind {
                 END => break,
-                BEGIN | PASSWORD | CODE_PAGE | DATE_MODE | FORMAT | STYLE | BOUND_SHEET => {
+                // The content of every record is encrypted, in one way or another.
+                PASSWORD => return Err(BROKEN),
+                BEGIN | CODE_PAGE | DATE_MODE | FORMAT | STYLE | BOUND_SHEET => {
                     size += end - at;
                     if size > MAX_GLOBALS {
                         return Err(ReadError::TooLarge);
@@ -320,7 +326,8 @@ impl<'a> Book<'a> {
                 break;
             }
             let (at, end) = (shared.at, shared.end);
-            let bytes = shared.string(&mut |_| ()).ok_or(BROKEN)?;
+            let (bytes, extra) = shared.string(&mut |_| ()).ok_or(BROKEN)?;
+            shared.skip(extra).ok_or(BROKEN)?;
             if wanted.next_if_eq(&index).is_some() {
                 let short = |value: usize| u32::try_from(value).map_err(invalid);
                 found.push(Text {
@@ -392,11 +399,12 @@ impl<'a> Shared<'a> {
     }
 
     /// Read one string, give its letters to `each`, and tell its length as
-    /// UTF-8. Nothing if it is broken.
-    fn string(&mut self, each: &mut dyn FnMut(char)) -> Option<usize> {
+    /// UTF-8 and how many bytes of formatting and phonetics follow. Nothing if
+    /// it is broken.
+    fn string(&mut self, each: &mut dyn FnMut(char)) -> Option<(usize, usize)> {
         // An empty record where a string should start is an empty string.
         if self.at == self.end {
-            return Some(0);
+            return Some((0, 0));
         }
         let head = self.take(3)?;
         let (count, flags) = (word(head, 0)?, head[2]);
@@ -433,18 +441,28 @@ impl<'a> Shared<'a> {
             // Where a string goes on, a new flag says how wide it is there.
             self.turn()?;
             wide = self.take(1)?[0] & 1 != 0;
+            // Records without a letter could be passed again for every cell.
+            if self.at + usize::from(wide) >= self.end {
+                return None;
+            }
         }
+        Some((size, extra))
+    }
+
+    fn skip(&mut self, mut extra: usize) -> Option<()> {
         while extra > self.end - self.at {
             extra -= self.end - self.at;
             self.turn()?;
         }
         self.at += extra;
-        Some(size)
+        Some(())
     }
 }
 
 /// What a wanted cell holds.
 enum Value<'a> {
+    /// An empty text. It counts for nothing, but replaces a value from before.
+    Empty,
     /// The place of its text in the list of strings.
     Shared(usize),
     /// A record for the library, without a formula and without its position.
@@ -461,7 +479,7 @@ struct Cells<'a> {
 }
 
 impl Cells<'_> {
-    /// Give every wanted cell that is not empty to `each`.
+    /// Give every wanted cell to `each`.
     fn values(&self, sheet: usize, each: &mut EachCell<'_>) -> Result<(), ReadError> {
         let mut give = |at: (u32, u32), value: Value<'_>| {
             if self.area.is_none_or(|area| area.contains(at)) {
@@ -478,7 +496,7 @@ impl Cells<'_> {
                     let at = position(content)?;
                     let text = matches!(kind, LABEL | RICH_LABEL);
                     if text && word(content, 6) == Some(0) {
-                        return Ok(());
+                        return give(at, Value::Empty);
                     }
                     give(at, Value::Record(kind, [&content[4..], none, none]))
                 }
@@ -501,10 +519,9 @@ impl Cells<'_> {
                     let index = long(content, 6).ok_or(BROKEN)?;
                     let known = |known: &Text| (known.index as usize).cmp(&index);
                     match self.strings.binary_search_by(known) {
-                        Ok(known) if self.strings[known].bytes > 0 => {
-                            give(at, Value::Shared(known))
-                        }
-                        _ => Ok(()),
+                        Ok(known) if self.strings[known].bytes == 0 => give(at, Value::Empty),
+                        Ok(known) => give(at, Value::Shared(known)),
+                        Err(_) => Ok(()),
                     }
                 }
                 FORMULA => {
@@ -515,7 +532,8 @@ impl Cells<'_> {
                     let (style, value) = (&content[4..6], &content[6..14]);
                     let (kind, content) = match *value {
                         // Text, which follows, or blank.
-                        [0 | 3, .., 0xFF, 0xFF] => return Ok(()),
+                        [0, .., 0xFF, 0xFF] => return Ok(()),
+                        [3, .., 0xFF, 0xFF] => return give(formula, Value::Empty),
                         [1, .., 0xFF, 0xFF] => (BOOL_OR_ERROR, [style, &value[2..3], &[0]]),
                         [2, .., 0xFF, 0xFF] => (BOOL_OR_ERROR, [style, &value[2..3], &[1]]),
                         [.., 0xFF, 0xFF] => return Err(BROKEN),
@@ -523,7 +541,7 @@ impl Cells<'_> {
                     };
                     give(formula, Value::Record(kind, content))
                 }
-                FORMULA_TEXT if word(content, 0) == Some(0) => Ok(()),
+                FORMULA_TEXT if word(content, 0) == Some(0) => give(formula, Value::Empty),
                 FORMULA_TEXT => give(formula, Value::Record(LABEL, [&[0, 0], content, none])),
                 _ => Ok(()),
             }
@@ -536,6 +554,9 @@ impl Cells<'_> {
         let (mut rows, mut columns) = ((u32::MAX, 0), (u32::MAX, 0));
         let mut size = 0;
         self.values(sheet, &mut |(row, column), value| {
+            if matches!(value, Value::Empty) {
+                return Ok(());
+            }
             rows = (row.min(rows.0), row.max(rows.1));
             columns = (column.min(columns.0), column.max(columns.1));
             if let Value::Shared(string) = value {
@@ -566,6 +587,10 @@ impl Batch {
         let (kind, [a, b, c]) = match value {
             Value::Shared(string) => {
                 self.places.push((at, Some(string)));
+                return Ok(());
+            }
+            Value::Empty => {
+                self.places.push((at, None));
                 return Ok(());
             }
             Value::Record(kind, content) => (kind, content),

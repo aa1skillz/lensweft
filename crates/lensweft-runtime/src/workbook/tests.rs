@@ -223,8 +223,10 @@ fn an_archive_that_unpacks_into_too_much_is_refused() {
     let names: Vec<_> = (0..=MAX_PARTS).map(|n| n.to_string()).collect();
     let parts: Vec<_> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
     assert_eq!(refused(&archive(&parts), "Data", ""), ReadError::TooLarge);
-    let tags = vec![b'<'; MAX_STRING_TAGS + 1];
-    let bomb = archive(&[("xl/sharedStrings.xml", &tags)]);
+    // Each empty string takes 24 bytes in memory.
+    let strings = "<si/>".repeat(MAX_TEXTS_HELD / 24 + 1);
+    let strings = format!("<sst>{strings}</sst>");
+    let bomb = archive(&[("xl/sharedStrings.xml", strings.as_bytes())]);
     assert_eq!(refused(&bomb, "Data", ""), ReadError::TooLarge);
 }
 
@@ -237,7 +239,6 @@ fn unpacks(parts: &[(&str, &[u8])]) -> Result<(), ReadError> {
         check: &|| Ok(()),
         refused: &refused,
     })
-    .map(|_| ())
 }
 
 #[test]
@@ -283,6 +284,86 @@ fn sheets_that_unpack_into_too_much_together_are_refused() {
     };
     assert_eq!(parts(b""), Ok(()));
     assert_eq!(parts(b" "), Err(ReadError::TooLarge));
+}
+
+/// Wherever the text begins and whatever is around it, it is counted as the
+/// library would decode it.
+#[test]
+fn the_length_of_a_long_text_is_that_of_its_letters() {
+    let long = "y".repeat(MAX_TABLE_TEXT - 10);
+    let cut = MAX_TABLE_TEXT / 2;
+    let (left, right) = long.split_at(cut);
+    let space = " ".repeat(40);
+    for (name, text, length) in [
+        ("plain", format!("<si><t>{long}</t></si>"), 0),
+        (
+            "sign in a name",
+            format!("<si><t a=\">>\" b='<'>{long}</t></si>"),
+            0,
+        ),
+        (
+            "comments",
+            format!(
+                "<!--><si><t>-->{long}<!-- > <t> --><si><t>{left}<!-- </t> -->{right}</t></si>"
+            ),
+            0,
+        ),
+        (
+            "quoted",
+            format!("<si><t>{left}<![CDATA[</t>]]>{right}</t></si>"),
+            4,
+        ),
+        (
+            "space",
+            format!("<si><t>{space}\n{left}{space}{right}&#32;\t</t></si>"),
+            40,
+        ),
+        (
+            "kept space",
+            format!("<si><t xml:space=\"preserve\"> {long}\r\n</t></si>"),
+            2,
+        ),
+        (
+            "entities",
+            format!("<si><t>&amp;{long}&#x1EBF;&#128039;</t></si>"),
+            8,
+        ),
+        (
+            "escapes",
+            format!("<si><t>_x0041_{long}_xD83D__xDCF7__x1EBF__x00G1_</t></si>"),
+            15,
+        ),
+        (
+            "phonetic",
+            format!("<si><t>{long}</t><rPh><t>{long}{long}</t></rPh></si>"),
+            0,
+        ),
+        (
+            "other prefix",
+            format!("<p:si><p:t>{long}</t></p:t></p:si>"),
+            0,
+        ),
+    ] {
+        let count = |more: usize| {
+            let text = text.replacen("yy", &"y".repeat(2 + more), 1);
+            texts::need(format!("<sst>{text}</sst>").as_bytes(), "sst").map(|_| ())
+        };
+        let real = MAX_TABLE_TEXT - 10 + length;
+        let room = MAX_TABLE_TEXT.saturating_sub(real);
+        if real <= MAX_TABLE_TEXT {
+            assert_eq!(count(room), Ok(()), "{name}");
+        }
+        let found = real.max(MAX_TABLE_TEXT + 1);
+        assert_eq!(
+            count(found - real),
+            Err(over_limit(
+                Quantity::TableText,
+                found as u64,
+                MAX_TABLE_TEXT
+            )),
+            "{name}"
+        );
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! One sheet of an .xlsx or .xls workbook as a table, without Excel. Only
 //! calamine interprets the content. The bounds here come first, because a
 //! small workbook can unpack into, or describe, any amount of data.
-mod long_text;
+mod texts;
 mod xls;
 
 use crate::{
@@ -15,8 +15,7 @@ use std::{
     borrow::Cow,
     cell::Cell,
     collections::HashSet,
-    io::{self, Cursor, Read, Seek, SeekFrom},
-    ops::Range,
+    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     panic::{catch_unwind, AssertUnwindSafe},
 };
 use zip::ZipArchive;
@@ -26,15 +25,14 @@ const MAX_PARTS: usize = 512;
 const MAX_UNPACKED: usize = 8 * 1024 * 1024;
 /// Sheets are read cell by cell, and shared strings are little more than text.
 const MAX_UNPACKED_CELLS: usize = 128 * 1024 * 1024;
-/// The shortest shared string is five bytes there and 24 in memory. A usual
-/// one has four tags.
-const MAX_STRING_TAGS: usize = 4 * MAX_TABLE_CELLS;
+/// What calamine may hold of texts while it reads: all shared strings, and up
+/// to four copies of the text that it is at.
+const MAX_TEXTS_HELD: usize = 196 * 1024 * 1024;
 /// Each short style element becomes a much larger value in memory.
 const MAX_STYLES: usize = 1024 * 1024;
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
 
-type LongTexts = Vec<(usize, Vec<Range<usize>>)>;
 type Check<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
 
 fn invalid<E>(_: E) -> ReadError {
@@ -141,19 +139,8 @@ pub(crate) fn sheet(
     let read = catch_unwind(AssertUnwindSafe(|| {
         let mut grid = Grid::new(area);
         if bytes.starts_with(b"PK\x03\x04") {
-            let long = unpacks_within_limits(checked())?;
-            if long.is_empty() {
-                read_xlsx(checked(), name, &mut grid, check)?;
-            } else {
-                let marked = long_text::marked(checked(), &long)?;
-                let reader = Checked {
-                    bytes: Cursor::new(&marked[..]),
-                    check,
-                    refused: &refused,
-                };
-                grid.marked = true;
-                read_xlsx(reader, name, &mut grid, check)?;
-            }
+            unpacks_within_limits(checked())?;
+            read_xlsx(checked(), name, &mut grid, check)?;
         } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
             xls::read(checked(), name, &mut grid, check)?;
         } else {
@@ -170,17 +157,15 @@ pub(crate) fn sheet(
 }
 
 /// Unpack every part once and count what comes out. Sizes that the archive
-/// states about itself prove nothing. Gives the texts that are too long for any
-/// table, by part.
-fn unpacks_within_limits(reader: Checked<'_>) -> Result<LongTexts, ReadError> {
+/// states about itself prove nothing.
+fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
     let mut archive = ZipArchive::new(reader).map_err(invalid)?;
     if archive.len() > MAX_PARTS {
         return Err(ReadError::TooLarge);
     }
     let large = !hides_a_workbook(&mut archive)?;
     let (mut left, mut left_cells) = (MAX_UNPACKED, MAX_UNPACKED_CELLS);
-    let mut tags = 0;
-    let mut long = Vec::new();
+    let mut texts = Vec::new();
     let mut buffer = [0; 4096];
     for index in 0..archive.len() {
         let mut part = archive.by_index(index).map_err(invalid)?;
@@ -189,33 +174,60 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<LongTexts, ReadError> {
             PartKind::Sheet | PartKind::Strings if large => &mut left_cells,
             _ => &mut left,
         };
-        let mut most = match kind {
+        let most = match kind {
             PartKind::Styles => MAX_STYLES.min(*left),
             _ => *left,
         };
-        let mut texts = long_text::Finder::default();
+        let mut size = 0;
         loop {
             let read = part.read(&mut buffer).map_err(invalid)?;
             if read == 0 {
                 break;
             }
-            most = most.checked_sub(read).ok_or(ReadError::TooLarge)?;
-            *left -= read;
-            if kind.has_texts() {
-                texts.feed(&buffer[..read]);
-            }
-            if kind == PartKind::Strings {
-                tags += buffer[..read].iter().filter(|byte| **byte == b'<').count();
-                if tags > MAX_STRING_TAGS {
-                    return Err(ReadError::TooLarge);
-                }
+            size += read;
+            if size > most {
+                return Err(ReadError::TooLarge);
             }
         }
-        if !texts.found.is_empty() {
-            long.push((index, texts.found));
+        *left -= size;
+        if matches!(kind, PartKind::Sheet | PartKind::Strings) {
+            texts.push((index, kind, size));
         }
     }
-    Ok(long)
+    texts_within_limits(&mut archive, &texts)
+}
+
+/// Refuse a text that is larger than a whole table may be, on any sheet, and
+/// texts that take too much memory together, before calamine reads them.
+fn texts_within_limits(
+    archive: &mut ZipArchive<Checked<'_>>,
+    parts: &[(usize, PartKind, usize)],
+) -> Result<(), ReadError> {
+    let largest = |of: PartKind| {
+        let sizes = parts.iter().filter(|(_, kind, _)| *kind == of);
+        sizes.map(|(_, _, size)| *size).max().unwrap_or(0)
+    };
+    let (strings, sheet) = (largest(PartKind::Strings), largest(PartKind::Sheet));
+    // `<si/>` is five bytes there and 24 in memory. Most files are small enough
+    // whatever they contain, and are not read once more.
+    if strings.max(sheet) <= MAX_TABLE_TEXT && 5 * strings + 4 * sheet <= MAX_TEXTS_HELD {
+        return Ok(());
+    }
+    let (mut kept, mut strings, mut sheet) = (0, 0, 0);
+    for (index, kind, _) in parts {
+        let part = BufReader::new(archive.by_index(*index).map_err(invalid)?);
+        if *kind == PartKind::Strings {
+            let need = texts::need(part, "sst")?;
+            kept = need.kept.max(kept);
+            strings = need.peak.max(strings);
+        } else {
+            sheet = texts::need(part, "sheetData")?.peak.max(sheet);
+        }
+    }
+    if strings.max(kept + sheet) > MAX_TEXTS_HELD {
+        return Err(ReadError::TooLarge);
+    }
+    Ok(())
 }
 
 /// What calamine takes a part for, by the name it looks for.
@@ -306,8 +318,6 @@ fn read_xlsx(
 
 struct Grid {
     area: Option<Area>,
-    /// Whether a text can stand for a longer one that was left out.
-    marked: bool,
     /// Only while the sheet is within the limits.
     cells: Vec<((u32, u32), String)>,
     count: usize,
@@ -321,7 +331,6 @@ impl Grid {
     fn new(area: Option<Area>) -> Self {
         Self {
             area,
-            marked: false,
             cells: Vec::new(),
             count: 0,
             text: 0,
@@ -338,19 +347,7 @@ impl Grid {
         if text.is_empty() {
             return;
         }
-        let widen = |span: Option<(u32, u32)>, at: u32| match span {
-            None => Some((at, at)),
-            Some((low, high)) => Some((at.min(low), at.max(high))),
-        };
-        self.rows = widen(self.rows, at.0);
-        self.columns = widen(self.columns, at.1);
-        let length = if self.marked {
-            long_text::length(&text)
-        } else {
-            text.len()
-        };
-        self.text = self.text.saturating_add(length);
-        self.count += 1;
+        self.measure(at, text.len());
         if self.text > MAX_TABLE_TEXT || self.count > MAX_TABLE_CELLS {
             // Only count from here on, to say how large the sheet is.
             self.cells = Vec::new();
@@ -361,9 +358,53 @@ impl Grid {
         }
     }
 
+    fn measure(&mut self, at: (u32, u32), length: usize) {
+        if length == 0 {
+            return;
+        }
+        let widen = |span: Option<(u32, u32)>, at: u32| match span {
+            None => Some((at, at)),
+            Some((low, high)) => Some((at.min(low), at.max(high))),
+        };
+        self.rows = widen(self.rows, at.0);
+        self.columns = widen(self.columns, at.1);
+        self.text = self.text.saturating_add(length);
+        self.count += 1;
+    }
+
+    /// An empty text that replaces a value from before, if there is one.
+    fn clear(&mut self, at: (u32, u32)) {
+        if self.text <= MAX_TABLE_TEXT && self.count <= MAX_TABLE_CELLS {
+            self.cells.push((at, String::new()));
+        }
+    }
+
+    /// Of two texts for one cell, the last counts.
+    fn settle(&mut self) {
+        if self.cells.is_sorted_by(|a, b| a.0 < b.0) {
+            return;
+        }
+        self.cells.sort_by_key(|cell| cell.0);
+        let mut last = std::mem::take(&mut self.cells);
+        last.reverse();
+        last.dedup_by_key(|cell| cell.0);
+        last.reverse();
+        *self = Self {
+            cells: last,
+            ..Self::new(self.area)
+        };
+        for index in 0..self.cells.len() {
+            let ((row, column), text) = &self.cells[index];
+            let (row, column, length) = (*row, *column, text.len());
+            self.measure((row, column), length);
+        }
+    }
+
     /// Blank rows after the last value are not part of the table. Blank cells
     /// between values are empty text.
     fn table(mut self, check: &Check<'_>) -> Result<DataTable, ReadError> {
+        self.settle();
+        self.cells.retain(|cell| !cell.1.is_empty());
         let (Some((first, last)), Some(columns)) = (self.rows, self.columns) else {
             return Err(ReadError::InvalidHeader);
         };
@@ -377,10 +418,6 @@ impl Grid {
         let area = u64::from(height) * u64::from(width);
         Quantity::TableCells.within(area.max(self.count as u64), MAX_TABLE_CELLS)?;
         Quantity::TableText.within(self.text as u64, MAX_TABLE_TEXT)?;
-        // Usually they are in order. Of two values for one cell, the last counts.
-        if !self.cells.is_sorted_by_key(|cell| cell.0) {
-            self.cells.sort_by_key(|cell| cell.0);
-        }
         // From the end, so that the memory for cells is given back on the way.
         let mut rows = Vec::with_capacity(height as usize);
         for row in (first..=last).rev() {
@@ -388,10 +425,7 @@ impl Grid {
             let mut cells = vec![String::new(); width as usize];
             while self.cells.last().is_some_and(|((at, _), _)| *at == row) {
                 if let Some(((_, column), text)) = self.cells.pop() {
-                    let cell = &mut cells[(column - columns.0) as usize];
-                    if cell.is_empty() {
-                        *cell = text;
-                    }
+                    cells[(column - columns.0) as usize] = text;
                 }
             }
             if self.cells.len() < self.cells.capacity() / 2 {
