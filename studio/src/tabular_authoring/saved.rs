@@ -3,7 +3,7 @@
 //! columns. They prove nothing about a file: a run still looks for each one.
 use crate::studio::*;
 use lensweft_editor::{
-    Input, Scope,
+    CatalogAction, Input, Scope,
     workflow::column_identity::{
         ColumnRef,
         authoring_provider::{SavedColumn, SavedTableTarget},
@@ -41,6 +41,21 @@ const TABLE_STEPS: [&str; 6] = [
     "data.deduplicate",
     "data.join",
 ];
+
+/// A saved table step and the names of the inputs that hold its tables.
+fn table_sources(action: &Action) -> Option<(&CatalogAction, &'static [&'static str])> {
+    let Action::Catalog(node) = action else {
+        return None;
+    };
+    (action.version() == 1 && TABLE_STEPS.contains(&action.id())).then(|| {
+        let sources: &[&str] = if action.id() == "data.join" {
+            &["left", "right"]
+        } else {
+            &["table"]
+        };
+        (node, sources)
+    })
+}
 
 /// How a form names a column of its step. One that is not among the choices is
 /// named as it was saved.
@@ -250,6 +265,16 @@ impl Studio {
         )
     }
 
+    /// Whether Properties shows "Edit table step" for this step.
+    pub(in crate::studio) fn offers_table_edit(&self, action: &Action) -> bool {
+        table_sources(action).is_some_and(|(node, sources)| {
+            sources.iter().all(|key| {
+                matches!(node.bindings().inputs.get(*key),
+                    Some(Input::Variable(table)) if self.table_is_known(table))
+            })
+        })
+    }
+
     pub(in crate::studio) fn saved_table_properties(
         &self,
         draft: &Draft,
@@ -257,18 +282,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let Action::Catalog(node) = action else {
-            return None;
-        };
-        if action.version() != 1 || !TABLE_STEPS.contains(&action.id()) {
-            return None;
-        }
-        let join = action.id() == "data.join";
-        let sources = if join {
-            &["left", "right"][..]
-        } else {
-            &["table"][..]
-        };
+        let (node, sources) = table_sources(action)?;
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;
         let label = self

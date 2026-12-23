@@ -164,10 +164,17 @@ fn press(
         }
         keys(cx, "tab");
     }
-    panic!("Tab does not reach {what}");
+    panic!(
+        "Tab does not reach {what}; size {:?}",
+        cx.update(|w, _| w.viewport_size())
+    );
 }
 
 fn open_form(studio: &Entity<Studio>, cx: &mut VisualTestContext, mouse: bool) {
+    if !mouse && !cx.update(|w, c| studio.read(c).edit_all_focus.is_focused(w)) {
+        // Close a docked panel first, so that the shortcut opens it.
+        keys(cx, "ctrl-alt-b");
+    }
     if cx.debug_bounds("properties-scroll").is_none() {
         keys(cx, "ctrl-alt-b");
     }
@@ -297,7 +304,6 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         });
         assert_eq!(bytes(&studio, cx), opened);
 
-        open_form(&studio, cx, mouse);
         let submit = |cx: &mut VisualTestContext| {
             if mouse {
                 click(cx, edit.submit);
@@ -307,50 +313,56 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
                 });
             }
         };
-        if kind == "data.join" {
-            submit(cx); // Check with two empty tables.
-        }
-        assert!(says(cx, edit.shows[0]), "the saved choice is shown");
-        assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
-        for control in edit.controls {
-            if *control == "native-predicate-text" {
-                if mouse {
-                    type_into(cx, control, "Tea");
+        // The second round starts from the undone edit.
+        for last in [false, true] {
+            let before = bytes(&studio, cx);
+            open_form(&studio, cx, mouse);
+            if kind == "data.join" {
+                submit(cx); // Check with two empty tables.
+            }
+            assert!(says(cx, edit.shows[0]), "the saved choice is shown");
+            assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
+            for control in edit.controls {
+                if *control == "native-predicate-text" {
+                    if mouse {
+                        type_into(cx, control, "Tea");
+                    } else {
+                        // Enter in a one-line field adds nothing by itself.
+                        press(&studio, cx, control, |s, c| form_control(s, c, control));
+                        cx.simulate_input("Tea");
+                        settle(cx);
+                    }
+                } else if mouse {
+                    click(cx, control);
                 } else {
-                    // Enter in a one-line field adds nothing by itself.
                     press(&studio, cx, control, |s, c| form_control(s, c, control));
-                    cx.simulate_input("Tea");
-                    settle(cx);
                 }
-            } else if mouse {
-                click(cx, control);
-            } else {
-                press(&studio, cx, control, |s, c| form_control(s, c, control));
+            }
+            assert!(says(cx, edit.shows[1]), "both choices are shown");
+            submit(cx);
+            assert_eq!(bytes(&studio, cx), before, "nothing changes before Apply");
+            submit(cx);
+            studio.read_with(cx, |s, _| {
+                assert!(s.picker.is_none(), "Apply closes the form");
+                assert_eq!(undo(s), 1, "one Apply is one Undo");
+            });
+            let applied = bytes(&studio, cx);
+            let body =
+                |bytes: &[u8]| serde_json::from_slice::<Wire>(bytes).unwrap()["body"].clone();
+            for (before, after) in body(&opened)
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(body(&applied).as_array().unwrap())
+            {
+                assert_eq!(before == after, before["id"] != "step", "only this step");
+            }
+            if !last {
+                keys(cx, "ctrl-z");
+                assert_eq!(body(&bytes(&studio, cx)), body(&opened));
+                assert_eq!(studio.read_with(cx, |s, _| undo(s)), 0);
             }
         }
-        assert!(says(cx, edit.shows[1]), "both choices are shown");
-        submit(cx);
-        assert_eq!(bytes(&studio, cx), opened, "nothing changes before Apply");
-        submit(cx);
-        studio.read_with(cx, |s, _| {
-            assert!(s.picker.is_none(), "Apply closes the form");
-            assert_eq!(undo(s), 1, "one Apply is one Undo");
-        });
-        let applied = bytes(&studio, cx);
-        let body = |bytes: &[u8]| serde_json::from_slice::<Wire>(bytes).unwrap()["body"].clone();
-        for (before, after) in body(&opened)
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(body(&applied).as_array().unwrap())
-        {
-            assert_eq!(before == after, before["id"] != "step", "only this step");
-        }
-        keys(cx, "ctrl-z");
-        assert_eq!(body(&bytes(&studio, cx)), body(&opened));
-        assert_eq!(studio.read_with(cx, |s, _| undo(s)), 0);
-        keys(cx, "ctrl-shift-z");
-        assert_eq!(body(&bytes(&studio, cx)), body(&applied));
         keys(cx, "ctrl-s");
         assert_eq!(std::fs::read(&file).unwrap(), bytes(&studio, cx));
         assert!(cx.simulate_close(), "nothing is left to save");

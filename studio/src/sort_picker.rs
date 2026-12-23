@@ -808,16 +808,13 @@ impl Studio {
             })
             .children(state.keys.iter().enumerate().map(|(index, key)| {
                 let caption = column_label(&state.columns, &state.ambiguous, &key.column, locale);
+                let text = format!("{}. {} · {}", index + 1, caption, direction(key.direction));
 
                 div()
                     .id(("sort-picker-ordered-key", index))
                     .role(Role::Label)
-                    .child(format!(
-                        "{}. {} · {}",
-                        index + 1,
-                        caption,
-                        direction(key.direction)
-                    ))
+                    .aria_label(text.clone())
+                    .child(text)
             }))
     }
 }
