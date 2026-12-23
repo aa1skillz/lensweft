@@ -245,7 +245,7 @@ fn loop_keyboard_author_save_reopen_run(app: &mut TestAppContext) {
         add_loop(cx, locale, "Part");
         assert_eq!(undo_depth(&studio, cx), 2, "one undo for the loop");
         let authored = body(&studio, cx);
-        assert_eq!(authored[1]["type"], "for_each");
+        assert_eq!(authored[1]["kind"], "for_each");
         assert_eq!(authored[1]["items"], authored[0]["outputs"]["parts"]);
         let loop_id = selected(&studio, cx);
         assert_eq!(authored[1]["id"], loop_id.as_str());
@@ -334,17 +334,17 @@ fn text(id: &str, name: &str) -> Value {
     json!({"id":id,"name":name,"type":"Text","scope":"local"})
 }
 fn split(id: &str, output: &str, value: &str) -> Value {
-    json!({"type":"action","id":id,"action":"text.split","action_version":1,
-        "inputs":{"text":{"kind":"literal","type":"Text","value":value},
-                  "delimiter":{"kind":"literal","type":"Text","value":","}},
+    json!({"kind":"action","id":id,"action":"text.split","version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":value}},
+                  "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},
         "outputs":{"parts":output}})
 }
 fn trim(id: &str, source: &str, output: &str) -> Value {
-    json!({"type":"action","id":id,"action":"text.trim","action_version":1,
+    json!({"kind":"action","id":id,"action":"text.trim","version":1,
         "inputs":{"text":{"kind":"variable","id":source}},"outputs":{"text":output}})
 }
 fn each(id: &str, items: &str, item: &str, body: Value) -> Value {
-    json!({"type":"for_each","id":id,"items":items,"item":item,"body":body})
+    json!({"kind":"for_each","id":id,"items":items,"item":item,"body":body})
 }
 
 /// Two lists, one loop holding a Trim and a nested loop, then a last Trim.
@@ -455,7 +455,7 @@ fn loop_moves_duplicates_and_deletes_with_its_body(app: &mut TestAppContext) {
         let copied = body(&studio, cx);
         assert_eq!(copied[2], original[2]);
         let copy = &copied[3];
-        assert_eq!(copy["type"], "for_each");
+        assert_eq!(copy["kind"], "for_each");
         assert_eq!(selected(&studio, cx), copy["id"].as_str().unwrap());
         assert_eq!(copy["items"], "files");
         assert_ne!(copy["item"], "file");

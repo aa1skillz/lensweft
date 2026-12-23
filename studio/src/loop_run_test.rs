@@ -10,9 +10,9 @@ fn loop_run_draft(files: &str, lines: &str) -> Draft {
             {"id":"one","name":"One","type":"Text","scope":"local"},
             {"id":"two","name":"Two","type":"Text","scope":"local"}],
         "body":[loop_split("make_files","files",files), loop_split("make_lines","lines",lines),
-            {"type":"for_each","id":"outer","items":"files","item":"file","body":[
+            {"kind":"for_each","id":"outer","items":"files","item":"file","body":[
                 loop_replace("swap","file","one"),
-                {"type":"for_each","id":"inner","items":"lines","item":"line","body":[
+                {"kind":"for_each","id":"inner","items":"lines","item":"line","body":[
                     loop_replace("swap_line","line","two")]}]}]});
     let bytes = serde_json::to_vec(&raw).unwrap();
     let lensweft_editor::workflow::OpenedWorkflow::Editable(workflow) =
@@ -24,17 +24,17 @@ fn loop_run_draft(files: &str, lines: &str) -> Draft {
 }
 
 fn loop_split(id: &str, output: &str, value: &str) -> serde_json::Value {
-    serde_json::json!({"type":"action","id":id,"action":"text.split","action_version":1,
-        "inputs":{"text":{"kind":"literal","type":"Text","value":value},
-                  "delimiter":{"kind":"literal","type":"Text","value":","}},
+    serde_json::json!({"kind":"action","id":id,"action":"text.split","version":1,
+        "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":value}},
+                  "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},
         "outputs":{"parts":output}})
 }
 
 fn loop_replace(id: &str, source: &str, output: &str) -> serde_json::Value {
-    serde_json::json!({"type":"action","id":id,"action":"text.replace","action_version":1,
+    serde_json::json!({"kind":"action","id":id,"action":"text.replace","version":1,
         "inputs":{"text":{"kind":"variable","id":source},
-                  "from":{"kind":"literal","type":"Text","value":"SECRET"},
-                  "to":{"kind":"literal","type":"Text","value":"x".repeat(2000)}},
+                  "from":{"kind":"literal","value":{"type":"Text","value":"SECRET"}},
+                  "to":{"kind":"literal","value":{"type":"Text","value":"x".repeat(2000)}}},
         "outputs":{"text":output}})
 }
 
@@ -132,11 +132,11 @@ fn loop_run_empty_list_says_no_items(app: &mut TestAppContext) {
     for locale in [Locale::En, Locale::Vi] {
         let mut raw: serde_json::Value =
             serde_json::from_slice(&loop_run_draft("a", "b").workflow_bytes()).unwrap();
-        raw["body"][0] = serde_json::json!({"type":"action","id":"make_files","action":"list.slice",
-            "action_version":1,
+        raw["body"][0] = serde_json::json!({"kind":"action","id":"make_files","action":"list.slice",
+            "version":1,
             "inputs":{"parts":{"kind":"variable","id":"lines"},
-                      "start":{"kind":"literal","type":"Integer","value":0},
-                      "count":{"kind":"literal","type":"Integer","value":0}},
+                      "start":{"kind":"literal","value":{"type":"Integer","value":0}},
+                      "count":{"kind":"literal","value":{"type":"Integer","value":0}}},
             "outputs":{"parts":"files"}});
         let body = raw["body"].as_array_mut().unwrap();
         body.swap(0, 1);

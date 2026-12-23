@@ -1984,7 +1984,7 @@ mod tests {
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 23),
-                    (Group::Data, 26),
+                    (Group::Data, 27),
                     (Group::Clipboard, 2),
                 ]
             );
