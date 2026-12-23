@@ -31529,6 +31529,16 @@ fn variable_picker_pages_canonical_choices_before_staging(cx: &mut TestAppContex
         }
         assert!(cx.debug_bounds("variable-picker-next").is_none());
         assert!(cx.debug_bounds("binding-source-match-source_00").is_none());
+        cx.simulate_keystrokes("tab space");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                binding_form(s).rows[0].selected().unwrap().0.as_str(),
+                "source_16"
+            );
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_keystrokes("shift-tab");
         cx.simulate_input("source_09");
         cx.run_until_parked();
         assert!(cx.debug_bounds("binding-source-match-source_09").is_some());
@@ -31585,6 +31595,7 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
             });
         };
         let open = |cx: &mut VisualTestContext, action: &str| {
+            eprintln!("Opening {action} at {width}");
             frame(cx);
             cx.simulate_keystrokes("a");
             cx.simulate_input(action);
