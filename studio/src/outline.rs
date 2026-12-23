@@ -1564,10 +1564,17 @@ impl Studio {
                 )
             })
             .when_some(reveal_condition, |bar, (target, title, scope)| {
-                let label = locale.label(Msg::Source(
-                    "Reveal browsed condition in Designer",
-                    "Hiện điều kiện đang duyệt trong Trình thiết kế",
-                ));
+                let label = locale.label(if draft.is_loop(&target.node) {
+                    Msg::Source(
+                        "Reveal browsed loop in Designer",
+                        "Hiện vòng lặp đang duyệt trong Trình thiết kế",
+                    )
+                } else {
+                    Msg::Source(
+                        "Reveal browsed condition in Designer",
+                        "Hiện điều kiện đang duyệt trong Trình thiết kế",
+                    )
+                });
                 let description = format!("{label}: {title} · {scope}");
                 let keyboard = target.clone();
                 bar.child(

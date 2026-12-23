@@ -1844,9 +1844,13 @@ mod tests {
 
         let mut checked = 0;
         for row in Filter::default().results("") {
-            let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
             let path = super::library_icon(row).asset();
-            assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            if row.is_loop() {
+                assert_eq!(path, "refresh.svg");
+            } else {
+                let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
+                assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            }
             let mask = Assets
                 .load(path)
                 .unwrap()
@@ -1856,7 +1860,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 89); // 83 insertable and 6 view-only.
+        assert_eq!(checked, 90); // 84 insertable and 6 view-only.
     }
 
     #[test]
@@ -2044,6 +2048,7 @@ mod tests {
                     ("list.contains", 1),
                     ("list.slice", 1),
                     ("list.reverse", 1),
+                    (crate::catalog::LOOP_ID, 1),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
@@ -2063,7 +2068,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 83);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 84);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

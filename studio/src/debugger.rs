@@ -836,6 +836,13 @@ impl Panel {
             .map(|step| &step.id)
     }
 
+    /// The selected step is directly inside a loop, not an If.
+    fn in_loop(&self) -> bool {
+        self.row()
+            .and_then(|row| row.path.as_ref())
+            .is_some_and(|(_, arm)| *arm == Branch::Body)
+    }
+
     fn arm_child(&self, arm: Branch) -> Option<(usize, &Step)> {
         self.draft_search()?;
         let parent = self.row().filter(|row| !row.action)?;
@@ -2047,6 +2054,12 @@ impl Studio {
     ) -> gpui::Stateful<Div> {
         let caption = self.locale.label(if paint.returns {
             Msg::Source("Back to finding", "Về bước có vấn đề")
+        } else if self
+            .document
+            .editable()
+            .is_some_and(|draft| draft.is_loop(&paint.target))
+        {
+            Msg::Source("Inspect enclosing loop", "Xem vòng lặp chứa bước")
         } else {
             Msg::Source("Inspect controlling If", "Xem If điều khiển")
         });
@@ -3668,9 +3681,14 @@ impl Studio {
                     }),
                 ),
                 Pick::Show => ("debugger-show-step", label(Msg::DebuggerShow)),
-                Pick::ShowCondition => {
-                    ("debugger-show-condition", label(Msg::DraftRevealCondition))
-                }
+                Pick::ShowCondition => (
+                    "debugger-show-condition",
+                    label(if panel.in_loop() {
+                        Msg::Source("Show enclosing loop", "Hiện vòng lặp chứa bước")
+                    } else {
+                        Msg::DraftRevealCondition
+                    }),
+                ),
                 Pick::Location => (
                     "debugger-step-location",
                     label(Msg::Source("Step location", "Vị trí bước")),
@@ -3704,7 +3722,11 @@ impl Studio {
                 Pick::Arm(Branch::Else) => ("debugger-else-child", label(Msg::ElseBranch)),
                 Pick::ParentInList => (
                     "debugger-parent-in-list",
-                    label(Msg::Source("Parent If in list", "If cha trong danh sách")),
+                    label(if panel.in_loop() {
+                        Msg::Source("Parent loop in list", "Vòng lặp cha trong danh sách")
+                    } else {
+                        Msg::Source("Parent If in list", "If cha trong danh sách")
+                    }),
                 ),
                 Pick::Mark => (
                     "debugger-mark",

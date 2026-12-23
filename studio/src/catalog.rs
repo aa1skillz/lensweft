@@ -2845,6 +2845,15 @@ mod tests {
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
+            if entry.is_loop() {
+                // The only container row: the contract lists it as control flow, not as an action.
+                let control = resolve(entry.id, None).unwrap();
+                assert_eq!(control.id, entry.id);
+                assert!(!matches!(control.kind, Kind::Action(_)));
+                assert!(entry.can_insert() && !entry.uses_binding_form());
+                assert_eq!(entry.fields().count(), 0);
+                continue;
+            }
             let canonical = resolve(entry.id, Some(entry.version)).unwrap();
             let Kind::Action(action) = &canonical.kind else {
                 panic!("expected action {}", entry.id);
