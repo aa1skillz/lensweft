@@ -28690,10 +28690,6 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
         let authored = snapshot(&studio, cx);
         cx.simulate_keystrokes("ctrl-f5");
         frame(cx);
-        let run = cx
-            .debug_bounds("runtime-v1-submit")
-            .expect("actual Run dialog");
-        cx.simulate_click(run.center(), Default::default());
         for _ in 0..10 {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));
@@ -29152,7 +29148,6 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
             cx.simulate_keystrokes("ctrl-f5");
             frame(cx);
         }
-        click(cx, "runtime-v1-submit");
         for _ in 0..16 {
             cx.executor().advance_clock(Duration::from_millis(20));
             frame(cx);
@@ -31666,7 +31661,6 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
         });
         cx.simulate_keystrokes("ctrl-f5");
         frame(cx);
-        click(cx, "runtime-v1-submit");
         for _ in 0..16 {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));

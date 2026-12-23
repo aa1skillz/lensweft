@@ -2529,7 +2529,9 @@ impl Action {
                 if let Some(expected) = prior.filter(|ty| {
                     matches!(field.role, Role::Input | Role::VariableInput)
                         && (ty.matches(&field.ty)
-                            || (ty, &field.ty) == (&Scalar::Text, &FieldType::FilePath))
+                            // Computed Text can fill a path. Any other type
+                            // follows the ordinary FilePath rules below.
+                            || field.ty == FieldType::FilePath && variable.ty == *ty)
                         && (variable.scope != Scope::Input
                             || matches!(ty, Scalar::List | Scalar::Json))
                 }) {

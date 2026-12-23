@@ -1532,12 +1532,13 @@ mod tests {
                 w.refresh();
                 w.draw(c).clear(c);
             });
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            assert!(test.debug_bounds("runtime-v1-submit").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.in_memory.is_some() && s.test_panel.is_none());
                 assert_eq!(
-                    s.in_memory_generation, generation,
-                    "Run setup is not execution"
+                    s.in_memory_generation,
+                    generation + 1,
+                    "nothing to ask, so Run starts"
                 );
             });
             test.simulate_keystrokes("escape");

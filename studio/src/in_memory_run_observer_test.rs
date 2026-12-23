@@ -52,7 +52,7 @@ fn open_setup(
         c.notify();
     });
     test.run_until_parked();
-    test.simulate_keystrokes("ctrl-f5");
+    open_run_setup(&studio, test);
     test.run_until_parked();
     (studio, test)
 }

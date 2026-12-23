@@ -9,9 +9,10 @@ mod run_files_journey {
 
     const ROWS: &str = "Region,Item\nNorth,Tea\nSouth,Ink\nNorth,Pen\nEast,Cup\n";
 
-    /// Scoped reads refuse the overlay file systems of build containers.
+    /// Scoped reads need one plain local file system from the root down, so
+    /// these tests cannot pass on the overlay disk of a build container.
     fn folder() -> tempfile::TempDir {
-        tempfile::tempdir_in("/dev/shm").unwrap()
+        tempfile::tempdir().unwrap()
     }
 
     fn settle(cx: &mut VisualTestContext) {
@@ -231,7 +232,7 @@ mod run_files_journey {
             ]);
             let (studio, cx) = mount(app, &flow(tables, json!([])), locale, dark);
             // The workflow asks for a file that does not exist here.
-            author(&studio, cx, "/dev/shm/lensweft-missing/orders.csv");
+            author(&studio, cx, "/lensweft-missing/orders.csv");
             let before =
                 studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
             cx.simulate_resize(size(px(bounds.0), px(bounds.1)));
@@ -395,11 +396,7 @@ mod run_files_journey {
             let (studio, cx) = mount(app, &flow(variables, body), locale, false);
             setup(cx);
             click(cx, "run-file-confirm-0");
-            assert!(
-                says(cx, locale.label(Msg::Source("Ready:", "Sẵn sàng:"))),
-                "{}",
-                cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
-            );
+            assert!(says(cx, locale.label(Msg::Source("Ready:", "Sẵn sàng:"))));
             std::fs::write(&path, "Region,Item\nWest,Secret\n").unwrap();
             click(cx, "runtime-v1-submit");
             wait_for(cx, "run-results-reading");
@@ -425,7 +422,7 @@ mod run_files_journey {
 
     #[gpui::test]
     fn an_answer_for_a_closed_setup_is_dropped(app: &mut TestAppContext) {
-        let path = PathBuf::from("/dev/shm/lensweft-missing/orders.csv");
+        let path = PathBuf::from("/lensweft-missing/orders.csv");
         let body = json!([read_step("one", literal(&path), "first")]);
         let variables = json!([table("first", "output")]);
         let (studio, cx) = mount(app, &flow(variables, body), Locale::En, false);

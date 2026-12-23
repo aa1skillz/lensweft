@@ -3031,6 +3031,12 @@ mod tests {
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
 
+    /// Run setup without starting, which the user's Run skips when the
+    /// workflow asks for nothing. Tests set the hooks of a run in it.
+    fn open_run_setup(studio: &Entity<Studio>, test: &mut VisualTestContext) {
+        studio.update_in(test, |s, w, c| s.open_in_memory(None, w, c));
+    }
+
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
         app: &mut TestAppContext,
@@ -3120,7 +3126,7 @@ mod tests {
                 )
             };
             let before = studio.read_with(test, snapshot);
-            test.simulate_keystrokes("ctrl-f5");
+            open_run_setup(&studio, test);
             draw(test);
             let (hold, limit) = studio.read_with(test, |s, _| {
                 let p = s.in_memory.as_ref().unwrap();
@@ -3362,8 +3368,6 @@ mod tests {
             assert!(test.debug_bounds("r4-run-terminal-mark-first").is_none());
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
-            let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-            test.simulate_click(submit.center(), Default::default());
             for _ in 0..16 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
@@ -3815,12 +3819,7 @@ mod tests {
             draw(test);
             let before = studio.read_with(test, snapshot);
             assert_eq!(before.0, wire);
-            if locale == Locale::En {
-                let hit = test.debug_bounds("runtime-v1-run").unwrap();
-                test.simulate_click(hit.center(), Modifiers::default());
-            } else {
-                test.simulate_keystrokes("ctrl-f5");
-            }
+            open_run_setup(&studio, test);
             draw(test);
             let (old_launch, old_back) = studio.read_with(test, |s, _| {
                 let panel = s.in_memory.as_ref().unwrap();
@@ -4022,7 +4021,7 @@ mod tests {
                 test.simulate_keystrokes("shift-f5 escape");
                 draw(test);
                 assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
-                test.simulate_keystrokes("ctrl-f5");
+                open_run_setup(&studio, test);
                 draw(test);
                 if toolbar_stop {
                     studio.update_in(test, |s, w, c| {
@@ -5069,8 +5068,6 @@ mod tests {
             let before = studio.read_with(test, snapshot);
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
-            let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-            test.simulate_click(submit.center(), Modifiers::default());
             for _ in 0..10 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
@@ -5261,7 +5258,7 @@ mod tests {
                 generation
             );
             if locale == Locale::En {
-                test.simulate_keystrokes("ctrl-f5");
+                open_run_setup(&studio, test);
             } else {
                 test.simulate_click(recheck.center(), Modifiers::default());
             }
@@ -5597,10 +5594,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            assert!(test.debug_bounds("runtime-v1-submit").is_none());
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
-                before.2
+                before.2 + 1,
+                "nothing to ask, so Run starts"
             );
         }
     }
@@ -5740,10 +5738,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            assert!(test.debug_bounds("runtime-v1-submit").is_none());
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
-                before.2
+                before.2 + 1,
+                "nothing to ask, so Run starts"
             );
         }
     }

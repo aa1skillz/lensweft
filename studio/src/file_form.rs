@@ -6486,6 +6486,7 @@ impl Studio {
                     } else {lensweft_editor::PriorTextTarget::Insert(&picker.target.slot)};
                     row.configure_pure(draft,target,entry,current,(theme,locale),cx);
                 }
+                row.offer_computed_paths(draft, &picker.target.slot, entry, current, &names, locale);
                 if prior_text_insert && prior_text_picker::source(entry,f)
                     && let Ok(earlier)=prior_text_picker::outputs(draft,&picker.target,entry,f,None) {
                     row.choices.extend(earlier.into_iter().filter_map(|id| {
