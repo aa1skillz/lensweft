@@ -7,7 +7,7 @@ const MAX_QUERY_BYTES: usize = 256;
 
 /// Preserve original row order. None refuses an oversized UTF-8 query without
 /// truncation or choosing anything. IDs never pass through the folded captions.
-pub(super) fn matching_indices<T>(
+pub(in crate::studio) fn matching_indices<T>(
     query: &str,
     eligible: &[(T, String)],
     stable_id: fn(&T) -> &str,

@@ -9,13 +9,16 @@ use lensweft_runtime::{
 };
 use lensweft_wait::Deadline;
 use sha2::{Digest, Sha256};
-use std::{num::NonZeroU64, sync::mpsc, time::Duration};
+use std::{collections::VecDeque, num::NonZeroU64, sync::mpsc, time::Duration};
 
 #[path = "run_summary.rs"]
 mod run_summary;
 
 #[path = "run_dock_tools.rs"]
 mod tools;
+
+#[path = "in_memory_run_observer.rs"]
+mod observer;
 
 #[path = "in_memory_run_field_check.rs"]
 mod field_check;
@@ -26,6 +29,8 @@ struct DockNavigation {
     additional_focus: Vec<FocusHandle>,
     /// Focusable children of a scrolled view, by child index.
     rows: Option<(ScrollHandle, Vec<(usize, FocusHandle)>)>,
+    /// Controls at any depth of a scrolled view, by painted place.
+    placed: Option<(ScrollHandle, Vec<run_results::Placed>)>,
 }
 
 impl DockNavigation {
@@ -34,6 +39,7 @@ impl DockNavigation {
             order,
             additional_focus: Vec::new(),
             rows: None,
+            placed: None,
         }
     }
 }
@@ -101,6 +107,8 @@ pub(super) struct Panel {
     dock_toggle: FocusHandle,
     dock_chip: FocusHandle,
     reveal_observation: FocusHandle,
+    observe: FocusHandle,
+    observing: bool,
     run_again: FocusHandle,
     collapsed: bool,
     forced_compact: bool,
@@ -113,6 +121,8 @@ pub(super) struct Panel {
     hold_terminal_delivery: Rc<std::cell::Cell<bool>>,
     #[cfg(test)]
     observation_batch_limit: Rc<std::cell::Cell<usize>>,
+    #[cfg(test)]
+    worker_pause: Rc<RefCell<Option<observer::WorkerPause>>>,
     active: Option<Active>,
 }
 
@@ -271,12 +281,11 @@ impl Panel {
         } else if active.requested_stop {
             Stopping
         } else if active
-            .latest
-            .as_ref()
+            .latest()
             .is_some_and(|u| u.event.phase == Phase::Started)
         {
             Running
-        } else if active.latest.is_some() {
+        } else if active.latest().is_some() {
             AwaitingReport
         } else {
             Checking
@@ -338,12 +347,21 @@ struct Active {
     workflow: Id,
     revision: u64,
     identity: RunIdentity,
-    latest: Option<StepUpdate>,
+    /// The newest received step events, oldest first.
+    observed: VecDeque<StepUpdate>,
+    /// The bounded channel dropped at least one event before a received one.
+    missed_events: bool,
     sent_inputs: Vec<run_results::SentInput>,
     summary: Option<run_summary::Summary>,
     requested_stop: bool,
     disconnected: bool,
     report: Option<RunReport>,
+}
+
+impl Active {
+    fn latest(&self) -> Option<&StepUpdate> {
+        self.observed.back()
+    }
 }
 
 /// One truthful mark from the latest admitted observation only. The live
@@ -739,7 +757,7 @@ impl Studio {
         if active.report.is_some() || active.disconnected {
             return None;
         }
-        let event = active.latest.as_ref()?;
+        let event = active.latest()?;
         let draft = self.document.editable()?;
         // The incumbent sequence lookup handles nested authored nodes. No
         // synthetic target or cross-document selection is manufactured.
@@ -875,7 +893,7 @@ impl Studio {
         if active.report.is_some() || active.disconnected {
             return None;
         }
-        let observed = active.latest.as_ref()?;
+        let observed = active.latest()?;
         (observed.event.node == *node).then_some(NodeObservationMark(observed.event.phase))
     }
 
@@ -1036,6 +1054,8 @@ impl Studio {
             dock_toggle: c.focus_handle().tab_stop(true),
             dock_chip: c.focus_handle().tab_stop(true),
             reveal_observation: c.focus_handle().tab_stop(true),
+            observe: c.focus_handle().tab_stop(true),
+            observing: false,
             run_again: c.focus_handle().tab_stop(true),
             collapsed: false,
             forced_compact: !Panel::can_expand(w),
@@ -1048,6 +1068,8 @@ impl Studio {
             hold_terminal_delivery: Rc::new(std::cell::Cell::new(false)),
             #[cfg(test)]
             observation_batch_limit: Rc::new(std::cell::Cell::new(16)),
+            #[cfg(test)]
+            worker_pause: Rc::default(),
             active: None,
         });
         let focus = if !Panel::can_expand(w) {
@@ -1209,6 +1231,42 @@ impl Studio {
         c.notify();
     }
 
+    /// Open, turn or close a page of this exact report. Reads nothing new:
+    /// the values were already published to this visit.
+    fn invoke_in_memory_page(
+        &mut self,
+        identity: RunIdentity,
+        step: run_results::PageStep,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !painted.is_rendered(w)
+            || !self
+                .in_memory
+                .as_ref()
+                .is_some_and(|panel| panel.current(self) && !panel.compact(w))
+        {
+            return;
+        }
+        let Some(panel) = self.in_memory.as_mut() else {
+            return;
+        };
+        let Some(report) = panel
+            .active
+            .as_ref()
+            .filter(|active| active.identity == identity && !active.requested_stop)
+            .and_then(|active| active.report.as_ref())
+        else {
+            return;
+        };
+        if let Some(focus) = panel.controls.turn(step, painted, report) {
+            w.focus(&focus, c);
+            c.notify();
+        }
+    }
+
     /// Callers prove the painted control first: the setup's own Run, or Run
     /// again on the report this visit just replaced.
     fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -1282,7 +1340,8 @@ impl Studio {
                 attempt: NonZeroU64::MIN,
                 revision: hash,
             },
-            latest: None,
+            observed: VecDeque::new(),
+            missed_events: false,
             sent_inputs,
             summary: None,
             requested_stop: false,
@@ -1294,6 +1353,8 @@ impl Studio {
         let hold_terminal_delivery = panel.hold_terminal_delivery.clone();
         #[cfg(test)]
         let observation_batch_limit = panel.observation_batch_limit.clone();
+        #[cfg(test)]
+        let pause = panel.worker_pause.take();
         self.in_memory = Some(panel);
         w.focus(&stop, c);
         c.notify();
@@ -1303,24 +1364,43 @@ impl Studio {
         let (terminal, report) = mpsc::sync_channel(1);
         let deadline = Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
         let executor = c.background_executor().clone();
-        executor
-            .spawn(async move {
-                let result = runtime_v1::run_observed(
-                    Request {
-                        workflow: &wire,
-                        workflow_id: &workflow,
-                        revision,
-                        revision_hash: hash,
-                        generation: next.get(),
-                        inputs: &inputs,
-                        control: &control,
-                        deadline,
-                    },
-                    &events,
-                );
-                let _ = terminal.try_send(result);
-            })
-            .detach();
+        // A test may hold the worker between two events. It then needs a real
+        // thread, because TestApp runs background tasks on the test's own.
+        #[cfg(test)]
+        let threaded = pause.is_some();
+        let worker = move || {
+            let result = runtime_v1::run_reporting(
+                Request {
+                    workflow: &wire,
+                    workflow_id: &workflow,
+                    revision,
+                    revision_hash: hash,
+                    generation: next.get(),
+                    inputs: &inputs,
+                    control: &control,
+                    deadline,
+                },
+                &|update| {
+                    #[cfg(test)]
+                    let ordinal = update.ordinal;
+                    // A full inbox drops the event. It never blocks the run.
+                    let _ = events.try_send(update);
+                    #[cfg(test)]
+                    if let Some(pause) = &pause {
+                        pause.pass(ordinal);
+                    }
+                },
+            );
+            let _ = terminal.try_send(result);
+        };
+        #[cfg(test)]
+        if threaded {
+            std::thread::spawn(worker);
+        } else {
+            executor.spawn(async move { worker() }).detach();
+        }
+        #[cfg(not(test))]
+        executor.spawn(async move { worker() }).detach();
         c.spawn_in(w, async move |this, cx| {
             loop {
                 let poll_terminal = || match report.try_recv() {
@@ -1393,13 +1473,12 @@ impl Studio {
                 || update.revision != active.revision
                 || update.generation != generation.get()
                 || active
-                    .latest
-                    .as_ref()
+                    .latest()
                     .is_some_and(|last| update.ordinal <= last.ordinal)
             {
                 continue;
             }
-            active.latest = Some(update);
+            active.observe(update);
             changed = true;
         }
         if let Some(mut finished) = completed
@@ -1425,6 +1504,7 @@ impl Studio {
                 .document
                 .editable()
                 .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
+            panel.controls.offer_outputs(&finished.outputs, c);
             active.report = Some(finished);
             w.focus(
                 if compact {
@@ -1823,6 +1903,7 @@ impl Studio {
             mut order,
             mut additional_focus,
             rows,
+            placed,
         } = navigation;
         let tools_shown = panel.tools_shown(window);
         if tools_shown {
@@ -1845,6 +1926,7 @@ impl Studio {
             .and_then(|active| Some((active, active.summary.as_ref()?, active.report.as_ref()?)))
             .filter(|_| {
                 panel.controls.section == run_results::NativeTab::Summary
+                    && !panel.controls.reading_output()
                     && panel.tool(window) == tools::Tool::Run
             })
             .map(|(active, summary, report)| {
@@ -1921,6 +2003,9 @@ impl Studio {
         }
         if !compact && self.live_reveal_receipt(panel).is_some() {
             order.push(panel.reveal_observation.clone());
+        }
+        if !compact && panel.observer_available() {
+            order.push(panel.observe.clone());
         }
         let dock_height = if compact {
             44_f32.min(height)
@@ -2277,6 +2362,11 @@ impl Studio {
                     {
                         scroll.scroll_to_item(*index);
                     }
+                    if let Some((scroll, places)) = &placed
+                        && let Some(place) = places.iter().find(|place| &place.focus == focus)
+                    {
+                        place.reveal(scroll, w);
+                    }
                     w.focus(focus, c);
                     w.prevent_default();
                     c.stop_propagation();
@@ -2420,12 +2510,14 @@ impl Studio {
             let back = panel.controls.back.clone();
             let tab = panel.controls.tab_focus(panel.controls.section).clone();
             let all_tabs = panel.controls.sections.clone();
+            let placed = panel.controls.placed();
             let tab_owner = c.entity().downgrade();
             let report_identity = active.identity;
-            let summary = active
-                .summary
-                .as_ref()
-                .filter(|_| panel.controls.section == run_results::NativeTab::Summary);
+            let reading_output = panel.controls.reading_output();
+            let page_owner = c.entity().downgrade();
+            let summary = active.summary.as_ref().filter(|_| {
+                !reading_output && panel.controls.section == run_results::NativeTab::Summary
+            });
             let summary_focus: Vec<_> = summary
                 .into_iter()
                 .flat_map(|summary| summary.steps.iter())
@@ -2468,6 +2560,11 @@ impl Studio {
                         .map(run_summary::Summary::titles)
                         .unwrap_or_default(),
                     inline_back: f32::from(window.viewport_size().width) >= 620.,
+                    on_page: Rc::new(move |step, painted, w, c| {
+                        let _ = page_owner.update(c, |s, c| {
+                            s.invoke_in_memory_page(report_identity, step, painted, w, c)
+                        });
+                    }),
                 },
                 &panel.controls,
                 (l, theme),
@@ -2489,13 +2586,21 @@ impl Studio {
                 panel,
                 report_view.into_any_element(),
                 DockNavigation {
-                    order: vec![tab, reading]
-                        .into_iter()
-                        .chain(summary_focus)
-                        .chain(Some(back))
-                        .collect(),
+                    order: if reading_output {
+                        panel.controls.reader_order()
+                    } else {
+                        vec![tab, reading]
+                            .into_iter()
+                            .chain(summary_focus)
+                            .chain(placed.iter().map(|place| place.focus.clone()))
+                            .collect()
+                    }
+                    .into_iter()
+                    .chain(Some(back))
+                    .collect(),
                     additional_focus: all_tabs.to_vec(),
                     rows: None,
+                    placed: Some((panel.controls.scroll.clone(), placed)),
                 },
                 None,
             );
@@ -2550,6 +2655,8 @@ impl Studio {
                 .filter(|_| active.is_none());
         let history_focus = panel.setup_history_focus.clone();
         let history_scroll = panel.setup_scroll.clone();
+        // A live run has no text field, so its keys may scroll the steps.
+        let live_scroll = panel.setup_scroll.clone();
         let order: Vec<_> = input_focus
             .into_iter()
             .chain(setup_history.is_some().then_some(history_focus.clone()))
@@ -2593,7 +2700,10 @@ impl Studio {
                     && matches!(e.keystroke.key.as_str(), "enter" | "space")
                 {
                     s.invoke_in_memory_back(&key_back, false, w, c);
-                } else {
+                } else if !(stopping
+                    && e.keystroke.modifiers == Modifiers::default()
+                    && run_results::scroll_reading(&live_scroll, &e.keystroke.key, w))
+                {
                     return;
                 }
                 w.prevent_default();
@@ -2690,6 +2800,9 @@ impl Studio {
                                 }),
                         )
                     })
+                    .when_some(active.filter(|_| panel.observing), |body, active| {
+                        body.child(self.observed_steps(active, theme))
+                    })
                     .when_some(active, |body, active| {
                         body.child(run_results::render_sent_inputs(
                             &active.sent_inputs,
@@ -2700,21 +2813,24 @@ impl Studio {
                             theme,
                         ))
                     })
-                    .when_some(active.and_then(|a| a.latest.as_ref()), |body, update| {
-                        let stable = update.event.node.as_str().to_owned();
-                        let phase = match update.event.phase {
-                            Phase::Started => msg("Executing", "Đang chạy"),
-                            Phase::Completed => msg("Step completed", "Đã xong bước"),
-                            Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
-                            Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
-                        };
-                        body.child(
-                            div()
-                                .id("runtime-v1-current-step")
-                                .role(Role::Status)
-                                .child(format!("{phase} · {stable}")),
-                        )
-                    }),
+                    .when_some(
+                        active.filter(|_| !panel.observing).and_then(Active::latest),
+                        |body, update| {
+                            let stable = update.event.node.as_str().to_owned();
+                            let phase = match update.event.phase {
+                                Phase::Started => msg("Executing", "Đang chạy"),
+                                Phase::Completed => msg("Step completed", "Đã xong bước"),
+                                Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
+                                Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
+                            };
+                            body.child(
+                                div()
+                                    .id("runtime-v1-current-step")
+                                    .role(Role::Status)
+                                    .child(format!("{phase} · {stable}")),
+                            )
+                        },
+                    ),
             )
             .child(
                 div()
@@ -2730,6 +2846,7 @@ impl Studio {
                         theme,
                         c,
                     ))
+                    .children(self.observer_toggle(panel, theme, c))
                     .child(
                         button(theme, (ElementId::from(&back), "runtime-v1-back"))
                             .track_focus(&back)
@@ -2809,6 +2926,8 @@ mod tests {
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
     include!("review2_run_test.rs");
+    include!("in_memory_run_reader_test.rs");
+    include!("in_memory_run_observer_test.rs");
 
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
@@ -3667,8 +3786,7 @@ mod tests {
                             .active
                             .as_ref()
                             .unwrap()
-                            .latest
-                            .as_ref()
+                            .latest()
                             .is_some_and(|u| {
                                 u.event.node == id("replace_order")
                                     && u.event.phase == Phase::Completed

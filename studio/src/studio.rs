@@ -66,6 +66,8 @@ mod panel_strip_label;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "status_clarity_test.rs"]
 mod status_clarity_test;
+#[path = "typed_condition_editor.rs"]
+mod typed_condition_editor;
 use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
@@ -253,7 +255,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline && !TypedConditionSearch",
     );
     // From a panel tab or collapse button these would edit a step out of context.
     // Navigation keys such as Alt+O keep working there.
@@ -496,6 +498,8 @@ pub struct Studio {
     picker: Option<Picker>,
     message_focus: FocusHandle,
     condition_focus: FocusHandle,
+    typed_condition_editor: Option<typed_condition_editor::TypedConditionEditor>,
+    typed_condition_opener_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
@@ -883,6 +887,8 @@ impl Studio {
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
             condition_focus: cx.focus_handle().tab_stop(true),
+            typed_condition_editor: None,
+            typed_condition_opener_bounds: Rc::default(),
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_focus: cx.focus_handle().tab_stop(true),
@@ -1272,6 +1278,7 @@ impl Studio {
     ) {
         self.in_memory = None;
         self.in_memory_history = None;
+        self.typed_condition_editor = None;
         self.binding_lens = None;
         self.debugger = None;
         if self
@@ -2162,6 +2169,7 @@ impl Studio {
         self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
         self.reveal_edit_all_focus(window, cx);
+        self.reveal_typed_condition_focus(window, cx);
         self.reveal_properties_support(window, cx);
         if self.step_menu_focus.is_focused(window) {
             self.reveal_selected_step_menu(window);
@@ -3312,10 +3320,7 @@ impl Studio {
                 ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(Msg::BooleanCondition),
-                    Self::property_value(locale.label(typed_condition_caption(condition)), theme)
-                        .id("properties-typed-condition-read-only")
-                        .debug_selector(|| "properties-typed-condition-read-only".into())
-                        .into_any_element(),
+                    self.typed_condition_properties(draft, condition, theme, cx),
                 ),
                 Node::If { condition, .. } => {
                     let value = *condition;
@@ -4958,6 +4963,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reconcile_typed_condition(window, cx);
         if self
             .in_memory
             .as_ref()
@@ -5169,6 +5175,9 @@ impl Render for Studio {
                 cx.listener(|this, _: &RunCommand, window, cx| this.run_command(None, window, cx)),
             )
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| {
+                if this.cancel_typed_condition(window, cx) {
+                    return;
+                }
                 if this.cancel_contextual_search(window, cx) {
                     return;
                 }
