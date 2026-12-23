@@ -57,7 +57,7 @@ fn split_over_the_part_limit_reports_limit_like_regex() {
         let report = execute(action, pattern, output, fits);
         assert_eq!(report.terminal, Terminal::Succeeded, "{action}");
         assert!(
-            matches!(report.outputs.as_slice(), [(_, Value::List(parts))] if parts.len() == 256),
+            matches!(report.outputs.as_slice(), [(_, Value::ListText(parts))] if parts.len() == 256),
             "{action}"
         );
         for over in [fits + 1, 257] {
