@@ -43,10 +43,8 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
         test.run_until_parked();
         test.simulate_keystrokes("ctrl-f5");
         test.run_until_parked();
-        test.simulate_click(
-            test.debug_bounds("runtime-v1-submit").unwrap().center(),
-            Default::default(),
-        );
+        let point = test.debug_bounds("runtime-v1-submit").unwrap().center();
+        test.simulate_click(point, Default::default());
         for _ in 0..16 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();

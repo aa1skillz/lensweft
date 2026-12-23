@@ -7913,6 +7913,7 @@ impl Studio {
                     let state = if total_count == 0 { "empty" } else { "results" };
                     format!("{prefix}-filter-{state}")
                 })
+                .id("variable-picker-status")
                 .role(Role::Status)
                 .aria_label(status.clone())
                 .flex_1()

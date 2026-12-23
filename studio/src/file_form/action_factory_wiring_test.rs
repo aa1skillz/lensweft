@@ -31501,18 +31501,14 @@ fn variable_picker_pages_canonical_choices_before_staging(cx: &mut TestAppContex
         cx.simulate_keystrokes("tab tab alt-down");
         cx.run_until_parked();
         for (key, first, page) in [
-            ("alt-pagedown", "source_08", 2),
-            ("alt-pageup", "source_00", 1),
-            ("alt-pagedown", "source_08", 2),
-            ("alt-pagedown", "source_16", 3),
+            ("alt-pagedown", "binding-source-match-source_08", 2),
+            ("alt-pageup", "binding-source-match-source_00", 1),
+            ("alt-pagedown", "binding-source-match-source_08", 2),
+            ("alt-pagedown", "binding-source-match-source_16", 3),
         ] {
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
-            assert!(
-                cx.debug_bounds(&format!("binding-source-match-{first}"))
-                    .is_some(),
-                "{key} {first}"
-            );
+            assert!(cx.debug_bounds(first).is_some(), "{key} {first}");
             cx.update(|w, c| {
                 assert!(
                     w.debug_a11y_tree_json()

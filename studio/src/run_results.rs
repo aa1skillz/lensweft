@@ -532,21 +532,28 @@ fn utf8_caption(locale: Locale, bytes: usize) -> String {
     )
 }
 
-/// Bounded Studio-owned display receipt of the actual Text passed to the
+/// Bounded Studio-owned display receipt of the actual input passed to the
 /// coordinator. This is not a Runtime output, grant, raw-value store or
 /// clipboard source. Payloads are discarded with the exact run visit.
 pub(super) struct SentInput {
     id: lensweft_editor::Id,
     name: String,
+    kind: &'static str,
     preview: crate::value_preview::Preview,
 }
 
 impl SentInput {
-    pub(super) fn capture(id: lensweft_editor::Id, name: &str, value: &str) -> Self {
+    pub(super) fn capture(
+        id: lensweft_editor::Id,
+        name: &str,
+        kind: &'static str,
+        value: &str,
+    ) -> Self {
         let (name, _) = bounded_text(name);
         Self {
             id,
             name,
+            kind,
             preview: crate::value_preview::preview_text(value, TEXT_CHARACTER_LIMIT),
         }
     }
@@ -615,7 +622,7 @@ pub(super) fn render_sent_inputs(
                     selector: selector.clone(),
                     caption: input.name.clone(),
                     id: id.to_owned(),
-                    kind: "Text",
+                    kind: input.kind,
                     value: value_text(
                         format!("run-results-input-preview-{id}"),
                         &input.preview,
