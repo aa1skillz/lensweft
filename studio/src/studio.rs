@@ -425,10 +425,13 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     recent_workflows: Vec<PathBuf>,
+    recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    read_only_controls: [FocusHandle; 3],
+    disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
     recheck_height: std::cell::Cell<f32>,
@@ -751,8 +754,17 @@ impl Studio {
             .detach();
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
             .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+        // Initial activation is not a return from another application. Only
+        // probe after a real loss of focus, once per inactive interval.
+        let returning = Cell::new(false);
+        cx.observe_window_activation(window, move |this, window, cx| {
+            if window.is_window_active() {
+                if returning.replace(false) {
+                    this.check_disk(window, cx);
+                }
+            } else {
+                returning.set(true);
+                this.disk_check = Rc::new(());
                 this.cancel_navigation();
                 this.cancel_resize();
                 cx.notify();
@@ -790,8 +802,11 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             recent_workflows: Vec::new(),
+            recent_history: Default::default(),
             file_busy: false,
             open_file_request: None,
+            read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
             focus,
@@ -1202,6 +1217,8 @@ impl Studio {
                 };
                 self.replace_document(document, status, window, cx);
                 self.remember_workflow();
+                self.recent_history
+                    .opened_now(self.document.path().unwrap());
                 true
             }
             Err(error) => {
@@ -1248,6 +1265,8 @@ impl Studio {
             }
         }
         self.tabular_metadata = None;
+        self.disk_check = Rc::new(());
+        self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
         #[cfg(all(test, target_os = "linux"))]
@@ -1429,6 +1448,7 @@ impl Studio {
     }
 
     fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &App) {
+        self.disk_check = Rc::new(());
         match result {
             Ok(()) => {
                 self.disk_conflict = None;
@@ -2340,52 +2360,15 @@ impl Studio {
                         Document::Editable(draft) => {
                             self.designer(draft, shell, theme, cx).into_any_element()
                         }
-                        Document::ReadOnly { workflow, .. } => {
-                            let session = self.document_session.clone();
-                            let keyboard_session = session.clone();
-                            let open = self
-                                .locale
-                                .label(Msg::Source("Open another workflow", "Mở quy trình khác"));
-                            div()
-                                .relative()
-                                .child(self.canvas_layout(None, shell, theme, cx))
-                                .flex_1()
-                                .min_w_0()
-                                .p_6()
-                                .bg(rgb(theme.canvas))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.locale.label(Msg::WorkflowReadOnly)),
-                                )
-                                .child(div().mt_2().child(read_only_message(workflow, self.locale)))
-                                .child(
-                                    button(
-                                        theme,
-                                        ("readonly-open-another", Rc::as_ptr(&session) as usize),
-                                    )
-                                    .debug_selector(|| "readonly-open-another".into())
-                                    .key_context("ActivateChoice")
-                                    .aria_label(open)
-                                    .aria_keyshortcuts("Control+O")
-                                    .mt_3()
-                                    .px_2()
-                                    .child(open)
-                                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                        if Rc::ptr_eq(&keyboard_session, &s.document_session) {
-                                            s.execute(palette::Command::Open, w, c);
-                                        }
-                                    }))
-                                    .on_click(cx.listener(
-                                        move |s, _, w, c| {
-                                            if Rc::ptr_eq(&session, &s.document_session) {
-                                                s.execute(palette::Command::Open, w, c);
-                                            }
-                                        },
-                                    )),
-                                )
-                                .into_any_element()
-                        }
+                        Document::ReadOnly { path, workflow } => self
+                            .read_only_view(
+                                path,
+                                read_only_message(workflow, self.locale),
+                                shell,
+                                theme,
+                                cx,
+                            )
+                            .into_any_element(),
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))
@@ -3006,12 +2989,9 @@ impl Studio {
                         .child(self.locale.label(Msg::MessageNewline)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .flex_wrap()
+                    crate::ui::dialog::footer()
                         .child(
-                            button(theme, "cancel-message")
+                            crate::ui::dialog::secondary(theme, button(theme, "cancel-message"))
                                 .debug_selector(|| "cancel-message".into())
                                 .track_focus(&edit.cancel)
                                 .key_context("PickerCancel")
@@ -3022,7 +3002,7 @@ impl Studio {
                                 }),
                         )
                         .child(
-                            button(theme, "apply-message")
+                            crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
                                 .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
                                 .key_context("MessageApply")
@@ -4737,13 +4717,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_2()
+                ui::dialog::footer()
                     .px_3()
                     .py_2()
                     .border_t_1()
@@ -4756,7 +4730,7 @@ impl Studio {
                         |footer, back| footer.child(back),
                     )
                     .child(
-                        button(theme, "cancel-insert")
+                        crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                             .debug_selector(|| "cancel-insert".into())
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
@@ -4776,31 +4750,33 @@ impl Studio {
                             })),
                     )
                     .when_some(sort, |footer, sort| {
-                        footer.child(self.native_sort_submit_button(picker, sort, theme, cx))
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.native_sort_submit_button(picker, sort, theme, cx),
+                        ))
                     })
                     .when_some(predicate, |footer, predicate| {
-                        footer.child(
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
                             self.native_predicate_submit_button(picker, predicate, theme, cx),
-                        )
+                        ))
                     })
                     .when(
                         !searching && sort.is_none() && predicate.is_none(),
                         |footer| {
                             footer.child(
-                                button_base(theme, "commit-insert")
-                                    .focus_visible(move |style| theme.primary_focus_ring(style))
-                                    .debug_selector(|| "commit-insert".into())
-                                    .key_context("PickerCommit")
-                                    .track_focus(&picker.submit)
-                                    .px_3()
-                                    .aria_label(commit.clone())
-                                    .bg(rgb(PRIMARY))
-                                    .text_color(rgb(PRIMARY_TEXT))
-                                    .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                    .child(commit)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(Submit), cx)
-                                    }),
+                                crate::ui::dialog::primary(
+                                    theme,
+                                    button_base(theme, "commit-insert"),
+                                )
+                                .debug_selector(|| "commit-insert".into())
+                                .key_context("PickerCommit")
+                                .track_focus(&picker.submit)
+                                .aria_label(commit.clone())
+                                .child(commit)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Submit), cx)
+                                }),
                             )
                         },
                     ),

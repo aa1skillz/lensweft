@@ -220,6 +220,20 @@ impl ReadOnlyWorkflow {
         &self.reason
     }
 
+    /// Preserve unsupported content verbatim without adopting a new source.
+    pub fn save_copy(&self, path: &Path) -> Result<(), WorkflowError> {
+        let path = absolute_destination(path)?;
+        let staged = stage(&path, self.original_bytes())?;
+        record_publication(publish(staged, &path, Mode::CreateNew), || {}).map_err(|error| {
+            match error {
+                WorkflowError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    WorkflowError::DestinationExists
+                }
+                other => other,
+            }
+        })
+    }
+
     pub fn original_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -362,6 +376,11 @@ impl WorkflowDraft {
 
     pub fn path(&self) -> Option<&Path> {
         self.source.as_ref().map(|source| source.path.as_path())
+    }
+
+    /// Exact comparison baseline from Open or the last visible publication.
+    pub fn source_bytes(&self) -> Option<&[u8]> {
+        self.source.as_ref().map(|source| source.bytes.as_slice())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, WorkflowError> {
@@ -555,7 +574,8 @@ fn absolute_destination(path: &Path) -> Result<PathBuf, WorkflowError> {
     Ok(fs::canonicalize(parent.unwrap_or(Path::new(".")))?.join(name))
 }
 
-fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
+/// Read bounded workflow bytes without interpreting or rewriting them.
+pub fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(WorkflowError::NotRegularFile);
     }

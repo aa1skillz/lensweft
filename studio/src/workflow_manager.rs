@@ -30,6 +30,41 @@ mod tests;
 
 const RECENT_LIMIT: usize = 6;
 
+#[derive(Default)]
+pub(super) struct RecentHistory {
+    opened: std::collections::HashMap<PathBuf, std::time::Instant>,
+    missing: std::collections::HashSet<PathBuf>,
+    check: Rc<()>,
+}
+
+impl RecentHistory {
+    pub(super) fn opened_now(&mut self, path: &Path) {
+        self.opened
+            .insert(path.to_owned(), std::time::Instant::now());
+    }
+
+    fn caption(&self, path: &Path, locale: Locale) -> String {
+        let label = |msg| locale.label(msg);
+        let opened = label(Msg::Source("Last opened", "Lần mở gần nhất"));
+        let time = match self.opened.get(path).map(|t| t.elapsed().as_secs() / 60) {
+            None => label(Msg::Source("Saved this session", "Đã lưu trong phiên này")).to_owned(),
+            Some(0) => format!("{opened} · {}", label(Msg::Source("Just now", "Vừa xong"))),
+            Some(minutes) => format!(
+                "{opened} · {minutes} {}",
+                label(Msg::Source("min ago", "phút trước"))
+            ),
+        };
+        if self.missing.contains(path) {
+            format!(
+                "{} · {time}",
+                label(Msg::Source("File not found", "Không tìm thấy tệp"))
+            )
+        } else {
+            time
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
     Manager,
@@ -608,6 +643,50 @@ impl Studio {
         self.recent_workflows.retain(|entry| entry != path);
         self.recent_workflows.insert(0, path.to_owned());
         self.recent_workflows.truncate(RECENT_LIMIT);
+        self.recent_history
+            .opened
+            .retain(|path, _| self.recent_workflows.contains(path));
+    }
+
+    pub(super) fn check_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .settings
+            .as_ref()
+            .and_then(Settings::manager_view)
+            .is_none()
+        {
+            return;
+        }
+        self.recent_history.check = Rc::new(());
+        self.recent_history.missing.clear();
+        let check = self.recent_history.check.clone();
+        for path in self
+            .recent_workflows
+            .iter()
+            .filter(|p| Some(p.as_path()) != self.document.path())
+        {
+            let path = path.clone();
+            let check = check.clone();
+            let probe = cx.background_spawn(async move {
+                matches!(path.try_exists(), Ok(false)).then_some(path)
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(path) = probe.await else { return };
+                this.update_in(cx, |s, _, c| {
+                    if Rc::ptr_eq(&check, &s.recent_history.check)
+                        && s.settings
+                            .as_ref()
+                            .and_then(Settings::manager_view)
+                            .is_some_and(|v| v.current(s))
+                    {
+                        s.recent_history.missing.insert(path);
+                        c.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     pub(super) fn workspace_items(&self, page: Page) -> Vec<Item> {
@@ -655,16 +734,6 @@ impl Studio {
                         label(Msg::ManagerBrowse),
                         Intent::Open,
                     ),
-                    Item::new(
-                        label(Msg::NavTemplates),
-                        label(Msg::ManagerNew),
-                        Intent::Templates,
-                    ),
-                    Item::new(
-                        label(Msg::NavSettings),
-                        label(Msg::Appearance),
-                        Intent::Settings,
-                    ),
                 ];
                 for path in &self.recent_workflows {
                     if self.document.path() == Some(path.as_path()) {
@@ -694,6 +763,16 @@ impl Studio {
                     find_save_as_uncertain: false,
                 }));
                 rows.extend([
+                    Item::new(
+                        label(Msg::NavTemplates),
+                        label(Msg::ManagerNew),
+                        Intent::Templates,
+                    ),
+                    Item::new(
+                        label(Msg::NavSettings),
+                        label(Msg::Appearance),
+                        Intent::Settings,
+                    ),
                     Item::new(label(Msg::Welcome), label(Msg::ManagerNew), Intent::Welcome),
                     Item::new(
                         label(Msg::Resources),
@@ -3160,6 +3239,14 @@ impl Studio {
                             summary.push_str(&caption);
                             caption
                         });
+                        let recent_meta = match &intent {
+                            Intent::Recent(path) => {
+                                let caption = self.recent_history.caption(path, self.locale);
+                                summary.push_str(&format!(" · {caption}"));
+                                Some((caption, self.recent_history.missing.contains(path)))
+                            }
+                            _ => None,
+                        };
                         let active_folder = current_manager
                             .filter(|_| intent == Intent::Close)
                             .and_then(|view| {
@@ -3212,6 +3299,12 @@ impl Studio {
                             .px_3()
                             .py_2()
                             .border_color(rgb(theme.border))
+                            .when(page == Page::Manager && intent == Intent::Open, |d| {
+                                d.bg(rgb(theme.selection)).border_color(rgb(theme.accent))
+                            })
+                            .when(page == Page::Manager && matches!(intent, Intent::Settings | Intent::Welcome | Intent::Resources | Intent::About), |d| {
+                                d.bg(rgb(theme.panel)).when(intent == Intent::Settings, |d| d.mt_2())
+                            })
                             .hover(move |d| d.bg(rgb(theme.hover)))
                             .child(
                                 div()
@@ -3236,7 +3329,17 @@ impl Studio {
                                             .when(recent_folder.is_some(), |d| {
                                                 d.debug_selector(move || format!("manager-recent-folder-{i}"))
                                             })
-                                            .child(recent_folder.unwrap_or_else(|| item.detail.clone())),
+                                            .child(recent_folder.unwrap_or_else(|| match &intent {
+                                                Intent::Recent(path) => format!("{}: {}", self.locale.label(RECENT_FOLDER), path.parent().unwrap_or(Path::new("")).display()),
+                                                _ => item.detail.clone(),
+                                            })),
+                                    )
+                                    .when_some(recent_meta, |d, (caption, missing)| {
+                                        d.child(div().debug_selector(move || format!("manager-recent-time-{i}"))
+                                            .w_full().text_ellipsis().text_size(px(metrics::CAPTION))
+                                            .text_color(rgb(if missing { theme.warning } else { theme.muted }))
+                                            .child(caption))
+                                    }
                                     )
                                     .when_some(active_folder, |d, caption| {
                                         d.child(
@@ -3358,11 +3461,7 @@ impl Studio {
                     })),
             )
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .px_4()
                     .py_2()
                     .border_t_1()
