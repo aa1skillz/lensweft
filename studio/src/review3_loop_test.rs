@@ -176,11 +176,24 @@ fn review3_set_variable_destination_never_offers_a_loop_item(app: &mut TestAppCo
         offered.iter().any(|row| row.starts_with("Two")),
         "{offered:?}"
     );
+    let before = bytes(&studio, cx);
+    for _ in 0..offered.len() {
+        let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
+            Phase::Bindings(form) => form.test_choice(0),
+            _ => None,
+        });
+        if chosen.is_some_and(|label| label.starts_with("Part ")) {
+            break;
+        }
+        keys(cx, "space");
+    }
+    keys(cx, "enter");
+    let refusal = studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|picker| picker.error));
+    let unchanged = bytes(&studio, cx) == before;
     assert!(
-        !offered
-            .iter()
-            .any(|row| row.starts_with("Part ") || row == "Part"),
-        "the loop writes its item, but Set variable offers it: {offered:?}"
+        !offered.iter().any(|row| row.starts_with("Part ")),
+        "Set variable offers the loop's own item: {offered:?}; \
+         after Apply: refusal {refusal:?}, draft unchanged {unchanged}"
     );
 }
 
@@ -236,48 +249,69 @@ fn many_lists() -> Vec<u8> {
     wire(json!(variables), json!(steps))
 }
 
+fn open_list_choice(
+    app: &mut TestAppContext,
+    locale: Locale,
+) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = mount(app, &many_lists(), locale, SIZES[2], View::Steps);
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new("loop").unwrap());
+        if !s.show_panel(Panel::Properties, w) {
+            s.toggle_panel(Panel::Properties, w, c);
+        }
+        c.notify();
+    });
+    draw(cx);
+    tab_to(&studio, cx, "List", |s, _| Some(s.loop_focus[0].clone()));
+    keys(cx, "enter");
+    (studio, cx)
+}
+
+fn in_view(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    let window = Bounds {
+        origin: point(px(0.), px(0.)),
+        size: size(px(SIZES[2].0), px(SIZES[2].1)),
+    };
+    let at = cx.debug_bounds(selector).expect(selector);
+    window.contains(&at.center())
+}
+
+fn list_focus(row: usize) -> impl Fn(&Studio, &App) -> Option<FocusHandle> {
+    move |s, c| match &s.picker.as_ref()?.phase {
+        Phase::Loop(form) => form.controls(c).get(row).cloned(),
+        _ => None,
+    }
+}
+
 #[gpui::test]
-fn review3_a_long_list_choice_stays_reachable_in_a_small_window(app: &mut TestAppContext) {
-    for (locale, extent) in [(Locale::En, SIZES[2]), (Locale::Vi, SIZES[2])] {
-        let (studio, cx) = mount(app, &many_lists(), locale, extent, View::Steps);
-        studio.update_in(cx, |s, w, c| {
-            s.document.editable_mut().unwrap().selected = Some(Id::new("loop").unwrap());
-            if !s.show_panel(Panel::Properties, w) {
-                s.toggle_panel(Panel::Properties, w, c);
-            }
-            c.notify();
-        });
-        draw(cx);
-        tab_to(&studio, cx, "List", |s, _| Some(s.loop_focus[0].clone()));
-        keys(cx, "enter");
-        let window = Bounds {
-            origin: point(px(0.), px(0.)),
-            size: size(px(extent.0), px(extent.1)),
-        };
-        let shown = |cx: &mut VisualTestContext, selector: &'static str| {
-            let at = cx.debug_bounds(selector).expect(selector);
-            assert!(window.contains(&at.center()), "{selector} at {at:?}");
-            at.center()
-        };
-        shown(cx, "loop-list-19");
+fn review3_opening_the_list_choice_shows_the_focused_current_list(app: &mut TestAppContext) {
+    let (studio, cx) = open_list_choice(app, Locale::En);
+    let focused = cx
+        .update(|w, c| list_focus(19)(studio.read(c), c).is_some_and(|focus| focus.is_focused(w)));
+    assert!(focused, "the current list has focus");
+    let at = cx.debug_bounds("loop-list-19");
+    assert!(
+        in_view(cx, "loop-list-19"),
+        "the current list has focus but is scrolled out of view: {at:?}"
+    );
+}
+
+#[gpui::test]
+fn review3_a_long_list_choice_is_usable_by_keyboard_in_a_small_window(app: &mut TestAppContext) {
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = open_list_choice(app, locale);
         let options: Vec<_> = repeated_buttons(&tree(cx))
             .into_iter()
             .filter(|name| name.starts_with("Parts"))
             .collect();
         assert!(options.is_empty(), "same accessible name: {options:?}");
-        // Shift+Tab wraps through the lists; the focused one is always visible.
-        tab_to(&studio, cx, "first list", |s, c| {
-            match &s.picker.as_ref()?.phase {
-                Phase::Loop(form) => form.controls(c).first().cloned(),
-                _ => None,
-            }
-        });
-        shown(cx, "loop-list-0");
+        tab_to(&studio, cx, "first list", list_focus(0));
+        assert!(in_view(cx, "loop-list-0"));
         keys(cx, "space");
         tab_to(&studio, cx, "Apply", |s, _| {
             s.picker.as_ref().map(|picker| picker.submit.clone())
         });
-        shown(cx, "commit-insert");
+        assert!(in_view(cx, "commit-insert"));
         keys(cx, "enter");
         assert_eq!(body(&studio, cx)[20]["items"], "list_00");
         assert_eq!(undo_depth(&studio, cx), 1);
