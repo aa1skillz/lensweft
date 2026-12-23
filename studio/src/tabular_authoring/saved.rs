@@ -29,7 +29,10 @@ impl Studio {
             return None;
         };
         if action.version() != 1
-            || !matches!(action.id(), "data.filter" | "data.validate" | "data.sort")
+            || !matches!(
+                action.id(),
+                "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate"
+            )
         {
             return None;
         }
@@ -101,6 +104,7 @@ impl Studio {
                 };
                 match action.id() {
                     "data.sort" => s.reopen_sort(node, w, c),
+                    "data.group" | "data.deduplicate" => s.reopen_grouping(action.id(), node, w, c),
                     _ => s.reopen_predicate(action.id(), node, w, c),
                 }
                 if s.picker

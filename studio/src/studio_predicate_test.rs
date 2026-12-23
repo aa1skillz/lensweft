@@ -865,3 +865,6 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 }
+
+#[path = "tabular_authoring/saved_test.rs"]
+mod saved_table;

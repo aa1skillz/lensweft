@@ -9,7 +9,8 @@ use lensweft_editor::{
             ColumnRef,
             authoring_provider::{
                 GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
-                GroupingSchemaLease, NativeGroupingOperation as Operation, StagedGrouping,
+                GroupingSavedStage, GroupingSchemaLease, NativeGroupingOperation as Operation,
+                StagedGrouping, StagedSavedGrouping,
             },
         },
         deduplicate_binding::deduplicate_v1_fields,
@@ -102,9 +103,9 @@ impl Control {
     }
 }
 
-struct Staged {
-    receipt: StagedGrouping,
-    node: Id,
+enum Staged {
+    Insert { receipt: StagedGrouping, node: Id },
+    Saved(StagedSavedGrouping),
 }
 
 pub(super) struct GroupingPicker {
@@ -115,7 +116,7 @@ pub(super) struct GroupingPicker {
     paint: u64,
     columns: Vec<(ColumnRef, String)>,
     column: usize,
-    keys: Vec<usize>,
+    keys: Vec<ColumnRef>,
     destinations: [Vec<(Id, String)>; 2],
     destination: [Option<usize>; 2],
     source_caption: String,
@@ -147,7 +148,9 @@ impl GroupingPicker {
     fn enabled(&self, control: Control) -> bool {
         match control {
             Control::Column => self.columns.len() > 1,
-            Control::Add => self.keys.len() < 32 && !self.keys.contains(&self.column),
+            Control::Add => {
+                self.keys.len() < 32 && !self.keys.contains(&self.columns[self.column].0)
+            }
             Control::Remove => !self.keys.is_empty(),
             Control::Output => !self.destinations[0].is_empty(),
             Control::Duplicates => self.offer.operation == Operation::Deduplicate,
@@ -265,9 +268,10 @@ impl Studio {
         let matches = if let Some((name, version)) = query_key.split_once('@') {
             version == "1" && id.eq_ignore_ascii_case(name)
         } else {
-            !folded.is_empty()
-                && (id.contains(folded.as_str())
-                    || fold_search(locale.label(title)).contains(folded.as_str()))
+            picker.saved_table.is_some()
+                || !folded.is_empty()
+                    && (id.contains(folded.as_str())
+                        || fold_search(locale.label(title)).contains(folded.as_str()))
         };
         if !matches {
             return None;
@@ -360,6 +364,55 @@ impl Studio {
         {
             return;
         }
+        self.start_grouping(offer, "", w, cx);
+    }
+
+    pub(super) fn reopen_grouping(
+        &mut self,
+        id: &str,
+        node: &lensweft_editor::CatalogAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let operation = if id == "data.group" {
+            Operation::Group
+        } else {
+            Operation::Deduplicate
+        };
+        let Some(offer) = self.grouping_offer(operation, self.picker.as_ref().unwrap(), cx) else {
+            return;
+        };
+        let Some((keys, alias)) =
+            lensweft_editor::workflow::column_identity::saved::grouping_options(node)
+        else {
+            return;
+        };
+        self.start_grouping(&offer, alias.as_deref().unwrap_or(""), w, cx);
+        let picker = self.picker.as_mut().unwrap();
+        let Some(state) = picker.grouping.as_mut() else {
+            return;
+        };
+        for (i, output) in ["table", "duplicates"].iter().enumerate() {
+            state.destination[i] = state.destinations[i]
+                .iter()
+                .position(|(id, _)| Some(id) == node.bindings().outputs.get(*output));
+        }
+        if keys
+            .iter()
+            .any(|key| !state.columns.iter().any(|(c, _)| c == key))
+        {
+            picker.error = Some(offer.locale.label(tabular_authoring::saved::RESELECT));
+        }
+        state.keys = keys;
+    }
+
+    fn start_grouping(
+        &mut self,
+        offer: &Rc<Offer>,
+        initial: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let draft = self.document.editable().unwrap();
         let variables = draft.document().variables();
         let Some(table) = variables.iter().find(|variable| {
@@ -427,7 +480,7 @@ impl Studio {
             let name = offer
                 .locale
                 .label(Msg::Source("Count column name", "Tên cột đếm"));
-            cx.new(|c| TextInput::single_line(theme, "", name, c))
+            cx.new(|c| TextInput::single_line(theme, initial, name, c))
         });
         let watch = alias.as_ref().map(|alias| {
             cx.observe(alias, |s, input, c| {
@@ -458,7 +511,7 @@ impl Studio {
             destination: [None, None],
             source_caption,
             alias,
-            observed_alias: String::new(),
+            observed_alias: initial.to_owned(),
             staged: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             scroll: ScrollHandle::new(),
@@ -502,6 +555,7 @@ impl Studio {
             && picker.value(cx) == state.offer.query
             && picker.filter.group == state.offer.family
             && picker.filter.locale == state.offer.locale
+            && self.table_selection_current()
             && state.offer.pin.matches(self)
             && attached.pin.matches(self)
             && attached.table == state.offer.source
@@ -549,7 +603,7 @@ impl Studio {
         let state = picker.grouping.as_mut().unwrap();
         match control {
             Control::Column => state.column = (state.column + 1) % state.columns.len(),
-            Control::Add => state.keys.push(state.column),
+            Control::Add => state.keys.push(state.columns[state.column].0.clone()),
             Control::Remove => {
                 state.keys.pop();
             }
@@ -583,29 +637,40 @@ impl Studio {
         if state.keys.is_empty() {
             return Err(INCOMPLETE);
         }
-        let ordered_keys = state
-            .keys
-            .iter()
-            .map(|&index| state.columns[index].0.clone())
-            .collect::<Vec<_>>();
+        let ordered_keys = &state.keys;
         let destination = state.target(0).ok_or(INCOMPLETE)?;
         let targets = match state.offer.operation {
             Operation::Group => GroupingFormTargets::Group {
                 fields: group_v1_fields().ok_or(REFUSED)?,
                 destination,
-                ordered_keys: &ordered_keys,
+                ordered_keys,
                 count_alias: &state.observed_alias,
             },
             Operation::Deduplicate => GroupingFormTargets::Deduplicate {
                 fields: deduplicate_v1_fields().ok_or(REFUSED)?,
                 retained: destination,
                 duplicates: state.target(1).ok_or(INCOMPLETE)?,
-                ordered_keys: &ordered_keys,
+                ordered_keys,
                 retain_policy: "keep_first",
             },
         };
         // The Editor borrows fresh proof and produces the exact typed operation's
         // sealed edit. The host never serializes keys or accepts proof from metadata.
+        if let Some(target) = self.picker.as_ref().and_then(|p| p.saved_table.as_ref()) {
+            return attachment
+                .stage_saved_grouping_controls(
+                    draft.workflow_draft(),
+                    &self.document_session,
+                    &state.visit,
+                    &state.lease,
+                    GroupingSavedStage {
+                        target: target.clone(),
+                        selection: targets,
+                    },
+                )
+                .map(Staged::Saved)
+                .map_err(issue);
+        }
         let receipt = attachment
             .stage_grouping_form(
                 draft.workflow_draft(),
@@ -619,7 +684,7 @@ impl Studio {
                 },
             )
             .map_err(issue)?;
-        Ok(Staged { receipt, node })
+        Ok(Staged::Insert { receipt, node })
     }
 
     fn submit_grouping(
@@ -644,22 +709,43 @@ impl Studio {
         let result = if !self.grouping_current(picker, state, w, cx) {
             Err(STALE)
         } else if state.staged.is_some() {
-            let anchor = self.capture_insert_edit_point(&picker.target, w);
+            let target = picker.saved_table.clone();
+            let anchor = if target.is_none() {
+                self.capture_insert_edit_point(&picker.target, w)
+            } else {
+                None
+            };
             let state = self.picker.as_mut().unwrap().grouping.as_mut().unwrap();
             let staged = state.staged.take().unwrap();
             state.invalidate();
             let draft = self.document.editable_mut().unwrap();
             let attached = self.tabular_metadata.as_mut().unwrap();
-            match attached.attachment.apply_grouping(
-                draft.workflow_draft_mut(),
-                &self.document_session,
-                &state.visit,
-                &state.lease,
-                &state.offer.slot,
-                staged.receipt,
-            ) {
+            let result = match (target.as_ref(), staged) {
+                (None, Staged::Insert { receipt, node }) => attached
+                    .attachment
+                    .apply_grouping(
+                        draft.workflow_draft_mut(),
+                        &self.document_session,
+                        &state.visit,
+                        &state.lease,
+                        &state.offer.slot,
+                        receipt,
+                    )
+                    .map(|()| draft.selected = Some(node)),
+                (Some(target), Staged::Saved(receipt)) => {
+                    attached.attachment.apply_saved_grouping_controls(
+                        draft.workflow_draft_mut(),
+                        &self.document_session,
+                        &state.visit,
+                        &state.lease,
+                        target,
+                        receipt,
+                    )
+                }
+                _ => Err(GroupingApplyIssue::TargetChanged),
+            };
+            match result {
                 Ok(()) => {
-                    draft.selected = Some(staged.node);
                     self.set_notice(
                         Msg::Source(
                             "Action added (authoring only)",
@@ -750,7 +836,12 @@ impl Studio {
             state
                 .keys
                 .iter()
-                .map(|&index| state.columns[index].1.as_str())
+                .map(|key| {
+                    state.columns.iter().find(|(c, _)| c == key).map_or(
+                        locale.label(tabular_authoring::saved::MISSING),
+                        |(_, label)| label.as_str(),
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(" → ")
         };
@@ -855,8 +946,8 @@ impl Studio {
             )
             .when(state.staged.is_some(), |form| {
                 let staged = label(
-                    "Staged. Add action to save this configuration.",
-                    "Đã duyệt. Thêm thao tác để lưu cấu hình.",
+                    "Staged. The schema will be checked again.",
+                    "Đã duyệt. Lược đồ sẽ được kiểm tra lại.",
                 );
                 form.child(
                     div()
@@ -881,7 +972,11 @@ impl Studio {
         let keyboard = token.clone();
         let paint = state.paint;
         let label = picker.filter.locale.label(if state.staged.is_some() {
-            Msg::AddAction
+            if picker.saved_table.is_some() {
+                Msg::Apply
+            } else {
+                Msg::AddAction
+            }
         } else {
             Msg::Source("Stage configuration", "Duyệt cấu hình")
         });
