@@ -455,7 +455,8 @@ fn container<'a>(rng: &mut Rng, body: &'a mut Vec<Node>) -> &'a mut Vec<Node> {
             };
             container(rng, next)
         }
-        Node::Action { .. } => unreachable!(),
+        // `generate` builds no loops; runtime_v1 loop tests cover them.
+        Node::Action { .. } | Node::ForEach { .. } => unreachable!(),
     }
 }
 fn document(body: Vec<Node>) -> Option<WorkflowDocument> {

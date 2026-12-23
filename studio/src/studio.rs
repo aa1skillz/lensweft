@@ -4595,7 +4595,9 @@ impl Studio {
             Vec::new()
         };
         let show_regular_results = typed_if.is_none()
-            && ((sort_offer.is_none() && predicate_offers.is_empty() && grouping_offers.is_empty())
+            && ((sort_offer.is_none()
+                && predicate_offers.is_empty()
+                && grouping_offers.is_empty())
                 || !picker.search_results(cx).is_empty());
         let edit = match &picker.phase {
             _ if picker.saved_table.is_some() => Some(
