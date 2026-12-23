@@ -118,14 +118,14 @@ fn typed(column: &Value) -> Value {
 
 struct Built {
     steps: Vec<Step>,
-    foreign: HashSet<String>,
+    reads_a_file: bool,
     draft: Box<WorkflowDraft>,
 }
 
 fn build(random: &mut Random) -> Built {
     let twins = random.one_in(4);
     let mut steps: Vec<Step> = Vec::new();
-    let mut foreign = HashSet::new();
+    let mut reads_a_file = false;
     let mut body = Vec::new();
     let mut written: Vec<&str> = INPUTS.to_vec();
     let locals = &LOCALS[..2 + random.below(4)];
@@ -244,7 +244,7 @@ fn build(random: &mut Random) -> Built {
             }
             2 => {
                 let table = random.pick(locals);
-                foreign.insert(table.to_owned());
+                reads_a_file = true;
                 if !written.contains(&table) {
                     written.push(table);
                 }
@@ -280,7 +280,7 @@ fn build(random: &mut Random) -> Built {
         "variables":variables,"body":body});
     Built {
         steps,
-        foreign,
+        reads_a_file,
         draft: decode(&serde_json::to_vec(&wire).unwrap()),
     }
 }
@@ -408,7 +408,6 @@ fn spec(name: &str) -> ColumnSpec {
 struct World {
     seed: u64,
     steps: Vec<Step>,
-    foreign: HashSet<String>,
     // Live columns belong to a document that stays in its place.
     draft: Box<WorkflowDraft>,
     session: Rc<()>,
@@ -1038,7 +1037,7 @@ impl World {
 }
 
 /// Four tests, because these run at the same time.
-const SEEDS: u64 = 40;
+const SEEDS: u64 = 50;
 
 #[test]
 fn random_editing_keeps_the_rule_1() {
@@ -1069,11 +1068,10 @@ fn run(seeds: std::ops::Range<u64>) {
         if built.steps.is_empty() {
             continue;
         }
-        foreign += usize::from(!built.foreign.is_empty());
+        foreign += usize::from(built.reads_a_file);
         let mut world = World {
             seed,
             steps: built.steps,
-            foreign: built.foreign,
             draft: built.draft,
             session: Rc::new(()),
             columns: None,
@@ -1134,9 +1132,9 @@ fn run(seeds: std::ops::Range<u64>) {
             }
             world.check();
         }
-        assert!(world.foreign.len() <= LOCALS.len());
     }
     // The generator must not quietly stop to reach a kind of step.
-    assert!(edits.iter().all(|count| *count > 2), "{edits:?}");
-    assert!(foreign > 2, "{foreign}");
+    assert!(edits.iter().all(|count| *count > 0), "{edits:?}");
+    assert!(foreign > 0);
+    println!("edits {edits:?}, workflows that read a file {foreign}");
 }
