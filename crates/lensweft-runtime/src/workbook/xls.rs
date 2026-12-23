@@ -419,8 +419,7 @@ impl<'a> Shared<'a> {
             let here = rest.min((self.end - self.at) / width);
             let part = self.take(here * width)?;
             if wide {
-                let units = part.chunks_exact(2);
-                let units = units.map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
+                let units = part.as_chunks().0.iter().copied().map(u16::from_le_bytes);
                 char::decode_utf16(units)
                     .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
                     .for_each(&mut letter);
@@ -452,6 +451,8 @@ enum Value<'a> {
     Record(u16, [&'a [u8]; 3]),
 }
 
+type EachCell<'a> = dyn FnMut((u32, u32), Value<'_>) -> Result<(), ReadError> + 'a;
+
 struct Cells<'a> {
     book: &'a Book<'a>,
     area: Option<Area>,
@@ -461,11 +462,7 @@ struct Cells<'a> {
 
 impl Cells<'_> {
     /// Give every wanted cell that is not empty to `each`.
-    fn values(
-        &self,
-        sheet: usize,
-        each: &mut dyn FnMut((u32, u32), Value<'_>) -> Result<(), ReadError>,
-    ) -> Result<(), ReadError> {
+    fn values(&self, sheet: usize, each: &mut EachCell<'_>) -> Result<(), ReadError> {
         let mut give = |at: (u32, u32), value: Value<'_>| {
             if self.area.is_none_or(|area| area.contains(at)) {
                 each(at, value)?;

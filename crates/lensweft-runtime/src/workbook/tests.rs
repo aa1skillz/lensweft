@@ -461,7 +461,7 @@ fn a_large_old_sheet_is_read_in_parts() {
         let mut many = [row, 1].map(u16::to_le_bytes).concat();
         for times in 1..=3 {
             many.extend([0, 0]);
-            many.extend((u32::from(row) * times * 100 << 2 | 2).to_le_bytes());
+            many.extend((((u32::from(row) * times * 100) << 2) | 2).to_le_bytes());
         }
         many.extend(3_u16.to_le_bytes());
         cells.extend(record(0x00BD, &many));
