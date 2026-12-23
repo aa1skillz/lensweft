@@ -98,7 +98,13 @@ fn table(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<Data
             return Err(ReadError::InvalidCsv);
         }
     }
-    let mut rows = Vec::new();
+    // Room for every line at once: growing would hold a second copy of the list.
+    let mut lines = 0;
+    for part in bytes.chunks(64 * 1024) {
+        check()?;
+        lines += part.iter().filter(|byte| **byte == b'\n').count();
+    }
+    let mut rows = Vec::with_capacity(lines.min(MAX_TABLE_CELLS / columns.len()));
     let mut size = columns.len();
     for (line, record) in records {
         let cells = match record {
