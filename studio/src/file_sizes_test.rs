@@ -55,14 +55,14 @@ fn write_orders(folder: &std::path::Path) -> [PathBuf; 2] {
 /// Read, Filter, Sort, Group and Join, as saved with the names of the columns.
 fn orders_flow(folder: &std::path::Path) -> PathBuf {
     let [orders, people] = &write_orders(folder);
-    let named = |name: &str| format!("column_p_00000000000000af:{name}");
-    let (order, customer) = (named("order"), named("customer"));
+    let named = |serial: u8, name: &str| format!("column_p_{serial:016x}:{name}");
+    let (order, customer) = (named(1, "order"), named(2, "customer"));
     let body = json!([
         read_step("read", literal(orders), "raw"),
         tables::filter(
             "filter",
             "raw",
-            &[(&named("state"), "ne", "state 3")],
+            &[(&named(3, "state"), "ne", "state 3")],
             "kept"
         ),
         tables::sort(
@@ -77,7 +77,7 @@ fn orders_flow(folder: &std::path::Path) -> PathBuf {
             "join",
             "data.join",
             json!({"left":tables::from("counted"),"right":tables::from("people"),
-                "keys":tables::pairs("counted", "people", &[(&customer, &named("name"))]),
+                "keys":tables::pairs("counted", "people", &[(&customer, &named(4, "name"))]),
                 "mode":typed("Text", "inner"),"cardinality":typed("Text", "one_to_one")}),
             json!({"table":"joined","unmatched":"alone"}),
         ),
