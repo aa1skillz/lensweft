@@ -139,6 +139,13 @@ fn with_option(action: &str, option: Option<(&str, Input)>) -> RunReport {
             "label",
         ),
     };
+    // The run refuses host values that no step declares.
+    let host = match &option {
+        Some((_, Input::Variable(reference))) => {
+            HashMap::from([(reference.clone(), Value::Text("x".into()))])
+        }
+        _ => HashMap::new(),
+    };
     let mut inputs = vec![source, ("format", Input::Text("yyyy-MM-dd".into()))];
     inputs.extend(option);
     let step =
@@ -192,7 +199,7 @@ fn with_option(action: &str, option: Option<(&str, Input)>) -> RunReport {
         revision: 1,
         revision_hash: Sha256::digest(&wire).into(),
         generation: 1,
-        inputs: &HashMap::from([(id("pattern"), Value::Text("x".into()))]),
+        inputs: &host,
         control: &StopSignal::default().control(),
         deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
     })
