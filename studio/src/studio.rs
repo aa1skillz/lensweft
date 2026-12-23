@@ -612,6 +612,8 @@ struct Picker {
     authorable_only: bool,
     action_preview: Option<Rc<picker_action_preview::ActionPreview>>,
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
+    saved_table:
+        Option<lensweft_editor::workflow::column_identity::authoring_provider::SavedTableTarget>,
     sort: Option<sort_picker::SortPicker>,
     sort_offer_focus: FocusHandle,
     predicate: Option<predicate_picker::PredicatePicker>,
@@ -1516,6 +1518,7 @@ impl Studio {
             authorable_only: false,
             action_preview: None,
             configuration_return: None,
+            saved_table: None,
             sort: None,
             sort_offer_focus: cx.focus_handle().tab_stop(true),
             predicate: None,
@@ -3093,7 +3096,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<(&'static str, AnyElement)> {
         let locale = self.locale;
-        if let Some(value) = self.file_info_properties(draft, theme, cx) {
+        if let Some(value) = self.saved_table_properties(draft, action, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.file_info_properties(draft, theme, cx) {
             Some((locale.label(Msg::FieldPath), value))
         } else if let Some(value) = self.saved_rename_properties(draft, action, theme, cx) {
             Some((locale.label(Msg::Execution), value))
@@ -4523,6 +4528,11 @@ impl Studio {
         let show_regular_results = (sort_offer.is_none() && predicate_offers.is_empty())
             || !picker.search_results(cx).is_empty();
         let edit = match &picker.phase {
+            _ if picker.saved_table.is_some() => Some(
+                locale
+                    .label(Msg::Source("Edit table step", "Sửa bước bảng"))
+                    .to_owned(),
+            ),
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
             _ => None,
         };

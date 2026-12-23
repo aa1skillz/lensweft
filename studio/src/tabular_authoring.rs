@@ -8,6 +8,8 @@ use super::{DraftPin, Studio};
 
 #[path = "tabular_authoring/define_columns.rs"]
 pub(super) mod define_columns;
+#[path = "tabular_authoring/saved.rs"]
+pub(super) mod saved;
 
 pub(super) struct AttachedTabularMetadata {
     pub(super) pin: DraftPin,

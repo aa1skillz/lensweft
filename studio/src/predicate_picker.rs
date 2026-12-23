@@ -10,7 +10,8 @@ use lensweft_editor::{
             ColumnRef,
             authoring_provider::{
                 NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
-                PredicateSchemaLease, PredicateStage, PredicateTargets, StagedPredicate,
+                PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets,
+                StagedPredicate, StagedSavedPredicate,
             },
         },
         predicate::{
@@ -27,10 +28,7 @@ const OPERATIONS: [NativePredicateOperation; 2] = [
     NativePredicateOperation::Filter,
     NativePredicateOperation::Validate,
 ];
-const STALE: Msg = Msg::Source(
-    "This form is no longer current. Close it and reopen the action.",
-    "Biểu mẫu không còn hiệu lực. Hãy đóng rồi mở lại thao tác.",
-);
+use tabular_authoring::saved::{MISSING, RESELECT, STALE};
 const INCOMPLETE: Msg = Msg::Source(
     "Add at least one rule and choose each result table.",
     "Thêm ít nhất một quy tắc và chọn từng bảng kết quả.",
@@ -131,9 +129,9 @@ struct RuleDraft {
     remove_focus: FocusHandle,
 }
 
-struct Staged {
-    receipt: StagedPredicate,
-    node: Id,
+enum Staged {
+    Insert { receipt: StagedPredicate, node: Id },
+    Saved(StagedSavedPredicate),
 }
 
 pub(super) struct PredicatePicker {
@@ -441,6 +439,67 @@ impl Studio {
         {
             return;
         }
+        self.start_predicate_form(offer, w, cx);
+    }
+
+    pub(super) fn reopen_predicate(
+        &mut self,
+        id: &str,
+        node: &lensweft_editor::CatalogAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let operation = if id == "data.filter" {
+            NativePredicateOperation::Filter
+        } else {
+            NativePredicateOperation::Validate
+        };
+        let Some(offer) = self.predicate_offer(operation, self.picker.as_ref().unwrap(), cx) else {
+            return;
+        };
+        let (input, outputs) = match operation {
+            NativePredicateOperation::Filter => ("condition", &["table"][..]),
+            NativePredicateOperation::Validate => ("schema", &["valid", "errors"][..]),
+        };
+        let Some(lensweft_editor::Input::Json(literal)) = node.bindings().inputs.get(input) else {
+            return;
+        };
+        let Some(rules) =
+            lensweft_editor::workflow::predicate::saved_predicate_rules(literal, &offer.table)
+        else {
+            return;
+        };
+        self.start_predicate_form(&offer, w, cx);
+        let picker = self.picker.as_mut().unwrap();
+        let Some(state) = picker.predicate.as_mut() else {
+            return;
+        };
+        for (i, output) in outputs.iter().enumerate() {
+            state.destination[i] = state.destinations[i]
+                .iter()
+                .position(|(id, _)| Some(id) == node.bindings().outputs.get(*output));
+        }
+        for (column, operator, text) in rules {
+            let caption = state
+                .columns
+                .iter()
+                .find(|(key, _)| key == &column)
+                .map(|(_, c)| c.clone())
+                .unwrap_or_else(|| {
+                    picker.error = Some(offer.locale.label(RESELECT));
+                    offer.locale.label(MISSING).to_owned()
+                });
+            state.rule_drafts.push(RuleDraft {
+                column,
+                caption,
+                operator,
+                text,
+                remove_focus: cx.focus_handle().tab_stop(true),
+            });
+        }
+    }
+
+    fn start_predicate_form(&mut self, offer: &Rc<Offer>, w: &mut Window, cx: &mut Context<Self>) {
         let draft = self.document.editable().unwrap();
         let Some(source_caption) = source_caption(draft, &offer.table) else {
             return;
@@ -571,6 +630,7 @@ impl Studio {
                     && p.filter.group == state.offer.group
                     && p.filter.locale == state.offer.locale
             })
+            && self.table_selection_current()
             && state.offer.pin.matches(self)
             && self.tabular_metadata.as_ref().is_some_and(|attached| {
                 attached.pin.matches(self)
@@ -741,6 +801,22 @@ impl Studio {
                 text: &rule.text,
             })
             .collect::<Vec<_>>();
+        if let Some(target) = self.picker.as_ref().and_then(|p| p.saved_table.as_ref()) {
+            return attachment
+                .stage_saved_predicate_controls(
+                    draft.workflow_draft(),
+                    &self.document_session,
+                    &state.visit,
+                    &state.lease,
+                    PredicateSavedStage {
+                        target: target.clone(),
+                        targets,
+                        clauses: &clauses,
+                    },
+                )
+                .map(Staged::Saved)
+                .map_err(error_advice);
+        }
         let receipt = attachment
             .stage_predicate(
                 draft.workflow_draft(),
@@ -755,7 +831,7 @@ impl Studio {
                 },
             )
             .map_err(error_advice)?;
-        Ok(Staged { receipt, node })
+        Ok(Staged::Insert { receipt, node })
     }
 
     fn submit_native_predicate(
@@ -784,7 +860,12 @@ impl Studio {
         } else if state.rule_drafts.is_empty() {
             Err(INCOMPLETE)
         } else if state.staged.is_some() {
-            let anchor = self.capture_insert_edit_point(&picker.target, w);
+            let target = picker.saved_table.clone();
+            let anchor = if target.is_none() {
+                self.capture_insert_edit_point(&picker.target, w)
+            } else {
+                None
+            };
             let state = self.picker.as_mut().unwrap().predicate.as_mut().unwrap();
             let staged = state.staged.take().unwrap();
             // Staged receipts are one-shot. A refused Add never leaves a
@@ -792,16 +873,32 @@ impl Studio {
             state.paint = state.paint.wrapping_add(1);
             let draft = self.document.editable_mut().unwrap();
             let attached = self.tabular_metadata.as_mut().unwrap();
-            match attached.attachment.apply_predicate(
-                draft.workflow_draft_mut(),
-                &self.document_session,
-                &state.visit,
-                &state.lease,
-                &state.offer.slot,
-                staged.receipt,
-            ) {
+            let result = match (target.as_ref(), staged) {
+                (None, Staged::Insert { receipt, node }) => attached
+                    .attachment
+                    .apply_predicate(
+                        draft.workflow_draft_mut(),
+                        &self.document_session,
+                        &state.visit,
+                        &state.lease,
+                        &state.offer.slot,
+                        receipt,
+                    )
+                    .map(|()| draft.selected = Some(node)),
+                (Some(target), Staged::Saved(receipt)) => {
+                    attached.attachment.apply_saved_predicate_controls(
+                        draft.workflow_draft_mut(),
+                        &self.document_session,
+                        &state.visit,
+                        &state.lease,
+                        target,
+                        receipt,
+                    )
+                }
+                _ => Err(PredicateApplyIssue::TargetChanged),
+            };
+            match result {
                 Ok(()) => {
-                    draft.selected = Some(staged.node);
                     self.set_notice(
                         Msg::Source(
                             "Action added (authoring only)",
@@ -809,6 +906,7 @@ impl Studio {
                         ),
                         false,
                     );
+                    self.table_published();
                     self.close_picker(w, cx);
                     if let Some(anchor) = anchor {
                         self.finish_insert_edit_point(anchor, w, cx);
@@ -843,7 +941,11 @@ impl Studio {
         let key = token.clone();
         let paint = state.paint;
         let title = picker.filter.locale.label(if state.staged.is_some() {
-            Msg::AddAction
+            if picker.saved_table.is_some() {
+                Msg::Apply
+            } else {
+                Msg::AddAction
+            }
         } else {
             Msg::Source("Stage rules", "Duyệt quy tắc")
         });

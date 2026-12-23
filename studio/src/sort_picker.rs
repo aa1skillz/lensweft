@@ -7,17 +7,16 @@ use lensweft_editor::{
     workflow::{
         column_identity::{
             ColumnRef, SortDirection, SortKey,
-            authoring_provider::{SortConsumerVisit, SortSchemaLease},
+            authoring_provider::{
+                SortConsumerVisit, SortSavedStage, SortSchemaLease, StagedSavedSort,
+            },
         },
         sort_binding::{build_sort_literal, sort_authoring_fields, stage_sort_authoring},
     },
 };
 
 const TITLE: Msg = Msg::Source("Sort rows", "Sắp xếp hàng");
-const STALE: Msg = Msg::Source(
-    "This Sort visit is no longer current. Close it and reopen Sort.",
-    "Lượt cấu hình Sắp xếp không còn hiệu lực. Hãy đóng và mở lại.",
-);
+use tabular_authoring::saved::{MISSING, RESELECT, STALE};
 const INCOMPLETE: Msg = Msg::Source(
     "Add a sort key and choose a distinct result table.",
     "Thêm khóa sắp xếp và chọn bảng kết quả khác với bảng nguồn.",
@@ -68,6 +67,11 @@ impl Adjust {
     }
 }
 
+enum Staged {
+    Insert(String),
+    Saved(StagedSavedSort),
+}
+
 pub(super) struct SortPicker {
     pin: DraftPin,
     table: Id,
@@ -83,7 +87,7 @@ pub(super) struct SortPicker {
     direction: SortDirection,
     destination: Option<usize>,
     keys: Vec<SortKey>,
-    staged: Option<String>,
+    staged: Option<Staged>,
     focus: [FocusHandle; 5],
     scroll: ScrollHandle,
 }
@@ -263,6 +267,40 @@ impl Studio {
         {
             return;
         }
+        self.start_sort_form(offer, window, cx);
+    }
+
+    pub(super) fn reopen_sort(
+        &mut self,
+        node: &lensweft_editor::CatalogAction,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(offer) = self.native_sort_offer(self.picker.as_ref().unwrap(), cx) else {
+            return;
+        };
+        let Some(keys) = lensweft_editor::workflow::sort_binding::saved_sort_keys(node) else {
+            return;
+        };
+        self.start_sort_form(&offer, w, cx);
+        let picker = self.picker.as_mut().unwrap();
+        let Some(state) = picker.sort.as_mut() else {
+            return;
+        };
+        state.destination = state
+            .destinations
+            .iter()
+            .position(|(id, _)| Some(id) == node.bindings().outputs.get("table"));
+        if keys
+            .iter()
+            .any(|k| !state.columns.iter().any(|(key, _)| key == &k.column))
+        {
+            picker.error = Some(offer.locale.label(RESELECT));
+        }
+        state.keys = keys;
+    }
+
+    fn start_sort_form(&mut self, offer: &Offer, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.document.editable().unwrap();
         let table = offer.table.clone();
         let Some(source_caption) = source_caption(draft, &table) else {
@@ -361,6 +399,7 @@ impl Studio {
                     && !picker.is_composing(cx)
                     && picker.cancel.is_rendered(window)
             })
+            && self.table_selection_current()
             && state.pin.matches(self)
             && self.tabular_metadata.as_ref().is_some_and(|attached| {
                 attached.pin.matches(self)
@@ -428,10 +467,26 @@ impl Studio {
         cx.notify();
     }
 
-    fn stage_native_sort(&self, state: &SortPicker, destination: &Id) -> Option<String> {
+    fn stage_native_sort(&self, state: &SortPicker, destination: &Id) -> Option<Staged> {
         let draft = self.document.editable()?;
         let document = draft.document();
         let attachment = &self.tabular_metadata.as_ref()?.attachment;
+        if let Some(target) = self.picker.as_ref()?.saved_table.as_ref() {
+            return attachment
+                .stage_saved_sort_controls(
+                    draft.workflow_draft(),
+                    &self.document_session,
+                    &state.visit,
+                    &state.lease,
+                    SortSavedStage {
+                        target: target.clone(),
+                        destination,
+                        ordered_keys: &state.keys,
+                    },
+                )
+                .ok()
+                .map(Staged::Saved);
+        }
         // Only this synchronous borrow crosses Stage. The form holds
         // proposed bytes, the visit and the lease; it never stores proof.
         let proof = attachment
@@ -453,7 +508,7 @@ impl Studio {
             Some(&proof),
         )
         .ok()?;
-        Some(literal)
+        Some(Staged::Insert(literal))
     }
 
     fn submit_native_sort(
@@ -476,7 +531,33 @@ impl Studio {
             Some(STALE)
         } else if let (Some(index), false) = (state.destination, state.keys.is_empty()) {
             let (destination, _) = &state.destinations[index];
-            if let Some(literal) = &state.staged {
+            if matches!(state.staged, Some(Staged::Saved(_))) {
+                let picker = self.picker.as_mut().unwrap();
+                let state = picker.sort.as_mut().unwrap();
+                let Some(Staged::Saved(receipt)) = state.staged.take() else {
+                    unreachable!()
+                };
+                state.paint = state.paint.wrapping_add(1);
+                let draft = self.document.editable_mut().unwrap();
+                let attached = self.tabular_metadata.as_mut().unwrap();
+                if attached
+                    .attachment
+                    .apply_saved_sort_controls(
+                        draft.workflow_draft_mut(),
+                        &self.document_session,
+                        &state.visit,
+                        &state.lease,
+                        picker.saved_table.as_ref().unwrap(),
+                        receipt,
+                    )
+                    .is_ok()
+                {
+                    self.table_published();
+                    self.close_picker(window, cx);
+                    return;
+                }
+                Some(STALE)
+            } else if let Some(Staged::Insert(literal)) = &state.staged {
                 let anchor = self.capture_insert_edit_point(&picker.target, window);
                 let target = &picker.target;
                 let draft = self.document.editable_mut().unwrap();
@@ -497,6 +578,7 @@ impl Studio {
                             ),
                             false,
                         );
+                        self.table_published();
                         self.close_picker(window, cx);
                         if let Some(anchor) = anchor {
                             self.finish_insert_edit_point(anchor, window, cx);
@@ -533,7 +615,11 @@ impl Studio {
         let token = state.token.clone();
         let key = token.clone();
         let paint = state.paint;
-        let title = state.submit_label(picker.filter.locale);
+        let title = if picker.saved_table.is_some() && state.staged.is_some() {
+            picker.filter.locale.label(Msg::Apply)
+        } else {
+            state.submit_label(picker.filter.locale)
+        };
         button(
             theme,
             format!("sort-picker-submit-{:p}-{paint}", Rc::as_ptr(&token)),
@@ -648,27 +734,27 @@ impl Studio {
                         .debug_selector(|| "sort-picker-staged".into())
                         .role(Role::Status)
                         .child(locale.label(Msg::Source(
-                            "Staged only. Add will check the live schema again.",
-                            "Mới duyệt cấu hình. Khi thêm, lược đồ sẽ được kiểm tra lại.",
+                            "Staged only. The schema will be checked again.",
+                            "Mới duyệt cấu hình. Lược đồ sẽ được kiểm tra lại.",
                         ))),
                 )
             })
-            .children(state.keys.iter().enumerate().filter_map(|(index, key)| {
-                let (_, caption) = state
+            .children(state.keys.iter().enumerate().map(|(index, key)| {
+                let caption = state
                     .columns
                     .iter()
-                    .find(|(column, _)| column == &key.column)?;
-                Some(
-                    div()
-                        .id(("sort-picker-ordered-key", index))
-                        .role(Role::Label)
-                        .child(format!(
-                            "{}. {} · {}",
-                            index + 1,
-                            caption,
-                            direction(key.direction)
-                        )),
-                )
+                    .find(|(column, _)| column == &key.column)
+                    .map_or(locale.label(MISSING), |(_, label)| label.as_str());
+
+                div()
+                    .id(("sort-picker-ordered-key", index))
+                    .role(Role::Label)
+                    .child(format!(
+                        "{}. {} · {}",
+                        index + 1,
+                        caption,
+                        direction(key.direction)
+                    ))
             }))
     }
 }
