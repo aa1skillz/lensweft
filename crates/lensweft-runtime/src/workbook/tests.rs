@@ -231,7 +231,12 @@ fn an_archive_that_unpacks_into_too_much_is_refused() {
 /// The archive check alone, on parts with these names and sizes.
 fn unpacks(parts: &[(&str, &[u8])]) -> Result<(), ReadError> {
     let refused = Cell::new(None);
-    unpacks_within_limits(Checked::new(&archive(parts), &|| Ok(()), &refused))
+    let archive = archive(parts);
+    unpacks_within_limits(Checked {
+        bytes: Cursor::new(&archive[..]),
+        check: &|| Ok(()),
+        refused: &refused,
+    })
 }
 
 #[test]
