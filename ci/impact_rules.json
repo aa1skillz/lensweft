@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_version": "6",
+  "policy_version": "7",
   "jobs": [
     "reference",
     "windows",
@@ -40,13 +40,14 @@
     "CONTRIBUTING.md",
     "SECURITY.md",
     "docs/checkpoint.md",
-    "docs/audits/*.md"
+    "docs/audits/*.md",
+    ".github/dependabot.yml"
   ],
   "rules": [
     {
       "id": "ci-policy-and-workflows",
       "patterns": [
-        ".github/**",
+        ".github/*/**",
         "ci/**"
       ],
       "full": true
