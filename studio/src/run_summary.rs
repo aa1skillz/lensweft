@@ -117,6 +117,8 @@ pub(super) struct Step {
     /// Item numbers of the loops around this step when it last reported.
     items: Vec<(usize, usize)>,
     is_loop: bool,
+    /// A loop that reported no item of its own in its last run.
+    no_items: bool,
 }
 pub(super) struct Summary {
     pub(super) steps: Vec<Step>,
@@ -128,12 +130,12 @@ pub(super) struct Summary {
 
 impl Step {
     fn progress(&self, locale: Locale) -> Option<String> {
-        if self.is_loop && self.items.is_empty() && self.state == State::Completed {
-            return Some(
-                locale
-                    .label(Msg::Source("no items", "không có phần tử"))
-                    .into(),
-            );
+        if self.no_items && self.state == State::Completed {
+            let none = locale.label(Msg::Source("no items", "không có phần tử"));
+            return Some(match loop_progress::text(&self.items, locale) {
+                Some(outer) => format!("{outer} › {none}"),
+                None => none.into(),
+            });
         }
         if !self.is_loop && matches!(self.state, State::Completed | State::Rejected) {
             return None;
@@ -242,6 +244,8 @@ impl Summary {
                     } else {
                         State::NoEvent
                     };
+                    let is_loop = matches!(node, Node::ForEach { .. });
+                    let (loops, items) = self.items.remove(node.id()).unwrap_or_default();
                     let step = Step {
                         ordinal: self.visited,
                         id: node.id().clone(),
@@ -256,12 +260,9 @@ impl Summary {
                         },
                         state,
                         selected: facts.selected,
-                        items: self
-                            .items
-                            .remove(node.id())
-                            .map(|(_, items)| items)
-                            .unwrap_or_default(),
-                        is_loop: matches!(node, Node::ForEach { .. }),
+                        no_items: is_loop && items.len() < loops.len(),
+                        items,
+                        is_loop,
                     };
                     if rejected {
                         self.steps.truncate(MAX_STEPS - 1);
@@ -325,7 +326,8 @@ impl Summary {
         let lensweft_runtime::runtime_v1::Terminal::Failed(failure) = report.terminal else {
             return None;
         };
-        loop_progress::limit(failure, &self.step(node)?.title, locale)
+        let step = self.step(node).filter(|step| step.is_loop)?;
+        loop_progress::limit(failure, &step.title, locale)
     }
 
     /// The failure in one line for the terminal report, when a loop is

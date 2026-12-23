@@ -20,10 +20,11 @@ pub(super) fn loops_around(draft: &Draft, node: &Id) -> Vec<Id> {
     loops
 }
 
-/// The latest item number and total of every loop seen so far.
+/// The latest item number and total of every loop seen so far, outer loops
+/// before the loops inside them.
 #[derive(Default)]
 pub(super) struct Position {
-    items: HashMap<Id, (usize, usize)>,
+    items: Vec<(Id, (usize, usize))>,
     next: usize,
 }
 
@@ -31,14 +32,25 @@ impl Position {
     pub(super) fn observe(&mut self, event: &Event) {
         match event.phase {
             Phase::Iteration { number, total } => {
-                self.items.insert(event.node.clone(), (number, total));
+                self.forget(&event.node);
+                self.items.push((event.node.clone(), (number, total)));
             }
-            // An inner loop starts again for every outer item.
-            Phase::Started => {
-                self.items.remove(&event.node);
-            }
+            Phase::Started => self.forget(&event.node),
             _ => {}
         }
+    }
+
+    /// An inner loop starts again for every outer item, so its number goes
+    /// with the outer one. Loops that ended before this one began stay.
+    fn forget(&mut self, node: &Id) {
+        if let Some(at) = self.items.iter().position(|(id, _)| id == node) {
+            self.items.truncate(at);
+        }
+    }
+
+    /// Whether this loop has reported an item of its own.
+    pub(super) fn has(&self, node: &Id) -> bool {
+        self.items.iter().any(|(id, _)| id == node)
     }
 
     /// Live updates can be dropped. After a gap an older number may be wrong,
@@ -51,10 +63,12 @@ impl Position {
         self.observe(event);
     }
 
+    /// Stop at the first unknown loop: an inner number alone would mislead.
     pub(super) fn of(&self, loops: &[Id]) -> Vec<(usize, usize)> {
         loops
             .iter()
-            .filter_map(|id| self.items.get(id).copied())
+            .map_while(|node| self.items.iter().find(|(id, _)| id == node))
+            .map(|(_, item)| *item)
             .collect()
     }
 }
@@ -105,6 +119,9 @@ pub(super) fn limit(failure: Failure, name: &str, locale: Locale) -> Option<Stri
 impl Studio {
     /// Item number and total for a loop's own card, live or after the run.
     pub(super) fn run_loop_progress(&self, node: &Id) -> Option<String> {
-        self.in_memory.as_ref()?.loop_progress(self, node)
+        let panel = self.in_memory.as_ref()?;
+        panel
+            .loop_progress(self, node)
+            .filter(|_| panel.loop_reported(node))
     }
 }

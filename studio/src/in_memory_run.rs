@@ -295,6 +295,14 @@ impl Panel {
         self.pin.matches(studio)
     }
 
+    /// While running, a loop that has not reached an item yet has no number of
+    /// its own; its card must not show the number of the loop around it.
+    pub(super) fn loop_reported(&self, node: &Id) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|active| active.report.is_some() || active.loops.has(node))
+    }
+
     pub(super) fn loop_progress(&self, studio: &Studio, node: &Id) -> Option<String> {
         let active = self.active.as_ref().filter(|_| self.current(studio))?;
         if let Some(summary) = active.report.as_ref().and(active.summary.as_ref()) {

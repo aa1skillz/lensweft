@@ -120,7 +120,11 @@ pub(super) fn editable(draft: &Draft) -> Option<(&'static Entry, &'static Field)
         .document()
         .variables()
         .iter()
-        .any(|v| v.id != chosen.id && v.validate_set_variable_text_destination(field).is_ok())
+        .any(|v| {
+            v.id != chosen.id
+                && v.validate_set_variable_text_destination(field).is_ok()
+                && !prior_text_picker::loop_item(draft, &v.id)
+        })
         .then_some((&*ENTRY, field))
 }
 
@@ -138,6 +142,7 @@ pub(super) fn row(field: &'static Field, draft: &Draft, cx: &mut Context<Studio>
     let choices: Vec<_> = variables
         .iter()
         .filter(|v| v.validate_set_variable_text_destination(field).is_ok())
+        .filter(|v| !prior_text_picker::loop_item(draft, &v.id))
         .map(|v| (v.id.clone(), saved_parse_json_destination::caption(v)))
         .collect();
     let index = choices.iter().position(|(id, _)| id == &incumbent.id)? + 1;
