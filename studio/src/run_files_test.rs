@@ -453,7 +453,7 @@ mod run_files_journey {
             "inputs":inputs,"outputs":outputs})
     }
 
-    fn typed(ty: &str, value: impl Into<Wire>) -> Wire {
+    fn typed(ty: &str, value: &str) -> Wire {
         json!({"kind":"literal","value":{"type":ty,"value":value}})
     }
 

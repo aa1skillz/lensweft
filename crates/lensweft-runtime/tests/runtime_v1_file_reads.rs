@@ -746,19 +746,23 @@ fn a_granted_workbook_becomes_the_table_of_later_steps() {
             ],
             steps,
         );
-        let report = Run {
-            wire: &wire,
-            columns: &["Region", "Item"].map(|name| (column("orders", name), name.to_owned())),
-            files: &accept(&wire, "excel.read_file", &path),
-            stop: &StopSignal::default(),
-            inputs: HashMap::new(),
-        }
-        .report();
+        let columns = ["Region", "Item"].map(|name| (column("orders", name), name.to_owned()));
+        let with = |files: &dyn FileHost| {
+            Run {
+                wire: &wire,
+                columns: &columns,
+                files,
+                stop: &StopSignal::default(),
+                inputs: HashMap::new(),
+            }
+            .report()
+        };
+        let report = with(&accept(&wire, "excel.read_file", &path));
         assert_eq!(
             output(&report, "out"),
             ["Region|Item", "North|Tea", "North|Pen"]
         );
-        let report = run(&wire, &NoFiles, &StopSignal::default());
+        let report = with(&NoFiles);
         assert_eq!(
             report.terminal,
             Terminal::Rejected(Failure::File(ReadError::Denied))
