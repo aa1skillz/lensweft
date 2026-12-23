@@ -1554,6 +1554,14 @@ fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_me
         cx.simulate_keystrokes("escape");
         frame(cx);
         assert_eq!(snapshot(&studio, cx), before);
+        // The message itself is the bigger target for the same editor.
+        let message = cx.debug_bounds("edit-message-value").unwrap();
+        cx.simulate_click(message.origin + point(px(10.), px(6.)), Default::default());
+        frame(cx);
+        check_editor(cx);
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert_eq!(snapshot(&studio, cx), before);
         cx.update(|w, app| {
             let state = studio.read(app);
             assert!(state.property.is_none() && trigger.is_focused(w));
