@@ -209,10 +209,12 @@ fn native_sort_defines_stages_applies_saves_undoes_and_cold_opens_without_author
         cx.simulate_keystrokes("ctrl-z");
         settle(cx);
         studio.read_with(cx, |s, _| {
-            let Document::ReadOnly { workflow, .. } = &s.document else {
-                panic!("Cold Open must not bootstrap a Sort authority");
-            };
-            assert_eq!(workflow.original_bytes(), committed);
+            let draft = s
+                .document
+                .editable()
+                .expect("exact saved form reopens without any provider");
+            assert_eq!(draft.workflow_bytes(), committed);
+            assert_eq!(draft.editor().undo_depth(), 0);
             assert!(s.tabular_metadata.is_none() && s.picker.is_none());
         });
         assert_eq!(std::fs::read(path).unwrap(), committed);

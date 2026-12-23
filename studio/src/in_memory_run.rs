@@ -38,6 +38,56 @@ impl DockNavigation {
     }
 }
 
+struct RunInput {
+    id: Id,
+    name: String,
+    ty: Scalar,
+    field: Entity<TextInput>,
+    _watch: gpui::Subscription,
+}
+
+impl RunInput {
+    fn kind(&self) -> &'static str {
+        match self.ty {
+            Scalar::Text => "Text",
+            Scalar::Boolean => "Boolean",
+            Scalar::Integer => "Integer",
+            Scalar::Date => "Date",
+            _ => unreachable!("unsupported declaration"),
+        }
+    }
+
+    fn parse(&self, c: &App) -> Result<Value, Msg> {
+        let raw = self.field.read(c).value();
+        match self.ty {
+            Scalar::Text if raw.len() <= lensweft_runtime::portable_text::MAX_TEXT_BYTES => {
+                Ok(Value::Text(raw.into()))
+            }
+            Scalar::Text => Err(Msg::Source(
+                "Use at most 8192 UTF-8 bytes.",
+                "Nhập tối đa 8192 byte UTF-8.",
+            )),
+            Scalar::Boolean => raw
+                .parse()
+                .map(Value::Boolean)
+                .map_err(|_| Msg::Source("Enter true or false.", "Nhập true hoặc false.")),
+            Scalar::Integer => raw.parse().map(Value::Integer).map_err(|_| {
+                Msg::Source(
+                    "Enter a signed 64-bit integer.",
+                    "Nhập số nguyên 64 bit có dấu.",
+                )
+            }),
+            Scalar::Date => lensweft_editor::Date::from_wire(raw)
+                .map(Value::Date)
+                .ok_or(Msg::Source(
+                    "Enter a valid date in YYYY-MM-DD.",
+                    "Nhập ngày hợp lệ theo dạng YYYY-MM-DD.",
+                )),
+            _ => Err(Msg::BindingUnavailable),
+        }
+    }
+}
+
 pub(super) struct Panel {
     pin: DraftPin,
     origin: FocusHandle,
@@ -55,7 +105,8 @@ pub(super) struct Panel {
     collapsed: bool,
     forced_compact: bool,
     dock_return: Option<FocusHandle>,
-    inputs: Vec<(Id, String, Entity<TextInput>)>,
+    inputs: Vec<RunInput>,
+    validate_inputs: bool,
     unsupported_inputs: bool,
     authored_check: Option<field_check::Finding>,
     #[cfg(test)]
@@ -269,7 +320,7 @@ impl Panel {
         } else {
             self.inputs
                 .first()
-                .map(|(_, _, input)| input.focus_handle(c))
+                .map(|input| input.field.focus_handle(c))
                 .unwrap_or_else(|| {
                     if self.unsupported_inputs {
                         self.back.clone()
@@ -311,6 +362,9 @@ impl NodeObservationMark {
                 "Last observed: step completed",
                 "Ghi nhận gần nhất: bước hoàn tất",
             ),
+            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+                ("Loop iteration", "Lượt lặp")
+            }
             Phase::Selected(lensweft_editor::Branch::Then) => (
                 "Last observed: Then selected",
                 "Ghi nhận gần nhất: đã chọn nhánh Thì",
@@ -326,7 +380,7 @@ impl NodeObservationMark {
         match self.0 {
             Phase::Completed => (Icon::Check, theme.success),
             Phase::Started => (Icon::Start, theme.accent),
-            Phase::Selected(_) => (Icon::Right, theme.accent),
+            Phase::Iteration { .. } | Phase::Selected(_) => (Icon::Right, theme.accent),
         }
     }
 }
@@ -872,13 +926,29 @@ impl Studio {
                         }
                     }
                 }
-                lensweft_editor::Node::If {
+                Node::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | Node::IfV2 {
                     then_body,
                     else_body,
                     ..
                 } => {
+                    if let Node::IfV2 {
+                        condition: lensweft_editor::IfV2Condition::Variable(id),
+                        ..
+                    } = node
+                    {
+                        references.insert(id.clone());
+                    }
                     pending.extend(then_body);
                     pending.extend(else_body);
+                }
+                Node::ForEach { items, body, .. } => {
+                    references.insert(items.clone());
+                    pending.extend(body);
                 }
                 _ => {}
             }
@@ -889,26 +959,54 @@ impl Studio {
             .iter()
             .filter(|v| v.scope == Scope::Input && references.contains(&v.id))
             .collect();
-        // The initial host supports a small explicit set of Text controls.
-        // Unused declarations (including unsupported kinds) are never submitted.
-        let unsupported_inputs =
-            referenced.len() > 4 || referenced.iter().any(|v| v.ty != Scalar::Text);
+        // Only submit referenced host scalars. Lists and JSON are produced inside the run.
+        let unsupported_inputs = referenced.len() > 256
+            || referenced.iter().any(|v| {
+                !matches!(
+                    v.ty,
+                    Scalar::Text | Scalar::Boolean | Scalar::Integer | Scalar::Date
+                )
+            });
         let theme = self.theme();
-        let label = self.locale.label(Msg::Source(
-            "Text input for this run",
-            "Văn bản đầu vào của lượt chạy",
-        ));
+        let names = file_form::name_counts(draft.document().variables());
         let inputs: Vec<_> = if unsupported_inputs {
             Vec::new()
         } else {
             referenced
                 .into_iter()
                 .map(|var| {
-                    (
-                        var.id.clone(),
-                        var.name.clone(),
-                        c.new(|cx| TextInput::new(theme, "", label, cx)),
-                    )
+                    let label = self.locale.label(match var.ty {
+                        Scalar::Boolean => {
+                            Msg::Source("Boolean · true / false", "Boolean · true / false")
+                        }
+                        Scalar::Integer => {
+                            Msg::Source("Integer for this run", "Số nguyên cho lượt chạy")
+                        }
+                        Scalar::Date => Msg::Source("Date · YYYY-MM-DD", "Ngày · YYYY-MM-DD"),
+                        _ => {
+                            Msg::Source("Text input for this run", "Văn bản đầu vào của lượt chạy")
+                        }
+                    });
+                    let field = c.new(|cx| {
+                        if var.ty == Scalar::Text {
+                            TextInput::new(theme, "", label, cx)
+                        } else {
+                            TextInput::single_line(theme, "", label, cx)
+                        }
+                        .with_accessible_name(format!(
+                            "{} · {label}",
+                            file_form::variable_label(var, &names)
+                        ))
+                    });
+                    let watch =
+                        TextInput::observe_committed_changes(&field, c, |_, cx| cx.notify());
+                    RunInput {
+                        id: var.id.clone(),
+                        name: var.name.clone(),
+                        ty: var.ty,
+                        field,
+                        _watch: watch,
+                    }
                 })
                 .collect()
         };
@@ -917,7 +1015,7 @@ impl Studio {
         let focused = authored_check
             .as_ref()
             .map(|finding| finding.focus.clone())
-            .or_else(|| inputs.first().map(|(_, _, input)| input.focus_handle(c)))
+            .or_else(|| inputs.first().map(|input| input.field.focus_handle(c)))
             .unwrap_or_else(|| {
                 if unsupported_inputs {
                     back.clone()
@@ -943,6 +1041,7 @@ impl Studio {
             forced_compact: !Panel::can_expand(w),
             dock_return: None,
             inputs,
+            validate_inputs: false,
             unsupported_inputs,
             authored_check,
             #[cfg(test)]
@@ -1124,10 +1223,29 @@ impl Studio {
             || panel
                 .inputs
                 .iter()
-                .any(|(_, _, input)| input.read(c).is_composing())
+                .any(|input| input.field.read(c).is_composing())
         {
             self.in_memory = Some(panel);
             return;
+        }
+        let mut inputs = HashMap::new();
+        let mut sent_inputs = Vec::with_capacity(panel.inputs.len());
+        for (index, input) in panel.inputs.iter().enumerate() {
+            let Ok(value) = input.parse(c) else {
+                panel.validate_inputs = true;
+                panel.setup_scroll.scroll_to_item(index);
+                w.focus(&input.field.focus_handle(c), c);
+                self.in_memory = Some(panel);
+                c.notify();
+                return;
+            };
+            sent_inputs.push(run_results::SentInput::capture(
+                input.id.clone(),
+                &input.name,
+                input.kind(),
+                input.field.read(c).value(),
+            ));
+            inputs.insert(input.id.clone(), value);
         }
         let draft = self.document.editable().expect("matching draft pin");
         let Ok(wire) = draft.portable_test_wire() else {
@@ -1150,15 +1268,7 @@ impl Studio {
             self.in_memory = Some(panel);
             return;
         };
-        let mut inputs = HashMap::new();
-        let mut sent_inputs = Vec::with_capacity(panel.inputs.len());
-        for (id, name, input) in panel.inputs.drain(..) {
-            let value = input.read(c).value().to_owned();
-            // One exact declaration-order host receipt for the very value
-            // submitted below; no extra raw copy retained in Studio.
-            sent_inputs.push(run_results::SentInput::capture(id.clone(), &name, &value));
-            inputs.insert(id, Value::Text(value));
-        }
+        panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
         panel.tools.reset();
@@ -2403,8 +2513,8 @@ impl Studio {
         };
         let info = if panel.unsupported_inputs {
             msg(
-                "Run currently supports up to four referenced Text inputs. Check the input declarations.",
-                "Lượt chạy hiện hỗ trợ tối đa bốn đầu vào Văn bản được tham chiếu. Hãy kiểm tra khai báo.",
+                "Use up to 256 referenced inputs of type Text, Boolean, Integer or Date.",
+                "Dùng tối đa 256 đầu vào được tham chiếu thuộc kiểu Text, Boolean, Integer hoặc Date.",
             )
         } else if active.is_some_and(|a| a.disconnected) {
             msg(
@@ -2425,7 +2535,7 @@ impl Studio {
         let input_focus: Vec<_> = panel
             .inputs
             .iter()
-            .map(|(_, _, input)| input.focus_handle(c))
+            .map(|input| input.field.focus_handle(c))
             .collect();
         let action_focus = action.clone();
         let back = panel.back.clone();
@@ -2503,8 +2613,12 @@ impl Studio {
                     .gap_3()
                     .px_3()
                     .py_2()
-                    .children(panel.inputs.iter().map(|(id, name, input)| {
-                        let stable = id.as_str().to_owned();
+                    .children(panel.inputs.iter().map(|input| {
+                        let stable = input.id.as_str().to_owned();
+                        let error = panel
+                            .validate_inputs
+                            .then(|| input.parse(c).err())
+                            .flatten();
                         let selector = format!("runtime-v1-input-{stable}");
                         div()
                             .id(SharedString::from(selector.clone()))
@@ -2523,9 +2637,9 @@ impl Studio {
                                             .min_w_0()
                                             .truncate()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(name.clone()),
+                                            .child(input.name.clone()),
                                     )
-                                    .child(run_rows::badge(theme, "Text", theme.muted))
+                                    .child(run_rows::badge(theme, input.kind(), theme.muted))
                                     .child(
                                         div()
                                             .min_w_0()
@@ -2535,7 +2649,21 @@ impl Studio {
                                             .child(stable.clone()),
                                     ),
                             )
-                            .child(input.clone())
+                            .child(input.field.clone())
+                            .when_some(error, |row, error| {
+                                let error = l.label(error);
+                                row.child(
+                                    div()
+                                        .debug_selector(move || {
+                                            format!("runtime-v1-error-{stable}")
+                                        })
+                                        .id(format!("run-error-{}", input.id.as_str()))
+                                        .role(Role::Status)
+                                        .aria_label(format!("{} · {error}", input.name))
+                                        .text_color(rgb(theme.danger))
+                                        .child(error),
+                                )
+                            })
                     }))
                     .when(!info.is_empty(), |body| {
                         body.child(div().id("runtime-v1-status").role(Role::Status).child(info))
@@ -2577,6 +2705,7 @@ impl Studio {
                         let phase = match update.event.phase {
                             Phase::Started => msg("Executing", "Đang chạy"),
                             Phase::Completed => msg("Step completed", "Đã xong bước"),
+                            Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
                             Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
                         };
                         body.child(
@@ -2676,6 +2805,10 @@ mod tests {
         Bindings, Command, EditorSession, Input, InsertionSlot, Variable, WorkflowDocument,
         workflow::WorkflowDraft,
     };
+
+    include!("in_memory_run_refusal_test.rs");
+    include!("in_memory_run_typed_test.rs");
+    include!("review2_run_test.rs");
 
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
@@ -4518,7 +4651,7 @@ mod tests {
             test.update(|w, c| {
                 let p = studio.read(c).in_memory.as_ref().unwrap();
                 assert_eq!(p.inputs.len(), 2);
-                assert!(p.inputs[0].2.focus_handle(c).is_focused(w));
+                assert!(p.inputs[0].field.focus_handle(c).is_focused(w));
             });
             test.simulate_input("Đơn/2026/08");
             test.simulate_keystrokes("tab");
@@ -4526,7 +4659,7 @@ mod tests {
             test.update(|w, c| {
                 assert!(
                     studio.read(c).in_memory.as_ref().unwrap().inputs[1]
-                        .2
+                        .field
                         .focus_handle(c)
                         .is_focused(w)
                 )
@@ -4558,15 +4691,15 @@ mod tests {
             draw(test);
             test.update(|w, c| {
                 let p = studio.read(c).in_memory.as_ref().unwrap();
-                assert!(p.inputs[0].2.focus_handle(c).is_focused(w));
-                assert_eq!(p.inputs[0].2.read(c).value(), "Đơn/2026/08");
+                assert!(p.inputs[0].field.focus_handle(c).is_focused(w));
+                assert_eq!(p.inputs[0].field.read(c).value(), "Đơn/2026/08");
             });
             test.simulate_keystrokes("tab");
             draw(test);
             test.update(|w, c| {
                 let p = studio.read(c).in_memory.as_ref().unwrap();
-                assert!(p.inputs[1].2.focus_handle(c).is_focused(w));
-                assert_eq!(p.inputs[1].2.read(c).value(), "-");
+                assert!(p.inputs[1].field.focus_handle(c).is_focused(w));
+                assert_eq!(p.inputs[1].field.read(c).value(), "-");
                 let mut item = p.setup_scroll.bounds_for_item(1).unwrap();
                 item.origin += p.setup_scroll.offset();
                 assert!(item.intersects(&p.setup_scroll.bounds()));

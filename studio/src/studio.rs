@@ -88,6 +88,10 @@ mod flowchart_paint;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "flowchart_paint_test.rs"]
 mod flowchart_paint_test;
+#[path = "tabular_authoring/grouping.rs"]
+mod grouping_picker;
+#[path = "tabular_authoring/join.rs"]
+mod join_picker;
 #[cfg(test)]
 #[path = "lab_stop.rs"]
 mod lab_stop;
@@ -99,6 +103,8 @@ mod picker_action_preview;
 mod picker_family;
 #[path = "picker_result_paging.rs"]
 mod picker_result_paging;
+#[path = "picker_typed_if.rs"]
+mod picker_typed_if;
 #[path = "predicate_picker.rs"]
 mod predicate_picker;
 #[cfg(all(test, target_os = "linux"))]
@@ -425,10 +431,13 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     recent_workflows: Vec<PathBuf>,
+    recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    read_only_controls: [FocusHandle; 3],
+    disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
     recheck_height: std::cell::Cell<f32>,
@@ -612,9 +621,16 @@ struct Picker {
     authorable_only: bool,
     action_preview: Option<Rc<picker_action_preview::ActionPreview>>,
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
+    saved_table:
+        Option<lensweft_editor::workflow::column_identity::authoring_provider::SavedTableTarget>,
     sort: Option<sort_picker::SortPicker>,
     sort_offer_focus: FocusHandle,
+    typed_if: picker_typed_if::IfOffer,
     predicate: Option<predicate_picker::PredicatePicker>,
+    grouping: Option<grouping_picker::GroupingPicker>,
+    join: Option<join_picker::JoinPicker>,
+    grouping_offer_focus: [FocusHandle; 2],
+    grouping_offer_epoch: std::cell::RefCell<[Option<Rc<grouping_picker::Offer>>; 2]>,
     predicate_offer_focus: [FocusHandle; 2],
     predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 2]>,
     preview_edit_search: FocusHandle,
@@ -643,7 +659,10 @@ impl Picker {
     }
 
     fn authorizing_tabular_insert(&self) -> bool {
-        self.sort.is_some() || self.predicate.is_some()
+        self.sort.is_some()
+            || self.predicate.is_some()
+            || self.grouping.is_some()
+            || self.join.is_some()
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {
@@ -655,6 +674,9 @@ impl Picker {
     }
 
     fn is_composing(&self, cx: &App) -> bool {
+        if let Some(grouping) = &self.grouping {
+            return grouping.is_composing(cx);
+        }
         if let Some(predicate) = &self.predicate {
             return predicate.is_composing(cx);
         }
@@ -751,8 +773,17 @@ impl Studio {
             .detach();
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
             .detach();
-        cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+        // Initial activation is not a return from another application. Only
+        // probe after a real loss of focus, once per inactive interval.
+        let returning = Cell::new(false);
+        cx.observe_window_activation(window, move |this, window, cx| {
+            if window.is_window_active() {
+                if returning.replace(false) {
+                    this.check_disk(window, cx);
+                }
+            } else {
+                returning.set(true);
+                this.disk_check = Rc::new(());
                 this.cancel_navigation();
                 this.cancel_resize();
                 cx.notify();
@@ -790,8 +821,11 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             recent_workflows: Vec::new(),
+            recent_history: Default::default(),
             file_busy: false,
             open_file_request: None,
+            read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
             focus,
@@ -974,7 +1008,10 @@ impl Studio {
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_))
+                || picker.sort.is_some()
                 || picker.predicate.is_some()
+                || picker.grouping.is_some()
+                || picker.join.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
@@ -1191,6 +1228,16 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.load_recent_or_file(path, None, window, cx)
+    }
+
+    fn load_recent_or_file(
+        &mut self,
+        path: PathBuf,
+        relocated_from: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match Document::open(path) {
             Ok(document) => {
                 let title = document.title();
@@ -1201,7 +1248,7 @@ impl Studio {
                     }
                 };
                 self.replace_document(document, status, window, cx);
-                self.remember_workflow();
+                self.remember_opened(relocated_from);
                 true
             }
             Err(error) => {
@@ -1246,8 +1293,13 @@ impl Studio {
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
             }
+            if let Some(grouping) = &picker.grouping {
+                self.retire_native_grouping(grouping);
+            }
         }
         self.tabular_metadata = None;
+        self.disk_check = Rc::new(());
+        self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
         #[cfg(all(test, target_os = "linux"))]
@@ -1429,16 +1481,17 @@ impl Studio {
     }
 
     fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &App) {
+        self.disk_check = Rc::new(());
         match result {
             Ok(()) => {
                 self.disk_conflict = None;
-                self.remember_workflow();
                 self.set_status(
                     self.locale.format(Pattern::Saved {
                         title: self.document.title(),
                     }),
                     false,
                 );
+                self.remember_workflow();
             }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 // These bytes are in place, so nothing on disk is in the way.
@@ -1516,9 +1569,18 @@ impl Studio {
             authorable_only: false,
             action_preview: None,
             configuration_return: None,
+            saved_table: None,
             sort: None,
             sort_offer_focus: cx.focus_handle().tab_stop(true),
+            typed_if: picker_typed_if::IfOffer::new(
+                DraftPin::current(self).expect("editable picker"),
+                cx,
+            ),
             predicate: None,
+            grouping: None,
+            join: None,
+            grouping_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
             preview_edit_search: cx.focus_handle().tab_stop(true),
@@ -1554,6 +1616,9 @@ impl Studio {
             }
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
+            }
+            if let Some(grouping) = &picker.grouping {
+                self.retire_native_grouping(grouping);
             }
             if explicitly_cancelled
                 && picker.cancel.is_rendered(window)
@@ -1693,6 +1758,10 @@ impl Studio {
         else {
             return;
         };
+        if picker.typed_if.focus[0].is_rendered(window) {
+            window.focus(&picker.typed_if.focus[0], cx);
+            return;
+        }
         let Some(entry) = picker.available(cx) else {
             return;
         };
@@ -1969,6 +2038,23 @@ impl Studio {
                 cx.notify();
                 return;
             }
+            if let Some(join) = &picker.join {
+                let mut controls: Vec<_> = join.fields().iter().collect();
+                controls.extend([&picker.cancel, &picker.submit]);
+                cycle(&controls, window, cx);
+                join.reveal(window);
+                cx.notify();
+                return;
+            }
+            if let Some(grouping) = &picker.grouping {
+                let mut owned = grouping.focus_controls(cx);
+                owned.extend([picker.cancel.clone(), picker.submit.clone()]);
+                let controls: Vec<_> = owned.iter().collect();
+                cycle(&controls, window, cx);
+                grouping.reveal_focus(window, cx);
+                cx.notify();
+                return;
+            }
             if let Some(predicate) = &picker.predicate {
                 let mut owned = predicate.focus_controls(cx);
                 owned.extend([picker.cancel.clone(), picker.submit.clone()]);
@@ -1997,6 +2083,14 @@ impl Studio {
                         picker.group.clone(),
                         picker.language.clone(),
                     ];
+                    controls.extend(
+                        picker
+                            .typed_if
+                            .focus
+                            .iter()
+                            .filter(|f| f.is_rendered(window))
+                            .cloned(),
+                    );
                     if picker.sort_offer_focus.is_rendered(window) {
                         controls.push(picker.sort_offer_focus.clone());
                     }
@@ -2004,6 +2098,7 @@ impl Studio {
                         picker
                             .predicate_offer_focus
                             .iter()
+                            .chain(&picker.grouping_offer_focus)
                             .filter(|focus| focus.is_rendered(window))
                             .cloned(),
                     );
@@ -2012,7 +2107,9 @@ impl Studio {
                         .into_iter()
                         .filter(|e| e.can_insert())
                     {
-                        controls.push(picker.result_focus(entry).clone());
+                        if !picker.typed_if.focus[0].is_rendered(window) {
+                            controls.push(picker.result_focus(entry).clone());
+                        }
                     }
                     if picker_result_paging::scrollable_passive_results(&picker.search_results(cx))
                         && picker.passive_results.is_rendered(window)
@@ -2340,52 +2437,15 @@ impl Studio {
                         Document::Editable(draft) => {
                             self.designer(draft, shell, theme, cx).into_any_element()
                         }
-                        Document::ReadOnly { workflow, .. } => {
-                            let session = self.document_session.clone();
-                            let keyboard_session = session.clone();
-                            let open = self
-                                .locale
-                                .label(Msg::Source("Open another workflow", "Mở quy trình khác"));
-                            div()
-                                .relative()
-                                .child(self.canvas_layout(None, shell, theme, cx))
-                                .flex_1()
-                                .min_w_0()
-                                .p_6()
-                                .bg(rgb(theme.canvas))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.locale.label(Msg::WorkflowReadOnly)),
-                                )
-                                .child(div().mt_2().child(read_only_message(workflow, self.locale)))
-                                .child(
-                                    button(
-                                        theme,
-                                        ("readonly-open-another", Rc::as_ptr(&session) as usize),
-                                    )
-                                    .debug_selector(|| "readonly-open-another".into())
-                                    .key_context("ActivateChoice")
-                                    .aria_label(open)
-                                    .aria_keyshortcuts("Control+O")
-                                    .mt_3()
-                                    .px_2()
-                                    .child(open)
-                                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                        if Rc::ptr_eq(&keyboard_session, &s.document_session) {
-                                            s.execute(palette::Command::Open, w, c);
-                                        }
-                                    }))
-                                    .on_click(cx.listener(
-                                        move |s, _, w, c| {
-                                            if Rc::ptr_eq(&session, &s.document_session) {
-                                                s.execute(palette::Command::Open, w, c);
-                                            }
-                                        },
-                                    )),
-                                )
-                                .into_any_element()
-                        }
+                        Document::ReadOnly { path, workflow } => self
+                            .read_only_view(
+                                path,
+                                read_only_message(workflow, self.locale),
+                                shell,
+                                theme,
+                                cx,
+                            )
+                            .into_any_element(),
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))
@@ -3006,12 +3066,9 @@ impl Studio {
                         .child(self.locale.label(Msg::MessageNewline)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .flex_wrap()
+                    crate::ui::dialog::footer()
                         .child(
-                            button(theme, "cancel-message")
+                            crate::ui::dialog::secondary(theme, button(theme, "cancel-message"))
                                 .debug_selector(|| "cancel-message".into())
                                 .track_focus(&edit.cancel)
                                 .key_context("PickerCancel")
@@ -3022,7 +3079,7 @@ impl Studio {
                                 }),
                         )
                         .child(
-                            button(theme, "apply-message")
+                            crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
                                 .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
                                 .key_context("MessageApply")
@@ -3093,7 +3150,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<(&'static str, AnyElement)> {
         let locale = self.locale;
-        if let Some(value) = self.file_info_properties(draft, theme, cx) {
+        if let Some(value) = self.saved_table_properties(draft, action, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.file_info_properties(draft, theme, cx) {
             Some((locale.label(Msg::FieldPath), value))
         } else if let Some(value) = self.saved_rename_properties(draft, action, theme, cx) {
             Some((locale.label(Msg::Execution), value))
@@ -3243,6 +3302,14 @@ impl Studio {
                     };
                     (label, value)
                 }
+                Node::ForEach { .. } => (
+                    locale.label(Msg::Source("For each", "Lặp từng phần tử")),
+                    Self::property_value(
+                        locale.label(Msg::Source("Loop container", "Khối vòng lặp")),
+                        theme,
+                    )
+                    .into_any_element(),
+                ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(Msg::BooleanCondition),
                     Self::property_value(locale.label(typed_condition_caption(condition)), theme)
@@ -4402,8 +4469,8 @@ impl Studio {
                 let icon = library::library_icon(entry);
                 let offer = picker_action_preview::ActionPreview::offer(self, picker, entry, cx);
                 let mut row = div().flex().items_center().min_w_0().flex_none().h(px(46.));
-                let mut choice = button(theme, (entry.id, 0usize))
-                    .debug_selector(move || format!("picker-{}", entry.id))
+                let mut choice = button(theme, (entry.id, entry.version * 2))
+                    .debug_selector(move || library::row_selector("picker", entry))
                     .flex_1()
                     .min_w_0()
                     .key_context("ActivateChoice")
@@ -4449,8 +4516,8 @@ impl Studio {
                             }
                         }));
                     row = row.child(choice).child(
-                        button(theme, (entry.id, 1usize))
-                            .debug_selector(move || format!("picker-fields-{}", entry.id))
+                        button(theme, (entry.id, entry.version * 2 + 1))
+                            .debug_selector(move || library::row_selector("picker-fields", entry))
                             .tab_stop(false)
                             .justify_center()
                             .w(px(metrics::BUTTON))
@@ -4520,9 +4587,25 @@ impl Studio {
             picker.predicate_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
-        let show_regular_results = (sort_offer.is_none() && predicate_offers.is_empty())
-            || !picker.search_results(cx).is_empty();
+        let typed_if = self.typed_if_offer(picker, theme, cx);
+        let grouping = picker.grouping.as_ref();
+        let grouping_offers = if searching {
+            self.native_grouping_offers(picker, theme, cx)
+        } else {
+            picker.grouping_offer_epoch.borrow_mut().fill(None);
+            Vec::new()
+        };
+        let show_regular_results = typed_if.is_none()
+            && ((sort_offer.is_none()
+                && predicate_offers.is_empty()
+                && grouping_offers.is_empty())
+                || !picker.search_results(cx).is_empty());
         let edit = match &picker.phase {
+            _ if picker.saved_table.is_some() => Some(
+                locale
+                    .label(Msg::Source("Edit table step", "Sửa bước bảng"))
+                    .to_owned(),
+            ),
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
             _ => None,
         };
@@ -4666,8 +4749,10 @@ impl Studio {
                                         }),
                                 ),
                         )
+                        .children(typed_if)
                         .children(sort_offer)
                         .children(predicate_offers)
+                        .children(grouping_offers)
                         .when(show_regular_results, |search| {
                             search.child(self.search_results(picker, theme, cx))
                         }),
@@ -4681,6 +4766,12 @@ impl Studio {
             })
             .when_some(predicate, |form, predicate| {
                 form.child(self.native_predicate_fields(predicate, locale, theme, cx))
+            })
+            .when_some(picker.join.as_ref(), |form, join| {
+                form.child(self.join_fields(picker, join, theme, cx))
+            })
+            .when_some(grouping, |form, grouping| {
+                form.child(self.native_grouping_fields(grouping, theme, cx))
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
@@ -4737,13 +4828,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_2()
+                ui::dialog::footer()
                     .px_3()
                     .py_2()
                     .border_t_1()
@@ -4756,7 +4841,7 @@ impl Studio {
                         |footer, back| footer.child(back),
                     )
                     .child(
-                        button(theme, "cancel-insert")
+                        crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
                             .debug_selector(|| "cancel-insert".into())
                             .key_context("PickerCancel")
                             .track_focus(&picker.cancel)
@@ -4776,31 +4861,45 @@ impl Studio {
                             })),
                     )
                     .when_some(sort, |footer, sort| {
-                        footer.child(self.native_sort_submit_button(picker, sort, theme, cx))
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.native_sort_submit_button(picker, sort, theme, cx),
+                        ))
                     })
                     .when_some(predicate, |footer, predicate| {
-                        footer.child(
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
                             self.native_predicate_submit_button(picker, predicate, theme, cx),
-                        )
+                        ))
+                    })
+                    .when_some(picker.join.as_ref(), |footer, join| {
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.join_submit(picker, join, theme, cx),
+                        ))
+                    })
+                    .when_some(grouping, |footer, grouping| {
+                        footer.child(crate::ui::dialog::primary_with_hover(
+                            theme,
+                            self.native_grouping_submit(picker, grouping, theme, cx),
+                        ))
                     })
                     .when(
-                        !searching && sort.is_none() && predicate.is_none(),
+                        !searching && !picker.authorizing_tabular_insert(),
                         |footer| {
                             footer.child(
-                                button_base(theme, "commit-insert")
-                                    .focus_visible(move |style| theme.primary_focus_ring(style))
-                                    .debug_selector(|| "commit-insert".into())
-                                    .key_context("PickerCommit")
-                                    .track_focus(&picker.submit)
-                                    .px_3()
-                                    .aria_label(commit.clone())
-                                    .bg(rgb(PRIMARY))
-                                    .text_color(rgb(PRIMARY_TEXT))
-                                    .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                    .child(commit)
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(Submit), cx)
-                                    }),
+                                crate::ui::dialog::primary(
+                                    theme,
+                                    button_base(theme, "commit-insert"),
+                                )
+                                .debug_selector(|| "commit-insert".into())
+                                .key_context("PickerCommit")
+                                .track_focus(&picker.submit)
+                                .aria_label(commit.clone())
+                                .child(commit)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(Submit), cx)
+                                }),
                             )
                         },
                     ),
@@ -5291,7 +5390,7 @@ fn typed_condition_caption(condition: &lensweft_editor::IfV2Condition) -> Msg {
 
 fn node_icon(node: &Node) -> Icon {
     match node {
-        Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
+        Node::ForEach { .. } | Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::Action {
             action: Action::Log { .. },
             ..

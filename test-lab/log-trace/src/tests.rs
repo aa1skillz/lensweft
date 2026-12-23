@@ -132,7 +132,7 @@ fn only_log_v1_passes_the_static_allowlist() {
             );
         }
     }
-    assert_eq!(count, 154);
+    assert_eq!(count, 184);
     assert_eq!(
         availability("system.log", Some(1)),
         Availability::Unsupported

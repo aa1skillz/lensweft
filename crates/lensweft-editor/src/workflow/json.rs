@@ -45,7 +45,7 @@ pub(super) enum ParseError {
 }
 
 impl ParseError {
-    fn into_workflow(self) -> WorkflowError {
+    pub(super) fn into_workflow(self) -> WorkflowError {
         match self {
             Self::Workflow(error) => error,
             Self::DuplicateObjectKey => WorkflowError::Invalid("duplicate JSON object key"),
@@ -72,8 +72,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<Value, WorkflowError> {
     parse_with(bytes, Context::General).map_err(ParseError::into_workflow)
 }
 
-pub(super) fn parse_workflow(bytes: &[u8]) -> Result<Value, WorkflowError> {
-    parse_with(bytes, Context::Root).map_err(ParseError::into_workflow)
+pub(super) fn parse_workflow(bytes: &[u8]) -> Result<Value, ParseError> {
+    parse_with(bytes, Context::Root)
 }
 
 pub(super) fn parse_literal(bytes: &[u8]) -> Result<Value, ParseError> {
@@ -108,11 +108,12 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                     .any(|(key, raw)| key == expected_key && raw.get() == expected)
             };
             let v1_root = context == Context::Root && member_is_number("schema_version", "1");
+            let loop_node = context == Context::Node && string_is("kind", "for_each");
             let if_node = context == Context::Node && string_is("kind", "if");
             let extract = context == Context::Node
                 && string_is("kind", "action")
                 && string_is("action", "data.extract_json")
-                && member_is_number("version", "1");
+                && (member_is_number("version", "1") || member_is_number("version", "2"));
             let wait = context == Context::Node
                 && string_is("kind", "action")
                 && string_is("action", "system.wait")
@@ -158,6 +159,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 let child = match (context, key.as_str()) {
                     (Context::Literal, _) => Context::Literal,
                     (Context::Root, "body") if v1_root => Context::Body,
+                    (Context::Node, "body") if loop_node => Context::Body,
                     (Context::Node, "then" | "else") if if_node => Context::Body,
                     (Context::Node, "inputs") if extract => Context::ExtractInputs,
                     (Context::ExtractInputs, "value") => Context::ExtractBinding,
@@ -221,40 +223,17 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
         }
         _ => {
             let value: Value = serde_json::from_str(text)?;
-            if context == Context::Literal
-                && value
-                    .as_number()
-                    .is_some_and(|number| number.as_str() != text)
+            if matches!(
+                context,
+                Context::Literal
+                    | Context::WaitMillisNumber
+                    | Context::ConfirmNumber
+                    | Context::RequestInputTimeoutNumber
+            ) && value
+                .as_number()
+                .is_some_and(|number| number.as_str() != text)
             {
                 return Err(ParseError::InexactNumberSpelling);
-            }
-            if context == Context::WaitMillisNumber
-                && value
-                    .as_number()
-                    .is_some_and(|number| number.as_str() != text)
-            {
-                return Err(
-                    WorkflowError::Invalid("inexact Wait milliseconds number spelling").into(),
-                );
-            }
-            if context == Context::ConfirmNumber
-                && value
-                    .as_number()
-                    .is_some_and(|number| number.as_str() != text)
-            {
-                return Err(
-                    WorkflowError::Invalid("inexact Confirm milliseconds number spelling").into(),
-                );
-            }
-            if context == Context::RequestInputTimeoutNumber
-                && value
-                    .as_number()
-                    .is_some_and(|number| number.as_str() != text)
-            {
-                return Err(WorkflowError::Invalid(
-                    "inexact Request Input milliseconds number spelling",
-                )
-                .into());
             }
             Ok(value)
         }

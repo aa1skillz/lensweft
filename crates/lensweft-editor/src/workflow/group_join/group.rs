@@ -8,7 +8,7 @@ use super::syntax;
 use super::{DraftIssue, RemainingProof};
 use crate::{Id, WorkflowDocument};
 
-pub(super) const ID: &str = "data.group";
+pub(in crate::workflow) const ID: &str = "data.group";
 const COUNT_ROWS: &str = "count_rows";
 
 pub fn group_v1_fields() -> Option<[&'static Field; 4]> {
@@ -174,13 +174,33 @@ pub fn build_group_literals(
     choices: &[&TextColumnChoice<'_>],
     count_alias: &str,
 ) -> Result<GroupDraftLiterals, DraftIssue> {
-    syntax::require_key_count(choices.len())?;
+    build_group_literals_from_refs(
+        workflow,
+        supplied,
+        source,
+        destination,
+        current,
+        choices.iter().map(|choice| choice.reference()),
+        count_alias,
+    )
+}
+
+pub(in crate::workflow) fn build_group_literals_from_refs<'a>(
+    workflow: &WorkflowDocument,
+    supplied: [&Field; 4],
+    source: &Id,
+    destination: &Id,
+    current: &AuthenticatedSchema<'_>,
+    keys: impl ExactSizeIterator<Item = &'a ColumnRef>,
+    count_alias: &str,
+) -> Result<GroupDraftLiterals, DraftIssue> {
+    syntax::require_key_count(keys.len())?;
     if !syntax::exact_label_token(count_alias) {
         return Err(DraftIssue::InvalidToken);
     }
-    let mut ordered = Vec::with_capacity(choices.len());
-    for choice in choices {
-        syntax::push_unique_column(&mut ordered, choice.reference().clone())?;
+    let mut ordered = Vec::with_capacity(keys.len());
+    for key in keys {
+        syntax::push_unique_column(&mut ordered, key.clone())?;
     }
     let options = GroupOptions {
         ordered,

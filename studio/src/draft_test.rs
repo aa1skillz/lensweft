@@ -666,6 +666,13 @@ fn context(location: &Location, locale: Locale) -> String {
         Location::Inactive(step) => (locale.label(Msg::DraftInactive), step),
     };
     let arm = match step.branch {
+        Branch::Body => {
+            return format!(
+                "{status} · {} {}",
+                locale.label(Msg::Source("For each", "Lặp từng phần tử")),
+                step.parent.as_str()
+            );
+        }
         Branch::Then => locale.label(Msg::DraftThen),
         Branch::Else => locale.label(Msg::DraftElse),
     };

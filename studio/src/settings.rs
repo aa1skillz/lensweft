@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     catalog::{Locale, Msg, Pattern},
-    style::{Icon, PRIMARY, PRIMARY_HOVER, PRIMARY_TEXT, Theme, metrics},
+    style::{Icon, Theme, metrics},
 };
 use gpui::{
     Context, FocusHandle, FontWeight, KeyBinding, MouseButton, NoAction, Pixels, Point, Role,
@@ -604,6 +604,7 @@ impl Studio {
             dark: self.dark,
             comfortable: self.comfortable,
         });
+        self.check_recents(window, cx);
         cx.notify();
     }
 
@@ -837,6 +838,7 @@ impl Studio {
         // GPUI still minimally reveals the exact opener and clamps the
         // scroll during paint, including after a narrower-window reflow.
         settings.reveal_setting_row(window);
+        self.check_recents(window, cx);
         cx.notify();
     }
 
@@ -1132,18 +1134,9 @@ impl Studio {
                 .track_focus(&settings.controls[index])
                 .aria_label(label)
                 .justify_center()
-                .w(px(148.))
-                .when(
-                    back.is_some() && matches!(action, Choice::Cancel | Choice::Apply),
-                    |d| d.w(gpui::auto()).px_3(),
-                )
                 .border_color(rgb(theme.control_outline))
-                .hover(move |style| {
-                    style.bg(rgb(if matches!(action, Choice::Apply) {
-                        PRIMARY_HOVER
-                    } else {
-                        theme.hover
-                    }))
+                .when(index != APPLY, |item| {
+                    item.hover(move |style| style.bg(rgb(theme.hover)))
                 })
                 .when_some(active, |item, selected| {
                     item.aria_toggled(toggled(selected)).when(selected, |item| {
@@ -1151,11 +1144,6 @@ impl Studio {
                             .border_color(rgb(theme.accent))
                             .child(Icon::Check.glyph(theme.accent))
                     })
-                })
-                .when(matches!(action, Choice::Apply), |item| {
-                    item.bg(rgb(PRIMARY))
-                        .text_color(rgb(PRIMARY_TEXT))
-                        .focus_visible(move |style| theme.primary_focus_ring(style))
                 })
                 .child(label)
                 .on_click(
@@ -1256,15 +1244,8 @@ impl Studio {
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .p_4()
-                    .when(back.is_some(), |d| d.flex_wrap())
-                    .child(control(CANCEL, locale.label(Msg::Cancel)))
-                    .child(control(APPLY, locale.label(Msg::Apply)))
                     .when_some(back, |d, (to, index)| {
                         d.child(self.workspace_back_button(
                             to,
@@ -1272,7 +1253,15 @@ impl Studio {
                             theme,
                             cx,
                         ))
-                    }),
+                    })
+                    .child(crate::ui::dialog::secondary(
+                        theme,
+                        control(CANCEL, locale.label(Msg::Cancel)),
+                    ))
+                    .child(crate::ui::dialog::primary(
+                        theme,
+                        control(APPLY, locale.label(Msg::Apply)),
+                    )),
             );
         backdrop(dialog)
     }
@@ -1347,11 +1336,7 @@ impl Studio {
                     ))),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .justify_end()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .p_4()
                     .when_some(back, |d, to| {
                         d.child(self.workspace_back_button(to, &settings.controls[0], theme, cx))
@@ -1778,6 +1763,38 @@ mod tests {
             cx.simulate_keystrokes("escape");
             repaint(cx);
             cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn dialog_footer_keeps_cancel_and_apply_aligned_and_keyboard_operable(
+        app: &mut TestAppContext,
+    ) {
+        app.update(super::super::bind_keys);
+        for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
+            let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            cx.simulate_resize(size(px(width), px(height)));
+            studio.update_in(cx, |s, w, c| {
+                s.locale = locale;
+                s.apply_theme(dark, c);
+                w.activate_window();
+                s.open_settings(w, c);
+                w.focus(&s.settings.as_ref().unwrap().controls[CANCEL], c);
+            });
+            cx.run_until_parked();
+            let cancel = cx.debug_bounds("appearance-control-6").unwrap();
+            let apply = cx.debug_bounds("appearance-control-7").unwrap();
+            assert_eq!(apply.top(), cancel.top());
+            assert_eq!(apply.size.height, px(metrics::BUTTON));
+            assert_eq!(apply.size.height, cancel.size.height);
+            assert!(apply.left() > cancel.right() && apply.right() <= px(width));
+            cx.simulate_keystrokes("tab");
+            cx.update(|w, c| {
+                assert!(studio.read(c).settings.as_ref().unwrap().controls[APPLY].is_focused(w))
+            });
+            cx.simulate_keystrokes("shift-tab enter");
+            assert!(studio.read_with(cx, |s, _| s.settings.is_none()));
         }
     }
 

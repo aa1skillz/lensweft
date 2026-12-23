@@ -61,6 +61,7 @@ pub struct TextInput {
     caret_epoch: Option<Rc<()>>,
     placeholder: SharedString,
     label: &'static str,
+    accessible_name: Option<SharedString>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -107,6 +108,7 @@ impl TextInput {
             caret_epoch: None,
             placeholder: placeholder.into(),
             label,
+            accessible_name: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -140,6 +142,12 @@ impl TextInput {
         input.multiline = true;
         input.content = value.to_owned().into();
         input
+    }
+
+    /// Tell apart inputs that share one visible label.
+    pub(crate) fn with_accessible_name(mut self, name: String) -> Self {
+        self.accessible_name = Some(name.into());
+        self
     }
 
     pub(super) fn enable_logical_line_navigation(&mut self) {
@@ -959,7 +967,11 @@ impl Render for TextInput {
         div()
             .id("picker-input")
             .role(Role::TextInput)
-            .aria_label(self.label)
+            .aria_label(
+                self.accessible_name
+                    .clone()
+                    .unwrap_or_else(|| self.label.into()),
+            )
             .aria_value(self.content.clone())
             .flex()
             .items_center()
