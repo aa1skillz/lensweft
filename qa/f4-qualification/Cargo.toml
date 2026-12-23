@@ -20,7 +20,7 @@ lensweft-journal = { path = "../../crates/lensweft-journal" }
 # production table; see crates/lensweft-queue/src/format5/profile.rs). The Format 4
 # baseline is the same crate's existing Coordinator.
 lensweft-queue = { path = "../../crates/lensweft-queue", features = ["format5-lab-env"] }
-libc = "=0.2.191" # cold-cache helper (Linux)
+libc = "=0.2.192" # cold-cache helper (Linux)
 sha2 = "=0.10.9" # target-lookup digest
 
 [features]
