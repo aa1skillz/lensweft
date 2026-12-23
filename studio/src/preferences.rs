@@ -414,10 +414,33 @@ impl Store {
 
     fn commit(
         &mut self,
-        data: Value,
+        mut data: Value,
         write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
     ) -> Result<(), Access> {
         let _lock = self.writer_lock()?;
+        // A visit from another window must not disable layout persistence.
+        // Rebase only the recents field, never a conflicting preference.
+        if self.access == Access::Writable
+            && let Ok(latest) = Self::load(self.dir.clone())
+            && latest.access == Access::Writable
+            && latest.baseline != self.baseline
+            && let Some(history) = latest.data.get("recents")
+        {
+            let mut previous = self
+                .baseline
+                .as_deref()
+                .map(decode)
+                .transpose()?
+                .unwrap_or_else(|| json!({"version":1}));
+            if previous.get("recents") != Some(history) {
+                previous["recents"] = history.clone();
+                if previous == latest.data {
+                    data["recents"] = history.clone();
+                    self.baseline = latest.baseline;
+                    self.data["recents"] = history.clone();
+                }
+            }
+        }
         self.commit_locked(data, write)
     }
 

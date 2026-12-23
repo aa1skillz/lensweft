@@ -943,3 +943,23 @@ fn concurrent_recent_writers_merge_latest_time_and_do_not_resurrect_removed_path
         .unwrap();
     assert_eq!(recents(&open().data).unwrap(), [(south, 40)]);
 }
+
+#[test]
+fn layout_and_history_writers_preserve_each_others_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Store::load(dir.path().into()).unwrap();
+    let path = dir.path().join("prior.lwflow");
+    let mut layout = open();
+    let mut history = open();
+    history
+        .edit_recents(&RecentEdit::Visit(&path, 1, None))
+        .unwrap();
+    layout.save(&State::default()).unwrap();
+    assert_eq!(recents(&open().data).unwrap(), [(path.clone(), 1)]);
+    history
+        .edit_recents(&RecentEdit::Visit(&path, 2, None))
+        .unwrap();
+    assert_eq!(open().data["docks"], layout.data["docks"]);
+    assert_eq!(recents(&open().data).unwrap(), [(path, 2)]);
+    assert_eq!(history.save(&State::default()), Err(Access::Conflict));
+}
