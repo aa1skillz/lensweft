@@ -559,3 +559,66 @@ fn a_second_file_dialog_waits_for_the_first_also_after_cancel(app: &mut TestAppC
         assert!(cx.debug_bounds("schema-from-file-state").is_none());
     }
 }
+
+/// Opening a form or Define columns and leaving it keeps nothing behind.
+#[gpui::test]
+fn a_look_leaves_no_columns_behind(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    for kind in ["data.sort", "data.filter", "data.group", "data.join"] {
+        save_flow(&file, &saved_flow(kind));
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (640., 430.));
+        for _ in 0..2 {
+            open_form(&studio, cx, true);
+            assert!(studio.read_with(cx, |s, _| s.tabular_metadata.is_some()));
+            keys(cx, "escape");
+            studio.read_with(cx, |s, _| {
+                assert!(s.tabular_metadata.is_none(), "{kind}");
+                assert!(s.run_columns().is_empty(), "{kind}");
+            });
+        }
+        open_columns(&studio, cx, "define-columns-raw");
+        assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
+        click(cx, "schema-cancel");
+        assert!(studio.read_with(cx, |s, _| s.tabular_metadata.is_none()));
+    }
+}
+
+/// The system dialog is closed, but its file is not read yet.
+#[gpui::test]
+fn a_file_that_is_still_read_is_not_called_an_open_dialog(app: &mut TestAppContext) {
+    let open = Msg::Source(
+        "The earlier file dialog is still open.",
+        "Hộp thoại chọn tệp trước đó vẫn đang mở.",
+    );
+    let reading = Msg::Source(
+        "The file chosen earlier is still being read.",
+        "Tệp đã chọn trước đó vẫn đang được đọc.",
+    );
+    for locale in [Locale::En, Locale::Vi] {
+        let read = read_step("read", literal(std::path::Path::new("/a.csv")), "raw");
+        let (studio, cx) = mount_read(app, read, locale, false);
+        open_columns(&studio, cx, "define-columns-raw");
+        click(cx, "schema-from-file");
+        click(cx, "schema-cancel");
+        click(cx, "define-columns-raw");
+        click(cx, "schema-from-file");
+        assert!(says(cx, locale.label(open)));
+        cx.simulate_path_prompt_response(|_| Some(vec!["/a.csv".into()]));
+        let mut told = false;
+        // One task at a time, so that the reading has not ended.
+        while !told && cx.executor().tick() {
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            told = says(cx, locale.label(reading));
+            assert!(told || says(cx, locale.label(open)));
+        }
+        assert!(told, "the user is told what goes on");
+        assert!(!says(cx, locale.label(open)));
+        settle(cx);
+        assert!(cx.debug_bounds("schema-from-file-state").is_none());
+    }
+}

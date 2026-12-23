@@ -69,6 +69,8 @@ struct SchemaUndo {
     table: Id,
     applied: SchemaRevision,
     previous: Option<Columns>,
+    /// The names were those that the steps of the workflow tell.
+    told: bool,
 }
 
 impl Studio {
@@ -195,6 +197,7 @@ impl Studio {
         if native {
             let active = self.tabular_metadata.as_mut().ok_or(E::StaleDraft)?;
             let history = &mut active.native_definitions;
+            let told = active.attachment.told_by_steps(&request.table);
             match active
                 .attachment
                 .change_described_schema(document, session, &request.table, change)
@@ -209,6 +212,7 @@ impl Studio {
                         table: request.table.clone(),
                         applied: revision,
                         previous,
+                        told,
                     });
                 }
                 SchemaChangeOutcome::Unchanged { .. } => return Ok(()),
@@ -257,6 +261,7 @@ impl Studio {
                         table: request.table.clone(),
                         applied: revision,
                         previous: None,
+                        told: false,
                     }),
                 },
             });
@@ -284,6 +289,7 @@ impl Studio {
         let history = &mut active.native_definitions;
         let previous = history.last.as_ref().ok_or(E::NoUndo)?;
         let expected = previous.applied.clone();
+        let told = previous.told;
         let change = match &previous.previous {
             None => SchemaChange::Retire { expected },
             Some(previous) => {
@@ -336,6 +342,9 @@ impl Studio {
             }
             SchemaChangeOutcome::Unchanged { .. } => history.last = None,
             SchemaChangeOutcome::Defined { .. } => unreachable!("Undo never defines"),
+        }
+        if let Some(active) = self.tabular_metadata.as_mut().filter(|_| told) {
+            active.attachment.restore_recalled(document, &request.table);
         }
         self.remember_columns();
         cx.notify();

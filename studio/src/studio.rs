@@ -440,9 +440,12 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     known_columns: tabular_authoring::KnownColumns,
-    /// The system dialog that asks for the file with column names. It stays
-    /// open when the Studio dialog that asked is closed.
-    header_dialog: Option<Rc<()>>,
+    /// The columns that an open form recalled, by their lease, and how many
+    /// known columns there were before.
+    looked: Option<(Rc<()>, usize)>,
+    /// The system dialog that asks for the file with column names, and then
+    /// the reading of that file. Both outlive the Studio dialog that asked.
+    header_dialog: Option<variables::HeaderDialog>,
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
@@ -857,6 +860,7 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             known_columns: Default::default(),
+            looked: None,
             header_dialog: None,
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
@@ -1672,6 +1676,7 @@ impl Studio {
             if let Some(grouping) = &picker.grouping {
                 self.retire_native_grouping(grouping);
             }
+            self.forget_look();
             if explicitly_cancelled
                 && picker.cancel.is_rendered(window)
                 && matches!(&picker.phase, Phase::Bindings(form) if form.editing())

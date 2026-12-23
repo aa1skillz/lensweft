@@ -104,6 +104,19 @@ fn join(node: &str, left: &str, right: &str, to: [&str; 2]) -> Value {
 
 /// Open a workflow with these tables: `i…` are Inputs, the rest are Local.
 fn open(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
+    open_with(tables, body, Vec::new())
+}
+
+/// The same, with the list and the item of a loop.
+fn open_with_loop(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
+    let texts = vec![
+        json!({"id":"parts","name":"parts","type":"List<Text>","scope":"local"}),
+        json!({"id":"part","name":"part","type":"Text","scope":"local"}),
+    ];
+    open_with(tables, body, texts)
+}
+
+fn open_with(tables: &[&str], body: Vec<Value>, others: Vec<Value>) -> Box<WorkflowDraft> {
     let variables: Vec<_> = tables
         .iter()
         .map(|table| {
@@ -114,6 +127,7 @@ fn open(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
             };
             json!({"id":table,"name":table,"type":"DataTable","scope":scope})
         })
+        .chain(others)
         .collect();
     let wire = json!({
         "schema_version":1,"workflow_id":"recall","name":"Recall","revision":4,
@@ -245,10 +259,12 @@ fn every_table_of_a_chain_offers_the_names_its_steps_use() {
     // Filter and Sort keep every column, so the source has Item as well.
     for table in ["input", "kept", "sorted"] {
         assert_eq!(now.names(table).unwrap(), ["Region", "Item"], "{table}");
-        assert!(now.columns.only_recalled(&id(table)));
+        assert!(now.columns.told_by_steps(&id(table)));
     }
     assert_eq!(now.names("grouped").unwrap(), ["Region", "Orders"]);
-    assert!(!now.columns.only_recalled(&id("grouped")));
+    // The Group tells all columns of its result, but its key has the name that
+    // the workflow gave.
+    assert!(now.columns.told_by_steps(&id("grouped")));
     assert_eq!(now.find(0), ["found Region"]);
     assert_eq!(now.find(1), ["found Item"]);
     assert_eq!(now.find(3), ["found Region"]);
@@ -258,7 +274,7 @@ fn every_table_of_a_chain_offers_the_names_its_steps_use() {
     assert_eq!(now.names("sorted").unwrap(), ["Note", "Region", "Item"]);
     assert_eq!(now.names("last").unwrap(), ["Region", "Orders"]);
     assert_eq!(now.find(1), ["found Item"]);
-    assert!(!now.columns.only_recalled(&id("sorted")));
+    assert!(!now.columns.told_by_steps(&id("sorted")));
 
     // A renamed or removed column is missing. No other column replaces it.
     now.redefine("input", &["Note", "Region>Zone", "Item"]);
@@ -283,8 +299,8 @@ fn a_joined_table_keeps_a_name_that_only_a_later_step_uses() {
         ["Customer", "Price", "City"],
         "the key of the right table is not in the result"
     );
-    assert!(now.columns.only_recalled(&id("joined")));
-    assert!(!now.columns.only_recalled(&id("rest")));
+    assert!(now.columns.told_by_steps(&id("joined")));
+    assert!(!now.columns.told_by_steps(&id("rest")));
     assert_eq!(now.find(1), ["found City"]);
 
     // Two workflow Inputs, and a Sort reads each. Both can be edited.
@@ -393,10 +409,172 @@ fn known_columns_are_never_replaced_by_recalled_ones() {
     };
     assert_eq!(now.names("ids"), None);
     let document = now.draft.editor().document();
-    assert!(now.columns.add_recalled_columns(document, &now.session));
-    assert!(!now.columns.add_recalled_columns(document, &now.session));
+    assert!(now
+        .columns
+        .add_recalled_columns(document, &now.session, None));
+    assert!(!now
+        .columns
+        .add_recalled_columns(document, &now.session, None));
     assert_eq!(now.names("input").unwrap(), ["Mine"]);
     assert_eq!(now.names("sorted").unwrap(), ["Mine"]);
     assert_eq!(now.names("ids").unwrap(), ["Id"]);
     assert_eq!(now.find(0), ["missing"], "Region is not in the definition");
+}
+
+/// Several steps write `kept`. The column that its reader was saved with stays
+/// known, whatever the writers tell.
+#[test]
+fn a_reader_keeps_its_saved_column_whoever_writes_the_table() {
+    let from = |node: &str, table: &str, name: &str| filter(node, table, "kept", &[(3, name)]);
+    let branches = |then: Vec<Value>, other: Vec<Value>| {
+        json!({"kind":"if","id":"either","condition":literal("Boolean", json!(true)),
+            "then":then,"else":other})
+    };
+    let each = |body: Vec<Value>| {
+        json!({"kind":"for_each","id":"each","label":"Each","disabled":false,
+            "items":"parts","item":"part","body":body})
+    };
+    let split = json!({"kind":"action","id":"split","action":"text.split","version":1,
+        "inputs":{"text":literal("Text", json!("a,b")),"delimiter":literal("Text", json!(","))},
+        "outputs":{"parts":"parts"}});
+    let read = json!({"kind":"action","id":"read","action":"csv.read","version":1,
+        "inputs":{"path":literal("FilePath", json!("/data/orders.csv"))},
+        "outputs":{"table":"kept"}});
+    let reader = || sort("reader", "kept", "sorted", &[(8, "Item")]);
+    let same = || from("one", "input", "Region");
+    let other = || from("two", "ids", "Zone");
+    let third = || from("three", "input", "Region");
+    let cases = [
+        (
+            "two equal",
+            vec![branches(vec![same()], vec![third()]), reader()],
+        ),
+        (
+            "two unlike",
+            vec![branches(vec![same()], vec![other()]), reader()],
+        ),
+        (
+            "three writers",
+            vec![same(), branches(vec![other()], vec![third()]), reader()],
+        ),
+        ("a file read before", vec![read.clone(), same(), reader()]),
+        ("a file read after", vec![same(), read, reader()]),
+        (
+            "a loop",
+            vec![split.clone(), same(), each(vec![third()]), reader()],
+        ),
+        (
+            "a loop that reads first",
+            vec![split, same(), each(vec![reader(), other()])],
+        ),
+    ];
+    for (case, body) in cases {
+        let step = body.len() - 1;
+        let looped = case == "a loop that reads first";
+        let mut now = recall(open_with_loop(&["input", "ids", "kept", "sorted"], body));
+        assert!(now.columns.told_by_steps(&id("kept")), "{case}");
+        let names = now.names("kept").unwrap();
+        assert!(names.contains(&"Item".into()), "{case}: {names:?}");
+        if !looped {
+            assert_eq!(now.find(step), ["found Item"], "{case}");
+        }
+        // The result of the reader has the column too.
+        assert!(now.names("sorted").unwrap().contains(&"Item".into()));
+
+        // Another look at the columns issues no new identities.
+        let issued = |now: &Session| -> Vec<String> {
+            let document = now.draft.editor().document();
+            let table = now
+                .columns
+                .describe_schema(document, &now.session, &id("kept"))
+                .unwrap();
+            table.columns().iter().map(|c| c.saved_id()).collect()
+        };
+        let first = issued(&now);
+        let document = now.draft.editor().document();
+        now.columns
+            .add_recalled_columns(document, &now.session, None);
+        assert_eq!(issued(&now), first, "{case}");
+    }
+}
+
+/// The user says which columns the only source has. Then the workflow adds
+/// none to the result, unless a file is read into the same table.
+#[test]
+fn a_known_source_decides_unless_a_file_is_read_into_the_table() {
+    let read = json!({"kind":"action","id":"read","action":"csv.read","version":1,
+        "inputs":{"path":literal("FilePath", json!("/data/orders.csv"))},
+        "outputs":{"table":"kept"}});
+    let kept = || filter("one", "input", "kept", &[(3, "Region")]);
+    let reader = || sort("two", "kept", "sorted", &[(8, "Item")]);
+    let tables = ["input", "kept", "sorted"];
+
+    let mut now = recall(open(&tables, vec![kept(), reader()]));
+    now.redefine("input", &["Region"]);
+    assert_eq!(now.find(1), ["missing"]);
+    assert!(!now.columns.told_by_steps(&id("kept")));
+
+    let mut now = recall(open(&tables, vec![kept(), read, reader()]));
+    now.redefine("input", &["Region"]);
+    assert_eq!(now.names("kept").unwrap(), ["Region", "Item"]);
+    assert_eq!(now.find(2), ["found Item"]);
+    assert!(now.columns.told_by_steps(&id("kept")));
+}
+
+/// Each reopening gives the same columns new identities. Only identities of
+/// one schema tell two columns apart.
+#[test]
+fn a_column_saved_in_two_sessions_is_still_one() {
+    let mut later = sort("two", "input", "last", &[(9, "Same")]);
+    let old = later.to_string().replace("session_7", "session_8");
+    later = serde_json::from_str(&old).unwrap();
+    let first = sort("one", "input", "sorted", &[(3, "Same")]);
+    let now = recall(open(&["input", "sorted", "last"], vec![first, later]));
+    assert_eq!(now.names("input").unwrap(), ["Same"]);
+    assert_eq!(now.find(0), ["found Same"]);
+    assert_eq!(now.find(1), ["found Same"]);
+}
+
+/// The steps name more columns than one definition can hold.
+#[test]
+fn the_step_being_edited_never_loses_a_name() {
+    let names: Vec<_> = (0..544).map(|n| format!("C{n}")).collect();
+    let mut tables = vec!["input".to_owned()];
+    let mut body = Vec::new();
+    for (step, names) in names.chunks(16).enumerate() {
+        let keys: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(key, name)| ((step * 16 + key) as u64 + 1, name.as_str()))
+            .collect();
+        tables.push(format!("t{step}"));
+        body.push(filter(
+            &format!("s{step}"),
+            "input",
+            &tables[step + 1],
+            &keys,
+        ));
+    }
+    let tables: Vec<_> = tables.iter().map(String::as_str).collect();
+    let mut draft = open(&tables, body);
+    let session = Rc::new(());
+    let columns = draft
+        .recall_columns_for_step(&session, Some(&id("s33")))
+        .unwrap();
+    let mut now = Session {
+        draft,
+        session,
+        columns,
+    };
+    assert_eq!(now.names("input").unwrap().len(), 512);
+    assert!(now.find(33).iter().all(|found| found.starts_with("found")));
+    for step in [32, 0, 33] {
+        let edited = id(&format!("s{step}"));
+        let document = now.draft.editor().document();
+        now.columns
+            .add_recalled_columns(document, &now.session, Some(&edited));
+        assert!(!now.columns.lacks_names_of(document, &edited));
+        let found = now.find(step);
+        assert!(found.iter().all(|f| f.starts_with("found")), "{step}");
+    }
 }

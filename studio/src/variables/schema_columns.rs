@@ -16,6 +16,7 @@ use super::*;
 
 #[path = "schema_columns/from_file.rs"]
 mod from_file;
+pub(in crate::studio) use from_file::HeaderDialog;
 use from_file::{FROM_FILE, FROM_FILE_HINT, FromFile};
 
 pub(super) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
@@ -335,7 +336,7 @@ impl Studio {
             .map(|variable| variable.name.clone());
         let Some(title) = title else { return };
         let table = &table.clone();
-        self.recall_columns(table);
+        self.recall_columns(table, None);
         let seed = self.begin_define_columns(table);
         let recalled =
             seed.as_ref().is_ok_and(|seed| !seed.columns.is_empty()) && self.only_recalled([table]);
@@ -393,6 +394,8 @@ impl Studio {
         }
         let form = self.variables.as_mut().expect("checked Variables");
         form.schema_columns = None;
+        self.forget_look();
+        let form = self.variables.as_mut().expect("checked Variables");
         let parent = form.schema_trigger.clone();
         let restore = if Rc::ptr_eq(&form.session, &self.document_session) {
             parent.clone()

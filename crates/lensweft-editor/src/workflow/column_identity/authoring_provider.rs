@@ -597,6 +597,7 @@ impl NativeSortSchemaAttachment {
         if !matches!(outcome, SchemaChangeOutcome::Unchanged { .. }) {
             // From now on the user says which columns this table has.
             self.partial.remove(table);
+            self.told.remove(table);
             self.derive_step_schemas(document);
             self.invalidate_sort_visits();
         }

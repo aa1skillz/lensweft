@@ -355,7 +355,7 @@ impl Studio {
                 };
                 let after = draft.target_after_selection();
                 for table in &tables {
-                    s.recall_columns(table);
+                    s.recall_columns(table, Some(&selected));
                 }
                 s.open_picker(
                     after,

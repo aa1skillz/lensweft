@@ -59,8 +59,15 @@ impl Studio {
     /// Make the columns that the saved steps name known for this session, if
     /// `table` has none yet. The workflow and its history stay as they are,
     /// and columns that are known already are kept.
-    pub(super) fn recall_columns(&mut self, table: &Id) {
-        if self.table_is_defined(table) || !self.table_is_known(table) {
+    /// The names of the step being edited, if any, are never left out.
+    pub(super) fn recall_columns(&mut self, table: &Id, edited: Option<&Id>) {
+        let short = edited
+            .zip(self.tabular_metadata.as_ref())
+            .zip(self.document.editable())
+            .is_some_and(|((step, attached), draft)| {
+                attached.attachment.lacks_names_of(draft.document(), step)
+            });
+        if (self.table_is_defined(table) && !short) || !self.table_is_known(table) {
             return;
         }
         let Some(pin) = DraftPin::current(self) else {
@@ -74,9 +81,11 @@ impl Studio {
             return;
         };
         if let Some(attached) = self.tabular_metadata.as_mut().filter(|_| live) {
-            attached
-                .attachment
-                .add_recalled_columns(draft.document(), &self.document_session);
+            attached.attachment.add_recalled_columns(
+                draft.document(),
+                &self.document_session,
+                edited,
+            );
             attached.lease = Rc::new(());
         } else {
             // What is left belongs to another state of the draft. It is of no
@@ -84,7 +93,7 @@ impl Studio {
             self.tabular_metadata = None;
             self.tabular_metadata = draft
                 .workflow_draft_mut()
-                .recall_saved_columns(&self.document_session)
+                .recall_columns_for_step(&self.document_session, edited)
                 .map(|attachment| AttachedTabularMetadata {
                     pin,
                     lease: Rc::new(()),
@@ -92,19 +101,36 @@ impl Studio {
                     attachment,
                     native_definitions: Default::default(),
                 });
+            self.looked = self
+                .tabular_metadata
+                .as_ref()
+                .map(|attached| (attached.lease.clone(), self.known_columns.0.len()));
         }
         self.remember_columns();
     }
 
-    /// Whether only the steps of the workflow tell which columns one of these
-    /// tables has.
+    /// A form that recalled the columns closes. If nothing was applied, the
+    /// session is again as it was before the form opened.
+    pub(super) fn forget_look(&mut self) {
+        let Some((lease, known)) = self.looked.take() else {
+            return;
+        };
+        let unused = |attached: &AttachedTabularMetadata| Rc::ptr_eq(&attached.lease, &lease);
+        if self.tabular_metadata.as_ref().is_some_and(unused) {
+            self.tabular_metadata = None;
+            self.known_columns.0.truncate(known);
+        }
+    }
+
+    /// Whether the steps of the workflow, and no file or user, tell a column
+    /// of one of these tables.
     pub(super) fn only_recalled<'a>(&self, tables: impl IntoIterator<Item = &'a Id>) -> bool {
         tables.into_iter().any(|table| {
             self.tabular_metadata
                 .as_ref()
                 .filter(|attached| attached.pin.matches(self))
                 .is_none_or(|attached| {
-                    attached.attachment.only_recalled(table) || !self.table_is_defined(table)
+                    attached.attachment.told_by_steps(table) || !self.table_is_defined(table)
                 })
         })
     }

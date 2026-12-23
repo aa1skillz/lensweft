@@ -8,8 +8,8 @@ use std::{
 };
 
 use super::{
-    recalled::RecalledNames, AuthenticatedSchema, AuthoringMetadataProvider, MetadataError,
-    SortSchemaAuthority, SortSchemaLease,
+    AuthenticatedSchema, AuthoringMetadataProvider, MetadataError, SortSchemaAuthority,
+    SortSchemaLease,
 };
 use crate::workflow::{
     column_identity::produced_table,
@@ -29,10 +29,15 @@ pub struct NativeSortSchemaAttachment {
     pub(super) derived: HashSet<Id>,
     /// Tables whose columns were taken from the names in saved steps.
     pub(super) recalled: HashSet<Id>,
-    /// Tables that can have more columns than the ones known here, because a
-    /// recalled definition is all there is.
+    /// Tables that can have more columns than the ones known here.
     pub(super) partial: HashSet<Id>,
-    pub(super) recalled_names: RecalledNames,
+    /// Tables with columns that only the steps of the workflow tell.
+    pub(super) told: HashSet<Id>,
+    /// The step whose names come first, and whether others were left out.
+    pub(super) edited: Option<Id>,
+    pub(super) cut: bool,
+    /// No definition of the user was there first.
+    pub(super) from_recall: bool,
     pub(super) installation: Arc<()>,
     live_visit: Weak<()>,
     pub(super) predicate_visit: Weak<()>,
@@ -65,7 +70,10 @@ impl NativeSortSchemaAttachment {
             derived: HashSet::new(),
             recalled: HashSet::new(),
             partial: HashSet::new(),
-            recalled_names: RecalledNames::default(),
+            told: HashSet::new(),
+            edited: None,
+            cut: false,
+            from_recall: false,
             installation,
             live_visit: Weak::new(),
             predicate_visit: Weak::new(),
@@ -116,8 +124,12 @@ impl NativeSortSchemaAttachment {
     // Among the workflow Inputs only the original definition lends a Sort
     // proof. A table that a step writes has no such original to protect, and
     // neither has an Input whose columns were taken from its own saved steps.
+    // Where the saved steps came first, there is no original at all.
     fn require_table(&self, document: &WorkflowDocument, table: &Id) -> Result<(), MetadataError> {
-        if table == &self.table || self.recalled.contains(table) || produced_table(document, table)
+        if self.from_recall
+            || table == &self.table
+            || self.recalled.contains(table)
+            || produced_table(document, table)
         {
             Ok(())
         } else {
