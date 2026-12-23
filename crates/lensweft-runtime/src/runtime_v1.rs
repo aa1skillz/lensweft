@@ -295,7 +295,10 @@ enum Step<'a> {
 
 /// The field whose saved value makes every run refuse this step, whatever its
 /// inputs, files and columns are.
-pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'static str> {
+pub fn refused_option(
+    document: &WorkflowDocument,
+    action: &lensweft_editor::Action,
+) -> Option<&'static str> {
     if !registry::has_limited_options(action.id(), action.version()) {
         return None;
     }
