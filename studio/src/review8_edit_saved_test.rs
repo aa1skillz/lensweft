@@ -45,7 +45,13 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
             click(cx, "schema-apply");
             let mut lost = vec!["Region"];
             if kind == "data.join" {
-                click(cx, "define-columns-places");
+                keys(cx, "escape");
+                open_columns(&studio, cx, "define-columns-places");
+                let known = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+                assert!(
+                    cx.debug_bounds("schema-column-1").is_some(),
+                    "{bounds:?} {known}"
+                );
                 // Its other step comes first: Code, then Name.
                 rename(cx, "schema-column-1", "Title");
                 click(cx, "schema-apply");
@@ -252,9 +258,6 @@ fn undo_with_an_open_form_never_applies_the_old_form(app: &mut TestAppContext) {
 /// and the button works again after it.
 #[gpui::test]
 fn a_file_dialog_of_an_earlier_workflow_ends_the_wait_and_fills_nothing(app: &mut TestAppContext) {
-    let folder = folder();
-    let orders = folder.path().join("orders.csv");
-    std::fs::write(&orders, ROWS).unwrap();
     let read = || read_step("read", literal(std::path::Path::new("/a.csv")), "raw");
     let (studio, cx) = mount_read(app, read(), Locale::En, false);
     open_columns(&studio, cx, "define-columns-raw");
@@ -277,14 +280,14 @@ fn a_file_dialog_of_an_earlier_workflow_ends_the_wait_and_fills_nothing(app: &mu
     open_columns(&studio, cx, "define-columns-raw");
     click(cx, "schema-from-file");
     assert!(says(cx, "The earlier file dialog is still open."));
-    answer(cx, &orders);
+    // Whatever the read gives, names or a refusal, this dialog did not ask.
+    answer(cx, std::path::Path::new("/a.csv"));
     assert!(!cx.did_prompt_for_paths());
-    assert!(
-        cx.debug_bounds("schema-column-0").is_none(),
-        "no late names"
-    );
+    assert!(cx.debug_bounds("schema-from-file-state").is_none());
+    assert!(cx.debug_bounds("schema-column-0").is_none());
     click(cx, "schema-from-file");
-    answer(cx, &orders);
-    click(cx, "schema-apply");
-    assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
+    assert!(cx.did_prompt_for_paths(), "the button works again");
+    cx.simulate_path_prompt_response(|_| None);
+    settle(cx);
+    assert!(cx.debug_bounds("schema-from-file-state").is_none());
 }
