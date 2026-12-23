@@ -328,6 +328,11 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
     axes(cx, Locale::En);
 
     click(cx, "file-edit-0");
+    // This gate is about the full form behind the row's own field.
+    cx.update(|w, app| {
+        let studio = w.root::<Studio>().flatten().expect("Studio window");
+        studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
+    });
     assert!(a11y_has(cx, Locale::En.label(Msg::EaModeValue)));
     click(cx, "ea-text-mode-0");
     assert!(a11y_has(cx, Locale::En.label(Msg::EaModeVariable)));
@@ -548,6 +553,11 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
     let edit = bounds(cx, "file-edit-0");
     assert!(viewport.contains(&edit.center()));
     click(cx, "file-edit-0");
+    // This gate is about the full form behind the row's own field.
+    cx.update(|w, app| {
+        let studio = w.root::<Studio>().flatten().expect("Studio window");
+        studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
+    });
     assert!(a11y_has(cx, Locale::Vi.label(Msg::EaModeValue)));
     click(cx, "ea-text-mode-0");
     assert!(a11y_has(cx, Locale::Vi.label(Msg::EaModeVariable)));
