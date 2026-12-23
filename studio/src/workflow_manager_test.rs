@@ -2730,6 +2730,7 @@ fn recent_folder_captions_use_the_full_unchanged_manager_snapshot() {
     let unmatched = north_folder.join("another-name.lwflow");
     let pinned = vec![north.clone(), south.clone(), unmatched.clone()];
     let manager = ManagerView {
+        history_warning: None,
         session: Rc::new(()),
         draft: None,
         current: None,
