@@ -530,7 +530,7 @@ fn stop_ends_every_long_step_soon() {
             ],
             steps,
         );
-        for wait in [0, 5, 40] {
+        for wait in [0, 5, 40, 400] {
             let stop = StopSignal::default();
             let (started, begins) = std::sync::mpsc::channel();
             let signal = &stop;
