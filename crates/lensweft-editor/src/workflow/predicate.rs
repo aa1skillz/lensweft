@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::{
     column_identity::{
-        metadata_reference::MetadataReference, verify_distinct_writable_tables,
+        metadata_reference::MetadataReference, readable_table, verify_distinct_writable_tables,
         verify_text_columns, AuthenticatedSchema, ColumnRef,
     },
     JsonError, JsonLiteral,
