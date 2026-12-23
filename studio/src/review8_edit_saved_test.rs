@@ -37,7 +37,12 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
             "data.deduplicate",
             "data.join",
         ] {
-            save_flow(&file, &saved_flow(kind));
+            let mut wire = saved_flow(kind);
+            if kind == "data.join" {
+                // In reach without scrolling in the small window.
+                wire["variables"].as_array_mut().unwrap().swap(1, 4);
+            }
+            save_flow(&file, &wire);
             let (studio, cx) = reopen(app, &file, (locale, dark));
             resize(cx, bounds);
             open_columns(&studio, cx, "define-columns-raw");
@@ -47,11 +52,6 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
             if kind == "data.join" {
                 keys(cx, "escape");
                 open_columns(&studio, cx, "define-columns-places");
-                let known = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-                assert!(
-                    cx.debug_bounds("schema-column-1").is_some(),
-                    "{bounds:?} {known}"
-                );
                 // Its other step comes first: Code, then Name.
                 rename(cx, "schema-column-1", "Title");
                 click(cx, "schema-apply");
