@@ -216,6 +216,11 @@ impl TargetNode {
 }
 
 impl Studio {
+    #[cfg(test)]
+    pub(super) fn outline_cursor_for_test(&self) -> Option<&Id> {
+        self.outline_nav.cursor.as_ref()
+    }
+
     fn set_outline_cursor(&mut self, cursor: Option<Id>) {
         let owner = cursor.as_ref().and_then(|_| {
             let draft = self.document.editable()?;

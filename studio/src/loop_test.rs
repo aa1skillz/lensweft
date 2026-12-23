@@ -1,0 +1,617 @@
+//! Mounted authoring of loops, by keyboard only.
+use super::*;
+use gpui::{TestAppContext, VisualTestContext};
+use lensweft_editor::workflow::{OpenedWorkflow, decode};
+use lensweft_editor::{Id, Scalar, Scope};
+use serde_json::{Value, json};
+
+const SIZES: [(f32, f32); 3] = [(1440., 900.), (1024., 768.), (640., 430.)];
+
+fn draw(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    }
+}
+
+fn keys(cx: &mut VisualTestContext, strokes: &str) {
+    for stroke in strokes.split(' ') {
+        cx.simulate_keystrokes(stroke);
+        draw(cx);
+    }
+}
+
+fn wire(variables: Value, body: Value) -> Vec<u8> {
+    serde_json::to_vec(
+        &json!({"schema_version":1,"workflow_id":"loops","name":"Loops",
+        "revision":0,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":variables,"body":body}),
+    )
+    .unwrap()
+}
+
+fn mount<'a>(
+    app: &'a mut TestAppContext,
+    raw: &[u8],
+    locale: Locale,
+    (width, height): (f32, f32),
+    view: View,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let OpenedWorkflow::Editable(workflow) = decode(raw).unwrap() else {
+        panic!("editable fixture")
+    };
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(width), px(height)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |s, w, c| {
+        s.locale = locale;
+        s.apply_theme(locale == Locale::Vi, c);
+        let mut draft = Draft::new(workflow);
+        draft.view = view;
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        w.activate_window();
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    draw(cx);
+    (studio, cx)
+}
+
+fn body(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Value {
+    studio.read_with(cx, |s, _| {
+        let bytes = s.document.editable().unwrap().workflow_bytes();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["body"].clone()
+    })
+}
+
+fn bytes(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<u8> {
+    studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes())
+}
+
+fn undo_depth(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
+    studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().editor().undo_depth()
+    })
+}
+
+fn names(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        draft
+            .document()
+            .variables()
+            .iter()
+            .map(|v| v.name.clone())
+            .collect()
+    })
+}
+
+/// Press Tab until the wanted control has focus.
+fn tab_to(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    what: &str,
+    wanted: impl Fn(&Studio, &App) -> Option<FocusHandle>,
+) {
+    for _ in 0..160 {
+        if cx.update(|w, c| wanted(studio.read(c), c).is_some_and(|f| f.is_focused(w))) {
+            return;
+        }
+        cx.simulate_keystrokes("tab");
+        draw(cx);
+    }
+    panic!("Tab never reached {what}");
+}
+
+fn tab_to_canvas(studio: &Entity<Studio>, cx: &mut VisualTestContext, key: &str) {
+    tab_to(studio, cx, key, |s, _| {
+        let controls = s.canvas_controls.borrow();
+        controls.get(key).map(|control| control.focus.clone())
+    });
+}
+
+fn select(studio: &Entity<Studio>, cx: &mut VisualTestContext, node: &str) {
+    tab_to_canvas(studio, cx, &format!("node-{node}"));
+    keys(cx, "enter");
+    if cx.update(|w, c| Studio::compact(w) && studio.read(c).workbench.drawer.is_some()) {
+        keys(cx, "escape");
+    }
+}
+
+fn tree(cx: &mut VisualTestContext) -> String {
+    cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+}
+
+fn selected(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        draft.selected.as_ref().unwrap().as_str().to_owned()
+    })
+}
+
+fn add_split(cx: &mut VisualTestContext, text: &str, list: &str) {
+    keys(cx, "a");
+    cx.simulate_input("text.split");
+    keys(cx, "enter");
+    cx.simulate_input(text);
+    keys(cx, "tab");
+    cx.simulate_input(",");
+    // Apply without a destination leads to the List choice.
+    keys(cx, "enter space");
+    cx.simulate_input(list);
+    keys(cx, "enter");
+}
+
+fn add_loop(cx: &mut VisualTestContext, locale: Locale, name: &str) {
+    cx.simulate_input(match locale {
+        Locale::En => "for each item",
+        Locale::Vi => "lặp từng phần tử",
+    });
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("loop-list-0").is_some(), "loop form");
+    keys(cx, "ctrl-a");
+    cx.simulate_input(name);
+    keys(cx, "enter");
+}
+
+/// Trim inside the current picker target, reading the named variable.
+fn add_trim(studio: &Entity<Studio>, cx: &mut VisualTestContext, source: &str, output: &str) {
+    cx.simulate_input("text.trim");
+    keys(cx, "enter");
+    let choice = |s: &Studio, row: usize, variable: bool| {
+        let Phase::Bindings(form) = &s.picker.as_ref()?.phase else {
+            return None;
+        };
+        form.test_row_focus(row, variable)
+    };
+    tab_to(studio, cx, "source mode", |s, _| choice(s, 0, false));
+    keys(cx, "space");
+    for _ in 0..8 {
+        tab_to(studio, cx, "source variable", |s, _| choice(s, 0, true));
+        let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
+            Phase::Bindings(form) => form.test_choice(0),
+            _ => None,
+        });
+        if chosen.is_some_and(|label| label.starts_with(source)) {
+            break;
+        }
+        keys(cx, "space");
+    }
+    tab_to(studio, cx, "destination", |s, _| choice(s, 1, false));
+    for _ in 0..8 {
+        let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
+            Phase::Bindings(form) => form.test_choice(1),
+            _ => None,
+        });
+        if chosen.is_some_and(|label| label.starts_with(output)) {
+            break;
+        }
+        keys(cx, "space");
+    }
+    tab_to(studio, cx, "Add", |s, _| {
+        s.picker.as_ref().map(|picker| picker.submit.clone())
+    });
+    keys(cx, "enter");
+    studio.read_with(cx, |s, _| {
+        assert!(
+            s.picker.is_none(),
+            "Trim refused: {:?}",
+            s.picker.as_ref().unwrap().error
+        )
+    });
+}
+
+fn run(cx: &mut VisualTestContext) {
+    keys(cx, "ctrl-f5");
+    // The Run button has initial focus when no input is needed.
+    keys(cx, "enter");
+    for _ in 0..30 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(20));
+        draw(cx);
+        if cx.debug_bounds("run-results-reading").is_some() {
+            return;
+        }
+    }
+    panic!("no run results");
+}
+
+fn output() -> Value {
+    json!([{"id":"last","name":"Last","type":"Text","scope":"output"}])
+}
+
+#[gpui::test]
+fn loop_keyboard_author_save_reopen_run(app: &mut TestAppContext) {
+    for (locale, extent) in [
+        (Locale::En, SIZES[0]),
+        (Locale::Vi, SIZES[1]),
+        (Locale::En, SIZES[2]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop.lwflow");
+        let (studio, cx) = mount(app, &wire(output(), json!([])), locale, extent, View::Steps);
+        add_split(cx, "a , b, c ", "Parts");
+        assert_eq!(undo_depth(&studio, cx), 1);
+        keys(cx, "a");
+        add_loop(cx, locale, "Part");
+        assert_eq!(undo_depth(&studio, cx), 2, "one undo for the loop");
+        let authored = body(&studio, cx);
+        assert_eq!(authored[1]["type"], "for_each");
+        assert_eq!(authored[1]["items"], authored[0]["outputs"]["parts"]);
+        let loop_id = selected(&studio, cx);
+        assert_eq!(authored[1]["id"], loop_id.as_str());
+
+        // The empty body shows its own + slot, reached by Tab.
+        let slot = format!("insert/{loop_id}/body/~");
+        tab_to_canvas(&studio, cx, &slot);
+        keys(cx, "enter");
+        add_trim(&studio, cx, "Part", "Last");
+        assert_eq!(undo_depth(&studio, cx), 3);
+        let authored = body(&studio, cx);
+        let trim = &authored[1]["body"][0];
+        assert_eq!(trim["inputs"]["text"]["id"], authored[1]["item"]);
+        assert_eq!(trim["outputs"]["text"], "last");
+        let trim = trim["id"].as_str().unwrap().to_owned();
+
+        // Every view shows the loop with the same body.
+        let caption = locale.label(Msg::Source("Part in Parts", "Part trong Parts"));
+        assert!(tree(cx).contains(caption));
+        for view in ["alt-1", "alt-2", "alt-3"] {
+            keys(cx, view);
+            studio.read_with(cx, |s, _| {
+                let controls = s.canvas_controls.borrow();
+                for key in [format!("node-{loop_id}"), format!("node-{trim}")] {
+                    assert!(controls.contains_key(&key), "{view} {key}");
+                }
+            });
+        }
+
+        cx.simulate_keystrokes("ctrl-shift-s");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        draw(cx);
+        let saved = std::fs::read(&path).unwrap();
+        let reopened = Document::open(path.clone()).unwrap();
+        let reopened = reopened.editable().unwrap();
+        assert_eq!(reopened.workflow_bytes(), saved, "identical bytes");
+        assert_eq!(bytes(&studio, cx), saved);
+
+        run(cx);
+        let summary = tree(cx);
+        let progress = locale.label(Msg::Source("item 3 of 3", "phần tử 3/3"));
+        assert!(summary.contains(progress), "{progress} missing");
+        // The final value is an Output. The other items stay withheld.
+        assert!(!summary.contains("a ,"));
+        assert!(
+            cx.debug_bounds(Box::leak(
+                format!("run-summary-progress-{loop_id}").into_boxed_str()
+            ))
+            .is_some()
+        );
+    }
+}
+
+#[gpui::test]
+fn loop_form_without_a_list_names_a_step_that_makes_one(app: &mut TestAppContext) {
+    for (locale, extent) in [(Locale::En, SIZES[1]), (Locale::Vi, SIZES[2])] {
+        let (studio, cx) = mount(
+            app,
+            &wire(json!([]), json!([])),
+            locale,
+            extent,
+            View::Steps,
+        );
+        let before = bytes(&studio, cx);
+        keys(cx, "a");
+        cx.simulate_input("control.for_each");
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("loop-no-list").is_some());
+        assert!(tree(cx).contains(locale.label(Msg::Source("Split text", "Tách văn bản"))));
+        assert!(cx.debug_bounds("commit-insert").is_none(), "nothing to add");
+        // Back to results keeps the search, and nothing was edited.
+        tab_to(&studio, cx, "Back to results", |s, _| {
+            let picker = s.picker.as_ref()?;
+            Some(picker.cancel.clone())
+        });
+        keys(cx, "enter");
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+        assert_eq!(bytes(&studio, cx), before);
+    }
+}
+
+fn list(id: &str, name: &str) -> Value {
+    json!({"id":id,"name":name,"type":"List","scope":"local"})
+}
+fn text(id: &str, name: &str) -> Value {
+    json!({"id":id,"name":name,"type":"Text","scope":"local"})
+}
+fn split(id: &str, output: &str, value: &str) -> Value {
+    json!({"type":"action","id":id,"action":"text.split","action_version":1,
+        "inputs":{"text":{"kind":"literal","type":"Text","value":value},
+                  "delimiter":{"kind":"literal","type":"Text","value":","}},
+        "outputs":{"parts":output}})
+}
+fn trim(id: &str, source: &str, output: &str) -> Value {
+    json!({"type":"action","id":id,"action":"text.trim","action_version":1,
+        "inputs":{"text":{"kind":"variable","id":source}},"outputs":{"text":output}})
+}
+fn each(id: &str, items: &str, item: &str, body: Value) -> Value {
+    json!({"type":"for_each","id":id,"items":items,"item":item,"body":body})
+}
+
+/// Two lists, one loop holding a Trim and a nested loop, then a last Trim.
+fn nested() -> Vec<u8> {
+    wire(
+        json!([
+            list("files", "Files"),
+            list("lines", "Lines"),
+            text("file", "File"),
+            text("line", "Line"),
+            text("one", "One"),
+            text("two", "Two"),
+            text("end", "End")
+        ]),
+        json!([
+            split("make_files", "files", "a,b"),
+            split("make_lines", "lines", "x,y,z"),
+            each(
+                "outer",
+                "files",
+                "file",
+                json!([
+                    trim("trim_file", "file", "one"),
+                    each(
+                        "inner",
+                        "lines",
+                        "line",
+                        json!([trim("trim_line", "line", "two")])
+                    )
+                ])
+            ),
+            split("tail", "lines", "q")
+        ]),
+    )
+}
+
+#[gpui::test]
+fn loop_properties_change_list_and_rename_item(app: &mut TestAppContext) {
+    for (locale, extent) in [(Locale::En, SIZES[0]), (Locale::Vi, SIZES[2])] {
+        let (studio, cx) = mount(app, &nested(), locale, extent, View::Steps);
+        tab_to_canvas(&studio, cx, "node-outer");
+        keys(cx, "enter");
+        let saved = bytes(&studio, cx);
+        let focus = |row: usize| move |s: &Studio, _: &App| Some(s.loop_focus[row].clone());
+        tab_to(&studio, cx, "List", focus(0));
+        keys(cx, "enter");
+        assert!(
+            cx.debug_bounds("loop-list-1").is_some(),
+            "both lists offered"
+        );
+        assert!(cx.debug_bounds("loop-list-2").is_none());
+        keys(cx, "tab space");
+        tab_to(&studio, cx, "Apply", |s, _| {
+            s.picker.as_ref().map(|picker| picker.submit.clone())
+        });
+        keys(cx, "enter");
+        assert_eq!(body(&studio, cx)[2]["items"], "lines");
+        assert_eq!(undo_depth(&studio, cx), 1);
+
+        tab_to(&studio, cx, "Item name", focus(1));
+        keys(cx, "enter ctrl-a");
+        // A name in use is refused in place, and the draft is unchanged.
+        cx.simulate_input("line");
+        keys(cx, "enter");
+        assert!(studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().error.is_some()));
+        assert_eq!(undo_depth(&studio, cx), 1);
+        keys(cx, "ctrl-a");
+        cx.simulate_input("Document");
+        keys(cx, "enter");
+        assert!(names(&studio, cx).contains(&"Document".to_owned()));
+        assert_eq!(undo_depth(&studio, cx), 2);
+        assert_eq!(
+            body(&studio, cx)[2]["body"][0]["inputs"]["text"]["id"],
+            "file"
+        );
+
+        keys(cx, "ctrl-z");
+        assert!(names(&studio, cx).contains(&"File".to_owned()));
+        assert_eq!(body(&studio, cx)[2]["items"], "lines");
+        keys(cx, "ctrl-z");
+        let strip = |raw: &[u8]| {
+            let mut value: Value = serde_json::from_slice(raw).unwrap();
+            value["revision"] = json!(0);
+            value
+        };
+        assert_eq!(strip(&bytes(&studio, cx)), strip(&saved));
+    }
+}
+
+#[gpui::test]
+fn loop_moves_duplicates_and_deletes_with_its_body(app: &mut TestAppContext) {
+    for (locale, extent, view) in [
+        (Locale::En, SIZES[0], View::Steps),
+        (Locale::Vi, SIZES[1], View::Flowchart),
+        (Locale::En, SIZES[2], View::Steps),
+    ] {
+        let (studio, cx) = mount(app, &nested(), locale, extent, view);
+        let original = body(&studio, cx);
+        select(&studio, cx, "outer");
+        keys(cx, "alt-down");
+        assert_eq!(body(&studio, cx)[3], original[2], "moved with its body");
+        keys(cx, "ctrl-z");
+        assert_eq!(body(&studio, cx), original);
+
+        select(&studio, cx, "outer");
+        tab_to_canvas(&studio, cx, "node-outer");
+        keys(cx, "ctrl-d");
+        let copied = body(&studio, cx);
+        assert_eq!(copied[2], original[2]);
+        let copy = &copied[3];
+        assert_eq!(copy["type"], "for_each");
+        assert_eq!(selected(&studio, cx), copy["id"].as_str().unwrap());
+        assert_eq!(copy["items"], "files");
+        assert_ne!(copy["item"], "file");
+        // Steps in the copy read the copied item, not the original one.
+        assert_eq!(copy["body"][0]["inputs"]["text"]["id"], copy["item"]);
+        let inner = &copy["body"][1];
+        assert_eq!(inner["body"][0]["inputs"]["text"]["id"], inner["item"]);
+        let after = names(&studio, cx);
+        assert!(after.contains(&"File 2".into()) && after.contains(&"Line 2".into()));
+        assert_eq!(undo_depth(&studio, cx), 1);
+        keys(cx, "ctrl-z");
+        assert_eq!(body(&studio, cx), original);
+        assert!(!names(&studio, cx).contains(&"File 2".into()));
+
+        select(&studio, cx, "outer");
+        tab_to_canvas(&studio, cx, "node-outer");
+        keys(cx, "delete");
+        assert_eq!(body(&studio, cx).as_array().unwrap().len(), 3);
+        assert_eq!(undo_depth(&studio, cx), 1);
+        keys(cx, "ctrl-z");
+        assert_eq!(body(&studio, cx), original);
+    }
+}
+
+#[gpui::test]
+fn loop_item_is_a_source_inside_its_body_only(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, &nested(), Locale::En, SIZES[0], View::Steps);
+    let sources = |cx: &mut VisualTestContext, after: &str, action: &str| {
+        select(&studio, cx, after);
+        keys(cx, "a");
+        cx.simulate_input(action);
+        keys(cx, "enter");
+        let offered = studio.read_with(cx, |s, _| {
+            let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
+                panic!("form")
+            };
+            (form.test_choices(0), form.test_choices(1))
+        });
+        keys(cx, "escape");
+        if studio.read_with(cx, |s, _| s.picker.is_some()) {
+            keys(cx, "escape");
+        }
+        offered
+    };
+    for action in ["text.trim", "text.length"] {
+        let has = |rows: &[String], name: &str| rows.iter().any(|row| row.starts_with(name));
+        let (inner, output) = sources(cx, "trim_line", action);
+        assert!(
+            has(&inner, "Line ") && has(&inner, "File "),
+            "{action}: {inner:?}"
+        );
+        // The loop alone writes its item.
+        assert!(
+            !has(&output, "Line ") && !has(&output, "File "),
+            "{output:?}"
+        );
+        let (outer, _) = sources(cx, "trim_file", action);
+        assert!(has(&outer, "File ") && !has(&outer, "Line "), "{outer:?}");
+        let (outside, _) = sources(cx, "tail", action);
+        assert!(
+            !has(&outside, "File ") && !has(&outside, "Line "),
+            "{outside:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn loop_outline_enters_body_and_folds(app: &mut TestAppContext) {
+    for locale in [Locale::En, Locale::Vi] {
+        let (studio, cx) = mount(app, &nested(), locale, SIZES[0], View::Steps);
+        keys(cx, "alt-o");
+        let cursor = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                s.outline_cursor_for_test().map(|id| id.as_str().to_owned())
+            })
+        };
+        keys(cx, "home down down");
+        assert_eq!(cursor(cx).as_deref(), Some("outer"));
+        assert!(tree(cx).contains(locale.label(Msg::Source("Loop body", "Thân vòng lặp"))));
+        keys(cx, "ctrl-right");
+        assert_eq!(cursor(cx).as_deref(), Some("trim_file"));
+        keys(cx, "alt-up");
+        assert_eq!(cursor(cx).as_deref(), Some("outer"));
+        assert!(cx.debug_bounds("outline-trim_file").is_some());
+        keys(cx, "left");
+        assert!(cx.debug_bounds("outline-trim_file").is_none());
+        keys(cx, "right");
+        assert!(cx.debug_bounds("outline-trim_file").is_some());
+    }
+}
+
+#[gpui::test]
+fn loop_flowchart_draws_its_body_between_card_and_return(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, &nested(), Locale::En, SIZES[0], View::Flowchart);
+    for view in ["alt-1", "alt-2"] {
+        keys(cx, view);
+        assert!(cx.debug_bounds("flowchart-loop-body").is_some());
+        studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            let at = |key: &str| controls[&format!("node-{key}")].bounds.get();
+            let along = |key: &str| {
+                let bounds = at(key);
+                if view == "alt-1" {
+                    bounds.top()
+                } else {
+                    bounds.left()
+                }
+            };
+            let order = ["outer", "trim_file", "inner", "trim_line", "tail"].map(along);
+            assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        });
+    }
+}
+
+#[gpui::test]
+fn loop_variables_tab_and_lens_name_the_loop(app: &mut TestAppContext) {
+    for (locale, variable, expected) in [
+        (Locale::En, "file", "Each item of a loop"),
+        (Locale::Vi, "file", "Từng phần tử của vòng lặp"),
+        (Locale::En, "files", "Loops over this list: 1"),
+        (Locale::Vi, "files", "Số vòng lặp qua danh sách này: 1"),
+    ] {
+        let (studio, cx) = mount(app, &nested(), locale, SIZES[0], View::Steps);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let id = Id::new(variable).unwrap();
+            let declared = draft.document().variables();
+            let found = declared.iter().find(|v| v.id == id).unwrap();
+            assert_eq!(found.scope, Scope::Local);
+            let lens = super::binding_lens_query::inspect_declaration(draft, &id).unwrap();
+            assert_eq!(lens.loops, 1);
+        });
+        studio.update_in(cx, |s, w, c| {
+            let draft = s.document.editable().unwrap();
+            let id = Id::new(variable).unwrap();
+            let lens = super::binding_lens_query::inspect_declaration(draft, &id).unwrap();
+            s.show_binding_lens(lens, w, c)
+        });
+        draw(cx);
+        assert!(tree(cx).contains(expected), "{expected}");
+    }
+}
+
+#[test]
+fn loop_items_are_text() {
+    // The item reads as Text everywhere a variable type is shown.
+    let OpenedWorkflow::Editable(workflow) = decode(&nested()).unwrap() else {
+        panic!("editable")
+    };
+    let draft = Draft::new(workflow);
+    let Some(Node::ForEach { item, .. }) = draft.document().body().get(2) else {
+        panic!("loop")
+    };
+    let declared = draft.document().variables();
+    assert_eq!(
+        declared.iter().find(|v| &v.id == item).unwrap().ty,
+        Scalar::Text
+    );
+}

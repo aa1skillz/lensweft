@@ -101,6 +101,9 @@ mod library;
 mod loop_form;
 #[path = "loop_progress.rs"]
 mod loop_progress;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "loop_test.rs"]
+mod loop_test;
 #[path = "picker_action_preview.rs"]
 mod picker_action_preview;
 #[path = "picker_family.rs"]

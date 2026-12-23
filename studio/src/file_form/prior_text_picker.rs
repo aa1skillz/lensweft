@@ -48,7 +48,7 @@ pub(super) fn outputs<'a>(
 }
 
 /// Editor offers a loop's item only inside that loop's body.
-fn loop_item(draft: &Draft, id: &Id) -> bool {
+pub(super) fn loop_item(draft: &Draft, id: &Id) -> bool {
     fn declares(nodes: &[Node], id: &Id) -> bool {
         nodes.iter().any(|node| {
             matches!(node, Node::ForEach { item, .. } if item == id)
