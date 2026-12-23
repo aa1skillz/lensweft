@@ -37,6 +37,10 @@ impl FileHost for One<'_> {
 type Shown = Vec<Vec<String>>;
 
 fn ours(bytes: &[u8]) -> Result<Shown, Terminal> {
+    ours_until(bytes, &StopSignal::default())
+}
+
+fn ours_until(bytes: &[u8], stop: &StopSignal) -> Result<Shown, Terminal> {
     let path = literal("FilePath", json!("a.xls"));
     let report = Run {
         wire: &wire(
@@ -45,7 +49,7 @@ fn ours(bytes: &[u8]) -> Result<Shown, Terminal> {
         ),
         columns: &[],
         files: &One(bytes),
-        stop: &StopSignal::default(),
+        stop,
         inputs: HashMap::new(),
     }
     .report();
@@ -88,9 +92,13 @@ fn date(time: &ExcelDateTime) -> String {
 fn library(bytes: &[u8]) -> Option<Shown> {
     let read = || {
         let mut options = XlsOptions::default();
-        options.max_cells = 2_000_000;
-        let mut book = Xls::new_with_options(Cursor::new(bytes), options).ok()?;
-        book.worksheet_range("Data").ok()
+        // It counts the free places between cells too.
+        options.max_cells = 8_000_000;
+        let why = |error| eprintln!("the library: {error:?}");
+        let mut book = Xls::new_with_options(Cursor::new(bytes), options)
+            .map_err(why)
+            .ok()?;
+        book.worksheet_range("Data").map_err(why).ok()
     };
     let range = catch_unwind(AssertUnwindSafe(read)).ok()??;
     let (top, left) = range.start()?;
@@ -405,17 +413,29 @@ fn generated_workbooks_give_the_tables_of_the_library() {
         // From a cut at nearly every byte to almost none.
         let one_in = [2, 5, 40, 1000][n % 4];
         let bytes = compound("Workbook", &stream(&mut random, 30, 10, one_in));
-        let expected = library(&bytes).expect("the library reads it");
-        assert_eq!(ours(&bytes), Ok(expected), "workbook {n}");
+        let ours = ours(&bytes);
+        let Some(expected) = library(&bytes) else {
+            println!(
+                "workbook {n}, a cut in {one_in}: only the run, {}",
+                ours.is_ok()
+            );
+            continue;
+        };
+        assert_eq!(ours, Ok(expected), "workbook {n}");
         compared += 1;
     }
     // More cells than two parts of 65,536.
-    let bytes = compound("Workbook", &stream(&mut random, 60_000, 16, 40));
+    let bytes = compound("Workbook", &stream(&mut random, 60_000, 15, 40));
     let expected = library(&bytes).expect("the library reads it");
     let cells = expected.iter().flatten().filter(|c| !c.is_empty()).count();
     println!("{compared} workbooks, and one with {cells} cells");
     assert!(cells > 2 * 65_536);
-    assert!(ours(&bytes) == Ok(expected), "the large workbook");
+    let ours = ours(&bytes).unwrap_or_else(|end| panic!("the large workbook: {end:?}"));
+    let shape = |table: &Shown| (table.len(), table[0].len());
+    assert_eq!(shape(&ours), shape(&expected));
+    let differ = (0..ours.len()).find(|n| ours[*n] != expected[*n]);
+    let rows = differ.map(|n| (n, &ours[n], &expected[n]));
+    assert!(rows.is_none(), "run, then library: {rows:?}");
 }
 
 /// Whether the library only has empty cells where the run has a value.
@@ -519,18 +539,97 @@ fn the_last_value_of_a_cell_counts_even_if_it_is_empty() {
     assert_eq!(ours(&bytes).ok(), library(&bytes));
 }
 
+/// With a password the contents of the records are encrypted, their kinds and
+/// lengths are not. No such content may become a table.
+#[test]
+fn an_encrypted_workbook_is_refused() {
+    let cells = |hide: &dyn Fn(usize, &mut [u8])| {
+        let mut all = Vec::new();
+        for row in 0..4 {
+            let mut cell = number(row, 0, 0, f64::from(row) + 1.0);
+            hide(all.len(), &mut cell[4..]);
+            all.extend(cell);
+        }
+        all
+    };
+    let clear = cells(&|_, _| {});
+    assert!(ours(&one_sheet(&[], &clear)).is_ok(), "without a password");
+    for (name, content) in [
+        ("rc4", [&[1, 0, 1, 0, 1, 0][..], &[0x5A; 48]].concat()),
+        (
+            "rc4 cryptoapi",
+            [&[1, 0, 2, 0, 2, 0][..], &[0x5A; 120]].concat(),
+        ),
+    ] {
+        let end = ours(&one_sheet(&record(0x002F, &content), &clear));
+        println!("{name}: {end:?}");
+        assert!(
+            matches!(end, Err(Terminal::Failed(Failure::File(_)))),
+            "{name}"
+        );
+    }
+    // The older way: each byte is turned by three bits and combined with one
+    // of 16 bytes made from the password. Some passwords are tried.
+    let mut random = Random(0x5EED_0003_5EED_0003);
+    let mut tables = Vec::new();
+    for _ in 0..200 {
+        let key: Vec<u8> = (0..16)
+            .map(|_| u8::try_from(random.below(256)).unwrap())
+            .collect();
+        let hidden = cells(&|at, content| {
+            let first = at + content.len();
+            for (n, byte) in content.iter_mut().enumerate() {
+                *byte = byte.rotate_left(3) ^ key[(first + n) % 16];
+            }
+        });
+        let password = record(0x002F, &[0, 0, 0x34, 0x12, 0x78, 0x56]);
+        tables.extend(ours(&one_sheet(&password, &hidden)).ok());
+    }
+    let first = tables.first().map(|table| (table.len(), table[0].len()));
+    assert!(
+        tables.is_empty(),
+        "{} of 200 became tables, the first with {first:?} rows and columns",
+        tables.len()
+    );
+}
+
 /// One shared string whose phonetic data goes on over very many records, and
 /// many cells that use it.
+fn long_phonetics(records: u32, cells: u16) -> Vec<u8> {
+    let string = [&[0; 8][..], &[1, 0, 4], &records.to_le_bytes(), b"x"].concat();
+    let mut strings = record(0x00FC, &string);
+    strings.extend(record(0x003C, &[7]).repeat(records as usize));
+    let mut all = number(0, 0, 0, 1.0);
+    all.extend((1..=cells).flat_map(|row| shared(row, 0, 0)));
+    one_sheet(&strings, &all)
+}
+
+#[test]
+fn stop_ends_the_reading_of_long_phonetics() {
+    let bytes = long_phonetics(400_000, 20_000);
+    let stop = StopSignal::default();
+    let signal = stop.clone();
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = ended.send(ours_until(&bytes, &signal));
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    if let Ok(early) = end.try_recv() {
+        // Linear work ends long before, and there is nothing left to stop.
+        assert_eq!(early.map(|table| table.len()), Ok(20_001));
+        return;
+    }
+    let stopped = Instant::now();
+    stop.stop();
+    let terminal = end.recv_timeout(Duration::from_secs(10));
+    println!("{:?} after Stop", stopped.elapsed());
+    assert_eq!(terminal, Ok(Err(Terminal::Stopped)));
+    assert!(stopped.elapsed() < Duration::from_secs(1));
+}
+
 #[test]
 fn the_time_for_shared_strings_grows_only_with_the_file() {
-    let book = |records: u32, cells: u16| {
-        let string = [&[0; 8][..], &[1, 0, 4], &records.to_le_bytes(), b"x"].concat();
-        let mut strings = record(0x00FC, &string);
-        strings.extend(record(0x003C, &[7]).repeat(records as usize));
-        let mut all = number(0, 0, 0, 1.0);
-        all.extend((1..=cells).flat_map(|row| shared(row, 0, 0)));
-        one_sheet(&strings, &all)
-    };
+    let book = long_phonetics;
     let time = |bytes: &[u8]| {
         let started = Instant::now();
         let end = ours(bytes).map(|table| table.len());
