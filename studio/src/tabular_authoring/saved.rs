@@ -53,7 +53,7 @@ fn table_sources(action: &Action) -> Option<(&CatalogAction, &'static [&'static 
         } else {
             &["table"]
         };
-        (node, sources)
+        (node.as_ref(), sources)
     })
 }
 
