@@ -110,6 +110,7 @@ impl TerminalMark {
 pub(super) struct Step {
     pub(super) id: Id,
     pub(super) focus: FocusHandle,
+    ordinal: usize,
     title: String,
     state: State,
     selected: Option<Branch>,
@@ -156,17 +157,29 @@ impl Summary {
             facts: HashMap<Id, Facts>,
             failed_action: Option<&'a Id>,
             steps: Vec<Step>,
-            truncated: bool,
+            visited: usize,
         }
         impl Walk<'_> {
             fn nodes(&mut self, nodes: &[Node], not_taken: bool) {
                 for node in nodes {
-                    if self.steps.len() >= MAX_STEPS {
-                        self.truncated = true;
-                        return;
+                    self.visited += 1;
+                    // Keep the projection bounded, but reserve the first visible
+                    // row for the exact refusal, including Runtime's node 257.
+                    let rejected = self.report.rejected_node.as_ref() == Some(node.id());
+                    if self.steps.len() == MAX_STEPS && !rejected {
+                        if self.report.rejected_node.is_none()
+                            || self.steps[0].state == State::Rejected
+                        {
+                            return;
+                        }
+                        if let Some((yes, no)) = node.if_branches() {
+                            self.nodes(yes, false);
+                            self.nodes(no, false);
+                        }
+                        continue;
                     }
                     let facts = self.facts.get(node.id()).copied().unwrap_or_default();
-                    let state = if self.report.rejected_node.as_ref() == Some(node.id()) {
+                    let state = if rejected {
                         State::Rejected
                     } else if facts.completed {
                         State::Completed
@@ -184,19 +197,21 @@ impl Summary {
                     } else {
                         State::NoEvent
                     };
-                    self.steps.push(Step {
+                    let step = Step {
+                        ordinal: self.visited,
                         id: node.id().clone(),
                         focus: self.c.focus_handle().tab_stop(true),
                         title: self.draft.localized_title(node, self.locale).to_owned(),
                         state,
                         selected: facts.selected,
-                    });
-                    if let Node::If {
-                        then_body,
-                        else_body,
-                        ..
-                    } = node
-                    {
+                    };
+                    if rejected {
+                        self.steps.truncate(MAX_STEPS - 1);
+                        self.steps.insert(0, step);
+                    } else {
+                        self.steps.push(step);
+                    }
+                    if let Some((then_body, else_body)) = node.if_branches() {
                         self.nodes(then_body, not_taken || facts.selected == Some(Branch::Else));
                         self.nodes(else_body, not_taken || facts.selected == Some(Branch::Then));
                     }
@@ -211,14 +226,14 @@ impl Summary {
             facts,
             failed_action,
             steps: Vec::new(),
-            truncated: false,
+            visited: 0,
         };
         walk.nodes(draft.document().body(), false);
         Self {
             steps: walk.steps,
             scroll: ScrollHandle::new(),
             revealed: None,
-            truncated: walk.truncated,
+            truncated: walk.visited > MAX_STEPS,
         }
     }
 
@@ -268,11 +283,11 @@ impl Summary {
             .max_h(px(172.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        for (index, step) in self.steps.iter().enumerate() {
+        for step in &self.steps {
             let state = step.state.label(locale);
             let mut caption = format!(
                 "{} · {} · {} · {state}",
-                index + 1,
+                step.ordinal,
                 step.title,
                 step.id.as_str()
             );
@@ -301,15 +316,15 @@ impl Summary {
                         .flex_none()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child(format!("{:02}", index + 1)),
+                        .child(format!("{:02}", step.ordinal)),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(step.title.clone()),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(
+                    if step.state == State::Rejected {
+                        format!("{} · {}", msg("Show step", "Hiện bước"), step.title)
+                    } else {
+                        step.title.clone()
+                    },
+                ))
                 .when_some(step.selected, |row, branch| {
                     row.child(run_rows::badge(
                         theme,
@@ -398,8 +413,8 @@ impl Summary {
             ))
             .when(self.truncated, |group| {
                 group.child(msg(
-                    "Showing the first 256 authored steps",
-                    "Hiển thị 256 bước đầu tiên",
+                    "Showing 256 authored steps",
+                    "Hiển thị 256 bước đã soạn",
                 ))
             })
             .child(rows)

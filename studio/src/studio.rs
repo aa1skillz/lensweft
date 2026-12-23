@@ -99,6 +99,8 @@ mod picker_action_preview;
 mod picker_family;
 #[path = "picker_result_paging.rs"]
 mod picker_result_paging;
+#[path = "picker_typed_if.rs"]
+mod picker_typed_if;
 #[path = "predicate_picker.rs"]
 mod predicate_picker;
 #[cfg(all(test, target_os = "linux"))]
@@ -617,6 +619,7 @@ struct Picker {
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
     sort: Option<sort_picker::SortPicker>,
     sort_offer_focus: FocusHandle,
+    typed_if: picker_typed_if::IfOffer,
     predicate: Option<predicate_picker::PredicatePicker>,
     predicate_offer_focus: [FocusHandle; 2],
     predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 2]>,
@@ -1538,6 +1541,10 @@ impl Studio {
             configuration_return: None,
             sort: None,
             sort_offer_focus: cx.focus_handle().tab_stop(true),
+            typed_if: picker_typed_if::IfOffer::new(
+                DraftPin::current(self).expect("editable picker"),
+                cx,
+            ),
             predicate: None,
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
@@ -2017,6 +2024,14 @@ impl Studio {
                         picker.group.clone(),
                         picker.language.clone(),
                     ];
+                    controls.extend(
+                        picker
+                            .typed_if
+                            .focus
+                            .iter()
+                            .filter(|f| f.is_rendered(window))
+                            .cloned(),
+                    );
                     if picker.sort_offer_focus.is_rendered(window) {
                         controls.push(picker.sort_offer_focus.clone());
                     }
@@ -4500,8 +4515,10 @@ impl Studio {
             picker.predicate_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
-        let show_regular_results = (sort_offer.is_none() && predicate_offers.is_empty())
-            || !picker.search_results(cx).is_empty();
+        let typed_if = self.typed_if_offer(picker, theme, cx);
+        let show_regular_results = typed_if.is_none()
+            && ((sort_offer.is_none() && predicate_offers.is_empty())
+                || !picker.search_results(cx).is_empty());
         let edit = match &picker.phase {
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
             _ => None,
@@ -4646,6 +4663,7 @@ impl Studio {
                                         }),
                                 ),
                         )
+                        .children(typed_if)
                         .children(sort_offer)
                         .children(predicate_offers)
                         .when(show_regular_results, |search| {

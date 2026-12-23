@@ -306,7 +306,7 @@ pub(super) struct Variables {
     scope: Scope,
     scopes: [FocusHandle; SCOPES.len()],
     ty: Scalar,
-    types: [FocusHandle; LOCAL_TYPES.len()],
+    types: [FocusHandle; INPUT_TYPES.len()],
     pub(super) list: FocusHandle,
     selected: usize,
     scope_selection: [Option<Id>; SCOPES.len()],
@@ -5663,6 +5663,7 @@ mod tests {
                         Scalar::Record,
                         Scalar::Boolean,
                         Scalar::Integer,
+                        Scalar::Date,
                     ]
                 );
                 assert_eq!(form.name.read(c).value(), "qa");
@@ -7540,7 +7541,7 @@ mod tests {
                     .contains(&hint.center())
             );
 
-            for (key, index) in [("end", 5), ("home", 0), ("right right", 2)] {
+            for (key, index) in [("end", 6), ("left", 5), ("home", 0), ("right right", 2)] {
                 test.simulate_keystrokes(key);
                 settle(test);
                 test.update(|w, app| {
@@ -7775,8 +7776,9 @@ mod tests {
                 )
             });
             for (ty, name, browse) in [
-                (Scalar::Boolean, "flag_v35", "tab end left"),
-                (Scalar::Integer, "count_v35", "tab end"),
+                (Scalar::Boolean, "flag_v35", "tab end left left"),
+                (Scalar::Integer, "count_v35", "tab end left"),
+                (Scalar::Date, "civil_date", "tab end"),
             ] {
                 studio.update_in(test, |s, w, app| s.open_variables(w, app));
                 test.simulate_keystrokes("alt-i");
@@ -7841,7 +7843,7 @@ mod tests {
             }
             studio.read_with(test, |s, _| {
                 let draft = s.document.editable().unwrap();
-                assert_eq!(draft.editor().undo_depth(), before.3 + 2);
+                assert_eq!(draft.editor().undo_depth(), before.3 + 3);
                 let OpenedWorkflow::Editable(cold) = decode(&draft.workflow_bytes()).unwrap()
                 else {
                     panic!(
@@ -7867,7 +7869,7 @@ mod tests {
             });
             assert!(test.debug_bounds("variables-find-row-0").is_some());
             assert!(test.debug_bounds("variables-find-row-1").is_none());
-            test.simulate_keystrokes("escape escape ctrl-z ctrl-z");
+            test.simulate_keystrokes("escape escape ctrl-z ctrl-z ctrl-z");
             settle(test);
             studio.read_with(test, |s, _| {
                 let draft = s.document.editable().unwrap();
