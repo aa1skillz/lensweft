@@ -12,3 +12,12 @@ members = [
     "crates/lensweft-reconciliation",
     "test-lab/log-trace",
 ]
+
+# CI performance (PERF-1): the queue test suites are SQLite-bound, and the bundled SQLite C
+# code and sha2 are otherwise built at opt-level 0 in every debug test build. Optimising
+# only these two dependencies changes no workspace code, debug assertions or test semantics.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
