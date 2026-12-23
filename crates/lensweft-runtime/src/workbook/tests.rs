@@ -1,8 +1,11 @@
 use super::*;
 use lensweft_wait::WaitError;
 
+#[path = "../../tests/support/old_workbook.rs"]
+mod old_sample;
 #[path = "../../tests/support/workbook.rs"]
 mod sample;
+use old_sample::*;
 use sample::*;
 
 fn read(bytes: &[u8], name: &str, range: &str) -> Result<DataTable, ReadError> {

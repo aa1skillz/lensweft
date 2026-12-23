@@ -7,6 +7,10 @@ mod run_files_journey {
     use serde_json::{Value as Wire, json};
     use std::path::PathBuf;
 
+    mod workbook {
+        include!("../../crates/lensweft-runtime/tests/support/workbook.rs");
+    }
+
     const ROWS: &str = "Region,Item\nNorth,Tea\nSouth,Ink\nNorth,Pen\nEast,Cup\n";
 
     /// Scoped reads need one plain local file system from the root down, so
@@ -436,5 +440,198 @@ mod run_files_journey {
         studio.read_with(cx, |s, _| {
             assert!(s.in_memory.as_ref().unwrap().active.is_none());
         });
+    }
+
+    const SIZES: [(Locale, bool, (f32, f32)); 3] = [
+        (Locale::En, false, (1440., 900.)),
+        (Locale::Vi, true, (1024., 768.)),
+        (Locale::En, true, (640., 430.)),
+    ];
+
+    fn step(id: &str, action: &str, inputs: Wire, outputs: Wire) -> Wire {
+        json!({"id":id,"kind":"action","action":action,"version":1,
+            "inputs":inputs,"outputs":outputs})
+    }
+
+    fn typed(ty: &str, value: impl Into<Wire>) -> Wire {
+        json!({"kind":"literal","value":{"type":ty,"value":value}})
+    }
+
+    fn variable(id: &str, ty: &str, scope: &str) -> Wire {
+        json!({"id":id,"name":id,"type":ty,"scope":scope})
+    }
+
+    fn resize(cx: &mut VisualTestContext, bounds: (f32, f32)) {
+        cx.simulate_resize(size(px(bounds.0), px(bounds.1)));
+        settle(cx);
+    }
+
+    fn terminal(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> runtime_v1::Terminal {
+        wait_for(cx, "run-results-reading");
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            active.report.as_ref().unwrap().terminal
+        })
+    }
+
+    #[gpui::test]
+    fn each_file_of_a_chosen_folder_is_read_and_a_failure_names_its_item(
+        app: &mut TestAppContext,
+    ) {
+        let folder = folder();
+        std::fs::write(folder.path().join("a.txt"), "first").unwrap();
+        let second = folder.path().join("b.txt");
+        for (locale, dark, bounds) in SIZES {
+            for bad in [false, true] {
+                std::fs::write(&second, if bad { &b"Secret \xff"[..] } else { b"next" }).unwrap();
+                let variables = json!([
+                    variable("files", "List", "local"),
+                    variable("one", "Text", "local"),
+                    variable("note", "Text", "local"),
+                    variable("count", "Integer", "output"),
+                ]);
+                let read = step(
+                    "read",
+                    "file.read_text",
+                    json!({"path":{"kind":"variable","id":"one"},
+                        "encoding":typed("Text", "utf-8")}),
+                    json!({"text":"note"}),
+                );
+                let body = json!([
+                    step("list", "file.list",
+                        json!({"folder":typed("FolderPath", folder.path().to_str().unwrap())}),
+                        json!({"files":"files"})),
+                    step("size", "list.length",
+                        json!({"parts":{"kind":"variable","id":"files"}}),
+                        json!({"length":"count"})),
+                    {"id":"every","kind":"for_each","items":"files","item":"one","body":[read]},
+                ]);
+                let (studio, cx) = mount(app, &flow(variables, body), locale, dark);
+                resize(cx, bounds);
+                setup(cx);
+                assert!(cx.debug_bounds("run-file-1").is_some(), "list and read ask apart");
+                assert!(cx.debug_bounds("run-file-confirm-1").is_none());
+                assert!(says(
+                    cx,
+                    locale.label(Msg::Source(
+                        "Folder for the paths in one",
+                        "Thư mục chứa các đường dẫn trong one",
+                    ))
+                ));
+                // The keyboard confirms the written folder, then moves on.
+                keys(cx, "enter");
+                keys(cx, "enter");
+                cx.simulate_path_prompt_response(|options| {
+                    assert!(options.directories && !options.files && !options.multiple);
+                    Some(vec![folder.path().to_owned()])
+                });
+                settle(cx);
+                keys(cx, "enter");
+                let ended = terminal(&studio, cx);
+                if bad {
+                    assert_eq!(
+                        ended,
+                        runtime_v1::Terminal::Failed(runtime_v1::Failure::File(
+                            lensweft_runtime::ReadError::InvalidUtf8
+                        ))
+                    );
+                    assert!(says(
+                        cx,
+                        locale.label(Msg::Source("item 2 of 2", "phần tử 2/2"))
+                    ));
+                    assert!(says(cx, "b.txt") && !says(cx, "Secret"));
+                } else {
+                    assert_eq!(ended, runtime_v1::Terminal::Succeeded);
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_check_for_a_missing_file_is_allowed_by_name_and_facts_are_shown(
+        app: &mut TestAppContext,
+    ) {
+        let folder = folder();
+        let path = folder.path().join("orders.csv");
+        std::fs::write(&path, ROWS).unwrap();
+        for (locale, dark, bounds) in SIZES {
+            let variables = json!([
+                variable("source", "FilePath", "input"),
+                variable("found", "Boolean", "output"),
+                variable("facts", "Record", "output"),
+            ]);
+            let body = json!([
+                step("check", "file.exists",
+                    json!({"path":literal(&folder.path().join("none.csv"))}),
+                    json!({"exists":"found"})),
+                step("info", "file.info",
+                    json!({"path":{"kind":"variable","id":"source"}}),
+                    json!({"info":"facts"})),
+            ]);
+            let (studio, cx) = mount(app, &flow(variables, body), locale, dark);
+            resize(cx, bounds);
+            setup(cx);
+            assert!(says(
+                cx,
+                locale.label(Msg::Source("Allow this check", "Cho phép kiểm tra"))
+            ));
+            assert!(cx.debug_bounds("run-file-browse-0").is_none(), "nothing to choose");
+            click(cx, "run-file-confirm-0");
+            click(cx, "run-file-browse-1");
+            cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
+            settle(cx);
+            click(cx, "runtime-v1-submit");
+            assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+            studio.read_with(cx, |s, _| {
+                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                let outputs = &active.report.as_ref().unwrap().outputs;
+                assert!(matches!(outputs[0].1, Value::Boolean(false)));
+                assert!(matches!(&outputs[1].1, Value::Record(facts) if facts.len() == 4));
+            });
+            assert!(says(cx, "size_bytes"));
+        }
+    }
+
+    #[gpui::test]
+    fn an_excel_sheet_is_read_from_a_chosen_file_or_refused_in_plain_words(
+        app: &mut TestAppContext,
+    ) {
+        let folder = folder();
+        let path = folder.path().join("đơn hàng.xlsx");
+        let rows = workbook::rows(&[&["Region", "Item"], &["North", "Tea"], &["Huế", "Mực"]]);
+        std::fs::write(&path, workbook::xlsx(&[("Data", &rows)], &[])).unwrap();
+        for (locale, dark, bounds) in SIZES {
+            for sheet in ["Data", "data"] {
+                let body = json!([step(
+                    "read",
+                    "excel.read_file",
+                    json!({"path":literal(&path),"sheet":typed("Text", sheet)}),
+                    json!({"table":"orders"}),
+                )]);
+                let variables = json!([table("orders", "output")]);
+                let (studio, cx) = mount(app, &flow(variables, body), locale, dark);
+                resize(cx, bounds);
+                setup(cx);
+                keys(cx, "enter");
+                assert!(says(cx, locale.label(Msg::Source("Ready:", "Sẵn sàng:"))));
+                keys(cx, "enter");
+                let ended = terminal(&studio, cx);
+                if sheet == "Data" {
+                    assert_eq!(ended, runtime_v1::Terminal::Succeeded);
+                    click(cx, "run-results-read-0");
+                    assert!(cx.debug_bounds("run-table-row-2").is_some());
+                    assert!(says(cx, "Region") && says(cx, "Mực"));
+                } else {
+                    let error = lensweft_runtime::ReadError::MissingSheet;
+                    assert_eq!(
+                        ended,
+                        runtime_v1::Terminal::Failed(runtime_v1::Failure::File(error))
+                    );
+                    assert!(says(cx, run_results::file_message(error, locale)));
+                    assert!(!says(cx, "North"));
+                }
+            }
+        }
     }
 }

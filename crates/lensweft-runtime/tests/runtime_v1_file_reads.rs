@@ -5,6 +5,9 @@
 #[path = "support/folder.rs"]
 mod folder;
 #[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/old_workbook.rs"]
+mod old_workbook;
+#[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
 #[allow(dead_code, reason = "shared by several test files")]
@@ -716,11 +719,11 @@ fn a_granted_workbook_becomes_the_table_of_later_steps() {
         &["South", "Ink"],
         &["North", "Pen"],
     ];
-    let old = workbook::xls(
+    let old = old_workbook::xls(
         &[(
             "Data",
             (0..8)
-                .flat_map(|n| workbook::shared(n / 2, n % 2, u32::from(n)))
+                .flat_map(|n| old_workbook::shared(n / 2, n % 2, u32::from(n)))
                 .collect(),
         )],
         &rows.concat(),
