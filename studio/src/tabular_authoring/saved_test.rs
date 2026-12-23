@@ -194,3 +194,116 @@ fn group(app: &mut TestAppContext) {
 fn deduplicate(app: &mut TestAppContext) {
     journey(app, "data.deduplicate");
 }
+
+fn join_wire() -> Value {
+    let mut wire: Value = serde_json::from_slice(INPUT).unwrap();
+    wire["variables"].as_array_mut().unwrap().insert(
+        1,
+        json!({"id":"right","name":"Input rows","type":"DataTable","scope":"input"}),
+    );
+    let column = |table: &str| {
+        let text = |value: &str| json!({"type":"Text","value":value});
+        json!({"type":"Record","value":{"table_id":text(table),"provider_id":text("prior"),"schema_id":text(table),"schema_revision":text("old"),"column_id":text("old_column")}})
+    };
+    let pair = json!({"type":"Record","value":{"left":column("source"),"right":column("right")}});
+    let literal =
+        |kind: &str, value: Value| json!({"kind":"literal","value":{"type":kind,"value":value}});
+    wire["body"] = json!([{"kind":"action","id":"saved","action":"data.join","version":1,
+        "inputs":{"left":{"kind":"variable","id":"source"},"right":{"kind":"variable","id":"right"},
+        "keys":literal("List",json!([pair])),"mode":literal("Text",json!("inner")),"cardinality":literal("Text",json!("one_to_one"))},
+        "outputs":{"table":"valid","unmatched":"errors"}}]);
+    wire
+}
+
+#[gpui::test]
+fn join(app: &mut TestAppContext) {
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::En, true, 640., 430.),
+        (Locale::Vi, false, 640., 430.),
+    ] {
+        let (studio, cx) = fixture(app, locale);
+        exit(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("join.lwflow");
+        std::fs::write(&path, serde_json::to_vec(&join_wire()).unwrap()).unwrap();
+        let mut doc = Document::open(path.clone()).unwrap();
+        doc.editable_mut().unwrap().selected = Some(Id::new("saved").unwrap());
+        cx.simulate_resize(size(px(1024.), px(768.)));
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(doc, "Join", w, c);
+            s.apply_theme(dark, c);
+            s.open_variables(w, c);
+        });
+        settle(cx);
+        cx.simulate_keystrokes("alt-i");
+        settle(cx);
+        for (selector, names) in [
+            ("define-columns-source", ["A", "B"]),
+            ("define-columns-right", ["C", "D"]),
+        ] {
+            click(cx, selector);
+            for name in names {
+                click(cx, "schema-add");
+                cx.simulate_input(name);
+                settle(cx);
+            }
+            click(cx, "schema-apply");
+        }
+        let ids = studio.read_with(cx, |s, _| {
+            [("source", 1), ("right", 0)].map(|(table, index)| {
+                s.begin_define_columns(&Id::new(table).unwrap())
+                    .unwrap()
+                    .columns[index]
+                    .0
+                    .clone()
+            })
+        });
+        exit(cx);
+        let before = studio.read_with(cx, |s, _| snapshot(s));
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+        let stage = |cx: &mut VisualTestContext| {
+            properties(cx);
+            assert!(cx.debug_bounds("join-form").is_some());
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            click(cx, "join-remove");
+            click(cx, "join-left");
+            click(cx, "join-add");
+            click(cx, "join-submit");
+        };
+        stage(cx);
+        exit(cx);
+        assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+        stage(cx);
+        click(cx, "join-submit");
+        let after = studio.read_with(cx, |s, _| snapshot(s));
+        assert_eq!(after.2, 1);
+        let wire: Value = serde_json::from_slice(&after.0).unwrap();
+        let pair = &wire["body"][0]["inputs"]["keys"]["value"]["value"][0]["value"];
+        for (side, id) in ["left", "right"].into_iter().zip(ids) {
+            assert_eq!(pair[side]["value"]["column_id"]["value"], id.as_str());
+        }
+        assert_eq!(wire["body"][0]["id"], "saved");
+        cx.simulate_keystrokes("ctrl-s");
+        settle(cx);
+        assert_eq!(
+            Document::open(path)
+                .unwrap()
+                .editable()
+                .unwrap()
+                .workflow_bytes(),
+            after.0
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        settle(cx);
+        let restored = studio.read_with(cx, |s, _| snapshot(s));
+        assert_eq!((restored.1, restored.2), (before.1, before.2));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&restored.0).unwrap()["body"],
+            join_wire()["body"]
+        );
+    }
+}

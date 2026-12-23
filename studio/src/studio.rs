@@ -90,6 +90,8 @@ mod flowchart_paint;
 mod flowchart_paint_test;
 #[path = "tabular_authoring/grouping.rs"]
 mod grouping_picker;
+#[path = "tabular_authoring/join.rs"]
+mod join_picker;
 #[cfg(test)]
 #[path = "lab_stop.rs"]
 mod lab_stop;
@@ -620,6 +622,7 @@ struct Picker {
     sort_offer_focus: FocusHandle,
     predicate: Option<predicate_picker::PredicatePicker>,
     grouping: Option<grouping_picker::GroupingPicker>,
+    join: Option<join_picker::JoinPicker>,
     grouping_offer_focus: [FocusHandle; 2],
     grouping_offer_epoch: std::cell::RefCell<[Option<Rc<grouping_picker::Offer>>; 2]>,
     predicate_offer_focus: [FocusHandle; 2],
@@ -650,7 +653,10 @@ impl Picker {
     }
 
     fn authorizing_tabular_insert(&self) -> bool {
-        self.sort.is_some() || self.predicate.is_some() || self.grouping.is_some()
+        self.sort.is_some()
+            || self.predicate.is_some()
+            || self.grouping.is_some()
+            || self.join.is_some()
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {
@@ -986,6 +992,7 @@ impl Studio {
             matches!(picker.phase, Phase::Bindings(_))
                 || picker.predicate.is_some()
                 || picker.grouping.is_some()
+                || picker.join.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
@@ -1535,6 +1542,7 @@ impl Studio {
             sort_offer_focus: cx.focus_handle().tab_stop(true),
             predicate: None,
             grouping: None,
+            join: None,
             grouping_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -1987,6 +1995,14 @@ impl Studio {
                 controls.extend([&picker.cancel, &picker.submit]);
                 cycle(&controls, window, cx);
                 sort.reveal_focus(window);
+                cx.notify();
+                return;
+            }
+            if let Some(join) = &picker.join {
+                let mut controls: Vec<_> = join.fields().iter().collect();
+                controls.extend([&picker.cancel, &picker.submit]);
+                cycle(&controls, window, cx);
+                join.reveal(window);
                 cx.notify();
                 return;
             }
@@ -4729,6 +4745,9 @@ impl Studio {
             .when_some(predicate, |form, predicate| {
                 form.child(self.native_predicate_fields(predicate, locale, theme, cx))
             })
+            .when_some(picker.join.as_ref(), |form, join| {
+                form.child(self.join_fields(picker, join, theme, cx))
+            })
             .when_some(grouping, |form, grouping| {
                 form.child(self.native_grouping_fields(grouping, theme, cx))
             })
@@ -4833,11 +4852,14 @@ impl Studio {
                             self.native_predicate_submit_button(picker, predicate, theme, cx),
                         )
                     })
+                    .when_some(picker.join.as_ref(), |footer, join| {
+                        footer.child(self.join_submit(picker, join, theme, cx))
+                    })
                     .when_some(grouping, |footer, grouping| {
                         footer.child(self.native_grouping_submit(picker, grouping, theme, cx))
                     })
                     .when(
-                        !searching && sort.is_none() && predicate.is_none() && grouping.is_none(),
+                        !searching && !picker.authorizing_tabular_insert(),
                         |footer| {
                             footer.child(
                                 button_base(theme, "commit-insert")

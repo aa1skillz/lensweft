@@ -31,13 +31,21 @@ impl Studio {
         if action.version() != 1
             || !matches!(
                 action.id(),
-                "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate"
+                "data.filter"
+                    | "data.validate"
+                    | "data.sort"
+                    | "data.group"
+                    | "data.deduplicate"
+                    | "data.join"
             )
         {
             return None;
         }
-        let Input::Variable(source) = node.bindings().inputs.get("table")? else {
-            return None;
+        let join = action.id() == "data.join";
+        let sources = if join {
+            &["left", "right"][..]
+        } else {
+            &["table"][..]
         };
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;
@@ -51,10 +59,7 @@ impl Studio {
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
         let Some(active) = self.tabular_metadata.as_ref().filter(|a| {
             a.pin.matches(self)
-                && &a.table == source
-                && a.attachment
-                    .schema(draft.document(), &self.document_session, source)
-                    .is_ok()
+                && sources.iter().all(|key|matches!(node.bindings().inputs.get(*key),Some(Input::Variable(id)) if (join || &a.table==id) && a.attachment.describe_schema(draft.document(),&self.document_session,id).is_ok()))
         }) else {
             return Some(panel.child(self.locale.label(DEFINE)).into_any_element());
         };
@@ -103,6 +108,9 @@ impl Studio {
                     unreachable!()
                 };
                 match action.id() {
+                    "data.join" => {
+                        s.reopen_join(node, w, c);
+                    }
                     "data.sort" => s.reopen_sort(node, w, c),
                     "data.group" | "data.deduplicate" => s.reopen_grouping(action.id(), node, w, c),
                     _ => s.reopen_predicate(action.id(), node, w, c),
