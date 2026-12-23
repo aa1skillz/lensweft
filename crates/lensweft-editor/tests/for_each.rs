@@ -169,6 +169,14 @@ fn requires_prior_text_list_and_exclusive_item_and_revalidates_edits() {
     })
     .unwrap();
     let pinned = d.to_bytes().unwrap();
+    assert_eq!(
+        d.dispatch(Command::InsertAction {
+            slot: slot(&d, &[("each", Branch::Body)], Some("clean")),
+            node_id: id("overwrite_item"),
+            action: trim("result", "word")
+        }),
+        Err(EditError::InvalidScope)
+    );
     for action in [
         trim("word", "later"),
         trim("result", "later"),
@@ -266,11 +274,26 @@ fn boolean_written_in_body_is_available_to_if_only_inside_loop() {
         },
     )
     .unwrap();
-    d.dispatch(Command::InsertActionWithLocal {
+    // Text Compare requires an existing destination, even inside a loop.
+    assert_eq!(
+        d.dispatch(Command::InsertActionWithLocal {
+            slot: slot(&d, &scope, None),
+            node_id: id("compare"),
+            action: compare.clone(),
+            variable: var("flag", Scalar::Boolean),
+        }),
+        Err(EditError::InvalidScope)
+    );
+    d.dispatch(Command::AddVariable {
+        workflow: id("flow"),
+        revision: d.editor().document().revision(),
+        variable: var("flag", Scalar::Boolean),
+    })
+    .unwrap();
+    d.dispatch(Command::InsertAction {
         slot: slot(&d, &scope, None),
         node_id: id("compare"),
         action: compare,
-        variable: var("flag", Scalar::Boolean),
     })
     .unwrap();
     let inside = slot(&d, &scope, Some("compare"));
