@@ -569,23 +569,24 @@ impl Studio {
                     }
                 }
             };
-            fields = fields.child(div().text_color(rgb(theme.muted)).child(label));
+            fields = fields.child(div().font_weight(FontWeight::MEDIUM).child(label));
             if let Some(editor) = self.loop_inline_editor(row, label, theme, cx) {
                 fields = fields.child(editor);
                 continue;
             }
-            let control = button(theme, ("loop-property", row))
-                .debug_selector(move || ["loop-items", "loop-item-name"][row].into())
-                .track_focus(&focus)
-                .key_context("ActivateChoice")
-                .aria_label(format!("{label} · {value}"))
-                .min_h(px(34.))
-                .min_w_0()
-                .px_2()
-                .child(div().flex_1().min_w_0().truncate().child(value))
-                .child(file_form::field_anatomy::value_mark(row == 0, theme))
-                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key_edit(s, w, c)))
-                .on_click(cx.listener(move |s, _, w, c| edit(s, w, c)));
+            let control =
+                file_form::field_anatomy::named_property_control(theme, ("loop-property", row))
+                    .debug_selector(move || ["loop-items", "loop-item-name"][row].into())
+                    .track_focus(&focus)
+                    .key_context("ActivateChoice")
+                    .aria_label(format!("{label} · {value}"))
+                    .min_h(px(34.))
+                    .min_w_0()
+                    .px_2()
+                    .child(div().flex_1().min_w_0().truncate().child(value))
+                    .child(file_form::field_anatomy::value_mark(row == 0, theme))
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key_edit(s, w, c)))
+                    .on_click(cx.listener(move |s, _, w, c| edit(s, w, c)));
             fields = fields.child(self.follow_inline_press(control, follow, cx));
         }
         fields.into_any_element()

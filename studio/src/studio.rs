@@ -3412,13 +3412,24 @@ impl Studio {
                         .child(
                             div()
                                 .flex()
-                                .items_start()
+                                .items_center()
                                 .gap_2()
-                                .child(node_icon(node).glyph(theme.accent))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_none()
+                                        .size(px(28.))
+                                        .rounded(px(metrics::CONTROL_RADIUS))
+                                        .bg(rgb(theme.selection))
+                                        .child(node_icon(node).glyph(theme.accent)),
+                                )
                                 .child(
                                     div()
                                         .min_w_0()
                                         .flex_1()
+                                        .text_size(px(metrics::TITLE))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(draft.localized_title(node, locale).to_owned()),
                                 ),

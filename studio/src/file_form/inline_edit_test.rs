@@ -571,3 +571,46 @@ fn u1_inline_fields_have_names_roles_and_reasons(cx: &mut TestAppContext) {
 #[cfg(target_os = "linux")]
 #[path = "../review5_inline_test.rs"]
 mod review5_inline_test;
+
+/// At 640x430 a field scrolled to the top used to open without its name.
+#[gpui::test]
+fn u2_opening_a_field_at_the_top_edge_brings_its_name_along(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    for locale in [Locale::En, Locale::Vi] {
+        mount(&studio, cx, locale, false, (640., 430.), "pad");
+        reach(&studio, cx, 0);
+        let selector = row(cx, 0);
+        let control = cx.debug_bounds(selector).unwrap();
+        studio.update_in(cx, |s, _, c| {
+            let scroll = &s.binding_scroll.scroll;
+            let top = scroll.bounds().top();
+            let offset = scroll.offset();
+            scroll.set_offset(point(offset.x, offset.y + top - control.top()));
+            c.notify();
+        });
+        cx.run_until_parked();
+        let name = |cx: &mut VisualTestContext| {
+            let name = cx.debug_bounds("r4-property-field-heading-0").unwrap();
+            studio.read_with(cx, |s, _| {
+                s.binding_scroll.scroll.bounds().contains(&name.origin)
+            })
+        };
+        assert!(!name(cx), "the scene starts with the name out of sight");
+        let start = snapshot(&studio, cx);
+        press(cx, selector);
+        for _ in 0..3 {
+            cx.update(|w, app| {
+                w.simulate_next_frame(app);
+                w.refresh();
+                w.draw(app).clear(app);
+            });
+            cx.run_until_parked();
+        }
+        assert!(
+            open_at(cx, 0) && name(cx),
+            "the name is in sight: {locale:?}"
+        );
+        assert_eq!(snapshot(&studio, cx), start, "opening writes nothing");
+        keys(cx, "escape");
+    }
+}

@@ -90,7 +90,10 @@ pub(super) fn property_control(theme: Theme, index: usize) -> Stateful<Div> {
     named_property_control(theme, ("file-edit", index))
 }
 
-pub(super) fn named_property_control(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+pub(in crate::studio) fn named_property_control(
+    theme: Theme,
+    id: impl Into<ElementId>,
+) -> Stateful<Div> {
     button_base(theme, id)
         .bg(rgb(theme.canvas))
         .border_color(rgb(theme.control_outline))

@@ -192,6 +192,9 @@ impl Studio {
         };
         window.focus(&visit.focus(row, cx), cx);
         form.inline = Some(Box::new(visit));
+        // The last field's place says nothing about this one.
+        self.inline_bounds.set(None);
+        self.reveal_inline(window, cx);
         cx.notify();
     }
 

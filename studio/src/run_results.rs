@@ -264,7 +264,11 @@ fn status_label(locale: Locale, report: &Report<'_>) -> &'static str {
 
 fn diagnostic_label(locale: Locale, diagnostic: Diagnostic) -> &'static str {
     match diagnostic {
-        Diagnostic::NoReport => label(locale, "No diagnostic reported", "Chưa ghi nhận chẩn đoán"),
+        Diagnostic::NoReport => label(
+            locale,
+            "No problems reported",
+            "Không có vấn đề nào được báo",
+        ),
         Diagnostic::Protected => label(
             locale,
             "Diagnostic details withheld",
@@ -1809,7 +1813,7 @@ fn render_impl(
         let (intermediate, final_value) = report.displayable_text();
         let preflight = match report.gate {
             Gate::Unreported => label(locale, "Not checked yet", "Chưa kiểm tra"),
-            Gate::Ready => label(locale, "Ready to run", "Sẵn sàng chạy"),
+            Gate::Ready => label(locale, "Passed the checks", "Đã qua kiểm tra"),
             Gate::Refused => label(locale, "Cannot run yet", "Chưa chạy được"),
         };
         list = list

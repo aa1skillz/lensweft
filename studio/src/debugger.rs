@@ -8743,14 +8743,14 @@ mod search_tests {
                 if compact {
                     [
                         "Đầu vào · Đường dẫn tệp: Giá trị trực tiếp",
-                        "Đầu vào · Dấu phân cách (tùy chọn): Chưa đặt",
-                        "Đầu ra · Bảng →: Biến đích",
+                        "Đầu vào · Dấu phân cách: Chưa đặt",
+                        "Đầu ra · Bảng kết quả: Biến đích",
                     ]
                 } else {
                     [
                         "Input · File path: Literal",
-                        "Input · Delimiter (optional): Not set",
-                        "Output · Table →: Variable destination",
+                        "Input · Delimiter: Not set",
+                        "Output · Table result: Variable destination",
                     ]
                 },
             ),
@@ -8765,13 +8765,13 @@ mod search_tests {
                     [
                         "Đầu vào · Văn bản gốc: Tham chiếu biến",
                         "Đầu vào · Thay bằng: Giá trị trực tiếp",
-                        "Đầu ra · Văn bản →: Biến đích",
+                        "Đầu ra · Văn bản kết quả: Biến đích",
                     ]
                 } else {
                     [
                         "Input · Source text: Variable reference",
                         "Input · Replace with: Literal",
-                        "Output · Text →: Variable destination",
+                        "Output · Text result: Variable destination",
                     ]
                 },
             ),
