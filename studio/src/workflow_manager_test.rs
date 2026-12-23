@@ -6318,16 +6318,11 @@ fn manager_locates_the_exact_filtered_recent_in_browse_and_resumes_find(cx: &mut
             s.recent_workflows.clone(),
         )
     };
-    for (locale, width, height) in [
-        (Locale::En, 1440., 900.),
-        (Locale::Vi, 1024., 768.),
-        (Locale::En, 640., 430.),
-        (Locale::Vi, 640., 430.),
-    ] {
+    for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
         cx.simulate_resize(size(px(width), px(height)));
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
-            s.apply_theme(locale == Locale::Vi, c);
+            s.apply_theme(dark, c);
             s.recent_workflows = std::iter::once(first.clone())
                 .chain((0..4).map(|index| {
                     PathBuf::from(format!("/fixtures/other-{index}/unrelated.lwflow"))
@@ -6412,10 +6407,8 @@ fn manager_locates_the_exact_filtered_recent_in_browse_and_resumes_find(cx: &mut
         assert!(
             !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
         );
-        cx.simulate_click(
-            cx.debug_bounds("manager-resume-find").unwrap().center(),
-            Modifiers::default(),
-        );
+        let resume = cx.debug_bounds("manager-resume-find").unwrap().center();
+        cx.simulate_click(resume, Modifiers::default());
         repaint_workspace_visit(cx);
         cx.update(|w, c| {
             let s = studio.read(c);

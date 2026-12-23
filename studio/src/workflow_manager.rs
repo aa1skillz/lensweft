@@ -31,6 +31,27 @@ mod tests;
 
 pub(super) const RECENT_LIMIT: usize = 6;
 
+#[derive(Clone, Copy)]
+enum RecentAction {
+    Remove,
+    Clear,
+    Locate,
+}
+
+impl RecentAction {
+    fn label(self) -> (Msg, &'static str, &'static str) {
+        match self {
+            Self::Remove => (Msg::Source("Remove", "Gỡ bỏ"), "Delete", "remove"),
+            Self::Clear => (
+                Msg::Source("Clear recents", "Xóa lịch sử mở"),
+                "Control+Shift+Delete",
+                "clear",
+            ),
+            Self::Locate => (Msg::Source("Locate file", "Tìm lại tệp"), "Alt+L", "locate"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct RecentHistory {
     opened: std::collections::HashMap<PathBuf, u64>,
@@ -1291,6 +1312,93 @@ impl Studio {
         self.settings = Some(held);
     }
 
+    fn recent_action(
+        &mut self,
+        action: RecentAction,
+        paint: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = &self.settings else { return };
+        let Some(view) = state.manager_view().filter(|v| v.current(self)) else {
+            return;
+        };
+        if self.workspace_obscured()
+            || self.file_busy
+            || self.open_file_request.is_some()
+            || !window.is_window_active()
+            || !paint.is_rendered(window)
+            || view.search.as_ref().is_some_and(|q| !q.committed(cx))
+            || view.find_save_as_uncertain
+            || view.find_save_error.is_some()
+            || view.save_as_occupied
+        {
+            return;
+        }
+        let Some(index) = state.controls.iter().position(|h| h == paint) else {
+            return;
+        };
+        let Some(row) = state.rows.get(index) else {
+            return;
+        };
+        let searching = view.search.is_some();
+        let forget = match (action, &row.intent) {
+            (RecentAction::Locate, Intent::Recent(path))
+                if self.recent_history.missing.contains(path)
+                    || view.failed_recent.as_ref() == Some(path) =>
+            {
+                self.choose_manager_file(Some(path.clone()), true, window, cx);
+                return;
+            }
+            (RecentAction::Remove, Intent::Recent(path)) => vec![path.clone()],
+            (RecentAction::Clear, Intent::Open) if !searching => view.recent.clone(),
+            _ => return,
+        };
+        self.change_recents(RecentEdit::Forget(&forget));
+        if searching {
+            if let Some(view) = self.settings.as_mut().and_then(Settings::manager_view_mut) {
+                view.recent = self.recent_workflows.clone();
+            }
+            self.filter_workflows(None, cx);
+        } else {
+            self.restore_manager_browse(window, cx);
+        }
+        if let Some(state) = &self.settings {
+            let next = index.min(state.rows.len() - 1);
+            window.focus(&state.controls[next], cx);
+            state.reveal_setting_row(window);
+        }
+        cx.notify();
+    }
+
+    fn recent_button(
+        &self,
+        action: RecentAction,
+        paint: FocusHandle,
+        index: usize,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let (message, shortcut, name) = action.label();
+        let title = self.locale.label(message);
+        button_base(theme, ElementId::from((ElementId::from(&paint), name)))
+            .debug_selector(move || format!("manager-{name}-{index}"))
+            .tab_stop(false)
+            .aria_label(title)
+            .aria_keyshortcuts(shortcut)
+            .tooltip(tip(theme, &format!("{title} · {shortcut}")))
+            .px_2()
+            .border_color(rgb(theme.control_outline))
+            .hover(move |d| d.bg(rgb(theme.hover)))
+            .capture_any_mouse_down(|event, w, _| {
+                if event.button == gpui::MouseButton::Left {
+                    w.prevent_default();
+                }
+            })
+            .child(title)
+            .on_click(cx.listener(move |s, _, w, c| s.recent_action(action, &paint, w, c)))
+    }
+
     fn open_manager_find_file(
         &mut self,
         paint: &FocusHandle,
@@ -1313,6 +1421,16 @@ impl Studio {
         else {
             return;
         };
+        self.choose_manager_file(failed, false, window, cx);
+    }
+
+    fn choose_manager_file(
+        &mut self,
+        failed: Option<PathBuf>,
+        relocate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(held) = self.settings.take() else {
             return;
         };
@@ -1328,9 +1446,15 @@ impl Studio {
                 || this.workspace_obscured()
                 || !caller.is_rendered(w)
                 || !caller.is_focused(w)
-                || !held
-                    .manager_find_open_origin(this, c)
-                    .is_some_and(|(_, path)| path == failed.as_deref())
+                || if relocate {
+                    !held.manager_view().is_some_and(|view| {
+                        view.current(this) && view.search.as_ref().is_none_or(|q| q.committed(c))
+                    })
+                } else {
+                    !held
+                        .manager_find_open_origin(this, c)
+                        .is_some_and(|(_, path)| path == failed.as_deref())
+                }
             {
                 return;
             }
@@ -1356,6 +1480,11 @@ impl Studio {
                                     w,
                                     c,
                                 );
+                            } else if relocate
+                                && let Some(old) = failed
+                                && this.document.path() != Some(old.as_path())
+                            {
+                                this.change_recents(RecentEdit::Forget(&[old]));
                             }
                         },
                         ReplacementRecovery::PromptOrSaveAsNoCommit(Box::new(
@@ -2353,7 +2482,52 @@ impl Studio {
         {
             return;
         }
-        if matches!(key.key.as_str(), "home" | "end")
+        let action = match key.key.as_str() {
+            "delete" if key.modifiers == Modifiers::default() => Some(RecentAction::Remove),
+            "delete"
+                if key.modifiers
+                    == (Modifiers {
+                        control: true,
+                        shift: true,
+                        ..Default::default()
+                    }) =>
+            {
+                Some(RecentAction::Clear)
+            }
+            "l" if key.modifiers
+                == (Modifiers {
+                    alt: true,
+                    ..Default::default()
+                }) =>
+            {
+                Some(RecentAction::Locate)
+            }
+            _ => None,
+        };
+        if let Some(action) = action {
+            let Some((row, paint)) = state
+                .rows
+                .iter()
+                .zip(&state.controls)
+                .find(|(_, h)| h.is_focused(window))
+            else {
+                return;
+            };
+            if matches!(row.intent, Intent::Search) {
+                return;
+            }
+            let paint = if matches!(action, RecentAction::Clear) {
+                let Some(index) = state.rows.iter().position(|r| r.intent == Intent::Open) else {
+                    return;
+                };
+                state.controls[index].clone()
+            } else {
+                paint.clone()
+            };
+            if !event.is_held {
+                self.recent_action(action, &paint, window, cx);
+            }
+        } else if matches!(key.key.as_str(), "home" | "end")
             && key.modifiers
                 == (Modifiers {
                     alt: true,
@@ -3395,7 +3569,9 @@ impl Studio {
                         } else {
                             gpui::ElementId::from(("workspace-row", i))
                         };
-                        button_base(theme, id)
+                        let clear = current_manager.is_some_and(|v| !v.recent.is_empty()) && intent == Intent::Open;
+                        let missing = failed || recent_meta.as_ref().is_some_and(|(_, missing)| *missing);
+                        let row = button_base(theme, id)
                             .debug_selector(move || format!("workspace-row-{i}"))
                             .track_focus(&state.controls[i])
                             .tooltip(tip(theme, &summary))
@@ -3577,6 +3753,14 @@ impl Studio {
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_workspace_control(i, &painted, Some(&intent), w, c)
                             }))
+                            ;
+                        if !recent && !clear { return row.into_any_element(); }
+                        let button = |action| self.recent_button(action, state.controls[i].clone(), i, theme, cx);
+                        div().w_full().flex().flex_none().items_center().gap_2()
+                            .child(row.flex_1().min_w_0())
+                            .child(div().flex().flex_col().gap_1().flex_none()
+                                .when(missing, |d| d.child(button(RecentAction::Locate)))
+                                .child(button(if clear {RecentAction::Clear} else {RecentAction::Remove})))
                             .into_any_element()
                     })),
             )
