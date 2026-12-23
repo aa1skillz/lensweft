@@ -117,7 +117,8 @@ fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppCon
         assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
 
         // Four pages hold the twenty columns of the first twenty rows.
-        click(cx, "run-results-read-0");
+        reach_table(&studio, cx);
+        keys(cx, "enter");
         let rows = |from: usize, to: usize| {
             let total = locale.quantity(42_857);
             format!("{from}–{to} / {total}")
@@ -128,7 +129,7 @@ fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppCon
             keys(cx, "right");
         }
         assert!(says(cx, &rows(1, 20)) && says(cx, "value 19"));
-        click(cx, "run-reader-next");
+        keys(cx, "right");
         assert!(says(cx, &rows(21, 40)));
         assert!(cx.debug_bounds("run-table-row-21").is_some());
         assert!(cx.debug_bounds("run-table-row-20").is_none());
@@ -138,7 +139,9 @@ fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppCon
         });
         keys(cx, "escape");
 
-        click(cx, "run-results-read-1");
+        // The focus is back at the first table; the next stop is the second.
+        keys(cx, "tab");
+        keys(cx, "enter");
         assert!(says(cx, &format!("1–20 / {}", locale.quantity(900))));
         assert!(says(cx, "customer-999") && says(cx, "town 999"));
         assert!(!says(cx, "customer-990"), "this customer has no town");
