@@ -142,7 +142,10 @@ fn review5_one_click_below_an_open_choice_reaches_its_control(cx: &mut TestAppCo
     );
     press(cx, "ea-support-disclosure");
     assert!(cx.debug_bounds("ea-support-action").is_none());
+    let shut = cx.debug_bounds("ea-support-disclosure").unwrap();
     click_row(&studio, cx, 0);
+    let open = cx.debug_bounds("ea-support-disclosure").unwrap();
+    assert!(!shut.contains(&open.center()), "the open choice moves it");
     press(cx, "ea-support-disclosure");
     assert!(
         cx.debug_bounds("ea-support-action").is_some(),
@@ -336,6 +339,9 @@ fn review5_a_refused_save_brings_a_scrolled_field_back(cx: &mut TestAppContext) 
     mount(&studio, cx, Locale::En, false, SIZES[2], "pad");
     click_row(&studio, cx, 1);
     replace(cx, "12x");
+    keys(cx, "ctrl-s");
+    settle(cx);
+    assert!(reason_visible(cx, 1), "control: visible before scrolling");
     let clip = cx.debug_bounds("properties-scroll").unwrap();
     for distance in [-2000., 2000.] {
         cx.simulate_event(gpui::ScrollEvent {
@@ -443,4 +449,62 @@ fn review5_a_step_the_runtime_always_refuses_is_not_said_to_run(cx: &mut TestApp
         "control: the runtime refuses it"
     );
     assert_eq!(promised, 0, "Properties promised that this step runs");
+}
+
+#[gpui::test]
+fn review5_deleting_the_edited_step_keeps_the_edit_under_undo(cx: &mut TestAppContext) {
+    use crate::studio::palette::Command;
+    let (studio, cx) = setup(cx);
+    mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+    let start = snapshot(&studio, cx);
+    click_row(&studio, cx, 0);
+    replace(cx, "before delete");
+    studio.update_in(cx, |s, w, c| s.execute(Command::Delete, w, c));
+    settle(cx);
+    assert!(closed(&studio, cx));
+    assert_eq!(depth(&studio, cx), start.1 + 2);
+    keys(cx, "ctrl-z");
+    assert_eq!(typed(&studio, cx), json!("before delete"));
+    keys(cx, "ctrl-z");
+    assert_eq!(typed(&studio, cx), json!("old"));
+    assert_eq!(depth(&studio, cx), start.1);
+}
+
+#[gpui::test]
+fn review5_a_change_on_disk_never_drops_the_open_field(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("review.lwflow");
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.save_as(&path).unwrap();
+        c.notify();
+    });
+    let theirs = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("old", "theirs");
+    click_row(&studio, cx, 0);
+    replace(cx, "mine");
+    cx.deactivate_window();
+    settle(cx);
+    std::fs::write(&path, &theirs).unwrap();
+    cx.update(|w, _| w.activate_window());
+    settle(cx);
+    assert!(open_at(cx, 0), "looking at the disk leaves the field alone");
+    keys(cx, "enter");
+    assert_eq!(typed(&studio, cx), json!("mine"));
+    keys(cx, "ctrl-s");
+    settle(cx);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        theirs,
+        "Save does not overwrite the other version"
+    );
+    // The field is open again when Reload is pressed: it asks before discarding.
+    click_row(&studio, cx, 0);
+    replace(cx, "mine too");
+    press(cx, "disk-conflict-reload");
+    assert_eq!(typed(&studio, cx), json!("mine too"));
+    assert!(cx.has_pending_prompt());
 }
