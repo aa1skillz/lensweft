@@ -112,22 +112,20 @@ impl RecentStore {
     }
 
     pub(in crate::studio) fn edit(&mut self, edit: &RecentEdit<'_>) -> Result<(), Access> {
-        if let RecentEdit::Visit(path, ..) = edit
-            && !storable(path)
-        {
-            edit.apply(&mut self.session_only);
-            edit.apply(&mut self.entries);
-            return Err(Access::Failed);
-        }
-        match self.publish_edit(edit) {
+        let result = match edit {
+            RecentEdit::Visit(path, ..) if !storable(path) => Err(Access::Failed),
+            _ => self.publish_edit(edit),
+        };
+        match result {
             Ok(mut latest) => {
-                if let RecentEdit::Forget(paths) = edit {
-                    RecentEdit::Forget(paths).apply(&mut self.session_only);
-                } else if let RecentEdit::Visit(_, _, Some(old)) = edit {
-                    self.session_only.retain(|(p, _)| p != old);
+                match edit {
+                    RecentEdit::Forget(_) => edit.apply(&mut self.session_only),
+                    RecentEdit::Visit(path, _, old) => self
+                        .session_only
+                        .retain(|(p, _)| p != path && Some(p.as_path()) != *old),
                 }
-                // Only unrepresentable paths are local overlays. Replaying a
-                // previous disk snapshot would resurrect other windows' removals.
+                // Merge only local, unsaved visits for display. Never replay
+                // an old disk snapshot into another window's newer history.
                 for (path, time) in &self.session_only {
                     RecentEdit::Visit(path, *time, None).apply(&mut latest);
                 }
@@ -135,6 +133,7 @@ impl RecentStore {
                 Ok(())
             }
             Err(reason) => {
+                edit.apply(&mut self.session_only);
                 edit.apply(&mut self.entries);
                 Err(reason)
             }
@@ -289,6 +288,28 @@ mod tests {
         let mut layout = Store::load(dir.path().into()).unwrap();
         layout.save(&State::default()).unwrap();
         assert_eq!(open().entries, expected);
+    }
+
+    #[test]
+    fn busy_history_lock_keeps_the_visit_local_without_locking_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = RecentStore::load(dir.path().into());
+        let local = dir.path().join("local.lwflow");
+        let saved = dir.path().join("saved.lwflow");
+        let lock = writer_lock(dir.path(), LOCK).unwrap();
+        assert_eq!(
+            store.edit(&RecentEdit::Visit(&local, 1, None)),
+            Err(Access::Conflict)
+        );
+        assert!(!dir.path().join(FILE).exists());
+        Store::load(dir.path().into())
+            .unwrap()
+            .save(&State::default())
+            .unwrap();
+        drop(lock);
+        store.edit(&RecentEdit::Visit(&saved, 2, None)).unwrap();
+        assert_eq!(store.entries, [(saved.clone(), 2), (local, 1)]);
+        assert_eq!(RecentStore::load(dir.path().into()).entries, [(saved, 2)]);
     }
 
     #[test]

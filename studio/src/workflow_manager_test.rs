@@ -6577,3 +6577,69 @@ fn recent_elapsed_labels_use_whole_days_and_then_only_the_date() {
         assert_eq!(RecentHistory::elapsed_label(Locale::Vi, stamp, now), vi);
     }
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn manager_reports_bad_history_once_without_hiding_open_or_blocking_preferences(
+    app: &mut TestAppContext,
+) {
+    use super::super::{Side, preferences::Store};
+    app.update(crate::ui::init_studio_kit);
+    for (bad, reason) in [
+        ("{", Access::Corrupt),
+        (r#"{"version":2,"recents":[]}"#, Access::Unsupported),
+        ("", Access::Unavailable),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let history = dir.path().join("recent-workflows.json");
+        let prefs = dir.path().join("ui-prefs.json");
+        if bad.is_empty() {
+            fs::create_dir(&history).unwrap();
+        } else {
+            fs::write(&history, bad).unwrap();
+        }
+        fs::write(
+            &prefs,
+            r#"{"version":1,"theme":"dark","locale":"vi","docks":{"left":{"size":270}}}"#,
+        )
+        .unwrap();
+        let path = dir.path().join("known.lwflow");
+        Draft::sample().save_as(&path).unwrap();
+        let (studio, cx) = workspace(app);
+        studio.update_in(cx, |s, w, c| {
+            w.activate_window();
+            s.attach_preferences(Store::load(dir.path().into()), c);
+            assert_eq!(s.preference_access(), Access::Writable);
+            assert_eq!(s.recent_history.store.as_ref().unwrap().access, reason);
+            assert!(s.dark && s.locale == Locale::Vi);
+            assert_eq!(s.workbench.pref(Side::Left).size, 270);
+            s.accept_layout(s.workbench.key_resize(Side::Left, 1, false));
+            s.apply_theme(false, c);
+            s.save_preferences(true);
+        });
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(&prefs).unwrap()).unwrap();
+        assert_eq!(data["docks"]["left"]["size"], 278);
+        assert_eq!(data["theme"], "light");
+        assert_eq!(data["locale"], "vi");
+        assert!(data.get("recents").is_none());
+        for first in [true, false] {
+            studio.update_in(cx, |s, w, c| {
+                assert!(s.load_file_with_outcome(path.clone(), w, c));
+                assert!(!s.error);
+                let opened = s.locale.format(Pattern::Opened {
+                    title: s.document.title(),
+                });
+                assert_eq!(s.status_text().as_ref(), opened.as_str());
+            });
+            manager_from_workbench(&studio, cx);
+            assert_eq!(cx.debug_bounds("manager-history-warning").is_some(), first);
+            cx.simulate_keystrokes("escape");
+            repaint_workspace_visit(cx);
+        }
+        if bad.is_empty() {
+            assert!(history.is_dir());
+        } else {
+            assert_eq!(fs::read_to_string(history).unwrap(), bad);
+        }
+    }
+}
