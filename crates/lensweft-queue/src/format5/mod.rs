@@ -384,6 +384,10 @@ pub struct LineageReport {
     pub frames: i64,
     /// R5: wall time of steps 0, A, B, C and D (microseconds).
     pub steps_us: [u128; 5],
+    /// Wall time step 0 of a bound-triggered rotation spent waiting for readers in the
+    /// bounded wait (`F4D_WAL_RETRY_MS`), in microseconds. 0 when no wait was configured
+    /// or the checkpoint never found the -wal busy.
+    pub step0_wait_us: u128,
     pub us: u128,
 }
 
@@ -621,6 +625,43 @@ thread_local! {
 /// R7-B instrumentation: bounded rotations run in this process.
 pub static WAL_BOUND_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Retry intervals of the bounded step-0 wait: SQLite's own default busy schedule
+/// (`sqliteDefaultBusyCallback`), so readers are polled as often as before.
+const BOUNDED_WAIT_STEPS_MS: [u64; 12] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100];
+
+/// R8-C bounded wait for step 0 with a wall-clock deadline. SQLite's built-in busy
+/// timeout counts its nominal sleep requests, not elapsed time; where the OS rounds each
+/// short sleep up to a timer tick (Win32 `Sleep` at the default 15.6 ms resolution) a
+/// 40 ms budget can last about six ticks. This handler measures elapsed time from the
+/// start of step 0, never sleeps past the deadline, and records the time it waited.
+/// A zero budget keeps the R7 no-wait (no handler at all).
+fn install_bounded_wait(
+    db: &mut Connection,
+    budget: Duration,
+    waited_us: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> rusqlite::Result<()> {
+    if budget.is_zero() {
+        return db.busy_timeout(Duration::ZERO);
+    }
+    let deadline = Instant::now() + budget;
+    db.busy_handler(Some(move |count: i32| -> bool {
+        let now = Instant::now();
+        let Some(left) = deadline
+            .checked_duration_since(now)
+            .filter(|d| !d.is_zero())
+        else {
+            return false;
+        };
+        let step = BOUNDED_WAIT_STEPS_MS[usize::try_from(count)
+            .unwrap_or(0)
+            .min(BOUNDED_WAIT_STEPS_MS.len() - 1)];
+        std::thread::sleep(Duration::from_millis(step).min(left));
+        let slept = u64::try_from(now.elapsed().as_micros()).unwrap_or(u64::MAX);
+        waited_us.fetch_add(slept, std::sync::atomic::Ordering::Relaxed);
+        true
+    }))
+}
+
 /// `rotate_lineage` with a lab fault (R5 crash tests).
 pub fn rotate_lineage_with(
     db: &mut Connection,
@@ -645,10 +686,15 @@ pub fn rotate_lineage_with(
     }
     // Step 0 (RESTART under the fence: the copied frames stay in the -wal).
     let nowait = STEP0_NOWAIT.with(Cell::get);
+    let step0_waited = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let prev_wait: i64 = if nowait {
         let v = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
         // R8-C: bounded wait (F4D_WAL_RETRY_MS, default 0 = R7 no-wait).
-        db.busy_timeout(Duration::from_millis(wal_retry_ms()))?;
+        install_bounded_wait(
+            db,
+            Duration::from_millis(wal_retry_ms()),
+            step0_waited.clone(),
+        )?;
         v
     } else {
         0
@@ -660,6 +706,7 @@ pub fn rotate_lineage_with(
     };
     if nowait {
         db.busy_timeout(Duration::from_millis(prev_wait.max(0) as u64))?;
+        r.step0_wait_us = u128::from(step0_waited.load(std::sync::atomic::Ordering::Relaxed));
     }
     let c0 = c0?;
     r.frames += c0.checkpointed.max(0);
