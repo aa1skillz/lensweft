@@ -373,7 +373,7 @@ fn group_forms_in_a_loop_body_refuse_stale_proof_and_undo_exactly() {
                 targets: GroupingFormTargets::Group {
                     fields: group_v1_fields().unwrap(),
                     destination: &kept,
-                    ordered_keys: &keys,
+                    ordered_keys: &keys[..1],
                     count_alias: "n",
                 },
             },
