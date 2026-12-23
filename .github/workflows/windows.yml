@@ -37,12 +37,13 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Verify the only differences from WAL-C v3
         run: |
           set -euo pipefail
-          test "$(git rev-parse 'HEAD^^{tree}')" = 605db964b4893464682b4656e6c5e1134f3994ce || test "$(git rev-parse 'HEAD^{tree}')" = 605db964b4893464682b4656e6c5e1134f3994ce
-          git diff --name-only HEAD^ HEAD
+          base=$(git rev-list HEAD | while read -r c; do [ "$(git rev-parse "$c^{tree}")" = 605db964b4893464682b4656e6c5e1134f3994ce ] && { echo "$c"; break; }; done)
+          test -n "$base"
+          git diff --name-only "$base" HEAD
       - name: Restore trusted Rust dependencies (read only)
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
