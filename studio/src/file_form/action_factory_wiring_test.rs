@@ -31595,7 +31595,6 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
             });
         };
         let open = |cx: &mut VisualTestContext, action: &str| {
-            eprintln!("Opening {action} at {width}");
             frame(cx);
             cx.simulate_keystrokes("a");
             cx.simulate_input(action);
@@ -31646,9 +31645,19 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
         assert_eq!(compared.1, 2);
         assert_eq!(compared.0["body"][1]["inputs"]["left"]["id"], "sum");
         open(cx, "if");
-        click(cx, "picker-if-condition");
+        if dark {
+            cx.simulate_keystrokes("enter space");
+            frame(cx);
+        } else {
+            click(cx, "picker-if-condition");
+        }
         assert_eq!(snapshot(&studio, cx), compared);
-        click(cx, "picker-if-add");
+        if dark {
+            cx.simulate_keystrokes("tab enter");
+            frame(cx);
+        } else {
+            click(cx, "picker-if-add");
+        }
         let branched = snapshot(&studio, cx);
         assert_eq!(branched.1, 3);
         studio.read_with(cx,|s,_|{
