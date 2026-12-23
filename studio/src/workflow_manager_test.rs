@@ -6477,7 +6477,8 @@ fn manager_restart_remove_and_clear_only_change_device_history(app: &mut TestApp
             let s = studio.read(c);
             assert_eq!(s.recent_workflows, [paths[1].clone(), paths[0].clone()]);
             let ax = w.debug_a11y_tree_json().unwrap();
-            assert!(ax.contains("1970-01-01 01:01 UTC") && ax.contains("second.lwflow"));
+            assert!(ax.contains("1970-01-01") && ax.contains("second.lwflow"));
+            assert!(!ax.contains("01:01 UTC"));
             assert!(ax.contains(dir.path().to_str().unwrap()));
         });
         if dark {
@@ -6558,5 +6559,21 @@ fn manager_locate_missing_cancel_then_open_replacement(app: &mut TestAppContext)
         });
         assert_eq!(fs::read(&moved).unwrap(), bytes);
         assert!(!missing.exists());
+    }
+}
+
+#[test]
+fn recent_elapsed_labels_use_whole_days_and_then_only_the_date() {
+    let stamp = 3_600_000_000;
+    for (minutes, en, vi) in [
+        (1439, "1439 min ago", "1439 phút trước"),
+        (1440, "Yesterday", "Hôm qua"),
+        (2880, "2 days ago", "2 ngày trước"),
+        (43199, "29 days ago", "29 ngày trước"),
+        (43200, "1970-01-01", "1970-01-01"),
+    ] {
+        let now = stamp + minutes * 60_000_000;
+        assert_eq!(RecentHistory::elapsed_label(Locale::En, stamp, now), en);
+        assert_eq!(RecentHistory::elapsed_label(Locale::Vi, stamp, now), vi);
     }
 }

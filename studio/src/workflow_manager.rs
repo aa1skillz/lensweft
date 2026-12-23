@@ -73,30 +73,35 @@ impl RecentHistory {
             .as_micros() as u64
     }
 
+    fn elapsed_label(locale: Locale, stamp: u64, now: u64) -> String {
+        let minutes = now.saturating_sub(stamp) / 60_000_000;
+        match minutes {
+            0 => locale.label(Msg::Source("Just now", "Vừa xong")).to_owned(),
+            1..1440 => format!(
+                "{minutes} {}",
+                locale.label(Msg::Source("min ago", "phút trước"))
+            ),
+            1440..2880 => locale.label(Msg::Source("Yesterday", "Hôm qua")).to_owned(),
+            2880..43200 => format!(
+                "{} {}",
+                minutes / 1440,
+                locale.label(Msg::Source("days ago", "ngày trước"))
+            ),
+            _ => lensweft_editor::Date::new(1970, 1, 1)
+                .and_then(|epoch| epoch.checked_add_days((stamp / 86_400_000_000) as i64))
+                .expect("validated recent timestamp")
+                .to_string(),
+        }
+    }
+
     fn caption(&self, path: &Path, locale: Locale) -> String {
         let label = |msg| locale.label(msg);
         let opened = label(Msg::Source("Last opened", "Lần mở gần nhất"));
-        let time = match self
-            .opened
-            .get(path)
-            .map(|t| Self::now().saturating_sub(*t) / 60_000_000)
-        {
+        let time = match self.opened.get(path) {
             None => label(Msg::Source("Saved this session", "Đã lưu trong phiên này")).to_owned(),
-            Some(0) => format!("{opened} · {}", label(Msg::Source("Just now", "Vừa xong"))),
-            Some(1440..) => {
-                let minutes = self.opened[path] / 60_000_000;
-                let date = lensweft_editor::Date::new(1970, 1, 1)
-                    .and_then(|epoch| epoch.checked_add_days((minutes / 1440) as i64))
-                    .expect("validated recent timestamp");
-                format!(
-                    "{opened} · {date} {:02}:{:02} UTC",
-                    minutes / 60 % 24,
-                    minutes % 60
-                )
-            }
-            Some(minutes) => format!(
-                "{opened} · {minutes} {}",
-                label(Msg::Source("min ago", "phút trước"))
+            Some(stamp) => format!(
+                "{opened} · {}",
+                Self::elapsed_label(locale, *stamp, Self::now())
             ),
         };
         if self.missing.contains(path) {
