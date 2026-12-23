@@ -970,6 +970,26 @@ mod tests {
                 });
             }
         };
+        // The short panel holds only part of the list, so scroll to a control
+        // the way a person does before clicking it.
+        let click = |test: &mut gpui::VisualTestContext, selector: &'static str| {
+            for _ in 0..40 {
+                let target = test.debug_bounds(selector).expect(selector).center();
+                let view = studio.read_with(test, |s, _| s.binding_scroll.scroll.bounds());
+                if view.contains(&target) {
+                    test.simulate_click(target, Modifiers::default());
+                    return;
+                }
+                let step = if target.y < view.top() { 24. } else { -24. };
+                test.simulate_event(gpui::ScrollWheelEvent {
+                    position: view.center(),
+                    delta: gpui::ScrollDelta::Pixels(point(px(0.), px(step))),
+                    ..Default::default()
+                });
+                settle(test);
+            }
+            panic!("{selector} never scrolled into view");
+        };
         for (locale, width, height) in [
             (Locale::En, 1440., 900.),
             (Locale::Vi, 1024., 768.),
@@ -1046,10 +1066,7 @@ mod tests {
                 );
                 assert_eq!(s.document.editable().unwrap().workflow_bytes(), origin);
             });
-            let row = test
-                .debug_bounds("typed-if-choice-6")
-                .expect("only searched exact stable declaration");
-            test.simulate_click(row.center(), Modifiers::default());
+            click(test, "typed-if-choice-6");
             settle(test);
             studio.read_with(test, |s, _| {
                 assert_eq!(
@@ -1059,8 +1076,7 @@ mod tests {
                 assert_eq!(s.document.editable().unwrap().workflow_bytes(), origin);
             });
             // Filtering elsewhere does not silently choose, clear or apply the staged reference.
-            let filter = test.debug_bounds("typed-if-saved-filter").unwrap();
-            test.simulate_click(filter.center(), Modifiers::default());
+            click(test, "typed-if-saved-filter");
             test.simulate_keystrokes("ctrl-a");
             test.simulate_input("no such Boolean");
             settle(test);
@@ -1077,8 +1093,7 @@ mod tests {
                     IfV2Condition::Variable(Id::new("flag_04").unwrap())
                 );
             });
-            let apply = test.debug_bounds("typed-if-apply").unwrap();
-            test.simulate_click(apply.center(), Modifiers::default());
+            click(test, "typed-if-apply");
             settle(test);
             studio.read_with(test, |s, _| {
                 let d = s.document.editable().unwrap();
