@@ -15,17 +15,13 @@ pub(super) fn selected_scope(draft: &Draft, selected: &Id, locale: Locale) -> Op
             .nodes
             .iter()
             .find(|node| node.id() == &step.parent)?;
-        let (then_body, else_body) = owner.if_branches()?;
+        let nodes = owner.branch(step.branch)?;
         let title = draft.localized_title(owner, locale);
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title = if title.is_empty() {
             locale.label(draft.title_key(owner))
         } else {
             &title
-        };
-        let nodes = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
         };
         sequence = sequence.branch(&step.parent, step.branch, nodes);
         path.push_str(" › ");

@@ -319,10 +319,12 @@ fn native_filter_and_validate_define_stage_save_undo_and_cold_open_exact_wire(
             cx.simulate_keystrokes("ctrl-z");
             settle(cx);
             studio.read_with(cx, |s, _| {
-                let Document::ReadOnly { workflow, .. } = &s.document else {
-                    panic!("Cold Open must not manufacture Predicate authority");
-                };
-                assert_eq!(workflow.original_bytes(), committed);
+                let draft = s
+                    .document
+                    .editable()
+                    .expect("exact saved form reopens without any provider");
+                assert_eq!(draft.workflow_bytes(), committed);
+                assert_eq!(draft.editor().undo_depth(), 0);
                 assert!(s.tabular_metadata.is_none() && s.picker.is_none());
             });
             assert_eq!(std::fs::read(path).unwrap(), committed);
@@ -694,3 +696,177 @@ fn native_predicate_destination_keys_restage_exact_output_without_reentering_rul
         });
     }
 }
+
+#[gpui::test]
+fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
+    app: &mut TestAppContext,
+) {
+    const SUBMIT: &str = "native-grouping-submit";
+    const STAGED: &str = "native-grouping-staged";
+    const ALIAS: &str = "  Số hàng  ";
+    for (locale, id, query, offer, dedup) in [
+        (
+            Locale::En,
+            "data.group",
+            "data.group@1",
+            "picker-group-authorized",
+            false,
+        ),
+        (
+            Locale::Vi,
+            "data.deduplicate",
+            "data.deduplicate@1",
+            "picker-deduplicate-authorized",
+            true,
+        ),
+    ] {
+        let (studio, cx) = fixture(app, locale);
+        let before = studio.read_with(cx, |s, _| snapshot(s));
+        define(cx);
+        let seed = studio.read_with(cx, |s, _| {
+            s.begin_define_columns(&Id::new("source").unwrap()).unwrap()
+        });
+        let order = [seed.columns[1].0.as_str(), seed.columns[0].0.as_str()];
+        exit(cx);
+
+        let open = |cx: &mut VisualTestContext| {
+            picker(cx);
+            cx.simulate_input(query);
+            settle(cx);
+            assert!(
+                cx.debug_bounds(offer).is_some(),
+                "NATIVE_GROUPING_AUTHORIZED_OFFER_MISSING"
+            );
+            click(cx, offer);
+        };
+        let form = |cx: &mut VisualTestContext| {
+            let selectors = [
+                "native-grouping-column",
+                "native-grouping-add-key",
+                "native-grouping-column",
+                "native-grouping-add-key",
+                "native-grouping-result",
+            ];
+            for selector in selectors {
+                click(cx, selector);
+            }
+            if dedup {
+                click(cx, "native-grouping-duplicates");
+            } else {
+                let bounds = cx.debug_bounds("native-grouping-alias").unwrap();
+                cx.simulate_click(
+                    gpui::point(bounds.center().x, bounds.bottom() - px(10.)),
+                    Modifiers::default(),
+                );
+                cx.simulate_input(ALIAS);
+                settle(cx);
+            }
+            assert!(cx.debug_bounds(STAGED).is_none());
+            click(cx, SUBMIT);
+            assert!(cx.debug_bounds(STAGED).is_some());
+        };
+
+        // A live schema still cannot make an unsupported version actionable.
+        picker(cx);
+        cx.simulate_input(if dedup {
+            "data.deduplicate@2"
+        } else {
+            "data.group@2"
+        });
+        settle(cx);
+        assert!(cx.debug_bounds(offer).is_none());
+        exit(cx);
+
+        open(cx);
+        form(cx);
+        assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+        click(cx, "cancel-insert");
+        assert!(cx.debug_bounds("native-grouping-form").is_none());
+        assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+
+        open(cx);
+        form(cx);
+        let point = cx.debug_bounds(SUBMIT).unwrap().center();
+        cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        studio.update(cx, |s, c| {
+            // Revoke the genuine installed issuer between physical press/release.
+            s.tabular_metadata
+                .as_mut()
+                .unwrap()
+                .attachment
+                .invalidate_sort_visits();
+            c.notify();
+        });
+        cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        settle(cx);
+        assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+        if studio.read_with(cx, |s, _| s.picker.is_some()) {
+            exit(cx);
+        }
+
+        open(cx);
+        form(cx);
+        assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+        click(cx, SUBMIT);
+        let committed = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(s.picker.is_none());
+            assert_eq!(draft.editor().undo_depth(), before.2 + 1);
+            let bytes = draft.workflow_bytes();
+            let wire: Value = serde_json::from_slice(&bytes).unwrap();
+            let step = &wire["body"][0];
+            assert_eq!(wire["body"].as_array().unwrap().len(), 1);
+            assert_eq!(step["action"], id);
+            assert_eq!(step["version"], 1);
+            assert_eq!(
+                step["inputs"]["table"],
+                json!({"kind":"variable","id":"source"})
+            );
+            let keys = &step["inputs"]["keys"]["value"];
+            assert_eq!(keys["type"], "List");
+            let keys = keys["value"].as_array().unwrap();
+            assert_eq!(keys.len(), 2);
+            for (key, column) in keys.iter().zip(order) {
+                assert_eq!(key["type"], "Record");
+                assert_eq!(key["value"]["column_id"]["value"], column);
+                assert_eq!(key["value"]["table_id"]["value"], "source");
+            }
+            if dedup {
+                assert_eq!(step["inputs"]["policy"]["value"]["value"], "keep_first");
+                assert_eq!(
+                    step["outputs"],
+                    json!({"table":"valid","duplicates":"errors"})
+                );
+            } else {
+                assert_eq!(
+                    step["inputs"]["aggregations"]["value"]["value"],
+                    json!({"op":"count_rows","alias":ALIAS})
+                );
+                assert_eq!(step["outputs"], json!({"table":"valid"}));
+            }
+            assert_eq!(
+                lensweft_catalog::availability(id, Some(1)),
+                lensweft_catalog::Availability::Unsupported
+            );
+            bytes
+        });
+        let OpenedWorkflow::ReadOnly(cold) = decode(&committed).unwrap() else {
+            panic!("cold Open must not mint grouping authority");
+        };
+        assert_eq!(cold.original_bytes(), committed);
+        cx.simulate_keystrokes("ctrl-z");
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert!(draft.document().body().is_empty());
+            assert_eq!(draft.editor().undo_depth(), before.2);
+            assert_eq!(draft.editor().history_state(), before.1);
+        });
+        assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+}
+
+#[path = "review2_tabular_test.rs"]
+mod review2_tabular;
+#[path = "tabular_authoring/saved_test.rs"]
+mod saved_table;

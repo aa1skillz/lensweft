@@ -2,13 +2,7 @@
 use super::*;
 
 fn first_branch_node(node: &Node, branch: Branch) -> Option<&Id> {
-    let (then_body, else_body) = node.if_branches()?;
-    match branch {
-        Branch::Then => then_body,
-        Branch::Else => else_body,
-    }
-    .first()
-    .map(Node::id)
+    node.branch(branch)?.first().map(Node::id)
 }
 
 impl Studio {

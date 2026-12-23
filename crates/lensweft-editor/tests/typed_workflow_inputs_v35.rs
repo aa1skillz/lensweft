@@ -74,7 +74,8 @@ fn declared_boolean_and_integer_author_one_real_typed_if_workflow_and_roundtrip(
             Scalar::DataTable,
             Scalar::Record,
             Scalar::Boolean,
-            Scalar::Integer
+            Scalar::Integer,
+            Scalar::Date
         ]
     );
     let mut draft = draft();
@@ -226,7 +227,6 @@ fn declaration_reuses_exact_guard_and_does_not_unlock_other_scopes_or_types() {
         assert_refused(&mut draft, command, EditError::InvalidScope);
     }
     for ty in [
-        Scalar::Date,
         Scalar::FolderPath,
         Scalar::Json,
         Scalar::List,
@@ -250,7 +250,7 @@ fn declaration_reuses_exact_guard_and_does_not_unlock_other_scopes_or_types() {
 
 #[test]
 fn new_scalar_declaration_preflights_wire_in_both_editor_and_draft() {
-    for ty in [Scalar::Boolean, Scalar::Integer] {
+    for ty in [Scalar::Boolean, Scalar::Integer, Scalar::Date] {
         let too_large = variable("input", &"a".repeat(MAX_WORKFLOW_BYTES), ty, Scope::Input);
         let mut draft = draft();
         let command = declare(draft.editor().document(), too_large.clone());

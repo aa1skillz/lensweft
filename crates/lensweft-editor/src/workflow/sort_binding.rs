@@ -93,6 +93,11 @@ pub fn parse_sort_binding(text: &str) -> Result<Vec<SortKey>, SortBindingIssue> 
     parse_sort_literal(&literal)
 }
 
+/// Read back configuration only. A fresh proof is required to use these keys.
+pub fn saved_sort_keys(action: &CatalogAction) -> Option<Vec<SortKey>> {
+    parse_sort_literal(action.sort_columns.as_ref()?).ok()
+}
+
 fn parse_sort_literal(literal: &JsonLiteral) -> Result<Vec<SortKey>, SortBindingIssue> {
     use SortBindingIssue as E;
 
@@ -238,6 +243,17 @@ impl VerifiedSortCandidate<'_, '_> {
     pub fn keys(&self) -> &[SortKey] {
         &self.keys
     }
+    pub(super) fn into_action(self) -> Action {
+        Action::Catalog(Box::new(CatalogAction {
+            id: SORT_ID,
+            version: SORT_VERSION,
+            bindings: Bindings {
+                inputs: BTreeMap::from([("table".into(), Input::Variable(self.source.clone()))]),
+                outputs: BTreeMap::from([("table".into(), self.destination.clone())]),
+            },
+            sort_columns: Some(self.literal),
+        }))
+    }
 }
 
 /// Single canonical bridge from a directed binding draft to verified staging.
@@ -341,18 +357,7 @@ impl WorkflowDraft {
                 Some(&proof),
             )
             .map_err(E::Binding)?;
-            Action::Catalog(Box::new(CatalogAction {
-                id: SORT_ID,
-                version: SORT_VERSION,
-                bindings: Bindings {
-                    inputs: BTreeMap::from([(
-                        "table".into(),
-                        Input::Variable(staged.source.clone()),
-                    )]),
-                    outputs: BTreeMap::from([("table".into(), staged.destination.clone())]),
-                },
-                sort_columns: Some(staged.literal),
-            }))
+            staged.into_action()
         };
         let mut wire_too_large = false;
         let metadata = &self.metadata;

@@ -11,7 +11,7 @@ use super::column_identity::{
 use super::{JsonError, JsonLiteral};
 use crate::{Id, WorkflowDocument};
 
-const ID: &str = "data.deduplicate";
+pub(in crate::workflow) const ID: &str = "data.deduplicate";
 const VERSION: u32 = 1;
 const KEEP_FIRST: &str = "keep_first";
 const MAX_KEYS: usize = 32;

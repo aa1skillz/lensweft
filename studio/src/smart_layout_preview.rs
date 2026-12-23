@@ -289,6 +289,7 @@ fn steps(draft: &Draft, nodes: &[Node], locale: Locale, left: &mut usize) -> Opt
             *left = left.checked_sub(1)?;
             let kind = match node {
                 Node::Action { .. } => StepKind::Action,
+                Node::ForEach { body, .. } => StepKind::ForEach(steps(draft, body, locale, left)?),
                 Node::If {
                     then_body,
                     else_body,
@@ -358,6 +359,7 @@ impl TextMeasure for NativeText<'_> {
 
     fn branch_label(&self, _: &Step, key: &str, default: &str) -> String {
         match key {
+            "body" => self.locale.label(Msg::Source("Loop body", "Thân vòng lặp")),
             "then" => self.locale.label(Msg::ThenBranch),
             "else" => self.locale.label(Msg::ElseBranch),
             _ => default,
@@ -409,6 +411,7 @@ impl Studio {
                                     ..
                                 } => fits(then_body, left) && fits(else_body, left),
                                 Node::Action { .. } => true,
+                                Node::ForEach { body, .. } => fits(body, left),
                             }
                         })
                     }

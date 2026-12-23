@@ -31,9 +31,13 @@ pub use dataset::{
     SyntheticJoinRequest, SyntheticJoinRow,
 };
 pub use form::{
-    JoinFormChoices, JoinFormColumnChoice, JoinFormSelection, JoinFormStage, PreparedJoinForm,
+    JoinFormChoices, JoinFormColumnChoice, JoinFormSelection, JoinFormStage, JoinSavedFormStage,
+    PreparedJoinForm,
 };
-pub use insertion::{JoinApplyIssue, JoinInsertionApply, JoinInsertionStage, StagedJoinInsertion};
+pub use insertion::{
+    JoinApplyIssue, JoinInsertionApply, JoinInsertionStage, JoinSavedApply, JoinSavedStage,
+    StagedJoinInsertion, StagedSavedJoin,
+};
 
 /// Owns one explicit Join form visit but neither issuer nor reusable grant.
 pub struct JoinConsumerVisit {
@@ -1446,6 +1450,141 @@ mod tests {
         f.draft.dispatch(Command::Undo).unwrap();
         assert!(f.draft.editor().document().body().is_empty());
         assert_eq!(f.draft.editor().undo_depth(), undo_before);
+    }
+
+    #[test]
+    fn saved_join_reconfigures_only_new_exact_paired_publication_once() {
+        use crate::workflow::{decode, OpenedWorkflow};
+        use crate::Command;
+        use serde_json::Value;
+        let mut f = Fixture::new();
+        let mut provider = f.install_columns(
+            vec![column("Key"), column("Left detail")],
+            vec![column("Right key"), column("Right detail")],
+        );
+        let slot = join_slot(&f);
+        let old = publish_join(&f, &mut provider);
+        let staged = stage_join_edit(
+            &f,
+            &provider,
+            &old,
+            slot.clone(),
+            [&f.matched, &f.unmatched],
+            &old.options,
+        )
+        .unwrap();
+        provider
+            .apply_join_insertion(
+                &mut f.draft,
+                &f.session,
+                &old.visit,
+                &old.lease,
+                JoinInsertionApply {
+                    dataset: &old.dataset,
+                    publication: &old.result,
+                    expected_slot: &slot,
+                    staged,
+                },
+            )
+            .unwrap();
+        drop(provider);
+        let before = f.draft.to_bytes().unwrap();
+        let history = f.draft.editor().history_state();
+        let undo = f.draft.editor().undo_depth();
+        let target = super::super::SavedTableTarget {
+            workflow: slot.workflow,
+            revision: f.draft.editor().document().revision(),
+            node_id: id("join_node"),
+        };
+        let mut provider = f.install_columns(
+            vec![column("Key"), column("Left detail")],
+            vec![column("Right key"), column("Right detail")],
+        );
+        let ready = publish_join(&f, &mut provider);
+        let stage = |publication| {
+            provider.stage_saved_join(
+                &f.draft,
+                &f.session,
+                &ready.visit,
+                &ready.lease,
+                JoinSavedStage {
+                    target: target.clone(),
+                    action: SyntheticJoinRequest {
+                        dataset: &ready.dataset,
+                        destinations: [&f.matched, &f.unmatched],
+                        options: &ready.options,
+                    },
+                    publication,
+                },
+            )
+        };
+        assert!(stage(&old.result).is_err());
+        let wrong = stage(&ready.result).unwrap();
+        let valid = stage(&ready.result).unwrap();
+        let foreign_lease = provider
+            .join_source_lease(&f.draft, &f.session, &ready.visit)
+            .unwrap();
+        assert!(provider
+            .apply_saved_join(
+                &mut f.draft,
+                &f.session,
+                &ready.visit,
+                &foreign_lease,
+                JoinSavedApply {
+                    dataset: &ready.dataset,
+                    publication: &ready.result,
+                    expected_target: &target,
+                    staged: wrong,
+                }
+            )
+            .is_err());
+        assert_eq!(f.draft.to_bytes().unwrap(), before);
+        assert_eq!(f.draft.editor().history_state(), history);
+        // Same current source pair, newly issued exact source keys and output receipt.
+        provider
+            .apply_saved_join(
+                &mut f.draft,
+                &f.session,
+                &ready.visit,
+                &ready.lease,
+                JoinSavedApply {
+                    dataset: &ready.dataset,
+                    publication: &ready.result,
+                    expected_target: &target,
+                    staged: valid,
+                },
+            )
+            .unwrap();
+        let after = f.draft.to_bytes().unwrap();
+        assert_eq!(f.draft.editor().undo_depth(), undo + 1);
+        let wire: Value = serde_json::from_slice(&after).unwrap();
+        assert_eq!(wire["body"].as_array().unwrap().len(), 1);
+        assert_eq!(wire["body"][0]["id"], "join_node");
+        assert_ne!(before, after);
+        assert!(!String::from_utf8(after.clone())
+            .unwrap()
+            .contains("actual-private-key"));
+        let OpenedWorkflow::ReadOnly(cold) = decode(&after).unwrap() else {
+            panic!("no cold proof")
+        };
+        assert_eq!(cold.original_bytes(), after);
+        assert!(provider
+            .synthetic_join_result(
+                &f.draft,
+                &f.session,
+                &ready.visit,
+                &ready.lease,
+                &ready.dataset,
+                &ready.result
+            )
+            .is_err());
+        f.draft.dispatch(Command::Undo).unwrap();
+        let mut original: Value = serde_json::from_slice(&before).unwrap();
+        let mut restored: Value = serde_json::from_slice(&f.draft.to_bytes().unwrap()).unwrap();
+        original.as_object_mut().unwrap().remove("revision");
+        restored.as_object_mut().unwrap().remove("revision");
+        assert_eq!(original, restored);
+        assert_eq!(f.draft.editor().undo_depth(), undo);
     }
 
     #[test]

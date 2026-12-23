@@ -42,6 +42,7 @@ impl Example {
                             actions.push(entry);
                         }
                     }
+                    Node::ForEach { body, .. } => collect(body, actions),
                     Node::If {
                         then_body,
                         else_body,

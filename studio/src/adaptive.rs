@@ -861,45 +861,79 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
         cx.simulate_keystrokes("enter");
-        for id in [
-            crate::catalog::CLIPBOARD_WRITE_ID,
-            crate::catalog::CLIPBOARD_READ_ID,
-            crate::catalog::EXTRACT_JSON_ID,
-            "data.parse_json",
-            "data.lookup",
-            "data.map_columns",
-            crate::catalog::SET_VARIABLE_ID,
-            crate::catalog::REGEX_ID,
-            crate::catalog::FORMAT_ID,
-            crate::catalog::DATE_FORMAT_ID,
-            "date.parse",
-            "date.boundary",
-            crate::catalog::DATE_ADD_ID,
-            "text.trim",
-            "text.split",
-            "text.sanitize_filename",
-            "text.replace",
-            crate::catalog::PDF_MERGE_ID,
-            crate::catalog::PDF_SPLIT_ID,
-            crate::catalog::PDF_EXTRACT_ID,
-            crate::catalog::EXCEL_SESSION_CLOSE_ID,
-            crate::catalog::EXCEL_SESSION_READ_RANGE_ID,
-            crate::catalog::EXCEL_SESSION_CREATE_ID,
-            crate::catalog::EXCEL_READ_FILE_ID,
-            crate::catalog::EXCEL_CREATE_FILE_ID,
-            crate::catalog::CSV_WRITE_ID,
-            "csv.read",
-            crate::catalog::FILE_UNZIP_ID,
-            crate::catalog::FILE_LIST_ID,
-            crate::catalog::FILE_MKDIR_ID,
-            crate::catalog::FILE_MOVE_ID,
-            crate::catalog::FILE_COPY_ID,
+        for (id, version) in [
+            (crate::catalog::CLIPBOARD_WRITE_ID, 1),
+            (crate::catalog::CLIPBOARD_READ_ID, 1),
+            (crate::catalog::EXTRACT_JSON_ID, 2),
+            (crate::catalog::EXTRACT_JSON_ID, 1),
+            ("data.parse_json", 1),
+            ("data.lookup", 1),
+            ("data.map_columns", 1),
+            ("list.reverse", 1),
+            ("list.slice", 1),
+            ("list.contains", 1),
+            ("list.get", 1),
+            ("list.length", 1),
+            ("number.clamp", 1),
+            ("number.negate", 1),
+            ("number.max", 1),
+            ("number.min", 1),
+            ("number.abs", 1),
+            ("number.remainder", 1),
+            ("number.subtract", 1),
+            ("number.multiply", 1),
+            ("number.divide", 1),
+            ("number.compare", 1),
+            ("number.add", 1),
+            ("boolean.or", 1),
+            ("boolean.not", 1),
+            ("boolean.and", 1),
+            (crate::catalog::SET_VARIABLE_ID, 2),
+            (crate::catalog::SET_VARIABLE_ID, 1),
+            ("date.components", 1),
+            ("date.weekday", 1),
+            ("date.compare", 1),
+            ("date.difference", 1),
+            ("text.count", 1),
+            ("text.pad", 1),
+            ("text.repeat", 1),
+            ("text.index_of", 1),
+            ("text.substring", 1),
+            ("text.join", 1),
+            ("text.compare", 1),
+            ("text.length", 1),
+            ("text.case", 1),
+            (crate::catalog::REGEX_ID, 1),
+            (crate::catalog::FORMAT_ID, 1),
+            (crate::catalog::DATE_FORMAT_ID, 1),
+            ("date.parse", 1),
+            ("date.boundary", 1),
+            (crate::catalog::DATE_ADD_ID, 1),
+            ("text.trim", 1),
+            ("text.split", 1),
+            ("text.sanitize_filename", 1),
+            ("text.replace", 1),
+            (crate::catalog::PDF_MERGE_ID, 1),
+            (crate::catalog::PDF_SPLIT_ID, 1),
+            (crate::catalog::PDF_EXTRACT_ID, 1),
+            (crate::catalog::EXCEL_SESSION_CLOSE_ID, 1),
+            (crate::catalog::EXCEL_SESSION_READ_RANGE_ID, 1),
+            (crate::catalog::EXCEL_SESSION_CREATE_ID, 1),
+            (crate::catalog::EXCEL_READ_FILE_ID, 1),
+            (crate::catalog::EXCEL_CREATE_FILE_ID, 1),
+            (crate::catalog::CSV_WRITE_ID, 1),
+            ("csv.read", 1),
+            (crate::catalog::FILE_UNZIP_ID, 1),
+            (crate::catalog::FILE_LIST_ID, 1),
+            (crate::catalog::FILE_MKDIR_ID, 1),
+            (crate::catalog::FILE_MOVE_ID, 1),
+            (crate::catalog::FILE_COPY_ID, 1),
         ] {
             cx.simulate_keystrokes("up");
             cx.update(|w, c| {
                 assert!(
-                    studio.read(c).library_rows[&(id, 1)].is_focused(w),
-                    "focus: {id}"
+                    studio.read(c).library_rows[&(id, version)].is_focused(w),
+                    "focus: {id}@{version}"
                 )
             });
         }
@@ -1079,6 +1113,13 @@ mod tests {
             "library-clipboard.read",
         );
         cx.simulate_keystrokes("up");
+        check_versioned(
+            cx,
+            crate::catalog::EXTRACT_JSON_ID,
+            2,
+            "library-data.extract_json@2",
+        );
+        cx.simulate_keystrokes("up");
         check(
             cx,
             crate::catalog::EXTRACT_JSON_ID,
@@ -1090,8 +1131,52 @@ mod tests {
         check(cx, "data.lookup", "library-data.lookup");
         cx.simulate_keystrokes("up");
         check(cx, "data.map_columns", "library-data.map_columns");
+        for (id, selector) in [
+            ("list.reverse", "library-list.reverse"),
+            ("list.slice", "library-list.slice"),
+            ("list.contains", "library-list.contains"),
+            ("list.get", "library-list.get"),
+            ("list.length", "library-list.length"),
+            ("number.clamp", "library-number.clamp"),
+            ("number.negate", "library-number.negate"),
+            ("number.max", "library-number.max"),
+            ("number.min", "library-number.min"),
+            ("number.abs", "library-number.abs"),
+            ("number.remainder", "library-number.remainder"),
+            ("number.subtract", "library-number.subtract"),
+            ("number.multiply", "library-number.multiply"),
+            ("number.divide", "library-number.divide"),
+            ("number.compare", "library-number.compare"),
+            ("number.add", "library-number.add"),
+            ("boolean.or", "library-boolean.or"),
+            ("boolean.not", "library-boolean.not"),
+            ("boolean.and", "library-boolean.and"),
+        ] {
+            cx.simulate_keystrokes("up");
+            check(cx, id, selector);
+        }
+        cx.simulate_keystrokes("up");
+        check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 2, "library-var.set@2");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::SET_VARIABLE_ID, "library-var.set");
+        for (id, selector) in [
+            ("date.components", "library-date.components"),
+            ("date.weekday", "library-date.weekday"),
+            ("date.compare", "library-date.compare"),
+            ("date.difference", "library-date.difference"),
+            ("text.count", "library-text.count"),
+            ("text.pad", "library-text.pad"),
+            ("text.repeat", "library-text.repeat"),
+            ("text.index_of", "library-text.index_of"),
+            ("text.substring", "library-text.substring"),
+            ("text.join", "library-text.join"),
+            ("text.compare", "library-text.compare"),
+            ("text.length", "library-text.length"),
+            ("text.case", "library-text.case"),
+        ] {
+            cx.simulate_keystrokes("up");
+            check(cx, id, selector);
+        }
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::REGEX_ID, "library-text.regex");
         cx.simulate_keystrokes("up");

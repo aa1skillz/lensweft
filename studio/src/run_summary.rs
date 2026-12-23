@@ -110,6 +110,7 @@ impl TerminalMark {
 pub(super) struct Step {
     pub(super) id: Id,
     pub(super) focus: FocusHandle,
+    ordinal: usize,
     title: String,
     state: State,
     selected: Option<Branch>,
@@ -127,7 +128,9 @@ impl Summary {
         for event in &report.events {
             let entry = facts.entry(event.node.clone()).or_default();
             match event.phase {
-                Phase::Started => entry.started = true,
+                Phase::Iteration { .. } => entry.started = true,
+                // A loop starts the same step again; only its last round counts.
+                Phase::Started => (entry.started, entry.completed) = (true, false),
                 Phase::Completed => entry.completed = true,
                 Phase::Selected(branch) => entry.selected = Some(branch),
             }
@@ -156,25 +159,47 @@ impl Summary {
             facts: HashMap<Id, Facts>,
             failed_action: Option<&'a Id>,
             steps: Vec<Step>,
-            truncated: bool,
+            visited: usize,
         }
         impl Walk<'_> {
             fn nodes(&mut self, nodes: &[Node], not_taken: bool) {
                 for node in nodes {
-                    if self.steps.len() >= MAX_STEPS {
-                        self.truncated = true;
-                        return;
+                    self.visited += 1;
+                    // Keep the projection bounded, but reserve the first visible
+                    // row for the exact refusal, including Runtime's node 257.
+                    let rejected = self.report.rejected_node.as_ref() == Some(node.id());
+                    if self.steps.len() == MAX_STEPS && !rejected {
+                        if self.report.rejected_node.is_none()
+                            || self.report.rejected_node.as_ref() == Some(&self.steps[0].id)
+                        {
+                            return;
+                        }
+                        if let Some((yes, no)) = node.if_branches() {
+                            self.nodes(yes, false);
+                            self.nodes(no, false);
+                        } else if let Node::ForEach { body, .. } = node {
+                            self.nodes(body, false);
+                        }
+                        continue;
                     }
                     let facts = self.facts.get(node.id()).copied().unwrap_or_default();
-                    let state = if self.report.rejected_node.as_ref() == Some(node.id()) {
-                        State::Rejected
-                    } else if facts.completed {
-                        State::Completed
+                    let state = if rejected {
+                        // A loop that reached a limit had already run some rounds.
+                        if matches!(
+                            self.report.terminal,
+                            lensweft_runtime::runtime_v1::Terminal::Rejected(_)
+                        ) {
+                            State::Rejected
+                        } else {
+                            State::Failed
+                        }
                     } else if facts.started
                         && matches!(node, Node::Action { .. })
                         && self.failed_action == Some(node.id())
                     {
                         State::Failed
+                    } else if facts.completed {
+                        State::Completed
                     } else if facts.started {
                         State::Started
                     } else if facts.selected.is_some() {
@@ -184,21 +209,25 @@ impl Summary {
                     } else {
                         State::NoEvent
                     };
-                    self.steps.push(Step {
+                    let step = Step {
+                        ordinal: self.visited,
                         id: node.id().clone(),
                         focus: self.c.focus_handle().tab_stop(true),
                         title: self.draft.localized_title(node, self.locale).to_owned(),
                         state,
                         selected: facts.selected,
-                    });
-                    if let Node::If {
-                        then_body,
-                        else_body,
-                        ..
-                    } = node
-                    {
+                    };
+                    if rejected {
+                        self.steps.truncate(MAX_STEPS - 1);
+                        self.steps.insert(0, step);
+                    } else {
+                        self.steps.push(step);
+                    }
+                    if let Some((then_body, else_body)) = node.if_branches() {
                         self.nodes(then_body, not_taken || facts.selected == Some(Branch::Else));
                         self.nodes(else_body, not_taken || facts.selected == Some(Branch::Then));
+                    } else if let Node::ForEach { body, .. } = node {
+                        self.nodes(body, not_taken);
                     }
                 }
             }
@@ -211,14 +240,14 @@ impl Summary {
             facts,
             failed_action,
             steps: Vec::new(),
-            truncated: false,
+            visited: 0,
         };
         walk.nodes(draft.document().body(), false);
         Self {
             steps: walk.steps,
             scroll: ScrollHandle::new(),
             revealed: None,
-            truncated: walk.truncated,
+            truncated: walk.visited > MAX_STEPS,
         }
     }
 
@@ -268,17 +297,18 @@ impl Summary {
             .max_h(px(172.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll);
-        for (index, step) in self.steps.iter().enumerate() {
+        for step in &self.steps {
             let state = step.state.label(locale);
             let mut caption = format!(
                 "{} · {} · {} · {state}",
-                index + 1,
+                step.ordinal,
                 step.title,
                 step.id.as_str()
             );
             if let Some(branch) = step.selected {
                 caption.push_str(" · ");
                 caption.push_str(match branch {
+                    Branch::Body => msg("Loop body", "Thân vòng lặp"),
                     Branch::Then => msg("Then selected", "Đã chọn nhánh Thì"),
                     Branch::Else => msg("Else selected", "Đã chọn nhánh Khác"),
                 });
@@ -301,19 +331,20 @@ impl Summary {
                         .flex_none()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child(format!("{:02}", index + 1)),
+                        .child(format!("{:02}", step.ordinal)),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(step.title.clone()),
-                )
+                .child(div().flex_1().min_w_0().truncate().child(
+                    if step.state == State::Rejected {
+                        format!("{} · {}", msg("Show step", "Hiện bước"), step.title)
+                    } else {
+                        step.title.clone()
+                    },
+                ))
                 .when_some(step.selected, |row, branch| {
                     row.child(run_rows::badge(
                         theme,
                         match branch {
+                            Branch::Body => msg("Loop body", "Thân vòng lặp"),
                             Branch::Then => msg("Then", "Thì"),
                             Branch::Else => msg("Else", "Khác"),
                         },
@@ -398,8 +429,8 @@ impl Summary {
             ))
             .when(self.truncated, |group| {
                 group.child(msg(
-                    "Showing the first 256 authored steps",
-                    "Hiển thị 256 bước đầu tiên",
+                    "Showing 256 authored steps",
+                    "Hiển thị 256 bước đã soạn",
                 ))
             })
             .child(rows)

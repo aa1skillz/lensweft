@@ -12,6 +12,7 @@ use crate::{Id, Scalar, Scope, WorkflowDocument};
 
 pub mod authoring_provider;
 pub mod metadata_reference;
+pub mod saved;
 
 const MAX_COLUMNS: usize = 32;
 
