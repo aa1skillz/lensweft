@@ -15,6 +15,19 @@ pub mod metadata_reference;
 pub mod saved;
 
 const MAX_COLUMNS: usize = 32;
+/// Every saved-step codec accepts a column token of this many bytes.
+const MAX_SAVED_TOKEN_BYTES: usize = 128;
+/// The longest column name, in UTF-8 bytes, that a saved step keeps.
+pub const MAX_SAVED_NAME_BYTES: usize = 80;
+
+/// The column token of a reference: the issued identity, then the name it had
+/// when the reference was made. A name that does not fit is left out.
+fn saved_column_token(issued: &str, name: &str) -> String {
+    if name.len() > MAX_SAVED_NAME_BYTES || issued.len() + 1 + name.len() > MAX_SAVED_TOKEN_BYTES {
+        return issued.into();
+    }
+    format!("{issued}:{name}")
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ColumnRef {
@@ -91,6 +104,33 @@ impl ColumnRef {
     /// Use this only within the already verified schema; it grants nothing.
     pub fn matches_column_id(&self, issued_column_id: &str) -> bool {
         self.column_id == issued_column_id
+            || self
+                .issued_and_name()
+                .is_some_and(|(issued, _)| issued == issued_column_id)
+    }
+
+    /// The column name this reference was saved with. It tells a run which
+    /// header to look for and is no proof of any schema. A reference saved
+    /// before names were kept, or with a longer name, has none.
+    pub fn saved_name(&self) -> Option<&str> {
+        self.issued_and_name().map(|(_, name)| name)
+    }
+
+    // Only the exact form of an issued identity can carry a name. A colon in
+    // any other token is part of that token.
+    fn issued_and_name(&self) -> Option<(&str, &str)> {
+        let (issued, name) = self.column_id.split_once(':')?;
+        let serial = issued
+            .strip_prefix("column_")?
+            .strip_prefix(self.provider_id.as_str())?
+            .strip_prefix('_')?;
+        let exact = serial.len() == 16
+            && serial
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            && !name.trim().is_empty()
+            && name.len() <= MAX_SAVED_NAME_BYTES;
+        exact.then_some((issued, name))
     }
 }
 
@@ -100,7 +140,8 @@ fn valid_token(token: &str) -> bool {
 
 #[derive(Clone)]
 struct ColumnEvidence<'a> {
-    id: &'a str,
+    /// The whole column token of a reference to this column.
+    id: Cow<'a, str>,
     caption: Option<&'a str>,
     kind: Scalar,
     nullable: bool,
@@ -157,7 +198,7 @@ impl AuthenticatedSchema<'_> {
                         self.provider_id.into(),
                         self.schema_id.into(),
                         self.schema_revision.into(),
-                        column.id.into(),
+                        column.id.to_string(),
                     )?,
                 })
             })
@@ -167,10 +208,10 @@ impl AuthenticatedSchema<'_> {
     fn verify_column_ids(&self) -> Result<(), ColumnIdentityError> {
         let mut ids = HashSet::new();
         for column in self.columns.iter() {
-            if !valid_token(column.id) {
+            if !valid_token(&column.id) {
                 return Err(ColumnIdentityError::InvalidIdentity);
             }
-            if !ids.insert(column.id) {
+            if !ids.insert(column.id.as_ref()) {
                 return Err(ColumnIdentityError::ColumnCollision);
             }
         }
@@ -191,7 +232,7 @@ impl AuthenticatedSchema<'_> {
             column
                 .caption
                 .filter(|_| column.available)
-                .map(|caption| (column.id, caption))
+                .map(|caption| (column.id.as_ref(), caption))
         }))
     }
 
@@ -454,7 +495,7 @@ mod tests {
 
     fn evidence(id: &str) -> ColumnEvidence<'_> {
         ColumnEvidence {
-            id,
+            id: id.into(),
             caption: None,
             kind: Scalar::Text,
             nullable: false,
@@ -504,6 +545,38 @@ mod tests {
             ),
             Err(ColumnIdentityError::InvalidIdentity)
         );
+    }
+
+    #[test]
+    fn only_an_issued_identity_carries_a_name() {
+        let issued = "column_provider_fixture_only_00000000000000af";
+        let named = |name: &str| reference(&saved_column_token(issued, name));
+        for name in [
+            "Region",
+            "a:b",
+            " Khu vực ",
+            &"x".repeat(MAX_SAVED_NAME_BYTES),
+        ] {
+            assert_eq!(named(name).saved_name(), Some(name));
+            assert!(named(name).matches_column_id(issued));
+            assert!(named(name).column_id.len() <= MAX_SAVED_TOKEN_BYTES);
+        }
+        let long = "x".repeat(MAX_SAVED_NAME_BYTES + 1);
+        assert_eq!(named(&long).column_id, issued);
+        for token in [
+            issued.to_owned(),
+            "Region".into(),
+            "a:Region".into(),
+            format!("{issued}:"),
+            format!("{issued}:{long}"),
+            "column_other_provider_00000000000000af:Region".into(),
+            "column_provider_fixture_only_af:Region".into(),
+            "column_provider_fixture_only_00000000000000AF:Region".into(),
+        ] {
+            let column = reference(&token);
+            assert_eq!(column.saved_name(), None, "{token}");
+            assert!(column.matches_column_id(&token));
+        }
     }
 
     #[test]

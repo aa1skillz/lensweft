@@ -367,6 +367,13 @@ impl<'a> Operation<'a> {
         }
     }
 
+    pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<&str> {
+        match self {
+            Self::Table(table) => table.missing_column(values),
+            _ => None,
+        }
+    }
+
     pub(super) fn references(&self) -> Vec<(&'a Id, Scalar)> {
         let mut refs = Vec::new();
         match self {

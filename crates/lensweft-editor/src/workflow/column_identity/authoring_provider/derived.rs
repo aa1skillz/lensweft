@@ -6,7 +6,10 @@
 //! same definition again. No row is read and nothing is written to the draft.
 use std::collections::HashSet;
 
-use super::{AuthoringMetadataProvider, ColumnSpec, NativeSortSchemaAttachment, TableMetadata};
+use super::{
+    AuthoringMetadataProvider, ColumnMetadata, ColumnSpec, NativeSortSchemaAttachment,
+    TableMetadata,
+};
 use crate::workflow::{
     column_identity::{
         saved::{grouping_options, join_options},
@@ -50,14 +53,14 @@ fn reference(
     provider: &AuthoringMetadataProvider,
     table: &Id,
     schema: &TableMetadata,
-    column: &str,
+    column: &ColumnMetadata,
 ) -> Option<ColumnRef> {
     ColumnRef::new(
         table.clone(),
         provider.provider_id().as_str().into(),
         schema.id().as_str().into(),
         schema.revision().as_str().into(),
-        column.into(),
+        column.saved_id(),
     )
     .ok()
 }
@@ -76,7 +79,7 @@ impl AuthoringMetadataProvider {
                 schema
                     .columns()
                     .iter()
-                    .find(|c| reference(self, table, schema, c.id().as_str()).as_ref() == Some(key))
+                    .find(|c| reference(self, table, schema, c).as_ref() == Some(key))
                     .map(|c| c.spec().clone())
             })
             .collect()
@@ -226,7 +229,7 @@ impl NativeSortSchemaAttachment {
                     .filter(|column| column.spec().available)
                     .filter_map(move |column| {
                         Some((
-                            reference(issuer, table, schema, column.id().as_str())?,
+                            reference(issuer, table, schema, column)?,
                             column.spec().caption.clone(),
                         ))
                     })

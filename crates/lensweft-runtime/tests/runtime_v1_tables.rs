@@ -267,7 +267,70 @@ fn a_file_without_the_named_column_fails_at_the_step_that_needs_it() {
     );
     assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
     assert_eq!(report.rejected_node, Some(id("step")));
+    assert_eq!(report.refused_column.as_deref(), Some("STATE"));
     assert!(report.outputs.is_empty());
+}
+
+/// The token that a step saves for a column with this name.
+fn named(name: &str) -> String {
+    format!("column_p_00000000000000af:{name}")
+}
+
+#[test]
+fn a_saved_name_runs_without_the_session_that_defined_it() {
+    let (city, state) = (named("city"), named("state"));
+    let steps = vec![
+        filter("filter", "a", &[(&state, "eq", "paid")], "rest"),
+        sort("sort", "rest", &[(&city, "asc")], "out"),
+    ];
+    let report = run_step("", steps, &[]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.refused_column, None);
+    assert_eq!(
+        output(&report, "out"),
+        [
+            "city|item|state",
+            "Can Tho|pen|paid",
+            "Hue|pen|paid",
+            "Hue|ink|paid"
+        ]
+    );
+}
+
+#[test]
+fn a_saved_name_is_never_replaced_by_a_position_or_a_similar_name() {
+    for name in ["State", "state ", "1", "status"] {
+        let step = filter("step", "a", &[(&named(name), "eq", "paid")], "out");
+        let report = run_step("", vec![step], &[]);
+        assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+        assert_eq!(report.rejected_node, Some(id("step")));
+        assert_eq!(report.refused_column.as_deref(), Some(name));
+        assert!(report.outputs.is_empty());
+    }
+    // A host that knows another name for the same identity is no tie-breaker.
+    let token = named("state");
+    let step = filter("step", "a", &[(&token, "eq", "paid")], "out");
+    let report = run_step("", vec![step], &[(column("a", &token), "city".into())]);
+    assert_eq!(report.terminal, Terminal::Rejected(Failure::UnknownColumn));
+}
+
+#[test]
+fn join_names_the_missing_column_of_either_side() {
+    let second = "city,zone\nHue,centre\n";
+    for (left, right, missing) in [("city", "town", "town"), ("town", "city", "town")] {
+        let step = step(
+            "step",
+            "data.join",
+            json!({"left":from("a"),"right":from("b"),
+                "keys":pairs("a", "b", &[(&named(left), &named(right))]),
+                "mode":literal("Text", json!("inner")),
+                "cardinality":literal("Text", json!("one_to_one"))}),
+            json!({"table":"out","unmatched":"rest"}),
+        );
+        let report = run_step(second, vec![step], &[]);
+        assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+        assert_eq!(report.refused_column.as_deref(), Some(missing));
+    }
 }
 
 #[test]

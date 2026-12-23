@@ -14,8 +14,8 @@ use lensweft_editor::workflow::{
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
 use std::collections::{HashMap, HashSet};
 
-/// The caption behind each column identity, given by the host that issued the
-/// identities. A saved step has no caption, and none is ever guessed from a
+/// Names of column identities that the saved step itself does not name, given
+/// by the host that issued the identities. A name is never guessed from a
 /// position or from another step.
 pub type Columns = [(ColumnRef, String)];
 
@@ -46,14 +46,19 @@ pub(super) struct TableOperation<'a> {
     outputs: Vec<&'a Id>,
 }
 
-/// Exactly one name per identity. Two names for one identity is a host error.
+/// Exactly one name per identity, saved with it or given by the host. Two
+/// different names for one identity are an error.
 fn caption(columns: &Columns, key: &ColumnRef) -> Result<String, Failure> {
-    let mut found = columns.iter().filter(|(id, _)| id == key).map(|(_, c)| c);
+    let given = columns.iter().filter(|(id, _)| id == key);
+    let mut found = key
+        .saved_name()
+        .into_iter()
+        .chain(given.map(|(_, name)| name.as_str()));
     let name = found.next().ok_or(Failure::UnknownColumn)?;
     if found.any(|other| other != name) {
         return Err(Failure::UnknownColumn);
     }
-    Ok(name.clone())
+    Ok(name.to_owned())
 }
 
 impl<'a> TableOperation<'a> {
@@ -156,6 +161,31 @@ impl<'a> TableOperation<'a> {
 
     pub(super) fn outputs(&self) -> impl Iterator<Item = &'a Id> + '_ {
         self.outputs.iter().copied()
+    }
+
+    /// The first column this step uses that its table does not have. The name
+    /// comes from the workflow, never from the table.
+    pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<&str> {
+        let absent = |source: usize, name: &&str| match values.get(self.sources[source]) {
+            Some(Value::Table(table)) => position(table, name).is_err(),
+            _ => false,
+        };
+        let (left, right): (Vec<&str>, Vec<&str>) = match &self.kind {
+            Kind::Filter(rules) | Kind::Validate(rules) => (
+                rules.iter().map(|rule| rule.column.as_str()).collect(),
+                vec![],
+            ),
+            Kind::Sort(keys) => (keys.iter().map(|(name, _)| name.as_str()).collect(), vec![]),
+            Kind::Group { keys, .. } | Kind::Deduplicate(keys) => {
+                (keys.iter().map(String::as_str).collect(), vec![])
+            }
+            Kind::Join { left, right } => (
+                left.iter().map(String::as_str).collect(),
+                right.iter().map(String::as_str).collect(),
+            ),
+        };
+        let missing = left.into_iter().find(|name| absent(0, name));
+        missing.or_else(|| right.into_iter().find(|name| absent(1, name)))
     }
 
     pub(super) fn evaluate(

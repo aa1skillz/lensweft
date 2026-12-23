@@ -31,8 +31,8 @@ use lensweft_editor::{
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 pub use reads::{
-    file_needs, Access, FileClaim, FileHost, FileInfo, FileNeed, FileRead, NeededPath, NoFiles,
-    ReadCheck, RunKey,
+    file_needs, table_header, Access, FileClaim, FileHost, FileInfo, FileNeed, FileRead,
+    NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
 };
 pub use registry::{is_supported, is_supported_control, needs_host};
 use sha2::{Digest, Sha256};
@@ -115,7 +115,7 @@ pub struct Request<'a> {
 /// nothing, so a step that needs it is refused before any step runs.
 #[derive(Clone, Copy)]
 pub struct Host<'a> {
-    /// Names of the columns that this workflow's table steps saved by identity.
+    /// Names of the columns that this workflow's table steps saved without one.
     pub columns: &'a Columns,
     /// The files the user confirmed for this very run.
     pub files: &'a dyn FileHost,
@@ -144,9 +144,11 @@ pub enum Failure {
     LoopItemLimit,
     ExecutedStepLimit,
     EmptyPattern,
-    /// The host has no name for a column identity that this step saved.
+    /// Neither the step nor the host has a name for a column identity that this
+    /// step saved.
     UnknownColumn,
     /// The table has no Text column with the name this step uses.
+    /// `RunReport::refused_column` is that name.
     MissingColumn,
     /// The result would have two columns with one name.
     ColumnCollision,
@@ -231,6 +233,8 @@ pub struct RunReport {
     /// None when the step computed it and it names nothing inside the granted
     /// folder: such text can be the content of another file.
     pub refused_file: Option<String>,
+    /// The column name that `rejected_node` was saved with and its table lacks.
+    pub refused_column: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
     /// Declaration order. Only assigned Output IDs, and only on success.
@@ -463,6 +467,7 @@ struct Trace<'a> {
     /// The step that could not use its data.
     failed_step: Option<Id>,
     refused_file: Option<String>,
+    refused_column: Option<String>,
 }
 
 impl Trace<'_> {
@@ -525,6 +530,10 @@ fn execute(
                                 .filter(|read| read.may_show_path(*error))
                                 .and_then(|read| read.path(host, values).ok())
                                 .map(str::to_owned);
+                        }
+                        if *error == Failure::MissingColumn {
+                            trace.refused_column =
+                                operation.missing_column(values).map(str::to_owned);
                         }
                     })?;
                 let outputs = operation.outputs();
@@ -768,6 +777,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
         terminal: Terminal::Succeeded,
         rejected_node: None,
         refused_file: None,
+        refused_column: None,
         events: Vec::new(),
         outputs: Vec::new(),
     };
@@ -815,6 +825,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             size_loop: None,
             failed_step: None,
             refused_file: None,
+            refused_column: None,
         };
         if let Err(err) = execute(
             &plan,
@@ -826,6 +837,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             None,
         ) {
             report.refused_file = trace.refused_file;
+            report.refused_column = trace.refused_column;
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
             } else if err == Failure::Limit {
@@ -976,6 +988,7 @@ mod tests {
             size_loop: None,
             failed_step: None,
             refused_file: None,
+            refused_column: None,
         };
         execute(
             &plan,
