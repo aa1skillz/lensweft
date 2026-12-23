@@ -177,6 +177,8 @@ mod tests {
             if seen.get() < at {
                 break;
             }
+            // One entry more each time would never end.
+            std::fs::remove_file(root.join(format!("new{at}"))).unwrap();
             match result {
                 Err(ReadError::Changed) => refused += 1,
                 // Changed before the first look or after the last one.
