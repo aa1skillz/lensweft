@@ -2351,15 +2351,9 @@ impl Studio {
                 .debug_selector(|| "studio-status".into())
                 .role(Role::Status)
                 .aria_label(if has_notice {
-                    format!(
-                        "{notice} · {document_status} · {}",
-                        self.locale.label(Msg::DevelopmentBuild)
-                    )
+                    format!("{notice} · {document_status}")
                 } else {
-                    format!(
-                        "{document_status} · {}",
-                        self.locale.label(Msg::DevelopmentBuild)
-                    )
+                    document_status.clone()
                 })
                 .flex()
                 .items_center()
@@ -2421,14 +2415,7 @@ impl Studio {
                         .truncate()
                         .tooltip(rail::status_tip(theme, &document_status))
                         .child(document_status),
-                )
-                .when(shell.status_detail, |d| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .child(self.locale.label(Msg::DevelopmentBuild)),
-                    )
-                }),
+                ),
         )
     }
 
@@ -2442,51 +2429,12 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let layout = &shell.layout;
-        let draft = self.document.editable();
-        let mode = draft
-            .map(|draft| match (draft.view, draft.editor().orientation()) {
-                (View::Steps, _) => self.locale.label(Msg::Steps),
-                (_, Orientation::Vertical) => self.locale.label(Msg::FlowVertical),
-                (_, Orientation::Horizontal) => self.locale.label(Msg::FlowHorizontal),
-            })
-            .unwrap_or(self.locale.label(Msg::ReadOnly));
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
-            .when(layout.chrome.subflow > 0, |root| {
-                root.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .text_size(px(shell.font))
-                        .line_height(px(shell.line))
-                        .h(px(layout.chrome.subflow as f32))
-                        .flex_none()
-                        .px_3()
-                        .border_b_1()
-                        .border_color(rgb(theme.border))
-                        .child(
-                            div()
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .px_2()
-                                .border_b_2()
-                                .border_color(rgb(theme.accent))
-                                .child(self.locale.label(Msg::DraftMain)),
-                        )
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_size(px(shell.caption))
-                                .text_color(rgb(theme.muted))
-                                .child(mode),
-                        ),
-                )
-            })
             .child(
                 div()
                     .relative()
@@ -3770,7 +3718,7 @@ impl Studio {
             }
             _ => node_detail(node),
         };
-        let output = flowchart_node_output::caption(draft, node);
+        let output = flowchart_node_output::caption(draft, node, self.locale);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
         let selected = draft.step_selected(&id);
         let (element, control) =
@@ -3807,7 +3755,13 @@ impl Studio {
         let mark = run_mark
             .map(|m| ("node", m.label(self.locale), m.glyph(theme)))
             .or_else(|| terminal_mark.map(|m| ("terminal", m.label(self.locale), m.glyph(theme))));
-        let visual_title = div().font_weight(FontWeight::SEMIBOLD).child(title);
+        let visual_title = div()
+            .font_weight(if row.is_some() {
+                FontWeight::MEDIUM
+            } else {
+                FontWeight::SEMIBOLD
+            })
+            .child(title);
         let visual_title = if row.is_some() {
             let selector = format!("steps-title-{}", id.as_str());
             visual_title
@@ -3851,16 +3805,15 @@ impl Studio {
                 }),
             )
             .aria_selected(selected)
-            .h(px(if row.is_some() {
-                step_height
-            } else {
-                52.
-            }))
+            .when(row.is_some(), |step| step.h(px(step_height)))
             .w_full()
             .px(px(10. * zoom))
-            .when(detailed_flow, |card| card.pb(px(22. * zoom)))
-            .when(row.is_some() || mark.is_some(), |card| card.pr(px(26. * zoom.max(0.75))))
-            .gap(px(6. * zoom))
+            .when(row.is_some(), |step| step.pr(px(26.)).gap(px(6.)))
+            .when(row.is_none(), |card| {
+                card.rounded(px(flowchart_paint::CARD_RADIUS * zoom))
+                    .gap(px(10. * zoom))
+                    .shadow(flowchart_paint::card_shadow(zoom))
+            })
             .text_size(px(if row.is_some() { metrics::BODY } else {
                 flowchart_paint::title_size(metrics::BODY, zoom)
             }))
@@ -3872,30 +3825,34 @@ impl Studio {
                 theme.node
             }))
             .border_color(rgb(theme.border))
+            .when(row.is_some(), |step| step.border_color(gpui::transparent_black()))
             .when(selected, |element| {
-
                 element.border_color(rgb(theme.accent))
                     .when(row.is_some(), |step| step.bg(rgb(theme.selection)))
-            })
-            .when(detailed_flow || (selected && row.is_none()), |card| {
-                card.child(flowchart_paint::card_rule(theme, id.as_str(), selected, zoom))
+                    .when(row.is_none(), |card| {
+                        card.child(flowchart_paint::selection_ring(theme, id.as_str(), zoom))
+                    })
             })
             .when_some(row, |element, (_, depth)| element.aria_level(depth + 1))
-            .when_some(flow_ordinal.filter(|_|flowchart_paint::show_detail(zoom)), |element,ordinal| {
-                let selector=format!("flowchart-number-{}-{ordinal}",id.as_str());
-                element.child(div().id(selector.clone()).debug_selector(move || selector)
-                    .flex_none().w(px(22.*zoom.max(0.75)))
-                    .text_size(px(flowchart_paint::caption_size(11.,zoom)))
-                    .text_color(rgb(theme.muted))
-                    .child(format!("{ordinal:02}")))
-            })
             .child({
                 let icon=node_icon(node);
                 let size=px(16.*zoom.max(0.75));
                 let selector=format!("designer-glyph-{}-{}",id.as_str(),icon.asset());
-                div().id(selector.clone()).debug_selector(move || selector)
+                let tint = if selected || row.is_none() { theme.accent } else { theme.muted };
+                let glyph = div().id(selector.clone()).debug_selector(move || selector)
                     .flex_none().size(size)
-                    .child(icon.glyph(if selected { theme.accent } else { theme.muted }).size(size))
+                    .child(icon.glyph(tint).size(size));
+                if row.is_some() {
+                    glyph.into_any_element()
+                } else {
+                    // The tile gives each step a face that is found at a glance.
+                    div().flex_none().flex().items_center().justify_center()
+                        .size(px(34. * zoom.max(0.6)))
+                        .rounded(px(metrics::CARD_RADIUS * zoom))
+                        .bg(rgb(theme.selection))
+                        .child(glyph)
+                        .into_any_element()
+                }
             })
             .child(
                 div()
@@ -3913,16 +3870,26 @@ impl Studio {
                             .min_w_0().flex_none().w(gpui::relative(0.45))
                             .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
                             .truncate().child(output_detail.clone()))
+                    })
+                    .when(detailed_flow, |label| {
+                        let prefix = if output.is_some() { "flowchart-node-output" } else { "flowchart-detail" };
+                        let selector = format!("{prefix}-{}", id.as_str());
+                        label.child(div().id(selector.clone()).debug_selector(move || selector)
+                            .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
+                            .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
+                            .truncate().child(output_detail))
                     }),
             )
-            .when(detailed_flow, |card| {
-                let prefix = if output.is_some() { "flowchart-node-output" } else { "flowchart-detail" };
-                let selector = format!("{prefix}-{}", id.as_str());
+            .when_some(flow_ordinal.filter(|_| flowchart_paint::show_detail(zoom)), |card, ordinal| {
+                let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
+                // The number names the step in Steps, Properties and run reports.
                 card.child(div().id(selector.clone()).debug_selector(move || selector)
-                    .absolute().left(px(10.*zoom)).right(px(10.*zoom)).bottom(px(2.*zoom))
-                    .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
-                    .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
-                    .truncate().child(output_detail))
+                    .flex_none().h_full().pt(px(6. * zoom)).min_w(px(16. * zoom))
+                    .text_right()
+                    .text_size(px(flowchart_paint::caption_size(11., zoom)))
+                    .line_height(px(14. * zoom.max(0.85)))
+                    .text_color(rgb(theme.muted))
+                    .child(ordinal.to_string()))
             })
             .when_some(mark, |element, (kind, label, (icon, tone))| {
                 let selector = format!("r4-run-{kind}-mark-{}", id.as_str());
@@ -3930,8 +3897,8 @@ impl Studio {
                 element.when(row.is_none(), |card| card.border_color(rgb(tone)))
                     .child(div().id(selector.clone()).debug_selector(move || selector)
                         .role(Role::Label).aria_label(label)
-                        .absolute().right(px(5.*scale))
-                        .when(detailed_flow, |disc| disc.top(px(14.*zoom - 8.*scale)))
+                        .absolute().right(px(8.*scale))
+                        .when(detailed_flow, |disc| disc.bottom(px(8. * zoom)))
                         .flex().items_center().justify_center().rounded_full()
                         .size(px(16.*scale)).bg(gpui::rgba((tone << 8) | 0x18))
                         .child(icon.glyph(tone).size(px(12.*scale))))

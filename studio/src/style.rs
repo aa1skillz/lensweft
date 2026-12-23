@@ -2,24 +2,27 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, px, rgb, svg};
 
-// R3 logical dimensions. Text scaling and OS display scaling remain independent.
+// Studio design tokens. Rules of use: docs/architecture/STUDIO_UI.md, Design rules.
+// Logical dimensions. Text scaling and OS display scaling remain independent.
 pub mod metrics {
     pub const RAIL: f32 = 78.;
     pub const COMPACT_RAIL: f32 = 48.;
     pub const BUTTON: f32 = 32.;
-    pub const CONTROL_RADIUS: f32 = 4.;
+    pub const CONTROL_RADIUS: f32 = 6.;
     pub const GLYPH: f32 = 16.;
     pub const RAIL_GLYPH: f32 = 20.;
-    pub const DIALOG_RADIUS: f32 = 6.;
+    pub const CARD_RADIUS: f32 = 8.;
+    pub const DIALOG_RADIUS: f32 = 10.;
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
-    pub const SUBFLOW_TABS: f32 = 32.;
     pub const FOCUS: f32 = 2.;
     pub const SPACE_12: f32 = 12.;
     pub const ROW_COMFORTABLE: f32 = 36.;
     pub const ROW_COMPACT: f32 = 30.;
     pub const CAPTION: f32 = 12.;
     pub const BODY: f32 = 13.;
+    /// The one name a panel is about, such as the selected step.
+    pub const TITLE: f32 = 15.;
     pub const HEADING: f32 = 16.;
 }
 
@@ -49,19 +52,19 @@ pub struct Theme {
 
 impl Theme {
     pub const DARK: Self = Self {
-        workspace: 0x1b1e23,
-        panel: 0x171a1f,
+        workspace: 0x1c1f25,
+        panel: 0x181b20,
         titlebar: 0x14171b,
-        canvas: 0x13161a,
-        border: 0x343a43,
-        ink: 0xe3e7ee,
-        muted: 0xa0a9b6,
+        canvas: 0x131519,
+        border: 0x2d323b,
+        ink: 0xe6e9ef,
+        muted: 0xa3abb8,
         accent: 0x78a4ff,
         selection: 0x253852,
         danger: 0xf08080,
-        node: 0x22262c,
+        node: 0x23272e,
         edge: 0x778390,
-        hover: 0x272c34,
+        hover: 0x2a2f38,
         focus: 0xb4ceff,
         accent_on: 0x101114,
         success: 0x70bf91,
@@ -73,18 +76,18 @@ impl Theme {
 
     pub const LIGHT: Self = Self {
         workspace: 0xffffff,
-        panel: 0xf5f6f8,
-        titlebar: 0xedeff2,
-        canvas: 0xf8f9fb,
-        border: 0xdce1e7,
-        ink: 0x252b34,
-        muted: 0x5e6877,
+        panel: 0xf7f8fa,
+        titlebar: 0xf2f4f7,
+        canvas: 0xf4f6f9,
+        border: 0xe2e6ec,
+        ink: 0x1f2530,
+        muted: 0x596373,
         accent: 0x2563d9,
         selection: 0xe8f0ff,
         danger: 0xb92f37,
         node: 0xffffff,
         edge: 0x8994a4,
-        hover: 0xedf0f4,
+        hover: 0xecf0f5,
         focus: 0x1543a3,
         accent_on: 0xFFFFFF,
         success: 0x1d793f,
@@ -150,6 +153,8 @@ pub enum Icon {
     PreviewLayout,
     Focus,
     ViewMenu,
+    Save,
+    Edit,
     Check,
     Down,
     Right,
@@ -233,6 +238,8 @@ impl Icon {
             Self::PreviewLayout => "preview-layout.svg",
             Self::Focus => "focus-mode.svg",
             Self::ViewMenu => "view-menu.svg",
+            Self::Save => "save.svg",
+            Self::Edit => "edit.svg",
             Self::Check => "check.svg",
             Self::Down => "arrow-down.svg",
             Self::Right => "arrow-right.svg",
@@ -355,6 +362,7 @@ assets!(
     "preview-layout.svg",
     "focus-mode.svg",
     "view-menu.svg",
+    "save.svg",
     "check.svg",
     "arrow-down.svg",
     "arrow-right.svg",
@@ -452,6 +460,63 @@ mod tests {
         }
     }
 
+    fn luminance(color: u32) -> f64 {
+        let channel = |shift: u32| {
+            let c = f64::from((color >> shift) & 255) / 255.;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn text_and_control_colours_meet_wcag_aa_on_every_surface() {
+        for (name, t) in [("dark", Theme::DARK), ("light", Theme::LIGHT)] {
+            let surfaces = [
+                ("workspace", t.workspace),
+                ("panel", t.panel),
+                ("titlebar", t.titlebar),
+                ("canvas", t.canvas),
+                ("node", t.node),
+                ("hover", t.hover),
+                ("selection", t.selection),
+            ];
+            for (on, surface) in surfaces {
+                for (role, text) in [
+                    ("ink", t.ink),
+                    ("muted", t.muted),
+                    ("accent", t.accent),
+                    ("danger", t.danger),
+                    ("success", t.success),
+                    ("warning", t.warning),
+                ] {
+                    let ratio = contrast(text, surface);
+                    assert!(ratio >= 4.5, "{name}: {role} on {on} is {ratio:.2}");
+                }
+            }
+            for (on, surface) in &surfaces[..5] {
+                for (role, line) in [
+                    ("control outline", t.control_outline),
+                    ("connector", t.meaningful_edge),
+                    ("focus", t.focus),
+                ] {
+                    let ratio = contrast(line, *surface);
+                    assert!(ratio >= 3., "{name}: {role} on {on} is {ratio:.2}");
+                }
+            }
+        }
+        assert!(contrast(PRIMARY_TEXT, PRIMARY) >= 4.5);
+        assert!(contrast(PRIMARY_TEXT, PRIMARY_HOVER) >= 4.5);
+    }
+
     #[test]
     fn u1_layout_commands_do_not_share_a_glyph() {
         let mut seen = std::collections::HashMap::new();
@@ -525,17 +590,6 @@ mod tests {
         assert_eq!(dark.border_color, normal.border_color);
         assert_eq!(dark.box_shadow, normal.box_shadow);
 
-        fn luminance(color: u32) -> f64 {
-            let channel = |shift: u32| {
-                let c = f64::from((color >> shift) & 255) / 255.;
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
-        }
         for (lighter, darker) in [
             (Theme::LIGHT.workspace, Theme::LIGHT.focus),
             (PRIMARY_TEXT, Theme::LIGHT.focus),
@@ -545,7 +599,7 @@ mod tests {
             (Theme::DARK.focus, PRIMARY),
             (Theme::DARK.focus, PRIMARY_HOVER),
         ] {
-            assert!((luminance(lighter) + 0.05) / (luminance(darker) + 0.05) >= 3.);
+            assert!(contrast(lighter, darker) >= 3.);
         }
     }
 

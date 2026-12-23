@@ -1048,7 +1048,7 @@ impl Studio {
                 "designer-toolbar-document",
                 Msg::Source("Document", "Tài liệu"),
             )
-            .child(control(Cmd::Save, Icon::File, None, full).aria_keyshortcuts("Control+S"))
+            .child(control(Cmd::Save, Icon::Save, None, full).aria_keyshortcuts("Control+S"))
             .child(control(Cmd::Undo, Icon::Undo, None, false).aria_keyshortcuts("Control+Z"))
         };
         let insert = || control(Cmd::Insert, Icon::Plus, None, full);

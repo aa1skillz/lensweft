@@ -147,7 +147,7 @@ fn rail_label(id: &'static str, name: &str, selected: bool, theme: Theme) -> imp
         .gap(px(3.))
         .text_center()
         .text_color(rgb(if selected { theme.accent } else { theme.ink }))
-        .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD))
+        .when(selected, |label| label.font_weight(FontWeight::MEDIUM))
         .children(name.split_whitespace().enumerate().map(|(index, word)| {
             div()
                 .id((id, index))
@@ -172,7 +172,7 @@ impl Studio {
     }
 
     pub(super) fn rail(&self, theme: Theme, width: i32, cx: &Context<Self>) -> impl IntoElement {
-        const ROW: f32 = 68.;
+        const ROW: f32 = 60.;
         let compact = width < metrics::RAIL as i32 || cx.text_scale_factor() > 1.;
         let locale = self.locale;
         let mut rail = div()
@@ -184,10 +184,12 @@ impl Studio {
             .flex_none()
             .h_full()
             .w(px(width as f32))
-            .bg(rgb(theme.panel))
+            .bg(rgb(theme.titlebar))
             .border_r_1()
             .border_color(rgb(theme.border))
-            .text_size(px(metrics::CAPTION))
+            .py(px(4.))
+            // Two short names; a smaller size keeps both clear of the edges.
+            .text_size(px(11.))
             .line_height(px(15.));
         for (id, icon, labels) in DESTINATIONS {
             let current = id == "workflows";
@@ -207,7 +209,10 @@ impl Studio {
                 .flex_none()
                 .items_center()
                 .justify_center()
-                .h(px(if compact { metrics::COMPACT_RAIL } else { ROW }))
+                .mx(px(4.))
+                .rounded(px(metrics::CARD_RADIUS))
+                .gap(px(3.))
+                .h(px(if compact { 40. } else { ROW }))
                 .when(id == "settings", |item| item.mt_auto())
                 .child(
                     icon.glyph(if current { theme.accent } else { theme.ink })
@@ -220,15 +225,6 @@ impl Studio {
                 item.key_context("WorkflowRail")
                     .track_focus(&self.workflow_focus)
                     .aria_selected(true)
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_2()
-                            .bottom_2()
-                            .w(px(3.))
-                            .bg(rgb(theme.accent)),
-                    )
                     .bg(rgb(theme.selection))
                     .cursor_pointer()
                     .focus_visible(move |style| theme.focus_ring(style))

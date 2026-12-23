@@ -17,7 +17,7 @@ fn status_visible(window: &Window, locale: Locale) -> bool {
         node["aria"]["role"] == "Status"
             && node["aria"]["label"]
                 .as_str()
-                .is_some_and(|label| label.contains(locale.label(Msg::DevelopmentBuild)))
+                .is_some_and(|label| label.contains(locale.label(Msg::UnsavedSample)))
     })
 }
 
