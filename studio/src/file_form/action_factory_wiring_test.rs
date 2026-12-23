@@ -1,3 +1,4 @@
+#[cfg(debug_assertions)]
 use super::tests::full_form;
 use super::{factory_rows::factory_fields, *};
 use crate::catalog::action_factory::{ActionIdentity, FieldIdentity};
