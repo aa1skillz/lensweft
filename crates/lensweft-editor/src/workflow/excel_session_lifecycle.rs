@@ -162,13 +162,12 @@ fn analyze_sequence(
             before_gap = active_sessions(&created, &by_id);
         }
         let Node::Action { id, action } = step else {
-            if let Some((then_body, else_body)) = step.if_branches() {
-                if let Some(node) = all_nodes(then_body)
-                    .chain(all_nodes(else_body))
-                    .find(|node| matches!(node, Node::Action { action, .. } if session_action(action.id())))
-                {
-                    return Err(ExcelSessionIssue::NestedStep { node: node.id().clone() });
-                }
+            if let Some(node) = all_nodes(std::slice::from_ref(step)).skip(1).find(
+                |node| matches!(node, Node::Action { action, .. } if session_action(action.id())),
+            ) {
+                return Err(ExcelSessionIssue::NestedStep {
+                    node: node.id().clone(),
+                });
             }
             continue;
         };

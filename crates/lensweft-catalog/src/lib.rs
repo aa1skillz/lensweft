@@ -4,10 +4,16 @@
 use std::sync::LazyLock;
 
 mod excel_v36;
+mod v37;
 pub use excel_v36::{
     EXCEL_PRINT_PAPER_CHOICES, EXCEL_READ_CELL_ID, EXCEL_READ_CELL_TYPED_VERSION,
     EXCEL_SET_PRINT_AREA_AUTHORING_VERSION, EXCEL_SET_PRINT_AREA_ID, EXCEL_WRITE_CELL_ID,
     EXCEL_WRITE_CELL_TYPED_VERSION,
+};
+
+pub use v37::{
+    v37_date_fields, v37_list_fields, v37_scalar_fields, v37_text_fields, TEXT_PAD_SIDES,
+    V37_DATE_IDS, V37_LIST_IDS, V37_SCALAR_IDS, V37_TEXT_IDS,
 };
 
 #[rustfmt::skip]
@@ -18,11 +24,13 @@ use generated::{
 pub use generated::{ENTRIES, FILE_WRITE_TEXT_FAIL_IF_EXISTS, FILE_WRITE_TEXT_UTF8};
 
 pub const TEXT_CASE_MODES: &[&str] = &["upper", "lower"];
+pub const TEXT_LENGTH_UNITS: &[&str] = &["unicode_scalar"];
 pub const TEXT_TRANSFORM_MAX_BYTES: usize = 8192;
 
 /// Exact directed V36 profiles; descriptor information alone grants no execution.
 pub fn text_transform_fields(id: &str, version: u32) -> Option<[&'static Field; 3]> {
     let (option, choices, output, ty) = match (id, version) {
+        ("text.length", 1) => ("unit", TEXT_LENGTH_UNITS, "length", FieldType::Integer),
         ("text.case", 1) => ("mode", TEXT_CASE_MODES, "text", FieldType::Text),
         _ => return None,
     };
@@ -115,9 +123,69 @@ pub fn text_compare_fields() -> Option<[&'static Field; 4]> {
     .then_some([left, right, operator, result])
 }
 
+pub const NUMBER_COMPARE_OPERATORS: &[&str] = &["eq", "ne", "lt", "le", "gt", "ge"];
+
+pub const TEXT_JOIN_ID: &str = "text.join";
+
 pub const SYSTEM_WAIT_ID: &str = "system.wait";
 /// Authoring profile version, not a workflow schema version or an execution grant.
 pub const SYSTEM_WAIT_MILLISECONDS_VERSION: u32 = 2;
+
+pub const DATA_EXTRACT_JSON_ID: &str = "data.extract_json";
+/// V2 is the exact closed JSON Pointer profile, not V1 opaque Path.
+pub const DATA_EXTRACT_JSON_POINTER_VERSION: u32 = 2;
+
+const DATA_EXTRACT_JSON_V2_FIELDS: [Field; 3] = [
+    Field {
+        key: "value",
+        role: Role::Input,
+        ty: FieldType::JSON,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "path",
+        role: Role::Input,
+        ty: FieldType::Text,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "value",
+        role: Role::Output,
+        ty: FieldType::JSON,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+];
+
+static DATA_EXTRACT_JSON_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(DATA_EXTRACT_JSON_ID).expect("Extract JSON v1 catalog row");
+    let Kind::Action(action) = &original.kind else {
+        unreachable!("only Actions have a versioned profile");
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Pure);
+    assert!(action.capabilities.is_empty());
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: DATA_EXTRACT_JSON_POINTER_VERSION,
+            effect: Effect::Pure,
+            capabilities: action.capabilities,
+            fields: &DATA_EXTRACT_JSON_V2_FIELDS,
+        }),
+    }
+});
 
 pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
 /// Authoring profile only, not permission to prompt or execute.
@@ -265,6 +333,57 @@ static SYSTEM_REQUEST_INPUT_V2: LazyLock<Entry> = LazyLock::new(|| {
             effect: Effect::Conditional,
             capabilities: action.capabilities,
             fields: action.fields,
+        }),
+    }
+});
+
+/// Set variable v2 uses the legacy descriptor's directed Any shape only as
+/// metadata. Its closed authoring/runtime adapter admits exactly Text,
+/// Boolean or Integer with same-type destination; there is no Any value.
+pub const SET_VARIABLE_ID: &str = "var.set";
+pub const SET_VARIABLE_SCALAR_VERSION: u32 = 2;
+
+const SET_VARIABLE_V2_FIELDS: [Field; 2] = [
+    Field {
+        key: "value",
+        role: Role::Input,
+        ty: FieldType::Any,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "value",
+        role: Role::Output,
+        ty: FieldType::Any,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+];
+
+static SET_VARIABLE_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(SET_VARIABLE_ID).expect("Set variable v1 signed catalog row");
+    let Kind::Action(action) = &original.kind else {
+        unreachable!("only Actions have an authoring profile");
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Pure);
+    assert!(action.capabilities.is_empty());
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: SET_VARIABLE_SCALAR_VERSION,
+            effect: Effect::Pure,
+            capabilities: &[],
+            fields: &SET_VARIABLE_V2_FIELDS,
         }),
     }
 });
@@ -449,6 +568,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     if let Some(profile) = excel_v36::resolve_v2(id, version) {
         return Ok(profile);
     }
+    if id == DATA_EXTRACT_JSON_ID && version == Some(DATA_EXTRACT_JSON_POINTER_VERSION) {
+        return Ok(&DATA_EXTRACT_JSON_V2);
+    }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);
     }
@@ -460,6 +582,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == SYSTEM_REQUEST_INPUT_ID && version == Some(SYSTEM_REQUEST_INPUT_VERSION) {
         return Ok(&SYSTEM_REQUEST_INPUT_V2);
+    }
+    if id == SET_VARIABLE_ID && version == Some(SET_VARIABLE_SCALAR_VERSION) {
+        return Ok(&SET_VARIABLE_V2);
     }
     let expected = match &entry.kind {
         Kind::Action(action) => Some(action.version),

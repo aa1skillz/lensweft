@@ -580,3 +580,196 @@ fn sibling_schema_changes_share_one_issuer_but_do_not_admit_sort() {
     assert_eq!(current.editor().history_state(), history);
     assert_eq!(current.editor().undo_depth(), 0);
 }
+
+#[test]
+fn saved_sort_requires_fresh_directed_keys_and_one_undo() {
+    use lensweft_editor::workflow::column_identity::authoring_provider::{
+        SavedTableTarget, SortSavedStage,
+    };
+    let mut current = draft();
+    let session = Rc::new(());
+    let source = id("input");
+    let destination = id("output");
+    let define = current
+        .stage_native_sort_define(&session, &source, vec![column("Same"), column("Same")])
+        .unwrap();
+    let (mut owner, _) = current.apply_native_sort_define(&session, define).unwrap();
+    let doc = current.editor().document();
+    let visit = owner.begin_sort_visit(doc, &session).unwrap();
+    let lease = owner.sort_lease(doc, &session, &visit, &source).unwrap();
+    let choices = owner
+        .authenticated_schema(doc, &session, &visit, &source, &lease)
+        .unwrap();
+    let old = [SortKey {
+        column: choices.text_column_choices().unwrap()[0]
+            .reference()
+            .clone(),
+        direction: SortDirection::Asc,
+    }];
+    let slot = InsertionSlot {
+        workflow: doc.id().clone(),
+        revision: doc.revision(),
+        scope: vec![],
+        left: None,
+        right: None,
+    };
+    let literal = build_sort_literal(doc, &source, &choices, &old).unwrap();
+    owner
+        .apply_sort(
+            &mut current,
+            SortInsertion {
+                slot: slot.clone(),
+                node_id: id("saved"),
+                fields: sort_authoring_fields().unwrap(),
+                literal: &literal,
+                source: &source,
+                destination: &destination,
+            },
+            &session,
+            &visit,
+            &lease,
+        )
+        .unwrap();
+    drop(owner);
+    let bytes = current.to_bytes().unwrap();
+    let history = current.editor().history_state();
+    let undo = current.editor().undo_depth();
+    let target = SavedTableTarget {
+        workflow: slot.workflow,
+        revision: current.editor().document().revision(),
+        node_id: id("saved"),
+    };
+    let define = current
+        .stage_native_sort_define(&session, &source, vec![column("Same"), column("Same")])
+        .unwrap();
+    let (mut owner, _) = current.apply_native_sort_define(&session, define).unwrap();
+    let doc = current.editor().document();
+    let visit = owner.begin_sort_visit(doc, &session).unwrap();
+    let lease = owner.sort_lease(doc, &session, &visit, &source).unwrap();
+    let choices = owner
+        .authenticated_schema(doc, &session, &visit, &source, &lease)
+        .unwrap();
+    let keys = [
+        SortKey {
+            column: choices.text_column_choices().unwrap()[1]
+                .reference()
+                .clone(),
+            direction: SortDirection::Desc,
+        },
+        SortKey {
+            column: choices.text_column_choices().unwrap()[0]
+                .reference()
+                .clone(),
+            direction: SortDirection::Asc,
+        },
+    ];
+    assert_ne!(keys[1].column, old[0].column);
+    assert!(owner
+        .stage_saved_sort_controls(
+            &current,
+            &session,
+            &visit,
+            &lease,
+            SortSavedStage {
+                target: target.clone(),
+                destination: &destination,
+                ordered_keys: &old
+            }
+        )
+        .is_err());
+    assert!(owner
+        .stage_saved_sort_controls(
+            &current,
+            &session,
+            &visit,
+            &lease,
+            SortSavedStage {
+                target: target.clone(),
+                destination: &source,
+                ordered_keys: &keys
+            }
+        )
+        .is_err());
+    let cancelled = owner
+        .stage_saved_sort_controls(
+            &current,
+            &session,
+            &visit,
+            &lease,
+            SortSavedStage {
+                target: target.clone(),
+                destination: &destination,
+                ordered_keys: &keys,
+            },
+        )
+        .unwrap();
+    assert!(owner.revoke_sort_visit(&visit));
+    let doc = current.editor().document();
+    let visit = owner.begin_sort_visit(doc, &session).unwrap();
+    let lease = owner.sort_lease(doc, &session, &visit, &source).unwrap();
+    let second = owner.sort_lease(doc, &session, &visit, &source).unwrap();
+    let stage = || {
+        owner
+            .stage_saved_sort_controls(
+                &current,
+                &session,
+                &visit,
+                &lease,
+                SortSavedStage {
+                    target: target.clone(),
+                    destination: &destination,
+                    ordered_keys: &keys,
+                },
+            )
+            .unwrap()
+    };
+    let wrong = stage();
+    let ready = stage();
+    assert!(owner
+        .apply_saved_sort_controls(&mut current, &session, &visit, &lease, &target, cancelled)
+        .is_err());
+    assert!(owner
+        .apply_saved_sort_controls(&mut current, &session, &visit, &second, &target, wrong)
+        .is_err());
+    assert_eq!(current.to_bytes().unwrap(), bytes);
+    assert_eq!(current.editor().history_state(), history);
+    assert_eq!(current.editor().undo_depth(), undo);
+    owner
+        .apply_saved_sort_controls(&mut current, &session, &visit, &lease, &target, ready)
+        .unwrap();
+    assert_eq!(current.editor().undo_depth(), undo + 1);
+    let new_bytes = current.to_bytes().unwrap();
+    let persisted: serde_json::Value = serde_json::from_slice(&new_bytes).unwrap();
+    assert_eq!(persisted["body"].as_array().unwrap().len(), 1);
+    let step = &persisted["body"][0];
+    assert_eq!(step["id"], "saved");
+    assert_eq!(step["outputs"]["table"], "output");
+    let encoded = serde_json::to_string(&step["inputs"]["columns"]).unwrap();
+    let parsed = lensweft_editor::workflow::sort_binding::parse_sort_binding(&encoded).unwrap();
+    assert_eq!(parsed.len(), keys.len());
+    assert!(parsed
+        .iter()
+        .zip(&keys)
+        .all(|(a, b)| a.column == b.column && a.direction == b.direction));
+    let OpenedWorkflow::ReadOnly(cold) = decode(&new_bytes).unwrap() else {
+        panic!("cold has no proof")
+    };
+    assert_eq!(cold.original_bytes(), new_bytes);
+    assert!(owner
+        .authenticated_schema(
+            current.editor().document(),
+            &session,
+            &visit,
+            &source,
+            &lease
+        )
+        .is_err());
+    current.dispatch(Command::Undo).unwrap();
+    let mut original: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let mut restored: serde_json::Value =
+        serde_json::from_slice(&current.to_bytes().unwrap()).unwrap();
+    original.as_object_mut().unwrap().remove("revision");
+    restored.as_object_mut().unwrap().remove("revision");
+    assert_eq!(restored, original);
+    assert_eq!(current.editor().undo_depth(), undo);
+}

@@ -204,6 +204,24 @@ fn columns(
     Ok(result)
 }
 
+/// Inert selections for Properties. A new visit must verify each exact reference.
+pub fn saved_predicate_rules(
+    literal: &JsonLiteral,
+    table: &Id,
+) -> Option<Vec<(ColumnRef, PredicateOperator, String)>> {
+    let refs = columns(literal, Some(table)).ok()?;
+    refs.into_iter()
+        .zip(literal.as_value()["all"].as_array()?)
+        .map(|(column, clause)| {
+            Some((
+                column,
+                PredicateOperator::from_tag(clause["op"].as_str()?)?,
+                clause["text"].as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
 /// Parse only approved bounded v1 syntax. The returned staging data is inert
 /// and carries no authority, even if it decodes to valid column references.
 pub fn parse_predicate_literal(text: &str) -> Result<JsonLiteral, PredicateFeedback> {

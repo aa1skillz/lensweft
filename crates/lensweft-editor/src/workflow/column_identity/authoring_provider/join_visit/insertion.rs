@@ -14,7 +14,7 @@ use super::{
 use crate::{
     workflow::{
         column_identity::authoring_provider::{
-            predicate_visit::{apply_tabular_stage, check_gap},
+            predicate_visit::{apply_tabular_stage, check_gap, replace_saved_action},
             MetadataError,
         },
         group_join::{
@@ -26,7 +26,7 @@ use crate::{
         },
         DraftEditError, WorkflowDraft,
     },
-    Bindings, EditError, Id, Input, InsertionSlot,
+    Action, Bindings, CatalogAction, EditError, Id, Input, InsertionSlot, Node,
 };
 
 #[derive(Debug, Eq, PartialEq)]
@@ -198,29 +198,207 @@ impl NativeSortSchemaAttachment {
                 publication,
             ),
         )?;
-        let [left, right, keys, mode, cardinality, table, unmatched] = fields;
-        let (list, mode_text, cardinality_text) = staged
-            .literals
-            .binding_payloads()
-            .map_err(JoinApplyIssue::Draft)?;
-        let bindings = Bindings {
-            inputs: [
-                (left.key.into(), Input::Variable(visit.sources[0].clone())),
-                (right.key.into(), Input::Variable(visit.sources[1].clone())),
-                (keys.key.into(), Input::Json(list)),
-                (mode.key.into(), Input::Text(mode_text)),
-                (cardinality.key.into(), Input::Text(cardinality_text)),
-            ]
-            .into(),
-            outputs: [
-                (table.key.into(), staged.destinations[0].clone()),
-                (unmatched.key.into(), staged.destinations[1].clone()),
-            ]
-            .into(),
-        };
+        let bindings = join_bindings(
+            fields,
+            &staged.literals,
+            &visit.sources,
+            &staged.destinations,
+        )?;
         apply_tabular_stage(draft, staged.slot, staged.node_id, ID, bindings)
             .map_err(JoinApplyIssue::Edit)?;
-        self.invalidate_sort_visits();
+        self.finish_tabular_edit(draft);
+        Ok(())
+    }
+}
+
+fn join_bindings(
+    fields: [&Field; 7],
+    literals: &JoinDraftLiterals,
+    sources: &[Id; 2],
+    destinations: &[Id; 2],
+) -> Result<Bindings, JoinApplyIssue> {
+    let [left, right, keys, mode, cardinality, table, unmatched] = fields;
+    let (list, mode_text, cardinality_text) =
+        literals.binding_payloads().map_err(JoinApplyIssue::Draft)?;
+    Ok(Bindings {
+        inputs: [
+            (left.key.into(), Input::Variable(sources[0].clone())),
+            (right.key.into(), Input::Variable(sources[1].clone())),
+            (keys.key.into(), Input::Json(list)),
+            (mode.key.into(), Input::Text(mode_text)),
+            (cardinality.key.into(), Input::Text(cardinality_text)),
+        ]
+        .into(),
+        outputs: [
+            (table.key.into(), destinations[0].clone()),
+            (unmatched.key.into(), destinations[1].clone()),
+        ]
+        .into(),
+    })
+}
+
+use super::super::SavedTableTarget;
+
+pub struct JoinSavedStage<'a> {
+    pub target: SavedTableTarget,
+    pub action: SyntheticJoinRequest<'a>,
+    pub publication: &'a JoinDatasetResultLease,
+}
+
+pub struct JoinSavedApply<'a> {
+    pub dataset: &'a JoinDatasetLease,
+    pub publication: &'a JoinDatasetResultLease,
+    pub expected_target: &'a SavedTableTarget,
+    pub staged: StagedSavedJoin,
+}
+
+pub struct StagedSavedJoin {
+    visit: Weak<()>,
+    source_lease: Weak<()>,
+    dataset: Weak<()>,
+    publication: Weak<()>,
+    target: SavedTableTarget,
+    incumbent: Action,
+    destinations: [Id; 2],
+    literals: JoinDraftLiterals,
+}
+
+fn current_saved<'a>(
+    draft: &'a WorkflowDraft,
+    target: &SavedTableTarget,
+    sources: &[Id; 2],
+) -> Result<&'a Action, JoinApplyIssue> {
+    draft
+        .editor
+        .check_target(&target.workflow, target.revision)?;
+    let node = crate::all_nodes(draft.editor().document().body())
+        .find(|node| node.id() == &target.node_id)
+        .ok_or(JoinApplyIssue::TargetChanged)?;
+    let Node::Action {
+        action: action @ Action::Catalog(catalog),
+        ..
+    } = node
+    else {
+        return Err(JoinApplyIssue::TargetChanged);
+    };
+    let fields = join_v1_fields().ok_or(JoinApplyIssue::Draft(DraftIssue::DirectedFields))?;
+    if (action.id(), action.version()) != (ID, 1)
+        || catalog.bindings().inputs.get(fields[0].key)
+            != Some(&Input::Variable(sources[0].clone()))
+        || catalog.bindings().inputs.get(fields[1].key)
+            != Some(&Input::Variable(sources[1].clone()))
+    {
+        return Err(JoinApplyIssue::TargetChanged);
+    }
+    Ok(action)
+}
+
+impl NativeSortSchemaAttachment {
+    /// A new live pair and exact newly published synthetic result are required;
+    /// persisted keys cannot stand in for either proof. Same ordered declared sources only.
+    pub fn stage_saved_join(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        request: JoinSavedStage<'_>,
+    ) -> Result<StagedSavedJoin, JoinApplyIssue> {
+        let incumbent = current_saved(draft, &request.target, &visit.sources)?.clone();
+        let fields = join_v1_fields().ok_or(JoinApplyIssue::Draft(DraftIssue::DirectedFields))?;
+        self.review_join_insertion(
+            draft,
+            session,
+            visit,
+            lease,
+            (fields, &request.action, request.publication),
+        )?;
+        let literals =
+            encode_join_options(request.action.options).map_err(JoinApplyIssue::Draft)?;
+        Ok(StagedSavedJoin {
+            visit: Rc::downgrade(&visit.live),
+            source_lease: Rc::downgrade(&lease.identity),
+            dataset: request.action.dataset.epoch.clone(),
+            publication: request.publication.result_epoch.clone(),
+            target: request.target,
+            incumbent,
+            destinations: request.action.destinations.map(Clone::clone),
+            literals,
+        })
+    }
+
+    /// Apply only the sealed prior target and fresh exact paired publication.
+    pub fn apply_saved_join(
+        &mut self,
+        draft: &mut WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        request: JoinSavedApply<'_>,
+    ) -> Result<(), JoinApplyIssue> {
+        let JoinSavedApply {
+            dataset,
+            publication,
+            expected_target,
+            staged,
+        } = request;
+        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.live))
+            || !staged.source_lease.ptr_eq(&Rc::downgrade(&lease.identity))
+        {
+            return Err(MetadataError::ForeignSession.into());
+        }
+        if !staged.dataset.ptr_eq(&dataset.epoch)
+            || !staged.publication.ptr_eq(&publication.result_epoch)
+            || !dataset.epoch.ptr_eq(&publication.input_epoch)
+        {
+            return Err(JoinApplyIssue::Dataset(JoinDatasetError::StaleDataset));
+        }
+        if expected_target != &staged.target
+            || current_saved(draft, &staged.target, &visit.sources)? != &staged.incumbent
+        {
+            return Err(JoinApplyIssue::TargetChanged);
+        }
+        let options = staged.literals.options().map_err(JoinApplyIssue::Draft)?;
+        let fields = join_v1_fields().ok_or(JoinApplyIssue::Draft(DraftIssue::DirectedFields))?;
+        self.review_join_insertion(
+            draft,
+            session,
+            visit,
+            lease,
+            (
+                fields,
+                &SyntheticJoinRequest {
+                    dataset,
+                    destinations: staged.destinations.each_ref(),
+                    options: &options,
+                },
+                publication,
+            ),
+        )?;
+        let bindings = join_bindings(
+            fields,
+            &staged.literals,
+            &visit.sources,
+            &staged.destinations,
+        )?;
+        let action = Action::Catalog(Box::new(CatalogAction {
+            id: ID,
+            version: 1,
+            bindings,
+            sort_columns: None,
+        }));
+        let changed = replace_saved_action(
+            draft,
+            &staged.target.workflow,
+            staged.target.revision,
+            staged.target.node_id,
+            staged.incumbent,
+            action,
+        )
+        .map_err(JoinApplyIssue::Edit)?;
+        if changed {
+            self.finish_tabular_edit(draft);
+        }
         Ok(())
     }
 }

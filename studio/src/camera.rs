@@ -263,19 +263,12 @@ fn containing_block<'a>(draft: &'a Draft, scope: &[BranchStep]) -> Option<Sequen
     }
     let mut sequence = draft.root();
     for step in scope {
-        let (then_body, else_body) = sequence
+        let body = sequence
             .nodes
             .iter()
             .find(|node| node.id() == &step.parent)?
-            .if_branches()?;
-        sequence = sequence.branch(
-            &step.parent,
-            step.branch,
-            match step.branch {
-                Branch::Then => then_body,
-                Branch::Else => else_body,
-            },
-        );
+            .branch(step.branch)?;
+        sequence = sequence.branch(&step.parent, step.branch, body);
     }
     (sequence.nodes.len() > 1).then_some(sequence)
 }

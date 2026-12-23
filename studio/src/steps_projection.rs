@@ -33,6 +33,7 @@ impl Row<'_> {
                     .last()
                     .expect("branch heading has canonical parent");
                 let arm = match step.branch {
+                    Branch::Body => "body",
                     Branch::Then => "then",
                     Branch::Else => "else",
                 };

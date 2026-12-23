@@ -27,6 +27,7 @@ enum LiteralKind {
         split_separator: bool,
     },
     Date,
+    Integer,
     DateAddAmount,
     DateAddUnit,
     FilePath,
@@ -88,6 +89,10 @@ impl LiteralKind {
                     "Enter a valid date in YYYY-MM-DD",
                     "Nhập ngày hợp lệ theo dạng YYYY-MM-DD",
                 )),
+            Self::Integer => value
+                .parse::<i64>()
+                .map(|n| Some(Input::Integer(n)))
+                .map_err(|_| pure::INTEGER_ERROR),
             Self::DateAddAmount => {
                 use lensweft_editor::numeric_draft::{
                     NumericDraft, NumericEdit, prepare_numeric_draft,
@@ -305,6 +310,47 @@ pub(super) struct LiteralEditor {
 }
 
 impl LiteralEditor {
+    pub(super) fn pure(
+        field: &'static Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Option<Self> {
+        if field.role != FieldRole::Input || field.choices != lensweft_catalog::Choices::Unspecified
+        {
+            return None;
+        }
+        let kind = match field.ty {
+            FieldType::Date => LiteralKind::Date,
+            FieldType::Integer => LiteralKind::Integer,
+            FieldType::Text | FieldType::Any => LiteralKind::Text {
+                required: true,
+                split_separator: false,
+            },
+            FieldType::JSON => LiteralKind::ExtractJson,
+            _ => return None,
+        };
+        let seed = match prior {
+            Some(Input::Integer(n)) => n.to_string(),
+            Some(Input::Boolean(b)) => b.to_string(),
+            Some(Input::Json(json)) => json.as_value().to_string(),
+            _ => kind.seed(prior),
+        };
+        let name = label(field, locale);
+        let input = cx.new(|cx| match kind {
+            LiteralKind::Integer | LiteralKind::Date => {
+                TextInput::single_line(theme, &seed, name, cx)
+            }
+            _ => TextInput::multiline(theme, &seed, name, name, cx),
+        });
+        Some(Self {
+            kind,
+            input,
+            preserve_empty: false,
+        })
+    }
+
     pub(super) fn new(
         field: &Field,
         prior: Option<&Input>,

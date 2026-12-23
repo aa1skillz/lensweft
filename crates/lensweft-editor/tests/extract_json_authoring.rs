@@ -2,8 +2,8 @@
 
 use lensweft_editor::{
     workflow::{
-        decode, JsonError, JsonLiteral, OpenedWorkflow, WorkflowDraft, WorkflowError,
-        MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES,
+        decode, JsonError, JsonLiteral, OpenedWorkflow, ReadOnlyReason, WorkflowDraft,
+        WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES,
     },
     Action, Binding, Bindings, Command, EditError, EditorSession, Id, Input, Node, Scalar, Scope,
     Variable, WorkflowDocument,
@@ -248,18 +248,20 @@ fn extract_json_v1_refuses_ambiguous_or_unretainable_literal_bytes() {
         JsonLiteral::parse(NORMALIZED_NUMBER),
         Err(JsonError::Invalid)
     );
-    for (payload, reason) in [
-        (DUPLICATE, "duplicate JSON object key"),
-        (
-            NORMALIZED_NUMBER,
-            "JSON literal number spelling cannot round trip",
-        ),
-    ] {
-        let wire = original.replacen("\"sentinel_value\"", payload, 1);
-        assert!(
-            matches!(decode(wire.as_bytes()), Err(WorkflowError::Invalid(actual)) if actual == reason)
-        );
-    }
+    let wire = original.replacen("\"sentinel_value\"", DUPLICATE, 1);
+    assert!(matches!(
+        decode(wire.as_bytes()),
+        Err(WorkflowError::Invalid("duplicate JSON object key"))
+    ));
+    let wire = original.replacen("\"sentinel_value\"", NORMALIZED_NUMBER, 1);
+    let OpenedWorkflow::ReadOnly(held) = decode(wire.as_bytes()).unwrap() else {
+        panic!("a respelled JSON number must not become editable")
+    };
+    assert_eq!(
+        held.reason(),
+        &ReadOnlyReason::UnsupportedV1("number literal spelling")
+    );
+    assert_eq!(held.original_bytes(), wire.as_bytes());
     for malformed in ["01", "[1,]"] {
         assert_eq!(JsonLiteral::parse(malformed), Err(JsonError::Invalid));
         let wire = original.replacen("\"sentinel_value\"", malformed, 1);

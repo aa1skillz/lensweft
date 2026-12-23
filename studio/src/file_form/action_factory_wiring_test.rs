@@ -31458,3 +31458,363 @@ fn v35_native_saved_local_six_exact_outputs_apply_cancel_reopen_and_one_undo(
         assert_eq!(undone["variables"], before.0["variables"]);
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn variable_picker_pages_canonical_choices_before_staging(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let mut vars: Vec<_> = (0..18)
+        .map(|i| json!({"id":format!("source_{i:02}"),"name":"Same","scope":"input","type":"Text"}))
+        .collect();
+    vars.push(json!({"id":"result","name":"Result","scope":"output","type":"Text"}));
+    let wire = serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"page_inputs","name":"Browse inputs",
+        "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":vars,
+        "body":[{"kind":"action","id":"step","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"variable","id":"source_00"}},"outputs":{"text":"result"}}]
+    }))
+    .unwrap();
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::Vi, false, 640., 430.),
+    ] {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.simulate_accessibility_activation();
+        let OpenedWorkflow::Editable(workflow) = decode(&wire).unwrap() else {
+            panic!("editable Trim")
+        };
+        studio.update_in(cx, |s, w, app| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("step").unwrap());
+            s.locale = locale;
+            s.apply_theme(dark, app);
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, app);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+        select(cx, 0);
+        let before = snapshot(&studio, cx);
+        click(cx, "file-edit-0");
+        cx.simulate_keystrokes("tab tab alt-down");
+        cx.run_until_parked();
+        for (key, first, page) in [
+            ("alt-pagedown", "binding-source-match-source_08", 2),
+            ("alt-pageup", "binding-source-match-source_00", 1),
+            ("alt-pagedown", "binding-source-match-source_08", 2),
+            ("alt-pagedown", "binding-source-match-source_16", 3),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(cx.debug_bounds(first).is_some(), "{key} {first}");
+            cx.update(|w, c| {
+                assert!(
+                    w.debug_a11y_tree_json()
+                        .unwrap()
+                        .contains(&format!("{page}/3"))
+                );
+                let form = binding_form(studio.read(c));
+                assert!(
+                    form.destination_filter
+                        .as_ref()
+                        .unwrap()
+                        .input
+                        .focus_handle(c)
+                        .is_focused(w)
+                );
+                assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "source_00");
+            });
+        }
+        assert!(cx.debug_bounds("variable-picker-next").is_none());
+        assert!(cx.debug_bounds("binding-source-match-source_00").is_none());
+        cx.simulate_keystrokes("tab space");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                binding_form(s).rows[0].selected().unwrap().0.as_str(),
+                "source_16"
+            );
+        });
+        assert_eq!(snapshot(&studio, cx), before);
+        cx.simulate_keystrokes("shift-tab");
+        cx.simulate_input("source_09");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("binding-source-match-source_09").is_some());
+        assert!(cx.debug_bounds("binding-source-match-source_16").is_none());
+        cx.simulate_keystrokes("tab space");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "commit-insert");
+        let (saved, depth) = snapshot(&studio, cx);
+        assert_eq!(saved["body"][0]["inputs"]["text"]["id"], "source_09");
+        assert_eq!(depth, before.1 + 1);
+    }
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[gpui::test]
+fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::Vi, false, 640., 430.),
+        (Locale::En, true, 640., 430.),
+    ] {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.simulate_accessibility_activation();
+        let vars = [("sum", Scalar::Integer), ("equal", Scalar::Boolean)]
+            .into_iter()
+            .map(|(key, ty)| Variable {
+                id: Id::new(key).unwrap(),
+                name: key.into(),
+                ty,
+                scope: Scope::Output,
+            })
+            .collect();
+        let doc = WorkflowDocument::with_variables(Id::new("arithmetic").unwrap(), 0, vec![], vars)
+            .unwrap();
+        studio.update_in(cx, |s, w, c| {
+            let draft = Draft::new(WorkflowDraft::new("Arithmetic", EditorSession::new(doc)));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            w.activate_window();
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        let frame = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        let open = |cx: &mut VisualTestContext, action: &str| {
+            frame(cx);
+            cx.simulate_keystrokes("a");
+            cx.simulate_input(action);
+            frame(cx);
+            if action != "if" {
+                cx.simulate_keystrokes("enter");
+                frame(cx);
+                studio.read_with(cx, |s, _| assert_eq!(binding_form(s).entry.id, action));
+            }
+        };
+        let initial = snapshot(&studio, cx);
+        open(cx, "number.add");
+        cx.simulate_input("3.5");
+        click(cx, "commit-insert");
+        frame(cx);
+        assert!(cx.debug_bounds("configuration-refusal-0").is_some());
+        assert_eq!(snapshot(&studio, cx), initial);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("40");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("2");
+        cx.simulate_keystrokes("tab space");
+        frame(cx);
+        click(cx, "commit-insert");
+        let added = snapshot(&studio, cx);
+        assert_eq!(added.1, 1, "Add at {width}");
+        assert_eq!(added.0["body"][0]["outputs"]["result"], "sum");
+        open(cx, "number.compare");
+        cx.simulate_keystrokes("tab space");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                binding_form(s).rows[0].selected().unwrap().0.as_str(),
+                "sum"
+            )
+        });
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("42");
+        cx.simulate_keystrokes("tab tab space");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(binding_form(s).rows[2].option(), Some("eq"))
+        });
+        cx.simulate_keystrokes("tab space");
+        frame(cx);
+        click(cx, "commit-insert");
+        let compared = snapshot(&studio, cx);
+        assert_eq!(compared.1, 2);
+        assert_eq!(compared.0["body"][1]["inputs"]["left"]["id"], "sum");
+        open(cx, "if");
+        if dark {
+            cx.simulate_keystrokes("enter space");
+            frame(cx);
+        } else {
+            click(cx, "picker-if-condition");
+        }
+        assert_eq!(snapshot(&studio, cx), compared);
+        if dark {
+            cx.simulate_keystrokes("tab enter");
+            frame(cx);
+        } else {
+            click(cx, "picker-if-add");
+        }
+        let branched = snapshot(&studio, cx);
+        assert_eq!(branched.1, 3);
+        studio.read_with(cx,|s,_|{
+            assert!(matches!(s.document.editable().unwrap().document().body().last(),
+                Some(Node::IfV2{condition:lensweft_editor::IfV2Condition::Variable(id),..}) if id.as_str()=="equal"));
+        });
+        cx.simulate_keystrokes("ctrl-f5");
+        frame(cx);
+        click(cx, "runtime-v1-submit");
+        for _ in 0..16 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            frame(cx);
+            if cx.debug_bounds("run-results-reading").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("run-results-output-sum").is_some());
+        assert!(cx.debug_bounds("run-results-output-equal").is_some());
+        cx.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            for text in [
+                "Integer",
+                "42",
+                "Boolean",
+                locale.label(Msg::True),
+                locale.label(Msg::Source("Then selected", "Đã chọn nhánh Thì")),
+            ] {
+                assert!(tree.contains(text), "no {text} at {width}");
+            }
+        });
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert_eq!(snapshot(&studio, cx), branched);
+        for prior in [compared, added, initial] {
+            cx.simulate_keystrokes("ctrl-z");
+            frame(cx);
+            let (undone, depth) = snapshot(&studio, cx);
+            assert_eq!(depth, prior.1);
+            assert_eq!(undone["body"], prior.0["body"]);
+            assert_eq!(undone["variables"], prior.0["variables"]);
+        }
+    }
+}
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[gpui::test]
+fn typed_pure_v2_selectors_keep_legacy_rows_and_reject_bad_literals(cx: &mut TestAppContext) {
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+    let (studio, cx) = setup(cx);
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.simulate_accessibility_activation();
+    let vars = [("counter", Scalar::Integer), ("extracted", Scalar::Json)]
+        .into_iter()
+        .map(|(key, ty)| Variable {
+            id: Id::new(key).unwrap(),
+            name: key.into(),
+            scope: Scope::Output,
+            ty,
+        })
+        .collect();
+    let doc =
+        WorkflowDocument::with_variables(Id::new("versions").unwrap(), 0, vec![], vars).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        let draft = Draft::new(WorkflowDraft::new("Versions", EditorSession::new(doc)));
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        w.activate_window();
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    cx.run_until_parked();
+    let initial = snapshot(&studio, cx);
+    for (action, legacy, typed, choice) in [
+        (
+            "var.set",
+            "picker-var.set",
+            "picker-var.set@2",
+            "pure-choice-1",
+        ),
+        (
+            "data.extract_json",
+            "picker-data.extract_json",
+            "picker-data.extract_json@2",
+            "pure-choice-2",
+        ),
+    ] {
+        let before = snapshot(&studio, cx);
+        cx.simulate_keystrokes("a");
+        cx.simulate_input(action);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(legacy).is_some());
+        click(cx, typed);
+        studio.read_with(cx, |s, _| {
+            let form = binding_form(s);
+            assert_eq!((form.entry.id, form.entry.version), (action, 2));
+        });
+        let scalar = action == "var.set";
+        if scalar {
+            cx.simulate_input("007");
+        } else {
+            cx.simulate_input(r#"{"scores":[10,20]}"#);
+            cx.simulate_keystrokes("tab");
+            cx.simulate_input("/scores/~3");
+        }
+        cx.run_until_parked();
+        if scalar {
+            click(cx, choice);
+        } else {
+            cx.simulate_keystrokes("tab space");
+            cx.run_until_parked();
+        }
+        studio.read_with(cx, |s, _| {
+            let output = binding_form(s).rows.last().unwrap();
+            assert!(output.new_local.is_none());
+            assert_eq!(
+                output.selected().unwrap().0.as_str(),
+                if scalar { "counter" } else { "extracted" }
+            );
+        });
+        click(cx, "commit-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+        let error = if scalar {
+            "configuration-refusal-0"
+        } else {
+            "configuration-refusal-1"
+        };
+        assert!(cx.debug_bounds(error).is_some(), "{action}");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input(if scalar { "-7" } else { "/scores/1" });
+        cx.run_until_parked();
+        click(cx, "commit-insert");
+        let error = studio.read_with(cx, |s, _| s.picker.as_ref().and_then(|p| p.error));
+        assert_eq!(snapshot(&studio, cx).1, before.1 + 1, "{action} {error:?}");
+        studio.read_with(cx, |s, _| {
+            let Some(Node::Action { action: saved, .. }) =
+                s.document.editable().unwrap().selected_node()
+            else {
+                panic!("missing saved action")
+            };
+            assert_eq!((saved.id(), saved.version()), (action, 2));
+            let Action::Catalog(record) = saved else {
+                panic!("expected catalog action")
+            };
+            let b = record.bindings();
+            if scalar {
+                assert_eq!(b.inputs["value"], Input::Integer(-7));
+                assert_eq!(b.outputs["value"].as_str(), "counter");
+            } else {
+                assert_eq!(b.inputs["path"], Input::Text("/scores/1".into()));
+                assert!(matches!(b.inputs["value"], Input::Json(_)));
+                assert_eq!(b.outputs["value"].as_str(), "extracted");
+            }
+        });
+    }
+    cx.simulate_keystrokes("ctrl-z ctrl-z");
+    cx.run_until_parked();
+    let undone = snapshot(&studio, cx);
+    assert_eq!(undone.1, initial.1);
+    assert_eq!(undone.0["body"], initial.0["body"]);
+}

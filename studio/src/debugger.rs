@@ -930,7 +930,7 @@ impl Panel {
             Pick::DesignerLocation => &self.designer_location_button,
             Pick::FilterDesigner => &self.designer_filter_button,
             Pick::BackDesignerSearch => &self.designer_back_button,
-            Pick::Arm(Branch::Then) => &self.then_child,
+            Pick::Arm(Branch::Then | Branch::Body) => &self.then_child,
             Pick::Arm(Branch::Else) => &self.else_child,
             Pick::ParentInList => &self.parent_in_list,
             Pick::Evidence => &self.evidence,
@@ -3134,18 +3134,9 @@ impl Studio {
         ) {
             navigation.push(self.select_location_button(control, paint, cx));
         }
-        let footer = if navigation.is_empty() {
-            back_button.into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .child(back_button)
-                .children(navigation)
-                .into_any_element()
-        };
+        let footer = crate::ui::dialog::footer()
+            .child(back_button)
+            .children(navigation);
         Some(
             div()
                 .id("debugger-location")
@@ -3341,6 +3332,7 @@ impl Studio {
                                             .children(authored.arms().into_iter().map(
                                                 |(branch, count, matches_literal)| {
                                                     let (id, title) = match branch {
+                                                        Branch::Body => ("debugger-loop-body", Msg::Source("Loop body", "Thân vòng lặp")),
                                                         Branch::Then => (
                                                             "debugger-location-if-then",
                                                             Msg::ThenBranch,
@@ -3450,6 +3442,7 @@ impl Studio {
                                 .children(path.into_iter().enumerate().map(
                                     |(depth, (parent, branch))| {
                                         let arm = label(match branch {
+                                            Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
                                             Branch::Then => Msg::ThenBranch,
                                             Branch::Else => Msg::ElseBranch,
                                         });
@@ -3593,6 +3586,7 @@ impl Studio {
         let rows = visible.into_iter().enumerate().map(|(position, (i, row))| {
             let context = if let Some((id, branch)) = &row.path {
                 let arm = label(match branch {
+                    Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
                     Branch::Then => Msg::ThenBranch,
                     Branch::Else => Msg::ElseBranch,
                 });
@@ -3712,6 +3706,10 @@ impl Studio {
                         "Inspect Designer selection",
                         "Xem bước đã chọn trong Thiết kế",
                     )),
+                ),
+                Pick::Arm(Branch::Body) => (
+                    "debugger-body-child",
+                    label(Msg::Source("Loop body", "Thân vòng lặp")),
                 ),
                 Pick::Arm(Branch::Then) => ("debugger-then-child", label(Msg::ThenBranch)),
                 Pick::Arm(Branch::Else) => ("debugger-else-child", label(Msg::ElseBranch)),
@@ -4322,15 +4320,7 @@ impl Studio {
                         .child(label(Msg::DebuggerStale)),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_1()
-                    .justify_end()
-                    .children(choices),
-            )
+            .child(crate::ui::dialog::footer().children(choices))
     }
 }
 

@@ -302,3 +302,110 @@ fn the_solved_canvas_is_where_it_is_painted_under_the_bar(app: &mut TestAppConte
     refuse(cx, &path, &theirs);
     painted_as_solved(cx);
 }
+
+#[gpui::test]
+fn reactivation_checks_source_without_reloading_or_writing(app: &mut TestAppContext) {
+    for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
+        let (studio, cx, _dir, path, theirs) = opened(app, locale, size(px(width), px(height)));
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        edit(&studio, cx);
+        let mine = bytes(&studio, cx);
+        let original = std::fs::read(&path).unwrap();
+        for state in [Some(&original), Some(&theirs), None, Some(&original)] {
+            cx.deactivate_window();
+            match state {
+                Some(data) => std::fs::write(&path, data).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            cx.update(|w, _| w.activate_window());
+            frame(cx);
+            assert_eq!(bytes(&studio, cx), mine);
+            assert_eq!(std::fs::read(&path).ok().as_ref(), state);
+            assert_eq!(
+                cx.debug_bounds("disk-conflict").is_some(),
+                state != Some(&original)
+            );
+            assert_eq!(
+                cx.debug_bounds("disk-conflict-reload").is_some(),
+                state == Some(&theirs)
+            );
+            if state == Some(&theirs) {
+                studio.update_in(cx, |s, w, c| {
+                    w.focus(&s.open_disk_conflict().unwrap().reload, c)
+                });
+                cx.simulate_keystrokes("enter");
+                frame(cx);
+                assert!(cx.has_pending_prompt());
+                let cancel = studio.read_with(cx, |s, _| s.locale.label(Msg::Cancel));
+                cx.simulate_prompt_answer(cancel);
+                frame(cx);
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn read_only_keyboard_copies_original_and_retries_the_source(app: &mut TestAppContext) {
+    let future = include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+    for (locale, dark, width, height) in crate::ui::dialog::test_viewports() {
+        let (studio, cx, dir, path, repaired) = opened(app, locale, size(px(width), px(height)));
+        std::fs::write(&path, future).unwrap();
+        studio.update_in(cx, |s, w, c| {
+            s.apply_theme(dark, c);
+            s.load_file(path.clone(), w, c);
+        });
+        frame(cx);
+        for id in [
+            "readonly-copy",
+            "readonly-retry",
+            "readonly-location",
+            "readonly-open-another",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            assert!(bounds.right() <= px(width) && bounds.bottom() <= px(height));
+        }
+        let copy = dir.path().join("copy.lwflow");
+        std::fs::write(&path, &repaired).unwrap();
+        for destination in [&path, &copy] {
+            studio.update_in(cx, |s, w, c| w.focus(&s.read_only_controls[0], c));
+            cx.simulate_keystrokes("enter");
+            assert!(cx.did_prompt_for_new_path());
+            cx.simulate_new_path_selection(|_| Some(destination.clone()));
+            frame(cx);
+            assert_eq!(std::fs::read(&path).unwrap(), repaired);
+            assert!(studio.read_with(cx, |s, _| s.document.editable().is_none()));
+        }
+        assert_eq!(std::fs::read(copy).unwrap(), future);
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, c| assert!(studio.read(c).read_only_controls[1].is_focused(w)));
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        assert_eq!(bytes(&studio, cx), repaired);
+    }
+}
+
+#[gpui::test]
+fn delayed_activation_read_cannot_follow_save_as_or_document_replacement(app: &mut TestAppContext) {
+    let (studio, cx, dir, path, theirs) = opened(app, Locale::En, size(px(640.), px(430.)));
+    let copy = dir.path().join("mine.lwflow");
+    std::fs::write(&path, &theirs).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        // Start the read before publishing. The UI callback cannot run until
+        // this update returns, even if the worker has already read the file.
+        s.check_disk(w, c);
+        let result = s.document.editable_mut().unwrap().save_as(&copy);
+        assert!(result.is_ok());
+        s.report_save_then(&result, None, w, c);
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("disk-conflict").is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    std::fs::remove_file(&copy).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        s.check_disk(w, c);
+        s.load_file(path.clone(), w, c);
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("disk-conflict").is_none());
+    assert_eq!(bytes(&studio, cx), theirs);
+}

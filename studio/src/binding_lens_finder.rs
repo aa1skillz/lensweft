@@ -722,10 +722,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .when(!finder.input.value(cx).is_empty(), |footer| {
                         footer.child(
                             button(theme, &finder.clear)

@@ -261,9 +261,15 @@ fn measure_complete_text_authoring_against_all_descriptors() {
         }
         if matches!(
             entry.id,
-            "data.parse_json" | "date.parse" | "system.session" | "text.regex" | "text.split"
+            "data.parse_json"
+                | "date.parse"
+                | "system.session"
+                | "text.regex"
+                | "text.split"
+                | "text.count"
+                | "text.index_of"
         ) {
-            // This Text-only witness must not accept a JSON, Date, List or Record destination.
+            // This Text-only witness must not accept a JSON, Date, Integer, List or Record destination.
             assert_eq!(d.dispatch(insert(node)), Err(EditError::InvalidBinding));
             continue;
         }
@@ -424,6 +430,12 @@ fn insertion_rechecks_variables_in_the_destination_document() {
 fn scalar_binding_round_trips_match_the_supported_pairs() {
     use lensweft_catalog::{Choices, FieldType};
     let expected = [
+        ("boolean.and", "literal"),
+        ("boolean.and", "variable"),
+        ("boolean.not", "literal"),
+        ("boolean.not", "variable"),
+        ("boolean.or", "literal"),
+        ("boolean.or", "variable"),
         ("clipboard.read", "literal"),
         ("clipboard.read", "variable"),
         ("clipboard.write", "literal"),
@@ -920,10 +932,8 @@ fn rejected_input_declarations_do_not_change_the_draft_or_history() {
             EditError::InvalidScope,
         );
     }
-    // V35 explicitly authorizes Boolean and Integer declarations; keep
-    // unsupported types on the exact original refusal path.
+    // Only declared workflow input types are supported.
     for ty in [
-        Scalar::Date,
         Scalar::FolderPath,
         Scalar::ExcelSession,
         Scalar::Json,

@@ -1,10 +1,10 @@
-//! Narrow Runtime V1 authoring admission for prior-produced Text.
+//! Narrow Runtime V1 authoring admission for prior-produced values.
 //! Not a runtime executor, general variable mode, or capability grant.
 use super::{
     all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id, Input,
     InsertionSlot, Node, Scalar, Scope, WorkflowDocument,
 };
-use lensweft_catalog::{self as catalog, Field, FieldType, Kind, Role};
+use lensweft_catalog::{self as catalog, Effect, Field, FieldType, Kind, Role};
 use std::collections::HashSet;
 
 /// Exact editor coordinate for the prior-produced Text source Picker.
@@ -68,6 +68,142 @@ impl EditorSession {
         field: &Field,
         staged_destination: Option<&Id>,
     ) -> Result<Vec<&Id>, EditError> {
+        self.prior_produced_sources(
+            target,
+            action,
+            version,
+            field,
+            staged_destination,
+            Scalar::Text,
+        )
+    }
+
+    /// Structured sources are only the exact approved directed fields; no
+    /// host JSON/List Input or general typed reference permission.
+    pub fn prior_produced_structured_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        field: &Field,
+        staged_destination: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let ty = flow_consumer_type(action, version, field.key)
+            .filter(|ty| matches!(ty, Scalar::Json | Scalar::List))
+            .ok_or(EditError::InvalidBinding)?;
+        self.prior_produced_sources(target, action, version, field, staged_destination, ty)
+    }
+
+    /// Exact Integer/Boolean source candidates for the approved
+    /// fixed-type scalar profiles. Reuses the authoritative prior traversal;
+    /// Workflow Inputs remain a separate existing mode. A staged result, if
+    /// present, must be a declared writable variable of this operation's
+    /// output type. No generic type inference or permission to Apply.
+    pub fn prior_produced_fixed_scalar_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        field: &Field,
+        staged_destination: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let output_ty = if let Some(operation) =
+            crate::scalar_ops::ScalarOperation::from_identity(action, version)
+        {
+            if operation.output_integer() {
+                Scalar::Integer
+            } else {
+                Scalar::Boolean
+            }
+        } else if let Some(operation) = crate::text_index::Operation::resolve(action, version) {
+            operation.output().1
+        } else {
+            return Err(EditError::InvalidBinding);
+        };
+        let ty = flow_consumer_type(action, version, field.key)
+            .filter(|ty| matches!(ty, Scalar::Integer | Scalar::Boolean))
+            .ok_or(EditError::InvalidBinding)?;
+        if field.role != Role::Input
+            || !field.required
+            || field.choices != catalog::Choices::Unspecified
+        {
+            return Err(EditError::InvalidBinding);
+        }
+        if let Some(destination) = staged_destination {
+            let valid = self.document().variables().iter().any(|variable| {
+                &variable.id == destination
+                    && variable.ty == output_ty
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+            });
+            if !valid {
+                return Err(EditError::InvalidScope);
+            }
+        }
+        self.prior_produced_sources(target, action, version, field, staged_destination, ty)
+    }
+
+    /// Exact V37 Date source candidates for the canonical directed field.
+    /// Workflow Inputs are separate; this returns earlier actual producers only.
+    pub fn prior_produced_date_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        field: &Field,
+        staged_destination: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let operation = crate::date_ops::DateOperation::from_identity(action, version)
+            .ok_or(EditError::InvalidBinding)?;
+        if !operation.is_date_input(field.key) {
+            return Err(EditError::InvalidBinding);
+        }
+        self.prior_produced_sources(
+            target,
+            action,
+            version,
+            field,
+            staged_destination,
+            Scalar::Date,
+        )
+    }
+
+    /// Existing exact prior traversal for a List profile's scalar controls;
+    /// a generic List host input or literal is never offered.
+    pub fn prior_produced_list_scalar_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        field: &Field,
+        staged_destination: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let operation = crate::list_text::ListTextOperation::from_identity(action, version)
+            .ok_or(EditError::InvalidBinding)?;
+        let ty = operation
+            .input_type(field.key)
+            .filter(|ty| matches!(ty, Scalar::Integer | Scalar::Text))
+            .ok_or(EditError::InvalidBinding)?;
+        if let Some(destination) = staged_destination {
+            if !self.document().variables().iter().any(|variable| {
+                &variable.id == destination
+                    && variable.ty == operation.output().1
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+            }) {
+                return Err(EditError::InvalidScope);
+            }
+        }
+        self.prior_produced_sources(target, action, version, field, staged_destination, ty)
+    }
+
+    fn prior_produced_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        field: &Field,
+        staged_destination: Option<&Id>,
+        ty: Scalar,
+    ) -> Result<Vec<&Id>, EditError> {
         let document = self.document();
         let (cursor, saved_bindings) = match target {
             PriorTextTarget::Insert(slot) => {
@@ -98,10 +234,17 @@ impl EditorSession {
         let Kind::Action(descriptor) = &entry.kind else {
             return Err(EditError::InvalidBinding);
         };
-        if !consumer_field(entry.id, descriptor.version, field.key)
-            || field.role != Role::Input
-            || field.ty != FieldType::Text
-            || (entry.id == "text.case" && field.key != "text")
+        if flow_consumer_type(entry.id, descriptor.version, field.key) != Some(ty)
+            || !matches!(field.role, Role::Input | Role::VariableInput)
+            || !matches!(
+                (ty, &field.ty),
+                (Scalar::Text, FieldType::Text)
+                    | (Scalar::Json, FieldType::JSON)
+                    | (Scalar::List, FieldType::List)
+                    | (Scalar::Integer, FieldType::Integer)
+                    | (Scalar::Boolean, FieldType::Boolean)
+                    | (Scalar::Date, FieldType::Date)
+            )
             || !descriptor.fields.iter().any(|row| std::ptr::eq(row, field))
         {
             return Err(EditError::InvalidBinding);
@@ -125,7 +268,7 @@ impl EditorSession {
             .variables()
             .iter()
             .filter(|variable| {
-                variable.ty == Scalar::Text
+                variable.ty == ty
                     && matches!(variable.scope, Scope::Local | Scope::Output)
                     && available.contains(&variable.id)
                     && staged_destination != Some(&variable.id)
@@ -139,6 +282,116 @@ impl EditorSession {
             .map(|variable| &variable.id)
             .collect())
     }
+    /// Exact current Set v2 destination and previous typed producer IDs.
+    /// No selection authority: actual Apply always revalidates the transaction.
+    pub fn prior_produced_scalar_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        kind: Scalar,
+        staged_destination: &Id,
+    ) -> Result<Vec<&Id>, EditError> {
+        if !matches!(kind, Scalar::Text | Scalar::Boolean | Scalar::Integer)
+            || crate::set_variable_scalar_fields().is_none()
+        {
+            return Err(EditError::InvalidBinding);
+        }
+        let document = self.document();
+        let target_variable = document
+            .variables()
+            .iter()
+            .find(|var| &var.id == staged_destination)
+            .ok_or(EditError::InvalidScope)?;
+        if target_variable.ty != kind
+            || !matches!(target_variable.scope, Scope::Local | Scope::Output)
+        {
+            return Err(EditError::InvalidScope);
+        }
+        self.prior_produced_dynamic_sources(
+            target,
+            crate::SET_VARIABLE_ID,
+            crate::SET_VARIABLE_SCALAR_VERSION,
+            kind,
+            Some(staged_destination),
+        )
+    }
+
+    fn prior_produced_dynamic_sources(
+        &self,
+        target: PriorTextTarget<'_>,
+        action: &str,
+        version: u32,
+        kind: Scalar,
+        excluded: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
+        let cursor = match target {
+            PriorTextTarget::Insert(slot) => {
+                self.check_target(&slot.workflow, slot.revision)?;
+                slot_cursor(document, slot)?
+            }
+            PriorTextTarget::Saved {
+                workflow,
+                revision,
+                node,
+            } => {
+                self.check_target(workflow, revision)?;
+                let Some(Node::Action {
+                    id,
+                    action: Action::Catalog(saved),
+                }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+                else {
+                    return Err(EditError::InvalidScope);
+                };
+                if (saved.id, saved.version) != (action, version) {
+                    return Err(EditError::InvalidBinding);
+                }
+                Cursor::Before(id)
+            }
+        };
+        self.available_sources(cursor, kind, excluded)
+    }
+
+    /// Proven List<Text> inputs for a loop at this exact insertion gap.
+    /// Dispatch rechecks both the slot and provenance before publishing.
+    pub fn for_each_sources(&self, slot: &InsertionSlot) -> Result<Vec<&Id>, EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        self.available_sources(slot_cursor(self.document(), slot)?, Scalar::List, None)
+    }
+
+    fn available_sources(
+        &self,
+        cursor: Cursor<'_>,
+        kind: Scalar,
+        excluded: Option<&Id>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
+        let mut captured = None;
+        validate_sequence(
+            document,
+            document.body(),
+            &mut HashSet::new(),
+            Sequence::Root,
+            0,
+            &mut |here, available| {
+                if here == cursor {
+                    captured = Some(available.clone());
+                }
+            },
+        )?;
+        let available = captured.ok_or(EditError::InvalidScope)?;
+        Ok(document
+            .variables()
+            .iter()
+            .filter(|variable| {
+                variable.ty == kind
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                    && excluded != Some(&variable.id)
+                    && available.contains(&variable.id)
+            })
+            .map(|variable| &variable.id)
+            .collect())
+    }
+
     /// Explain the exact existing prior-Text source query. The original query
     /// authenticates the field and live insertion/saved coordinate first.
     /// This projection adds reasons, not field, type, scope or Runtime grants.
@@ -170,16 +423,19 @@ impl EditorSession {
         };
         // A declared output is not a proof of a usable writer. This scan
         // exists solely to justify the negative no-declared-writer reason.
-        let declared_writers: HashSet<_> = all_nodes(document.body())
-            .filter_map(|node| match node {
+        let mut declared_writers = HashSet::new();
+        for node in all_nodes(document.body()) {
+            match node {
                 Node::Action {
                     action: Action::Catalog(action),
                     ..
-                } => Some(action.bindings().outputs.values()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
+                } => declared_writers.extend(action.bindings().outputs.values()),
+                Node::ForEach { item, .. } => {
+                    declared_writers.insert(item);
+                }
+                _ => {}
+            }
+        }
         Ok(document
             .variables()
             .iter()
@@ -226,15 +482,12 @@ pub(super) fn slot_cursor<'a>(
             .iter()
             .find(|node| node.id() == &step.parent)
             .ok_or(EditError::InvalidScope)?;
-        let (then_body, else_body) = parent.if_branches().ok_or(EditError::InvalidScope)?;
+
         location = Sequence::Branch {
             parent: parent.id(),
             branch: step.branch,
         };
-        body = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
-        };
+        body = parent.branch(step.branch).ok_or(EditError::InvalidScope)?;
     }
     let index = slot.index_in(body)?;
     Ok(body
@@ -242,25 +495,130 @@ pub(super) fn slot_cursor<'a>(
         .map_or(Cursor::End(location), |node| Cursor::Before(node.id())))
 }
 
-fn produces_text(action: &str, version: u32) -> bool {
-    matches!(
-        (action, version),
-        ("text.trim" | "text.replace" | "text.case", 1)
-    )
-}
-
+/// Exact directed Text consumers. A structured output is not a Text producer
+/// merely because its input accepts a prior-produced Text reference.
 pub(super) fn consumer_field(action: &str, version: u32, key: &str) -> bool {
     matches!(
         (action, version, key),
-        ("text.trim" | "text.case", 1, "text")
-            | ("text.replace", 1, "text" | "from" | "to")
+        (
+            "text.trim" | "text.sanitize_filename" | "data.parse_json",
+            1,
+            "text"
+        ) | ("text.replace", 1, "text" | "from" | "to")
+            | ("text.split", 1, "text" | "delimiter")
             | (catalog::TEXT_COMPARE_ID, 1, "left" | "right")
+            | ("text.join", 1, "delimiter")
+            | ("text.regex", 1, "text" | "pattern")
+            | ("text.length" | "text.case", 1, "text")
     )
+}
+
+/// Shared definite-assignment types. Text remains exact and structured
+/// values can only be consumed by the specifically approved directed fields.
+pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Option<Scalar> {
+    if let Some(operation) = crate::text_index::Operation::resolve(action, version) {
+        return operation.input_type(key);
+    }
+    if consumer_field(action, version, key) {
+        return Some(Scalar::Text);
+    }
+    if let Some(operation) = crate::date_ops::DateOperation::from_identity(action, version) {
+        return operation.is_date_input(key).then_some(Scalar::Date);
+    }
+    if let Some(operation) = crate::list_text::ListTextOperation::from_identity(action, version) {
+        return operation.input_type(key);
+    }
+    match (action, version, key) {
+        ("data.extract_json", 2, "value") => Some(Scalar::Json),
+        ("text.join", 1, "parts") => Some(Scalar::List),
+        _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
+            |operation| {
+                if operation.integer_input(key) {
+                    Some(Scalar::Integer)
+                } else if operation.boolean_input(key) {
+                    Some(Scalar::Boolean)
+                } else {
+                    None
+                }
+            },
+        ),
+    }
+}
+
+pub(super) fn structured_producer_type(
+    action: &str,
+    version: u32,
+    output_key: &str,
+) -> Option<Scalar> {
+    if let Some(operation) = crate::date_ops::DateOperation::from_identity(action, version) {
+        return operation
+            .output_fields()
+            .iter()
+            .find_map(|(key, ty)| (*key == output_key).then_some(*ty));
+    }
+    if let Some(operation) = crate::text_index::Operation::resolve(action, version) {
+        let (key, ty) = operation.output();
+        return (key == output_key).then_some(ty);
+    }
+    if let Some(operation) = crate::list_text::ListTextOperation::from_identity(action, version) {
+        let (key, ty) = operation.output();
+        return (output_key == key).then_some(ty);
+    }
+    match (action, version, output_key) {
+        ("data.parse_json", 1, "value") | ("data.extract_json", 2, "value") => Some(Scalar::Json),
+        ("date.add" | "date.boundary" | "date.parse", 1, "date") => Some(Scalar::Date),
+        ("text.split", 1, "parts") | ("text.regex", 1, "matches") => Some(Scalar::List),
+        (catalog::TEXT_COMPARE_ID, 1, "result") => Some(Scalar::Boolean),
+        ("text.length", 1, "length") => Some(Scalar::Integer),
+        _ if output_key == "result" => {
+            crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {
+                if operation.output_integer() {
+                    Scalar::Integer
+                } else {
+                    Scalar::Boolean
+                }
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The Catalog decides: every pure step with this Text output proves it for
+/// later steps, so a new action needs no entry here. Text Format is the one
+/// exception, because its template is still opaque and no run can produce it.
+fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
+    if (action, version) == ("text.format", 1) {
+        return false;
+    }
+    let Ok(entry) = catalog::resolve(action, Some(version)) else {
+        return false;
+    };
+    let Kind::Action(step) = &entry.kind else {
+        return false;
+    };
+    step.effect == Effect::Pure
+        && step.capabilities.is_empty()
+        && step.fields.iter().any(|Field { key, role, ty, .. }| {
+            (*key, role, ty) == (output_key, &Role::Output, &FieldType::Text)
+        })
+}
+
+fn scalar_set_value(action: &str, version: u32, key: &str) -> bool {
+    (action, version, key)
+        == (
+            crate::SET_VARIABLE_ID,
+            crate::SET_VARIABLE_SCALAR_VERSION,
+            "value",
+        )
+}
+
+fn guarded_consumer_field(action: &str, version: u32, key: &str) -> bool {
+    flow_consumer_type(action, version, key).is_some() || scalar_set_value(action, version, key)
 }
 
 fn catalog_action_has_read(document: &WorkflowDocument, node: &super::CatalogAction) -> bool {
     node.bindings().inputs.iter().any(|(key, input)| {
-        consumer_field(node.id, node.version, key) && is_produced_reference(document, input)
+        guarded_consumer_field(node.id, node.version, key) && is_produced_reference(document, input)
     })
 }
 
@@ -286,14 +644,16 @@ fn action_has_read(document: &WorkflowDocument, action: &Action) -> bool {
 }
 
 pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
-    all_nodes(document.body()).any(|node| {
-        matches!(node, Node::Action { action, .. }
-        if action_has_read(document, action))
+    all_nodes(document.body()).any(|node| match node {
+        Node::ForEach { .. } => true,
+        Node::Action { action, .. } => action_has_read(document, action),
+        _ => false,
     })
 }
 
 pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) -> bool {
     match command {
+        Command::InsertForEach { .. } => true,
         Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
             action_has_read(document, action)
         }
@@ -313,7 +673,9 @@ pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) ->
                         },
                 },
             ..
-        } => consumer_field(action, *version, key) && is_produced_reference(document, input),
+        } => {
+            guarded_consumer_field(action, *version, key) && is_produced_reference(document, input)
+        }
         _ => false,
     }
 }
@@ -322,6 +684,7 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), EditError> {
     if !has_reads(document) {
         return Ok(());
     }
+    validate_loop_declarations(document)?;
     let mut available = HashSet::new();
     validate_sequence(
         document,
@@ -331,6 +694,148 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), EditError> {
         0,
         &mut |_, _| {},
     )
+}
+
+// Item IDs are reserved for a single lexical binder, including on cold
+// decode. Only reads checked by the definite-assignment walk can use them.
+fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditError> {
+    let mut items = HashSet::new();
+    for node in all_nodes(document.body()) {
+        if let Node::ForEach {
+            id,
+            item,
+            items: source,
+            ..
+        } = node
+        {
+            let indexed = |id: &Id| {
+                document
+                    .variables
+                    .by_id
+                    .get(id)
+                    .map(|i| &document.variables.ordered[*i])
+            };
+            if !items.insert(item)
+                || item == document.id()
+                || id == source
+                || !indexed(item).is_some_and(|v| v.ty == Scalar::Text && v.scope == Scope::Local)
+                || !indexed(source).is_some_and(|v| v.ty == Scalar::List)
+            {
+                return Err(EditError::InvalidScope);
+            }
+        }
+    }
+    if !items.is_empty() {
+        for node in all_nodes(document.body()) {
+            if items.contains(node.id()) {
+                return Err(EditError::InvalidScope);
+            }
+            if let Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } = node
+            {
+                if action
+                    .bindings()
+                    .outputs
+                    .values()
+                    .any(|id| items.contains(id))
+                    || action.bindings().inputs.iter().any(|(key, input)| {
+                        matches!(input, Input::Variable(id) if items.contains(id))
+                            && !guarded_consumer_field(action.id, action.version, key)
+                    })
+                {
+                    return Err(EditError::InvalidScope);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply what one Catalog step proves, or revokes, about its destinations.
+fn publish_outputs<'a>(
+    document: &WorkflowDocument,
+    action: &'a super::CatalogAction,
+    available: &mut HashSet<&'a Id>,
+) -> Result<(), EditError> {
+    let bindings = action.bindings();
+    let set_kind = if (action.id, action.version)
+        == (crate::SET_VARIABLE_ID, crate::SET_VARIABLE_SCALAR_VERSION)
+    {
+        Some(crate::set_variable_scalar_type(
+            bindings,
+            document.variables(),
+        )?)
+    } else {
+        None
+    };
+    // Any other writer invalidates earlier proven provenance.
+    // Set v1 admits only a literal Text producer.
+    let set_text = (action.id, action.version) == (crate::SET_VARIABLE_ID, 1)
+        && crate::set_variable_text_fields().is_some_and(|[input, output]| {
+            bindings.inputs.len() == 1
+                && bindings.outputs.len() == 1
+                && matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
+                && bindings.outputs.contains_key(output.key)
+        });
+    for (key, destination) in &bindings.outputs {
+        // Never infer types or provenance from metadata alone.
+        let producer = if scalar_set_value(action.id, action.version, key) {
+            set_kind
+        } else if text_producer(action.id, action.version, key) || set_text {
+            Some(Scalar::Text)
+        } else {
+            structured_producer_type(action.id, action.version, key)
+        };
+        let typed_destination = document
+            .variables
+            .by_id
+            .get(destination)
+            .map(|index| &document.variables.ordered[*index])
+            .is_some_and(|variable| {
+                Some(variable.ty) == producer
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+            });
+        if typed_destination {
+            available.insert(destination);
+        } else {
+            available.remove(destination);
+        }
+    }
+    Ok(())
+}
+
+/// The facts left after `nodes`, without checking their reads. Every node is
+/// visited once, so checking nested loops stays bounded by the control depth.
+fn facts_after<'a>(
+    document: &WorkflowDocument,
+    nodes: &'a [Node],
+    available: &mut HashSet<&'a Id>,
+    depth: usize,
+) -> Result<(), EditError> {
+    if depth > crate::workflow::MAX_JSON_DEPTH {
+        return Err(EditError::InvalidScope);
+    }
+    for node in nodes {
+        if let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = node
+        {
+            publish_outputs(document, action, available)?;
+        } else if let Node::ForEach { body, .. } = node {
+            let mut inside = available.clone();
+            facts_after(document, body, &mut inside, depth + 1)?;
+            available.retain(|id| inside.contains(id));
+        } else if let Some((then_body, else_body)) = node.if_branches() {
+            let mut other = available.clone();
+            facts_after(document, then_body, available, depth + 1)?;
+            facts_after(document, else_body, &mut other, depth + 1)?;
+            available.retain(|id| other.contains(id));
+        }
+    }
+    Ok(())
 }
 
 fn validate_sequence<'a>(
@@ -354,16 +859,42 @@ fn validate_sequence<'a>(
                 ..
             } => {
                 let bindings = action.bindings();
+                let set_kind = if (action.id, action.version)
+                    == (crate::SET_VARIABLE_ID, crate::SET_VARIABLE_SCALAR_VERSION)
+                {
+                    Some(crate::set_variable_scalar_type(
+                        bindings,
+                        document.variables(),
+                    )?)
+                } else {
+                    None
+                };
                 for (key, input) in &bindings.inputs {
-                    if !consumer_field(action.id, action.version, key)
-                        || !is_produced_reference(document, input)
-                    {
+                    let ty = if scalar_set_value(action.id, action.version, key) {
+                        set_kind
+                    } else {
+                        flow_consumer_type(action.id, action.version, key)
+                    };
+                    let Some(ty) = ty else {
+                        continue;
+                    };
+                    if !is_produced_reference(document, input) {
                         continue;
                     }
                     let Input::Variable(source) = input else {
                         unreachable!()
                     };
-                    if !available.contains(source)
+                    let typed_source = document
+                        .variables
+                        .by_id
+                        .get(source)
+                        .map(|index| &document.variables.ordered[*index])
+                        .is_some_and(|variable| {
+                            variable.ty == ty
+                                && matches!(variable.scope, Scope::Local | Scope::Output)
+                        });
+                    if !typed_source
+                        || !available.contains(source)
                         || bindings
                             .outputs
                             .values()
@@ -372,31 +903,44 @@ fn validate_sequence<'a>(
                         return Err(EditError::InvalidScope);
                     }
                 }
-                // Any other writer invalidates earlier proven provenance.
-                // Only exact supported Text producer Actions can create
-                // this authoring fact; no effects or generic output authority.
-                // Set Variable is admitted as a *producer* in the existing
-                // exact literal-Text subset only. It is not a new source mode
-                // or an interpretation of Catalog Any.
-                let set_text = (action.id, action.version) == (crate::SET_VARIABLE_ID, 1)
-                    && crate::set_variable_text_fields().is_some_and(|[input, output]| {
-                        bindings.inputs.len() == 1
-                            && bindings.outputs.len() == 1
-                            && matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
-                            && bindings.outputs.contains_key(output.key)
-                    });
-                for destination in bindings.outputs.values() {
-                    if produces_text(action.id, action.version) || set_text {
-                        available.insert(destination);
-                    } else {
-                        available.remove(destination);
-                    }
-                }
+                publish_outputs(document, action, available)?;
             }
             Node::Action {
                 action: Action::Log { .. },
                 ..
             } => (),
+            Node::ForEach {
+                id,
+                items,
+                item,
+                body,
+            } => {
+                // Only known List<Text> producers enter this set. A generic
+                // List declaration or a FilePath list does not qualify.
+                if !available.contains(items) || depth >= crate::MAX_CONTROL_DEPTH {
+                    return Err(EditError::InvalidScope);
+                }
+                // A later round starts with what the previous one left behind.
+                let mut after = available.clone();
+                facts_after(document, body, &mut after, depth + 1)?;
+                let mut inside = available.clone();
+                inside.retain(|id| after.contains(id));
+                inside.insert(item);
+                validate_sequence(
+                    document,
+                    body,
+                    &mut inside,
+                    Sequence::Branch {
+                        parent: id,
+                        branch: Branch::Body,
+                    },
+                    depth + 1,
+                    observe,
+                )?;
+                // The body may execute zero times. Retain only facts also
+                // true on the empty path, including revocation by a writer.
+                available.retain(|id| inside.contains(id));
+            }
             Node::If {
                 id,
                 then_body,
