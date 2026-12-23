@@ -105,7 +105,7 @@ impl From<TextError> for Failure {
     fn from(err: TextError) -> Self {
         match err {
             TextError::Unsupported => Self::UnsupportedAction,
-            TextError::TooLarge => Self::Limit,
+            TextError::TooLarge | TextError::TooManyParts => Self::Limit,
             TextError::EmptyPattern => Self::EmptyPattern,
             TextError::Wait(reason) => Self::Wait(reason),
             _ => Self::InvalidBinding,
