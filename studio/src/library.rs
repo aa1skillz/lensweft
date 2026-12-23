@@ -1991,7 +1991,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                89
+                90
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);

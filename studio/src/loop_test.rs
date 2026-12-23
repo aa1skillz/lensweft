@@ -21,6 +21,9 @@ fn draw(cx: &mut VisualTestContext) {
 fn keys(cx: &mut VisualTestContext, strokes: &str) {
     for stroke in strokes.split(' ') {
         cx.simulate_keystrokes(stroke);
+        // Cards and + slots act when the key is let go, as on a real keyboard.
+        let keystroke = gpui::Keystroke::parse(stroke).unwrap();
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
         draw(cx);
     }
 }
