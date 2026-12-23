@@ -46,6 +46,11 @@ impl Example {
                         then_body,
                         else_body,
                         ..
+                    }
+                    | Node::IfV2 {
+                        then_body,
+                        else_body,
+                        ..
                     } => {
                         collect(then_body, actions);
                         collect(else_body, actions);

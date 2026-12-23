@@ -263,17 +263,11 @@ fn containing_block<'a>(draft: &'a Draft, scope: &[BranchStep]) -> Option<Sequen
     }
     let mut sequence = draft.root();
     for step in scope {
-        let Node::If {
-            then_body,
-            else_body,
-            ..
-        } = sequence
+        let (then_body, else_body) = sequence
             .nodes
             .iter()
             .find(|node| node.id() == &step.parent)?
-        else {
-            return None;
-        };
+            .if_branches()?;
         sequence = sequence.branch(
             &step.parent,
             step.branch,
@@ -290,6 +284,11 @@ fn block_members<'a>(nodes: &'a [Node], output: &mut HashSet<&'a Id>) {
     for node in nodes {
         output.insert(node.id());
         if let Node::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | Node::IfV2 {
             then_body,
             else_body,
             ..
@@ -566,7 +565,9 @@ impl Studio {
     }
 
     fn navigable(&self, cx: &App) -> bool {
+        // The pointer listeners sit on the window, above any dialog's occlusion.
         !self.blocked(cx)
+            && !self.variables_over_workbench()
             && self.workbench.drawer.is_none()
             && self.workbench.drag.is_none()
             && self.flow_bounds().is_some()
@@ -4385,6 +4386,59 @@ mod selection_fit_tests {
             test.simulate_keystrokes("alt-3");
             draw(test);
             assert!(test.debug_bounds("readable-fit-feedback").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn a_refused_zoom_keeps_the_live_fit_return(cx: &mut TestAppContext) {
+        for compact in [false, true] {
+            let (studio, test) = mount_block(cx, compact);
+            for _ in 0..20 {
+                test.dispatch_action(ZoomIn);
+                draw(test);
+            }
+            let before = studio.read_with(test, |s, _| {
+                assert!(s.camera == Camera::Manual(MAX));
+                s.camera_pose()
+            });
+            // One card still fits at the ceiling, so Fit keeps this zoom and
+            // only centers the card. That leaves a live Return at a hard limit.
+            let fit = test.debug_bounds("view.fit-selection").unwrap();
+            test.simulate_click(fit.center(), Default::default());
+            draw(test);
+            let (framed, receipt, pane) = studio.read_with(test, |s, _| {
+                (
+                    s.camera_pose(),
+                    s.navigation
+                        .fit_return
+                        .borrow()
+                        .clone()
+                        .expect("live Return"),
+                    s.flow_bounds().unwrap(),
+                )
+            });
+            assert!(framed.camera == Camera::Manual(MAX) && framed != before);
+            test.simulate_event(gpui::ScrollEvent {
+                position: pane.center(),
+                modifiers: gpui::Modifiers::control(),
+                delta: gpui::ScrollDelta::Lines(point(0., 1.)),
+                ..Default::default()
+            });
+            draw(test);
+            studio.read_with(test, |s, _| {
+                assert!(s.camera_pose() == framed);
+                assert!(
+                    s.navigation
+                        .fit_return
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|live| Rc::ptr_eq(live, &receipt))
+                );
+            });
+            let back = test.debug_bounds("view.return-from-local-fit").unwrap();
+            test.simulate_click(back.center(), Default::default());
+            draw(test);
+            assert!(studio.read_with(test, |s, _| s.camera_pose() == before));
         }
     }
 

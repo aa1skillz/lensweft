@@ -309,173 +309,45 @@ impl Studio {
     pub(in crate::studio) fn saved_file_write_text_path_properties(
         &self,
         draft: &Draft,
-        action: &Action,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let saved = current(draft)?;
-        let names = name_counts(draft.document().variables());
-        let destination_label = self.locale.label(OUTPUT_LABEL);
-        let caption = binding_choice_label(
-            destination_label,
-            &variable_label(saved.destination, &names),
-            binding_relationship(saved.destination, saved.output, self.locale),
-        );
-        let output_button = editable_output(draft).and_then(|output| {
-            self.pinned_saved_field_button(
-                draft,
-                (&*ENTRY, output),
-                "file-write-saved-edit-destination",
-                1,
-                theme,
-                cx,
-            )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::property_value(
-                    execution_status(action, self.locale),
-                    theme,
-                ))
-                .child(self.pinned_saved_field_button(
-                    draft,
-                    (&*ENTRY, saved.path),
-                    "file-write-saved-edit-path",
-                    0,
-                    theme,
-                    cx,
-                )?)
-                .child(
-                    Self::property_value(&caption, theme)
-                        .id("file-write-saved-result-passive")
-                        .debug_selector(|| "file-write-saved-result-passive".into()),
-                )
-                .children(output_button)
-                .child(Self::property_value(
-                    self.locale.label(Msg::Source(
-                        "Collision policy · Fail if destination exists",
-                        "Chính sách xung đột · Báo lỗi nếu đích đã tồn tại",
-                    )),
-                    theme,
-                ))
-                .children(text_operand(draft).and_then(|(field, value)| {
-                    let mode = self.locale.label(match value {
-                        Input::Text(_) => Msg::EaModeValue,
+        let [_, _, collision, ..] = file_write_text_authoring_fields()?;
+        let mut fields = vec![
+            SavedField::new(saved.path).open(Some(&*ENTRY), "file-write-saved-edit-path", 0),
+            SavedField::new(collision).value(self.locale.label(Msg::Source(
+                "Fail if destination exists",
+                "Báo lỗi nếu đích đã tồn tại",
+            ))),
+            SavedField::new(saved.output)
+                .name(self.locale.label(OUTPUT_LABEL))
+                .passive("file-write-saved-result-passive")
+                .open(
+                    editable_output(draft).map(|_| &*ENTRY),
+                    "file-write-saved-edit-destination",
+                    1,
+                ),
+        ];
+        if let Some((field, value)) = text_operand(draft) {
+            fields.push(
+                SavedField::new(field)
+                    .value(self.locale.label(match value {
                         Input::Variable(_) => Msg::EaModeVariable,
-                        _ => return None,
-                    });
-                    let caption = binding_choice_label(self.locale.label(TEXT_LABEL), mode, None);
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                Self::property_value(&caption, theme)
-                                    .id("file-write-saved-text-passive")
-                                    .debug_selector(|| "file-write-saved-text-passive".into()),
-                            )
-                            .child(self.pinned_saved_field_button(
-                                draft,
-                                (&*ENTRY, field),
-                                "file-write-saved-edit-text",
-                                2,
-                                theme,
-                                cx,
-                            )?),
-                    )
-                }))
-                .children(encoding_state(draft).and_then(|(field, explicit)| {
-                    let caption = binding_choice_label(
-                        self.locale.label(Msg::FieldEncoding),
-                        self.locale.label(encoding_label(explicit)),
-                        None,
-                    );
-                    Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                Self::property_value(&caption, theme)
-                                    .id("file-write-saved-encoding-passive")
-                                    .debug_selector(|| "file-write-saved-encoding-passive".into()),
-                            )
-                            .child(self.pinned_saved_field_button(
-                                draft,
-                                (&*ENTRY, field),
-                                "file-write-saved-edit-encoding",
-                                3,
-                                theme,
-                                cx,
-                            )?),
-                    )
-                }))
-                .children(
-                    all_current(draft, &ENTRY)
-                        .then(|| draft.binding_target())
-                        .flatten()
-                        .map(|target| {
-                            let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
-                            let handle = self.edit_all_focus.clone();
-                            let opener = handle.clone();
-                            let bounds = Rc::clone(&self.edit_all_bounds);
-                            button(
-                                theme,
-                                format!(
-                                    "file-write-saved-all-{:p}-{}",
-                                    Rc::as_ptr(&pin.session),
-                                    pin.revision
-                                ),
-                            )
-                            .debug_selector(|| "file-write-saved-edit-all".into())
-                            .track_focus(&handle)
-                            .relative()
-                            .child(
-                                canvas(
-                                    move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
-                                    |_, (), _, _| {},
-                                )
-                                .absolute()
-                                .inset_0(),
-                            )
-                            .aria_label(self.locale.label(Msg::FormEditAllMenu))
-                            .child(self.locale.label(Msg::FormEditAllMenu))
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    if this.blocked(cx)
-                                        || this.binding_lens.is_some()
-                                        || this.variables.is_some()
-                                        || this.test_panel.is_some()
-                                        || this.live_presentation.is_some()
-                                        || this.debugger.is_some()
-                                        || !this.show_panel(Panel::Properties, window)
-                                        || !opener.is_rendered(window)
-                                        || !pin.matches(this)
-                                        || this
-                                            .document
-                                            .editable()
-                                            .and_then(Draft::binding_target)
-                                            .as_ref()
-                                            != Some(&target)
-                                    {
-                                        return;
-                                    }
-                                    this.edit_fields(
-                                        &ENTRY,
-                                        FormMode::All,
-                                        opener.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            ))
-                        }),
-                )
-                .into_any_element(),
-        )
+                        _ => Msg::EaModeValue,
+                    }))
+                    .passive("file-write-saved-text-passive")
+                    .open(Some(&*ENTRY), "file-write-saved-edit-text", 2),
+            );
+        }
+        if let Some((field, explicit)) = encoding_state(draft) {
+            fields.push(
+                SavedField::new(field)
+                    .value(self.locale.label(encoding_label(explicit)))
+                    .passive("file-write-saved-encoding-passive")
+                    .open(Some(&*ENTRY), "file-write-saved-edit-encoding", 3),
+            );
+        }
+        self.saved_fields(draft, fields, theme, cx)
     }
 }

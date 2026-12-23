@@ -162,12 +162,7 @@ fn analyze_sequence(
             before_gap = active_sessions(&created, &by_id);
         }
         let Node::Action { id, action } = step else {
-            if let Node::If {
-                then_body,
-                else_body,
-                ..
-            } = step
-            {
+            if let Some((then_body, else_body)) = step.if_branches() {
                 if let Some(node) = all_nodes(then_body)
                     .chain(all_nodes(else_body))
                     .find(|node| matches!(node, Node::Action { action, .. } if session_action(action.id())))

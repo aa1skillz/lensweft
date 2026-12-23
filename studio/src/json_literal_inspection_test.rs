@@ -107,7 +107,8 @@ fn json_properties_reports_original_grapheme_location_and_opens_editor_there(
                 1
             );
             assert!(
-                !tree.to_string().contains('@'),
+                // The header names the Action as id@version; the value is `: @`.
+                !tree.to_string().contains(": @"),
                 "no committed source value in passive AX"
             );
             let focus = studio.read(c).message_focus.clone();

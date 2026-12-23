@@ -15,14 +15,7 @@ pub(super) fn selected_scope(draft: &Draft, selected: &Id, locale: Locale) -> Op
             .nodes
             .iter()
             .find(|node| node.id() == &step.parent)?;
-        let Node::If {
-            then_body,
-            else_body,
-            ..
-        } = owner
-        else {
-            return None;
-        };
+        let (then_body, else_body) = owner.if_branches()?;
         let title = draft.localized_title(owner, locale);
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title = if title.is_empty() {
@@ -453,6 +446,102 @@ mod tests {
             s.push_str(&format!(" › {name} · {branch}"));
         }
         s
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn mounted_typed_if_properties_are_read_only_and_both_branches_keep_their_scope(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use lensweft_editor::{
+            Action, EditorSession, IfV2Condition, Scalar, Scope, Variable, WorkflowDocument,
+            workflow::WorkflowDraft,
+        };
+        let id = |name| Id::new(name).unwrap();
+        let condition = id("check");
+        let flag = id("flag");
+        let then = id("approve");
+        let otherwise = id("decline");
+        let leaf = |id| Node::Action {
+            id,
+            action: Action::Log {
+                message: "Review only".into(),
+            },
+        };
+        let doc = WorkflowDocument::with_variables(
+            id("typed_scope"),
+            1,
+            vec![Node::IfV2 {
+                id: condition.clone(),
+                condition: IfV2Condition::Variable(flag.clone()),
+                then_body: vec![leaf(then.clone())],
+                else_body: vec![leaf(otherwise.clone())],
+            }],
+            vec![Variable {
+                id: flag.clone(),
+                name: "Approval flag".into(),
+                ty: Scalar::Boolean,
+                scope: Scope::Input,
+            }],
+        )
+        .unwrap();
+        let mut draft = Draft::new(WorkflowDraft::new("Review", EditorSession::new(doc)));
+        let lens = crate::studio::binding_lens_query::inspect_declaration(&draft, &flag).unwrap();
+        assert_eq!(lens.typed_if_conditions, 1);
+        assert_eq!(lens.total, 0);
+        assert!(
+            lens.uses.is_empty(),
+            "an authored condition is not a Catalog edit route"
+        );
+        for (node, branch, suffix) in [
+            (&then, Branch::Then, "Then branch"),
+            (&otherwise, Branch::Else, "Else branch"),
+        ] {
+            let slot = draft.sequence_edge(node, false).unwrap();
+            assert_eq!(slot.scope.len(), 1);
+            assert_eq!(slot.scope[0].parent, condition);
+            assert_eq!(slot.scope[0].branch, branch);
+            assert!(
+                selected_scope(&draft, node, Locale::En)
+                    .unwrap()
+                    .ends_with(suffix)
+            );
+        }
+        draft.selected = Some(condition);
+        let bytes = draft.workflow_bytes();
+        let history = draft.editor().history_state();
+        cx.update(bind_keys);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        cx.simulate_accessibility_activation();
+        studio.update_in(cx, |s, w, c| {
+            s.document = Document::Editable(Box::new(draft));
+            s.document_session = Rc::new(());
+            s.locale = Locale::En;
+            w.activate_window();
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+            c.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+        assert!(
+            cx.debug_bounds("properties-typed-condition-read-only")
+                .is_some()
+        );
+        assert!(
+            cx.debug_bounds("if-condition").is_none(),
+            "no legacy toggle for Typed If"
+        );
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.workflow_bytes(), bytes);
+            assert_eq!(draft.editor().history_state(), history);
+        });
     }
 
     #[test]

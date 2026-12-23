@@ -36,13 +36,12 @@ pub(super) fn writable_destination<'a>(
     presentation.selected_writable_destination(field, variables, id)
 }
 
-struct Current<'a> {
+struct Current {
     field: &'static Field,
-    chosen: &'a Variable,
     has_alternative: bool,
 }
 
-fn current(draft: &Draft) -> Option<Current<'_>> {
+fn current(draft: &Draft) -> Option<Current> {
     let [_, _, field] = saved_regex_input::current(draft)?;
     let Node::Action {
         action: Action::Catalog(node),
@@ -66,7 +65,6 @@ fn current(draft: &Draft) -> Option<Current<'_>> {
     });
     Some(Current {
         field,
-        chosen,
         has_alternative,
     })
 }
@@ -76,47 +74,12 @@ pub(super) fn editable(draft: &Draft) -> Option<(&'static Entry, &'static Field)
     current.has_alternative.then_some((&*ENTRY, current.field))
 }
 
-impl Studio {
-    pub(super) fn saved_regex_destination_properties(
-        &self,
-        draft: &Draft,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let current = current(draft)?;
-        let caption = binding_choice_label(
-            label(current.field, self.locale),
-            &saved_parse_json_destination::caption(current.chosen),
-            binding_relationship(current.chosen, current.field, self.locale),
-        );
-        let opener = if current.has_alternative {
-            self.pinned_saved_field_button(
-                draft,
-                (&*ENTRY, current.field),
-                "edit-regex-matches-destination",
-                2,
-                theme,
-                cx,
-            )
-        } else {
-            None
-        };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(
-                    div()
-                        .id("saved-regex-matches-caption")
-                        .role(Role::Label)
-                        .when(!current.has_alternative, |d| {
-                            d.debug_selector(|| "saved-regex-matches-passive".into())
-                        })
-                        .child(caption),
-                )
-                .children(opener)
-                .into_any_element(),
-        )
-    }
+pub(super) fn saved_field(draft: &Draft) -> Option<SavedField> {
+    let current = current(draft)?;
+    let row = SavedField::new(current.field);
+    Some(if current.has_alternative {
+        row.open(Some(&*ENTRY), "edit-regex-matches-destination", 2)
+    } else {
+        row.passive("saved-regex-matches-passive")
+    })
 }

@@ -298,14 +298,14 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
     let before = snapshot(&studio, cx);
     open_live_insert_for_footer_witness(cx, "a c s v");
     cx.simulate_keystrokes("shift-tab enter");
-    let assert_row = |cx: &mut VisualTestContext, index: usize, expected: &str| {
+    let assert_row = |cx: &mut VisualTestContext, index: usize, control: usize, expected: &str| {
         cx.update(|w, app| {
             let picker = studio.read(app).picker.as_ref().unwrap();
             let Phase::Bindings(form) = &picker.phase else {
                 panic!("expected a binding form");
             };
             assert_eq!(picker.error, Some(expected));
-            assert!(form.controls(app)[index].is_focused(w), "field {index}");
+            assert!(form.controls(app)[control].is_focused(w), "field {index}");
             let row = form.scroll.bounds_for_item(index + 2).unwrap();
             let offset = form.scroll.offset().y;
             assert!(row.top() + offset >= form.scroll.bounds().top());
@@ -313,9 +313,10 @@ fn required_path_and_destination_reveal_the_actionable_control(cx: &mut TestAppC
         });
         assert_eq!(snapshot(&studio, cx), before);
     };
-    assert_row(cx, 0, "Enter a file path.");
+    assert_row(cx, 0, 0, "Enter a file path.");
     cx.simulate_keystrokes("x enter");
-    assert_row(cx, 3, "Choose a DataTable destination.");
+    // The path row has a second control, its file dialog.
+    assert_row(cx, 3, 4, "Choose a DataTable destination.");
     studio.read_with(cx, |s, _| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
             panic!("expected the existing CSV destination selector");
@@ -782,7 +783,7 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
 fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestAppContext) {
     let (studio, cx) = setup_insert_footer_witness(cx);
     open_live_insert_for_footer_witness(cx, "a r e a d");
-    cx.simulate_keystrokes("x tab tab");
+    cx.simulate_keystrokes("x tab tab tab");
     add_after_live_insert_destination(&studio, cx, "file.read_text", "space", "file_result");
     let open_encoding = |cx: &mut VisualTestContext| {
         let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
@@ -3605,10 +3606,10 @@ fn file_read_text_imported_empty_encoding_survives_supported_single_field_edits(
     cx.simulate_keystrokes("escape");
     assert_eq!(snapshot(&studio, cx), before);
 
-    // File actions expose individual fields, not the Text/Data Edit All action.
+    // The saved step also opens whole; this test edits one field at a time.
     assert!(
-        cx.debug_bounds("edit-all-fields").is_none(),
-        "Read Text must remain an individual-field editor"
+        cx.debug_bounds("edit-all-fields").is_some(),
+        "Read Text offers its fields together as well as one by one"
     );
     dv21_click(cx, "file-edit-2");
     cx.update(|w, app| {
@@ -3946,6 +3947,138 @@ fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying
         assert_eq!(body(&restored.0), body(&original.0));
         assert_eq!(restored.1, original.1);
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn edit_all_marks_each_changed_field_and_resets_only_that_field(app: &mut TestAppContext) {
+    app.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let frame = |cx: &mut VisualTestContext| {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                w.simulate_next_frame(c);
+            });
+        }
+    };
+    for (locale, viewport) in [
+        (Locale::En, size(px(1280.), px(800.))),
+        (Locale::Vi, size(px(352.), px(420.))),
+    ] {
+        let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        studio.update_in(cx, |s, w, c| {
+            let OpenedWorkflow::Editable(workflow) =
+                decode(include_bytes!("../samples/repair-text.lwflow")).unwrap()
+            else {
+                panic!("exact saved Text Replace fixture");
+            };
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("clean_label").unwrap());
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+            w.focus(&s.search_trigger, c);
+            c.notify();
+        });
+        frame(cx);
+        if cx.debug_bounds("file-edit-3").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            frame(cx);
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
+        let before = snapshot(&studio, cx);
+        cx.update(|w, c| w.focus(&studio.read(c).file_focus[3].clone(), c));
+        cx.simulate_keystrokes("tab enter");
+        frame(cx);
+        let value = |cx: &mut VisualTestContext, index: usize| {
+            studio.read_with(cx, |s, c| {
+                let input = dv21_form(s).rows[index].literal().unwrap();
+                input.read(c).value().to_owned()
+            })
+        };
+        let changed = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, c| {
+                let form = dv21_form(s);
+                (0..form.rows.len())
+                    .filter(|&index| form.reset_focus(index, c).is_some())
+                    .collect::<Vec<_>>()
+            })
+        };
+        let saved = [value(cx, 0), value(cx, 1)];
+        assert!(changed(cx).is_empty());
+        assert!(cx.debug_bounds("field-changed-0").is_none());
+        let row = |cx: &mut VisualTestContext| cx.debug_bounds("r4-config-field-row-0").unwrap();
+        let height = row(cx).size.height;
+
+        // The marker and its reset fit the field, and the field keeps its size.
+        cx.simulate_input("New source");
+        frame(cx);
+        assert_eq!(changed(cx), [0]);
+        assert_eq!(row(cx).size.height, height);
+        let mark = cx.debug_bounds("field-changed-0").unwrap();
+        let reset = cx.debug_bounds("field-reset-0").unwrap();
+        assert!(mark.right() <= reset.left() && reset.right() <= row(cx).right());
+        assert!(reset.size.width >= px(24.) && reset.size.height >= px(24.));
+
+        // Tab still walks from field to field; Alt+Backspace resets this one.
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        dv21_check_focus(&studio, cx, |s, c| {
+            dv21_form(s).rows[1].literal().unwrap().focus_handle(c)
+        });
+        cx.simulate_input("New find");
+        frame(cx);
+        assert_eq!(changed(cx), [0, 1]);
+        cx.simulate_keystrokes("alt-backspace");
+        frame(cx);
+        assert_eq!(changed(cx), [0]);
+        assert_eq!(value(cx, 1), saved[1]);
+        assert_eq!(value(cx, 0), format!("{}New source", saved[0]));
+        dv21_check_focus(&studio, cx, |s, c| {
+            dv21_form(s).rows[1].literal().unwrap().focus_handle(c)
+        });
+
+        // Another destination is a change too, and reset chooses the saved one.
+        let destination = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, _| {
+                let (id, _) = dv21_form(s).rows[3].selected().unwrap();
+                id.as_str().to_owned()
+            })
+        };
+        assert_eq!(destination(cx), "result");
+        cx.update(|w, c| w.focus(&dv21_form(studio.read(c)).rows[3].focus.clone(), c));
+        frame(cx);
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        assert_eq!(destination(cx), "clean");
+        assert_eq!(changed(cx), [0, 3]);
+        for (index, left) in [(3, vec![0]), (0, vec![])] {
+            cx.update(|w, c| {
+                let form = dv21_form(studio.read(c));
+                let reset = form.reset_focus(index, c).unwrap().clone();
+                w.focus(&reset, c);
+            });
+            frame(cx);
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+            assert_eq!(changed(cx), left);
+        }
+        assert_eq!(destination(cx), "result");
+        assert!(changed(cx).is_empty());
+        assert_eq!(value(cx, 0), saved[0]);
+        assert!(cx.debug_bounds("field-reset-0").is_none());
+        assert_eq!(snapshot(&studio, cx), before);
     }
 }
 

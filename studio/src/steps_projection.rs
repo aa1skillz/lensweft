@@ -67,6 +67,12 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                id,
+                then_body,
+                else_body,
+                ..
             } = node
             {
                 for (arm, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {

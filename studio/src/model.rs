@@ -426,7 +426,7 @@ impl Draft {
         }
         match node {
             Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
-            Node::If { .. } => Msg::ConditionTitle,
+            Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
         }
     }
 
@@ -1008,6 +1008,20 @@ impl Draft {
         }
         self.dispatch_binding(target, binding)
             .map_err(binding_edit_message)?;
+        Ok(self.document().revision() != target.revision)
+    }
+
+    /// One whole-step edit with the real reason for a refusal.
+    pub(super) fn set_saved_step(
+        &mut self,
+        target: &BindingTarget,
+        binding: Binding,
+    ) -> Result<bool, Msg> {
+        if self.binding_target().as_ref() != Some(target) {
+            return Err(Msg::FormStale);
+        }
+        self.dispatch_binding(target, binding)
+            .map_err(bounded_authoring_error)?;
         Ok(self.document().revision() != target.revision)
     }
 
@@ -2409,6 +2423,11 @@ fn find_node<'a>(nodes: &'a [Node], id: &Id) -> Option<&'a Node> {
             then_body,
             else_body,
             ..
+        }
+        | Node::IfV2 {
+            then_body,
+            else_body,
+            ..
         } = node
             && let Some(found) = find_node(then_body, id).or_else(|| find_node(else_body, id))
         {
@@ -2432,6 +2451,18 @@ pub fn node_detail(node: &Node) -> &str {
             condition: true, ..
         } => "Condition · True",
         Node::If { .. } => "Condition · False",
+        Node::IfV2 {
+            condition: lensweft_editor::IfV2Condition::Literal(true),
+            ..
+        } => "Condition · True",
+        Node::IfV2 {
+            condition: lensweft_editor::IfV2Condition::Literal(false),
+            ..
+        } => "Condition · False",
+        Node::IfV2 {
+            condition: lensweft_editor::IfV2Condition::Variable(_),
+            ..
+        } => "Condition · Boolean variable",
     }
 }
 
@@ -2469,6 +2500,12 @@ impl<'a> Sequence<'a> {
                 return Some((self, index));
             }
             if let Node::If {
+                id,
+                then_body,
+                else_body,
+                ..
+            }
+            | Node::IfV2 {
                 id,
                 then_body,
                 else_body,

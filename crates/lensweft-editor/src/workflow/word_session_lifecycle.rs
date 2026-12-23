@@ -104,12 +104,7 @@ fn analyze(
                 .collect();
         }
         let Node::Action { id, action } = node else {
-            if let Node::If {
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
+            if let Some((then_body, else_body)) = node.if_branches() {
                 if let Some(n) = all_nodes(then_body).chain(all_nodes(else_body)).find(
                     |n| matches!(n,Node::Action{action,..} if word_session::is_id(action.id())),
                 ) {

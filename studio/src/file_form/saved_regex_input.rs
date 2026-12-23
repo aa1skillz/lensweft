@@ -104,35 +104,18 @@ impl Studio {
     pub(in crate::studio) fn saved_regex_input_properties(
         &self,
         draft: &Draft,
-        action: &Action,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let fields = current(draft)?;
-        let button = |row: InputRow| {
-            let (selector, slot) = row.controls();
-            self.pinned_saved_field_button(
-                draft,
-                (row.entry(), row.field(fields)),
-                selector,
-                slot,
-                theme,
-                cx,
-            )
-        };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(Self::property_value(
-                    execution_status(action, self.locale),
-                    theme,
-                ))
-                .child(button(InputRow::Source)?)
-                .child(button(InputRow::Pattern)?)
-                .children(self.saved_regex_destination_properties(draft, theme, cx))
-                .into_any_element(),
-        )
+        let mut rows: Vec<_> = [InputRow::Source, InputRow::Pattern]
+            .into_iter()
+            .map(|row| {
+                let (selector, slot) = row.controls();
+                SavedField::new(row.field(fields)).open(Some(row.entry()), selector, slot)
+            })
+            .collect();
+        rows.extend(saved_regex_destination::saved_field(draft));
+        self.saved_fields(draft, rows, theme, cx)
     }
 }

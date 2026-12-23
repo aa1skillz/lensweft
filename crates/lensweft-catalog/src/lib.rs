@@ -17,6 +17,104 @@ use generated::{
 };
 pub use generated::{ENTRIES, FILE_WRITE_TEXT_FAIL_IF_EXISTS, FILE_WRITE_TEXT_UTF8};
 
+pub const TEXT_CASE_MODES: &[&str] = &["upper", "lower"];
+pub const TEXT_TRANSFORM_MAX_BYTES: usize = 8192;
+
+/// Exact directed V36 profiles; descriptor information alone grants no execution.
+pub fn text_transform_fields(id: &str, version: u32) -> Option<[&'static Field; 3]> {
+    let (option, choices, output, ty) = match (id, version) {
+        ("text.case", 1) => ("mode", TEXT_CASE_MODES, "text", FieldType::Text),
+        _ => return None,
+    };
+    let Kind::Action(action) = &resolve(id, Some(version)).ok()?.kind else {
+        return None;
+    };
+    let [source, setting, destination] = action.fields else {
+        return None;
+    };
+    let exact = |field: &Field, key, role, ty, choices| {
+        field.key == key
+            && field.role == role
+            && field.ty == ty
+            && field.required
+            && field.choices == choices
+    };
+    (action.effect == Effect::Pure
+        && action.version == 1
+        && action.capabilities.is_empty()
+        && exact(
+            source,
+            "text",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unspecified,
+        )
+        && exact(
+            setting,
+            option,
+            Role::Input,
+            FieldType::Text,
+            Choices::Known(choices),
+        )
+        && exact(destination, output, Role::Output, ty, Choices::Unspecified))
+    .then_some([source, setting, destination])
+}
+
+/// Owner V35: exact bounded Text comparison authoring contract.
+pub const TEXT_COMPARE_ID: &str = "text.compare";
+pub const TEXT_COMPARE_OPERATORS: &[&str] = &["eq", "ne", "contains", "starts_with", "ends_with"];
+pub const TEXT_COMPARE_MAX_BYTES: usize = 8192;
+
+/// One directed canonical descriptor; never a runtime grant.
+pub fn text_compare_fields() -> Option<[&'static Field; 4]> {
+    let entry = resolve(TEXT_COMPARE_ID, Some(1)).ok()?;
+    let Kind::Action(action) = &entry.kind else {
+        return None;
+    };
+    let [left, right, operator, result] = action.fields else {
+        return None;
+    };
+    let exact = |field: &Field, key, role, ty, choices| {
+        field.key == key
+            && field.role == role
+            && field.ty == ty
+            && field.required
+            && field.choices == choices
+    };
+    (action.version == 1
+        && action.effect == Effect::Pure
+        && action.capabilities.is_empty()
+        && exact(
+            left,
+            "left",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unspecified,
+        )
+        && exact(
+            right,
+            "right",
+            Role::Input,
+            FieldType::Text,
+            Choices::Unspecified,
+        )
+        && exact(
+            operator,
+            "operator",
+            Role::Input,
+            FieldType::Text,
+            Choices::Known(TEXT_COMPARE_OPERATORS),
+        )
+        && exact(
+            result,
+            "result",
+            Role::Output,
+            FieldType::Boolean,
+            Choices::Unspecified,
+        ))
+    .then_some([left, right, operator, result])
+}
+
 pub const SYSTEM_WAIT_ID: &str = "system.wait";
 /// Authoring profile version, not a workflow schema version or an execution grant.
 pub const SYSTEM_WAIT_MILLISECONDS_VERSION: u32 = 2;

@@ -1,7 +1,6 @@
 //! Native R4 field anatomy. Descriptor information only: no implicit default,
 //! new binding mode, validator or field-specific mutation.
 use super::*;
-use herogpui_components::{Chip, ChipLabel, ChipVariant, Size};
 
 fn role_label(field: &Field, locale: Locale) -> &'static str {
     locale.label(match field.role {
@@ -77,7 +76,11 @@ pub(super) fn property_heading(
 }
 
 pub(super) fn property_control(theme: Theme, index: usize) -> Stateful<Div> {
-    button_base(theme, ("file-edit", index))
+    named_property_control(theme, ("file-edit", index))
+}
+
+pub(super) fn named_property_control(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
+    button_base(theme, id)
         .bg(rgb(theme.canvas))
         .border_color(rgb(theme.control_outline))
         .hover(move |style| style.bg(rgb(theme.hover)).border_color(rgb(theme.ink)))
@@ -151,15 +154,9 @@ impl FieldHeading<'_> {
                     .flex_none()
                     .max_w(px(112.))
                     .child(
-                        Chip::new()
-                            .size(Size::Sm)
-                            .variant(ChipVariant::Soft)
-                            .sx(|chip| chip.min_w_0().max_w(px(112.)))
-                            .child(
-                                ChipLabel::new()
-                                    .sx(|label| label.min_w_0().truncate())
-                                    .child(kind),
-                            ),
+                        run_rows::badge(theme, kind, theme.muted)
+                            .max_w(px(112.))
+                            .truncate(),
                     ),
             )
     }

@@ -3,7 +3,10 @@
 mod engine;
 
 use engine::{preview, Result};
-use lensweft_editor::workflow::MAX_WORKFLOW_BYTES;
+use lensweft_editor::{
+    workflow::{decode, OpenedWorkflow, WorkflowDraft, MAX_WORKFLOW_BYTES},
+    Command, EditorSession, Id, IfV2Condition, InsertionSlot, WorkflowDocument,
+};
 use lensweft_wait::StopSignal;
 use serde_json::{json, Value};
 
@@ -24,6 +27,41 @@ fn existing_studio_fixture_preserves_large_revision_and_hides_source_strings() {
                 "trace": [[1,"then"],[2,"masked-log"]], "added": [2], "removed": []}
         })
     );
+}
+
+#[test]
+fn authored_typed_if_wire_refuses_preview_before_trace_or_counterfactual() {
+    let workflow = Id::new("typed_preview").unwrap();
+    let document = WorkflowDocument::new(workflow.clone(), 7, vec![]).unwrap();
+    let mut draft = WorkflowDraft::new("Typed preview", EditorSession::new(document));
+    draft
+        .dispatch(Command::InsertIfV2 {
+            slot: InsertionSlot {
+                workflow,
+                revision: 7,
+                scope: vec![],
+                left: None,
+                right: None,
+            },
+            node_id: Id::new("decision").unwrap(),
+            condition: IfV2Condition::Literal(false),
+        })
+        .unwrap();
+    let wire = draft.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+        panic!("the real typed If wire must be editable, not refused as read-only");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), wire);
+    assert!(matches!(
+        reopened.editor().document().body(),
+        [lensweft_editor::Node::IfV2 { .. }]
+    ));
+    for target in [None, Some(1), Some(99)] {
+        assert_eq!(
+            report(&wire, target),
+            Err("action unsupported in simulation")
+        );
+    }
 }
 
 fn log(id: &str) -> Value {

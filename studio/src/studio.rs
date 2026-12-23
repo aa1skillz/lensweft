@@ -55,6 +55,10 @@ mod commands;
 mod date_parse_properties;
 #[path = "debugger.rs"]
 mod debugger;
+#[path = "disk_conflict.rs"]
+mod disk_conflict;
+#[path = "empty_workflow.rs"]
+mod empty_workflow;
 #[path = "flow_summary.rs"]
 mod flow_summary;
 #[path = "panel_strip_label.rs"]
@@ -425,6 +429,9 @@ pub struct Studio {
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    disk_conflict: Option<disk_conflict::DiskConflict>,
+    /// Height of the "Check again" notices in the current frame.
+    recheck_height: std::cell::Cell<f32>,
     focus: FocusHandle,
     search_trigger: FocusHandle,
     palette: Option<palette::Palette>,
@@ -785,6 +792,8 @@ impl Studio {
             recent_workflows: Vec::new(),
             file_busy: false,
             open_file_request: None,
+            disk_conflict: None,
+            recheck_height: std::cell::Cell::default(),
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             palette: None,
@@ -909,6 +918,8 @@ impl Studio {
             Some(draft) => {
                 let state = if draft.is_dirty() {
                     self.locale.label(Msg::UnsavedChanges)
+                } else if let Some(state) = self.disk_conflict_state() {
+                    self.locale.label(state)
                 } else if draft.path().is_some() {
                     self.locale.label(Msg::NoChanges)
                 } else {
@@ -1404,16 +1415,23 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let durable = result.is_ok();
-        self.report_save(result);
+        let published = matches!(
+            result,
+            Ok(()) | Err(WorkflowError::VisibleDurabilityUncertain(_))
+        );
+        self.leave_disk_conflict(published, window, cx);
+        self.report_save(result, cx);
+        self.settle_disk_conflict_focus(window, cx);
         if durable && let Some(next) = next {
             next(self, window, cx);
         }
         cx.notify();
     }
 
-    fn report_save(&mut self, result: &Result<(), WorkflowError>) {
+    fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &App) {
         match result {
             Ok(()) => {
+                self.disk_conflict = None;
                 self.remember_workflow();
                 self.set_status(
                     self.locale.format(Pattern::Saved {
@@ -1423,9 +1441,12 @@ impl Studio {
                 );
             }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
+                // These bytes are in place, so nothing on disk is in the way.
+                self.disk_conflict = None;
                 self.set_notice(Msg::SaveUncertain, true);
             }
             Err(WorkflowError::ExternalChange) => {
+                self.note_disk_conflict(cx);
                 self.set_notice(Msg::SaveExternalChange, true);
             }
             Err(WorkflowError::DestinationExists) => {
@@ -2260,6 +2281,7 @@ impl Studio {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
             .when(layout.chrome.subflow > 0, |root| {
                 root.child(
                     div()
@@ -2576,7 +2598,7 @@ impl Studio {
         let locale = self.locale;
         let tab = |label, outline| {
             let active = self.outline == outline;
-            let tab = button(theme, ("library-tab", usize::from(outline)));
+            let tab = run_rows::strip_tab(theme, ("library-tab", usize::from(outline)), active);
             #[cfg(all(test, target_os = "linux", debug_assertions))]
             let tab = tab.debug_selector(move || {
                 if outline {
@@ -2587,11 +2609,6 @@ impl Studio {
             });
             tab.aria_label(label)
                 .aria_toggled(toggled(active))
-                .relative()
-                .h_full()
-                .px_2()
-                .text_color(rgb(if active { theme.accent } else { theme.muted }))
-                .when(active, |tab| tab.child(run_rows::tab_mark(theme)))
                 .child(label)
                 .key_context("ActivateChoice")
                 .when(outline, |tab| tab.aria_keyshortcuts("Alt+O"))
@@ -3042,7 +3059,7 @@ impl Studio {
         let value = Self::property_value(value, theme);
         if is_json {
             // Preserve the existing JSON presentation and its separate typed authoring route.
-            div().child(value).child(edit).into_any_element()
+            div().child(edit).into_any_element()
         } else {
             // A long saved Log message must not hide the only way to edit it.
             div()
@@ -3065,6 +3082,46 @@ impl Studio {
             .border_1()
             .border_color(rgb(theme.border))
             .child(value.to_owned())
+    }
+
+    /// The field control a saved step's Action has of its own, if any.
+    fn dedicated_step_properties(
+        &self,
+        draft: &Draft,
+        action: &Action,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<(&'static str, AnyElement)> {
+        let locale = self.locale;
+        if let Some(value) = self.file_info_properties(draft, theme, cx) {
+            Some((locale.label(Msg::FieldPath), value))
+        } else if let Some(value) = self.saved_rename_properties(draft, action, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_file_write_text_path_properties(draft, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_file_list_properties(draft, action, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_file_transfer_properties(draft, action, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) =
+            self.saved_date_format_pattern_properties(draft, action, theme, cx)
+        {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_date_parse_input_properties(draft, action, theme, cx)
+        {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_excel_read_destination_properties(draft, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_map_columns_destination_properties(draft, theme, cx)
+        {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_format_destination_properties(draft, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else if let Some(value) = self.saved_regex_input_properties(draft, theme, cx) {
+            Some((locale.label(Msg::Execution), value))
+        } else {
+            None
+        }
     }
 
     fn properties_panel(
@@ -3113,8 +3170,27 @@ impl Studio {
             && let Some(entry) = binding_entry(action)
         {
             self.binding_properties(draft, entry, node.bindings(), theme, cx)
+        } else if let Some(Node::Action {
+            action: action @ Action::Catalog(_),
+            ..
+        }) = draft.selected_node()
+            && self
+                .dedicated_step_properties(draft, action, theme, cx)
+                .is_none()
+            && let Some(panel) =
+                self.saved_step_properties(draft, execution_status(action, self.locale), theme, cx)
+        {
+            panel
         } else if let Some(node) = draft.selected_node() {
             let locale = self.locale;
+            let registered = match node {
+                Node::Action {
+                    action: action @ Action::Catalog(_),
+                    ..
+                } => crate::catalog::registered_entry(action.id(), action.version())
+                    .map(|entry| (entry, execution_status(action, locale))),
+                _ => None,
+            };
             let (label, value) = match node {
                 Node::Action {
                     action: Action::Log { message },
@@ -3128,67 +3204,52 @@ impl Studio {
                     ..
                 } => {
                     let status = execution_status(action, locale);
-                    if let Some(value) = self.file_info_properties(draft, theme, cx) {
-                        (locale.label(Msg::FieldPath), value)
-                    } else if let Some(value) =
-                        self.saved_rename_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_file_write_text_path_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_file_list_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_file_transfer_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_date_format_pattern_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_date_parse_input_properties(draft, action, theme, cx)
-                    {
-                        let content =
-                            div().flex().flex_col().gap_2().child(value).children(
-                                self.saved_date_parse_timezone_summary(draft, action, theme),
-                            );
-                        (locale.label(Msg::Execution), content.into_any_element())
-                    } else if let Some(value) =
-                        self.saved_excel_read_destination_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_map_columns_destination_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_format_destination_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
-                    } else if let Some(value) =
-                        self.saved_regex_input_properties(draft, action, theme, cx)
-                    {
-                        (locale.label(Msg::Execution), value)
+                    let known = registered.is_some();
+                    let (label, value) = self
+                        .dedicated_step_properties(draft, action, theme, cx)
+                        .unwrap_or_else(|| {
+                            let value = if portable_json_draft::editable_text(
+                                node,
+                                draft.document().variables(),
+                            )
+                            .is_some()
+                            {
+                                // No dormant rendering of the raw selected source.
+                                self.message_field(status, theme, draft, true, cx)
+                            } else if known {
+                                self.read_only_step_fields(draft, theme, cx)
+                                    .unwrap_or_else(|| gpui::Empty.into_any_element())
+                            } else {
+                                Self::property_value(status, theme).into_any_element()
+                            };
+                            (locale.label(Msg::Execution), value)
+                        });
+                    // The shared notice already says how the step executes.
+                    let label = if known && label == locale.label(Msg::Execution) {
+                        ""
                     } else {
-                        let value = if portable_json_draft::editable_text(
-                            node,
-                            draft.document().variables(),
-                        )
-                        .is_some()
-                        {
-                            // No dormant rendering of the raw selected source.
-                            self.message_field(status, theme, draft, true, cx)
-                        } else {
-                            Self::property_value(status, theme).into_any_element()
-                        };
-                        (locale.label(Msg::Execution), value)
-                    }
+                        label
+                    };
+                    let value = match self.saved_all_button(draft, theme, cx) {
+                        Some(edit) => div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .min_w_0()
+                            .child(value)
+                            .child(edit)
+                            .into_any_element(),
+                        None => value,
+                    };
+                    (label, value)
                 }
+                Node::IfV2 { condition, .. } => (
+                    locale.label(Msg::BooleanCondition),
+                    Self::property_value(locale.label(typed_condition_caption(condition)), theme)
+                        .id("properties-typed-condition-read-only")
+                        .debug_selector(|| "properties-typed-condition-read-only".into())
+                        .into_any_element(),
+                ),
                 Node::If { condition, .. } => {
                     let value = *condition;
                     let target = draft.binding_target().expect("selected condition");
@@ -3240,8 +3301,9 @@ impl Studio {
                 .min_w_0()
                 .p_3()
                 .gap_2()
-                .child(
-                    div()
+                .child(match registered {
+                    Some((entry, status)) => self.step_heading(draft, entry, status, theme, cx),
+                    None => div()
                         .flex()
                         .items_start()
                         .gap_2()
@@ -3253,10 +3315,12 @@ impl Studio {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(draft.localized_title(node, locale).to_owned()),
                         ),
-                )
+                })
                 .child(
                     div()
-                        .child(div().mb_1().text_color(rgb(theme.muted)).child(label))
+                        .when(!label.is_empty(), |pane| {
+                            pane.child(div().mb_1().text_color(rgb(theme.muted)).child(label))
+                        })
                         .child(value),
                 )
                 .when_some(
@@ -3529,6 +3593,7 @@ impl Studio {
             } else {
                 Msg::FlowConditionFalse
             }),
+            Node::IfV2 { condition, .. } => self.locale.label(typed_condition_caption(condition)),
             _ => node_detail(node),
         };
         let output = flowchart_node_output::caption(draft, node);
@@ -3807,15 +3872,6 @@ impl Studio {
                     w = side;
                     h = side;
                 }
-                Kind::Branch(_) => {
-                    // Branch names retain a readable minimum size. Leave room
-                    // before the horizontal insertion control at low zoom.
-                    let width = 42. * z.max(0.9);
-                    if orientation == Orientation::Horizontal {
-                        x -= width - w;
-                    }
-                    w = width;
-                }
                 Kind::Join => {
                     let visible = flowchart_paint::join_port(x, y, w, h);
                     (x, y, w, h) = (visible.x, visible.y, visible.width, visible.height);
@@ -3852,12 +3908,14 @@ impl Studio {
                     .w_full()
                     .h_full()
                     .into_any_element(),
-                Kind::Branch(label) => div()
-                    .text_size(px(flowchart_paint::caption_size(11., z)))
-                    .whitespace_nowrap()
-                    .text_color(rgb(theme.muted))
-                    .child(self.locale.label(label))
-                    .into_any_element(),
+                Kind::Branch(label) => flowchart_paint::branch_caption(
+                    orientation,
+                    label == Msg::FlowThen,
+                    self.locale.label(label),
+                    z,
+                )
+                .text_color(rgb(theme.muted))
+                .into_any_element(),
                 Kind::Join => div()
                     .debug_selector(|| "flowchart-merge-port".into())
                     .size_full()
@@ -4178,6 +4236,7 @@ impl Studio {
         let side_width = self.overview_side_width(shell);
         let scroll = div()
             .id("designer-scroll")
+            .debug_selector(|| "designer-scroll".into())
             .flex_none()
             .w_full()
             .when(side_width > 0., |scroll| {
@@ -4293,6 +4352,7 @@ impl Studio {
             } else {
                 scroll
             })
+            .children(self.empty_workflow_hint(draft, shell, theme, cx))
     }
 
     fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
@@ -4809,6 +4869,8 @@ impl Render for Studio {
         }
         self.reconcile_in_memory_dock_focus(window, cx);
         if let Some(panel) = &self.in_memory {
+            // The dock view has its own frame, without the notices.
+            self.recheck_height.set(0.);
             return self.in_memory_view(panel, window, cx);
         }
         self.reconcile_smart_layout_preview(window, cx);
@@ -4834,7 +4896,9 @@ impl Render for Studio {
                 .binding_lens_view(panel, self.theme(), false, window, cx)
                 .into_any_element();
         }
-        if let Some(form) = &self.variables {
+        if let Some(form) = &self.variables
+            && !self.variables_over_workbench()
+        {
             return self
                 .variables_view(form, self.theme(), cx)
                 .into_any_element();
@@ -4869,6 +4933,11 @@ impl Render for Studio {
         let scale = cx
             .try_global::<StudioHeaderTestScale>()
             .map_or(scale, |s| s.0);
+        let log_recheck = self.log_recheck_view(theme, cx);
+        let run_recheck = self.run_recheck_view(theme, cx);
+        let notices = [&log_recheck, &run_recheck].into_iter().flatten().count();
+        self.recheck_height
+            .set(notices as f32 * draft_test::RECHECK_HEIGHT);
         let shell = if let Some(aperture) = self.contextual_lens_workbench_aperture(window) {
             self.measure_shell_in_aperture(window, scale, &document_status, aperture)
         } else {
@@ -5106,8 +5175,8 @@ impl Render for Studio {
                     .child(self.file_bar(theme, &shell, cx))
                     .child(self.toolbar(&shell, theme, cx))
                     .child(self.editor_body(&shell, theme, cx))
-                    .children(self.log_recheck_view(theme, cx))
-                    .children(self.run_recheck_view(theme, cx))
+                    .children(log_recheck)
+                    .children(run_recheck)
                     .children(self.status_bar(&shell, theme)),
             )
             .when(self.menu.is_some(), |root| {
@@ -5150,6 +5219,19 @@ impl Render for Studio {
             .retain(|_, control| control.drawn);
         if let Some(panel) = &self.binding_lens {
             self.contextual_binding_lens(panel, root, theme, window, cx)
+                .into_any_element()
+        } else if let Some(form) = &self.variables {
+            // A sibling, so its keys never reach the workbench commands.
+            div()
+                .relative()
+                .size_full()
+                .child(root)
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(self.variables_view(form, theme, cx)),
+                )
                 .into_any_element()
         } else {
             root.into_any_element()
@@ -5197,9 +5279,19 @@ fn execution_status(action: &Action, locale: Locale) -> &'static str {
     }
 }
 
+fn typed_condition_caption(condition: &lensweft_editor::IfV2Condition) -> Msg {
+    match condition {
+        lensweft_editor::IfV2Condition::Literal(true) => Msg::FlowConditionTrue,
+        lensweft_editor::IfV2Condition::Literal(false) => Msg::FlowConditionFalse,
+        lensweft_editor::IfV2Condition::Variable(_) => {
+            Msg::Source("Boolean variable condition", "Điều kiện biến Boolean")
+        }
+    }
+}
+
 fn node_icon(node: &Node) -> Icon {
     match node {
-        Node::If { .. } => Icon::Branch,
+        Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::Action {
             action: Action::Log { .. },
             ..

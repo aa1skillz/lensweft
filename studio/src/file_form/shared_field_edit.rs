@@ -28,6 +28,11 @@ fn selected(draft: &Draft) -> Vec<(usize, &Node)> {
                 then_body,
                 else_body,
                 ..
+            }
+            | Node::IfV2 {
+                then_body,
+                else_body,
+                ..
             } = node
             {
                 visit(draft, then_body, ordinal, out);

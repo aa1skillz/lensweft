@@ -45,13 +45,12 @@ pub(super) fn workflow_input<'a>(
     presentation.selected_workflow_input(field, variables, id)
 }
 
-pub(super) struct Current<'a> {
+pub(super) struct Current {
     pub field: &'static Field,
-    pub chosen: &'a Variable,
     pub has_alternative: bool,
 }
 
-pub(super) fn current(draft: &Draft) -> Option<Current<'_>> {
+pub(super) fn current(draft: &Draft) -> Option<Current> {
     // The incumbent Template provider also verifies the exact Format profile,
     // existing Record reference and writable Text result. Reuse that guard.
     saved_format_template::editable(draft)?;
@@ -67,7 +66,6 @@ pub(super) fn current(draft: &Draft) -> Option<Current<'_>> {
     let saved = presentation.saved_workflow_input(field, node.bindings(), variables)?;
     Some(Current {
         field,
-        chosen: saved.incumbent,
         has_alternative: saved.has_alternative,
     })
 }

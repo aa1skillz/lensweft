@@ -3,7 +3,10 @@ use gpui::{
     Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Modifiers,
     MouseButton, Role, ScrollHandle, Subscription, Window, div, prelude::*, px, rgb,
 };
-use lensweft_editor::{EditError, Id, Scalar, Scope, Variable, workflow::DraftEditError};
+use lensweft_editor::{
+    EditError, Id, Scalar, Scope, Variable, WORKFLOW_INPUT_TYPES as INPUT_TYPES,
+    workflow::DraftEditError,
+};
 use std::{collections::HashSet, rc::Rc};
 
 #[path = "variables/schema_columns.rs"]
@@ -13,7 +16,7 @@ use schema_columns::{DEFINE_COLUMNS, SchemaColumns};
 use super::{
     ActivateChoice, DraftPin, Phase, Picker, Studio,
     binding_lens_query::{Lens, Origin, inspect_declaration},
-    button, button_base, toggled,
+    button, button_base, run_rows, toggled,
 };
 use crate::{
     input::TextInput,
@@ -28,12 +31,10 @@ const LOCAL_TYPES: [Scalar; 6] = [
     Scalar::List,
     Scalar::Json,
 ];
-const INPUT_TYPES: [Scalar; 4] = [
-    Scalar::Text,
-    Scalar::FilePath,
-    Scalar::DataTable,
-    Scalar::Record,
-];
+// Preserve the established four primary Tab stops into the declaration list.
+// Additional type choices are browsed with Left/Right/Home/End and Alt+T,
+// then explicitly chosen; the Editor's canonical list owns visible Input types.
+const PRIMARY_TYPE_STOPS: usize = 4;
 const SCOPES: [Scope; 2] = [Scope::Local, Scope::Input];
 const DECLARATION_ROW_HEIGHT: f32 = 44.;
 const DECLARATION_LIST_BORDER: f32 = 2.;
@@ -41,6 +42,7 @@ const DECLARATION_LIST_BORDER: f32 = 2.;
 pub(super) fn type_label(ty: Scalar) -> &'static str {
     match ty {
         Scalar::Boolean => "Boolean",
+        Scalar::Integer => "Integer",
         Scalar::Text => "Text",
         Scalar::DataTable => "DataTable",
         Scalar::Record => "Record",
@@ -61,16 +63,7 @@ fn declaration_heading(name: &str, ty: Scalar, theme: Theme) -> impl IntoElement
         .min_w_0()
         .gap_1()
         .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
-        .child(
-            div()
-                .flex_none()
-                .px_1()
-                .rounded_sm()
-                .bg(rgb(theme.panel))
-                .text_size(px(metrics::CAPTION))
-                .text_color(rgb(theme.muted))
-                .child(type_label(ty)),
-        )
+        .child(run_rows::badge(theme, type_label(ty), theme.muted))
 }
 
 enum NameRefusal {
@@ -244,7 +237,7 @@ impl VariableFind {
 
 const VARIABLE_FIND_LIMIT: usize = 64;
 const VARIABLE_FIND_QUERY: usize = 96;
-const VARIABLE_FIND_TYPES: [Scalar; 8] = [
+const VARIABLE_FIND_TYPES: [Scalar; 9] = [
     Scalar::Text,
     Scalar::Boolean,
     Scalar::FilePath,
@@ -253,6 +246,7 @@ const VARIABLE_FIND_TYPES: [Scalar; 8] = [
     Scalar::List,
     Scalar::Json,
     Scalar::Date,
+    Scalar::Integer,
 ];
 
 fn variable_find_type_slot(kind: Option<Scalar>) -> usize {
@@ -329,6 +323,12 @@ pub(super) struct Variables {
 impl Variables {
     fn local_validation_error(&self) -> bool {
         self.scope == Scope::Local && self.error.is_some()
+    }
+
+    fn fields_may_scroll(&self) -> bool {
+        // The Input chips and guidance can wrap in the compact dialog.
+        // Constrain their viewport before they consume the declaration list.
+        self.scope == Scope::Input || self.error.is_some()
     }
 
     pub(super) fn legacy_inspected_declaration_index(
@@ -427,12 +427,17 @@ impl Variables {
     }
 }
 
-/// Extended Local types sit beyond the legacy Tab ring.
-fn local_list_reverse_type(scope: Scope, selected: Scalar) -> Option<usize> {
-    (scope == Scope::Local)
-        .then(|| LOCAL_TYPES.iter().position(|&kind| kind == selected))
-        .flatten()
-        .filter(|&index| index >= INPUT_TYPES.len())
+/// Extended choices in either scope sit beyond the same primary Tab ring.
+fn list_reverse_type(scope: Scope, selected: Scalar) -> Option<usize> {
+    let kinds = if scope == Scope::Input {
+        &INPUT_TYPES[..]
+    } else {
+        &LOCAL_TYPES[..]
+    };
+    kinds
+        .iter()
+        .position(|&kind| kind == selected)
+        .filter(|&index| index >= PRIMARY_TYPE_STOPS)
 }
 
 impl Studio {
@@ -665,7 +670,15 @@ impl Studio {
                 0
             };
             form.scope = scope;
-            form.ty = form.scope_types[to].unwrap_or(form.ty);
+            // A first visit to Workflow Input historically defaults a staged
+            // Local Boolean to Text. The newly admitted Input Boolean must
+            // be explicitly chosen in its own scope, not copied by accident.
+            // Once chosen, its scope bookmark restores it normally.
+            form.ty = match form.scope_types[to] {
+                Some(ty) => ty,
+                None if scope == Scope::Input && form.ty == Scalar::Boolean => Scalar::Text,
+                None => form.ty,
+            };
             if !form.kinds().contains(&form.ty) {
                 form.ty = Scalar::Text;
             }
@@ -674,6 +687,9 @@ impl Studio {
             form.duplicate_declaration = None;
             form.scroll.set_offset(Default::default());
             form.fields_scroll.set_offset(Default::default());
+            if form.fields_may_scroll() {
+                form.fields_scroll.scroll_to_item(0);
+            }
             // Replace any queued reveal from the previous scope at paint.
             form.scroll.scroll_to_item(form.selected);
         }
@@ -959,9 +975,9 @@ impl Studio {
             }
         });
         form.error = Some(locale.label(labels));
-        if form.duplicate_declaration.is_some() || form.local_validation_error() {
-            form.fields_scroll.scroll_to_item(0);
-        }
+        // Every validation alert can add a row above the footer, including
+        // an Input name collision with a Local declaration (no recover action).
+        form.fields_scroll.scroll_to_item(0);
         window.focus(&form.name.focus_handle(cx), cx);
         cx.notify();
     }
@@ -2398,7 +2414,7 @@ impl Studio {
                             })),
                     ),
             );
-        variables_backdrop(dialog, theme)
+        variables_backdrop(dialog, self.variables_over_workbench(), theme)
     }
 
     pub(super) fn define_columns_visit(&self) -> Option<Rc<()>> {
@@ -2471,9 +2487,9 @@ impl Studio {
             .iter()
             .position(|handle| handle.is_focused(window));
         // Preserve the established Tab route into the declaration list. The
-        // Local type group exposes its additional choices with Left/Right.
+        // type groups expose additional choices with Left/Right.
         let mut controls = vec![&name];
-        controls.extend(&form.types[..INPUT_TYPES.len()]);
+        controls.extend(&form.types[..PRIMARY_TYPE_STOPS]);
         controls.push(&form.list);
         if self.variable_schema_target(form, form.selected).is_some()
             && form.schema_trigger.is_rendered(window)
@@ -2494,6 +2510,7 @@ impl Studio {
             .filter(|(_, receipt)| receipt.focus.is_rendered(window))
             .map(|(_, receipt)| &receipt.focus);
         controls.extend(duplicate);
+        let fields_may_scroll = duplicate.is_some() || form.fields_may_scroll();
         let type_destination = match (key.key.as_str(), key.modifiers) {
             ("t", modifiers) if modifiers == Modifiers::alt() && !event.is_held => {
                 kinds.iter().position(|kind| *kind == form.ty)
@@ -2512,7 +2529,7 @@ impl Studio {
             .map(|index| &form.types[index])
             .filter(|focus| window.is_window_active() && focus.is_rendered(window))
         {
-            if duplicate.is_some() || form.local_validation_error() {
+            if fields_may_scroll {
                 form.fields_scroll.scroll_to_item(1);
             }
             // This changes only focus. The incumbent Enter/Space route
@@ -2546,7 +2563,7 @@ impl Studio {
                     && form.list.is_rendered(window)
                     && form.list.is_focused(window)
                 {
-                    local_list_reverse_type(form.scope, form.ty)
+                    list_reverse_type(form.scope, form.ty)
                         .map(|index| &form.types[index])
                         .filter(|focus| focus.is_rendered(window))
                 } else {
@@ -2554,9 +2571,9 @@ impl Studio {
                 };
                 let target = if let Some(focus) = selected_extension {
                     focus
-                } else if focused_type.is_some_and(|i| i >= INPUT_TYPES.len()) {
+                } else if focused_type.is_some_and(|i| i >= PRIMARY_TYPE_STOPS) {
                     if modifiers.shift {
-                        &form.types[INPUT_TYPES.len() - 1]
+                        &form.types[PRIMARY_TYPE_STOPS - 1]
                     } else {
                         &form.list
                     }
@@ -2565,7 +2582,7 @@ impl Studio {
                 };
                 if target == &form.list {
                     form.scroll.scroll_to_item(form.selected);
-                } else if duplicate.is_some() || form.local_validation_error() {
+                } else if fields_may_scroll {
                     if target == &name {
                         form.fields_scroll.scroll_to_item(0);
                     } else if form.types[..kinds.len()].contains(target) {
@@ -2665,6 +2682,16 @@ impl Studio {
         cx.stop_propagation();
     }
 
+    /// The dialog keeps the workbench in sight, as Settings and Search do,
+    /// unless it was opened from a view that covers the workbench itself.
+    pub(super) fn variables_over_workbench(&self) -> bool {
+        self.variables.is_some()
+            && self.binding_lens.is_none()
+            && self.live_presentation.is_none()
+            && self.test_panel.is_none()
+            && self.debugger.is_none()
+    }
+
     pub(super) fn variables_view(
         &self,
         form: &Variables,
@@ -2725,7 +2752,9 @@ impl Studio {
             .map(|(_, receipt)| (receipt.focus.clone(), receipt.target.clone()));
         let recover_duplicate = duplicate.is_some();
         let local_validation_error = form.local_validation_error();
-        let fields_may_scroll = recover_duplicate || local_validation_error;
+        let fields_may_scroll = recover_duplicate || form.fields_may_scroll();
+        let keep_declaration_row =
+            recover_duplicate || (workflow_input && !is_empty && parked.is_none());
         let validation_alert = |error: &'static str| {
             div()
                 .id("variable-error")
@@ -2864,12 +2893,30 @@ impl Studio {
             button(theme, ("variable-type", i))
                 .debug_selector(move || format!("variable-type-{i}"))
                 .track_focus(&form.types[i])
-                .when(i >= INPUT_TYPES.len(), |item| item.tab_stop(false))
+                .when(i >= PRIMARY_TYPE_STOPS, |item| item.tab_stop(false))
                 .aria_label(type_label(kind))
                 .when(!workflow_input && kind == Scalar::Record, |item| {
                     item.aria_description(locale.label(Msg::Source(
                         "Press Right arrow for List.",
                         "Nhấn phím Phải để đến kiểu List.",
+                    )))
+                })
+                .when(workflow_input && kind == Scalar::Record, |item| {
+                    item.aria_description(locale.label(Msg::Source(
+                        "Press Right arrow for Boolean.",
+                        "Nhấn phím Phải để đến kiểu Boolean.",
+                    )))
+                })
+                .when(workflow_input && kind == Scalar::Boolean, |item| {
+                    item.aria_description(locale.label(Msg::Source(
+                        "Press Right arrow for signed Integer.",
+                        "Nhấn phím Phải để đến kiểu số nguyên có dấu.",
+                    )))
+                })
+                .when(workflow_input && kind == Scalar::Integer, |item| {
+                    item.aria_description(locale.label(Msg::Source(
+                        "Signed 64-bit Workflow Input declaration. No implicit conversion.",
+                        "Khai báo đầu vào quy trình số nguyên 64 bit có dấu. Không tự chuyển kiểu.",
                     )))
                 })
                 .when(kind == Scalar::List, |item| {
@@ -3010,7 +3057,7 @@ impl Studio {
                         .flex_col()
                         .gap_1()
                         // Keep the footer visible when the type choices and a
-                        // Local error don't fit. Also leave room for declaration recovery.
+                        // validation alert don't fit. Also leave room for declaration recovery.
                         .when(fields_may_scroll, |fields| {
                             fields
                                 .min_h_0()
@@ -3045,7 +3092,10 @@ impl Studio {
                     .track_focus(&form.list)
                     .focus_visible(move |style| theme.focus_ring(style))
                     .min_h_0()
-                    .when(recover_duplicate, |list| {
+                    // A scope restore must reveal the selected painted row.
+                    // scroll_to_item aligns a row taller than its aperture to
+                    // the top, which cannot reveal its center in a tiny list.
+                    .when(keep_declaration_row, |list| {
                         list.min_h(px(DECLARATION_ROW_HEIGHT + DECLARATION_LIST_BORDER))
                     })
                     .max_h(px(120.))
@@ -3129,11 +3179,11 @@ impl Studio {
                         )
                     }),
             );
-        variables_backdrop(dialog, theme).into_any_element()
+        variables_backdrop(dialog, self.variables_over_workbench(), theme).into_any_element()
     }
 }
 
-fn variables_backdrop(dialog: impl IntoElement, theme: Theme) -> impl IntoElement {
+fn variables_backdrop(dialog: impl IntoElement, over: bool, theme: Theme) -> impl IntoElement {
     div()
         .size_full()
         .occlude()
@@ -3141,7 +3191,7 @@ fn variables_backdrop(dialog: impl IntoElement, theme: Theme) -> impl IntoElemen
         .items_center()
         .justify_center()
         .p_1()
-        .bg(rgb(theme.canvas))
+        .when(!over, |backdrop| backdrop.bg(rgb(theme.canvas)))
         .text_color(rgb(theme.ink))
         .font_family(super::adaptive::FAMILY)
         .text_size(px(metrics::BODY))
@@ -3812,7 +3862,15 @@ mod tests {
             assert_eq!(selected(test, Scope::Input).as_str(), "return_input_6");
             let list = test.debug_bounds("local-variable-list").unwrap();
             let row = test.debug_bounds("variable-lens-7").unwrap();
-            assert!(list.contains(&row.center()));
+            let language = if locale == Locale::En { "EN" } else { "VI" };
+            assert!(
+                list.size.height >= px(DECLARATION_ROW_HEIGHT),
+                "Workflow Input declaration list must retain a full row after scope restore: {language}, viewport {viewport:?}, list {list:?}"
+            );
+            assert!(
+                list.contains(&row.center()),
+                "the exact restored Input must be visible: {language}, viewport {viewport:?}, list {list:?}, row {row:?}"
+            );
 
             // C21's live refusal describes a different exact Input. A
             // scope bookmark must not retain or replay its painted action.
@@ -4109,7 +4167,9 @@ mod tests {
                 let s = studio.read(app);
                 assert_eq!(state(s, app), before);
                 let tree = w.debug_a11y_tree_json().unwrap();
-                assert!(tree.contains("keep_record") && !tree.contains("outside_record"));
+                // The workbench behind the dialog lists its outputs too.
+                assert!(tree.contains("variables-find-hit-keep_record"));
+                assert!(!tree.contains("variables-find-hit-outside_record"));
             });
             test.simulate_keystrokes("alt-enter");
             settle(test);
@@ -5585,40 +5645,58 @@ mod tests {
         });
         let open = "ctrl-k v a r i a b l e s enter";
         let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
-        cx.simulate_keystrokes(open);
-        cx.simulate_keystrokes("q a tab tab");
-        cx.update(|w, c| {
-            let form = studio.read(c).variables.as_ref().unwrap();
-            assert_eq!(form.kinds().get(1), Some(&Scalar::Text));
-            assert!(form.types[1].is_rendered(w) && form.types[1].is_focused(w));
-        });
-        cx.simulate_keystrokes("space alt-i");
-        cx.update(|w, c| {
-            let form = studio.read(c).variables.as_ref().unwrap();
-            assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
-            assert_eq!(
-                form.kinds(),
-                &[
-                    Scalar::Text,
-                    Scalar::FilePath,
-                    Scalar::DataTable,
-                    Scalar::Record
-                ]
-            );
-            assert_eq!(form.name.read(c).value(), "qa");
-            assert!(form.name.focus_handle(c).is_focused(w));
-        });
-        cx.simulate_keystrokes("tab tab space alt-l");
-        studio.read_with(cx, |s, _| {
-            let form = s.variables.as_ref().unwrap();
-            assert_eq!((form.scope, form.ty), (Scope::Local, Scalar::Text));
-        });
-        cx.simulate_keystrokes("alt-i escape");
-        cx.update(|w, c| {
-            let s = studio.read(c);
-            assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
-            assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
-        });
+        // Preserve the measured legacy Text row and the separately staged
+        // Boolean row while proving that Workflow Input has its own bookmark.
+        for (select_local, type_index, local_type) in [
+            ("q a tab tab", 1, Scalar::Text),
+            ("q a tab", 0, Scalar::Boolean),
+        ] {
+            cx.simulate_keystrokes(open);
+            cx.simulate_keystrokes(select_local);
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!(form.kinds().get(type_index), Some(&local_type));
+                assert!(
+                    form.types[type_index].is_rendered(w) && form.types[type_index].is_focused(w)
+                );
+            });
+            cx.simulate_keystrokes("space");
+            studio.read_with(cx, |s, _| {
+                let form = s.variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Local, local_type));
+            });
+            cx.simulate_keystrokes("alt-i");
+            cx.update(|w, c| {
+                let form = studio.read(c).variables.as_ref().unwrap();
+                assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
+                assert_eq!(
+                    form.kinds(),
+                    &[
+                        Scalar::Text,
+                        Scalar::FilePath,
+                        Scalar::DataTable,
+                        Scalar::Record,
+                        Scalar::Boolean,
+                        Scalar::Integer,
+                    ]
+                );
+                assert_eq!(form.name.read(c).value(), "qa");
+                assert!(form.name.focus_handle(c).is_focused(w));
+            });
+            cx.simulate_keystrokes("tab tab space alt-l");
+            studio.read_with(cx, |s, _| {
+                let form = s.variables.as_ref().unwrap();
+                // Returning to Local restores its own explicitly staged type;
+                // the Workflow Input default is independent of this bookmark.
+                assert_eq!((form.scope, form.ty), (Scope::Local, local_type));
+            });
+            cx.simulate_keystrokes("alt-i escape");
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.variables.is_none() && s.search_trigger.is_focused(w));
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+            });
+        }
 
         // Reach Input without a mnemonic, reject a duplicate across scopes,
         // then create Text with Enter and FilePath using the Add control.
@@ -5875,7 +5953,8 @@ mod tests {
             cx.update(|w, c| {
                 let form = studio.read(c).variables.as_ref().unwrap();
                 assert_eq!(form.kinds(), &INPUT_TYPES);
-                assert!(!form.types[5].is_rendered(w));
+                assert!(form.types[5].is_rendered(w));
+                assert_eq!(form.kinds()[5], Scalar::Integer);
             });
             cx.simulate_keystrokes("alt-l");
             cx.simulate_keystrokes("j s o n tab tab tab tab right right");
@@ -5992,7 +6071,8 @@ mod tests {
                 assert_eq!((form.scope, form.ty), (Scope::Input, Scalar::Text));
                 assert_eq!(form.kinds(), &INPUT_TYPES);
                 assert!(form.name.focus_handle(c).is_focused(w));
-                assert!(!form.types[4].is_rendered(w));
+                assert!(form.types[4].is_rendered(w));
+                assert_eq!(form.kinds()[4], Scalar::Boolean);
                 assert_eq!(form.name.read(c).value(), "parts");
             });
             cx.simulate_keystrokes("alt-l");
@@ -6297,6 +6377,83 @@ mod tests {
         );
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn the_dialog_keeps_an_inert_workbench_behind_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            super::super::bind_keys(cx);
+            crate::input::bind_keys(cx);
+        });
+        let (studio, cx) = cx.add_window_view(Studio::new);
+        cx.simulate_resize(size(px(1320.), px(820.)));
+        cx.run_until_parked();
+        let node = "designer-step-count";
+        let behind = cx.debug_bounds(node).unwrap();
+        let state = |s: &Studio| {
+            let draft = s.document.editable().unwrap();
+            (
+                draft.workflow_bytes(),
+                draft.selected.clone(),
+                draft.view == super::super::View::Flowchart,
+            )
+        };
+        let before = studio.read_with(cx, |s, _| state(s));
+        studio.update_in(cx, |s, w, c| s.open_variables(w, c));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds(node), Some(behind));
+        let dialog = cx.debug_bounds("local-variables").unwrap();
+        assert!(dialog.left() > px(200.) && dialog.right() < px(1120.));
+        // Neither the pointer nor a workbench shortcut goes through.
+        let search = studio.read_with(cx, |s, c| s.library_search.focus_handle(c));
+        for at in [
+            behind.center(),
+            gpui::point(px(150.), px(180.)),
+            gpui::point(px(400.), px(130.)),
+        ] {
+            cx.simulate_click(at, Modifiers::default());
+        }
+        cx.simulate_keystrokes("alt-2 ctrl-z ctrl-k f5");
+        cx.run_until_parked();
+        // Panning and zooming listen on the window, so they need their own refusal.
+        let (canvas, pose) = cx.update(|_, c| {
+            let s = studio.read(c);
+            (s.scroll.bounds(), (s.camera, s.scroll.offset()))
+        });
+        for at in [
+            canvas.center(),
+            canvas.origin + gpui::point(px(12.), px(12.)),
+        ] {
+            let to = at + gpui::point(px(30.), px(20.));
+            cx.simulate_mouse_down(at, gpui::MouseButton::Middle, Modifiers::default());
+            cx.simulate_mouse_move(to, gpui::MouseButton::Middle, Modifiers::default());
+            cx.simulate_mouse_up(to, gpui::MouseButton::Middle, Modifiers::default());
+            cx.simulate_event(gpui::ScrollEvent {
+                position: at,
+                modifiers: Modifiers::control(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(80.))),
+                ..Default::default()
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!((s.camera, s.scroll.offset()) == pose, "the camera moved");
+            // A click may move focus inside the dialog, never out of it.
+            assert!(w.focused(c).is_some() && !s.focus.is_focused(w));
+        });
+        cx.simulate_keystrokes("ctrl-z delete ctrl-d alt-down");
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert_eq!(state(s), before);
+            assert!(s.variables.is_some() && s.palette.is_none() && s.test_panel.is_none());
+            assert!(!search.is_focused(w));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(studio.read_with(cx, |s, _| s.variables.is_none()));
+        assert_eq!(cx.debug_bounds(node), Some(behind));
+    }
+
     #[gpui::test]
     fn local_variables_keyboard_output_and_undo(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -6375,7 +6532,7 @@ mod tests {
                 Some("tab space"),
                 Scalar::Boolean,
                 "a e x i s t s",
-                "x tab",
+                "x tab tab",
                 "file.exists",
                 "exists",
             ),
@@ -6383,7 +6540,7 @@ mod tests {
                 None,
                 Scalar::Text,
                 "a r e a d",
-                "x tab tab",
+                "x tab tab tab",
                 "file.read_text",
                 "text",
             ),
@@ -6391,7 +6548,7 @@ mod tests {
                 Some("tab tab tab space"),
                 Scalar::DataTable,
                 "a c s v",
-                "x tab tab tab",
+                "x tab tab tab tab",
                 "csv.read",
                 "table",
             ),
@@ -7398,7 +7555,7 @@ mod tests {
                     .contains(&hint.center())
             );
 
-            for (key, index) in [("end", 3), ("home", 0), ("right right", 2)] {
+            for (key, index) in [("end", 5), ("home", 0), ("right right", 2)] {
                 test.simulate_keystrokes(key);
                 settle(test);
                 test.update(|w, app| {
@@ -7586,6 +7743,153 @@ mod tests {
                         .iter()
                         .any(|v| v.name == correction)
                 );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn native_input_boolean_integer_declarations_roundtrip_and_keep_local_refusal(
+        cx: &mut TestAppContext,
+    ) {
+        use lensweft_editor::workflow::{OpenedWorkflow, decode};
+        cx.update(|app| {
+            super::super::bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        for (locale, viewport) in [
+            (Locale::En, size(px(1024.), px(720.))),
+            (Locale::Vi, size(px(352.), px(320.))),
+        ] {
+            let (studio, test) =
+                cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
+            test.simulate_resize(viewport);
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, app| {
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, app);
+                w.focus(&s.search_trigger, app);
+                w.activate_window();
+            });
+            let settle = |test: &mut gpui::VisualTestContext| {
+                for _ in 0..3 {
+                    test.run_until_parked();
+                    test.update(|w, app| {
+                        w.simulate_next_frame(app);
+                        w.refresh();
+                        w.draw(app).clear(app);
+                    });
+                }
+            };
+            let before = studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                (
+                    draft.document().variables().to_vec(),
+                    draft.document().body().to_vec(),
+                    draft.editor().history_state(),
+                    draft.editor().undo_depth(),
+                )
+            });
+            for (ty, name, browse) in [
+                (Scalar::Boolean, "flag_v35", "tab end left"),
+                (Scalar::Integer, "count_v35", "tab end"),
+            ] {
+                studio.update_in(test, |s, w, app| s.open_variables(w, app));
+                test.simulate_keystrokes("alt-i");
+                settle(test);
+                test.simulate_input(name);
+                test.simulate_keystrokes(browse);
+                settle(test);
+                test.update(|w, app| {
+                    let s = studio.read(app);
+                    let form = s.variables.as_ref().unwrap();
+                    let index = form.kinds().iter().position(|kind| *kind == ty).unwrap();
+                    assert!(form.types[index].is_rendered(w) && form.types[index].is_focused(w));
+                    assert_eq!(form.ty, Scalar::Text, "browsing must not implicitly choose");
+                    assert_eq!(form.name.read(app).value(), name);
+                    assert_eq!(form.kinds(), &INPUT_TYPES);
+                });
+                test.simulate_keystrokes("space tab shift-tab");
+                settle(test);
+                test.update(|w, app| {
+                    let form = studio.read(app).variables.as_ref().unwrap();
+                    let index = form.kinds().iter().position(|kind| *kind == ty).unwrap();
+                    assert!(
+                        form.types[index].is_focused(w),
+                        "reverse Tab restores staged type"
+                    );
+                    assert_eq!(form.ty, ty);
+                });
+                test.simulate_keystrokes("alt-l");
+                settle(test);
+                studio.read_with(test, |s, _| {
+                    let form = s.variables.as_ref().unwrap();
+                    assert_eq!(form.kinds(), &LOCAL_TYPES);
+                    assert!(
+                        !form.kinds().contains(&Scalar::Integer),
+                        "this exact lower only authorizes Integer Workflow Inputs"
+                    );
+                    if ty == Scalar::Integer {
+                        assert_ne!(form.ty, Scalar::Integer);
+                    }
+                });
+                test.simulate_keystrokes("alt-i alt-t");
+                settle(test);
+                test.update(|w, app| {
+                    let form = studio.read(app).variables.as_ref().unwrap();
+                    let index = form.kinds().iter().position(|kind| *kind == ty).unwrap();
+                    assert_eq!(form.ty, ty);
+                    assert!(form.types[index].is_focused(w));
+                    assert_eq!(form.name.read(app).value(), name);
+                });
+                test.simulate_keystrokes("alt-i enter");
+                settle(test);
+                studio.read_with(test, |s, _| {
+                    assert!(s.variables.is_none());
+                    let draft = s.document.editable().unwrap();
+                    let created = draft.document().variables().last().unwrap();
+                    assert_eq!(
+                        (&*created.name, created.scope, created.ty),
+                        (name, Scope::Input, ty)
+                    );
+                    assert_eq!(draft.document().body(), before.1);
+                });
+            }
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.editor().undo_depth(), before.3 + 2);
+                let OpenedWorkflow::Editable(cold) = decode(&draft.workflow_bytes()).unwrap()
+                else {
+                    panic!(
+                        "canonical scalar Input declarations must remain editable on cold decode"
+                    );
+                };
+                assert_eq!(
+                    cold.editor().document().variables(),
+                    draft.document().variables()
+                );
+                assert_eq!(cold.editor().document().body(), before.1);
+            });
+            studio.update_in(test, |s, w, app| s.open_variables(w, app));
+            test.simulate_keystrokes("alt-i ctrl-f");
+            settle(test);
+            let integer = test.debug_bounds("variables-find-type-integer").unwrap();
+            test.simulate_click(integer.center(), gpui::Modifiers::default());
+            settle(test);
+            studio.read_with(test, |s, _| {
+                let find = s.variables.as_ref().unwrap().find.as_ref().unwrap();
+                assert_eq!(find.scope, Scope::Input);
+                assert_eq!(find.filter, Some(Scalar::Integer));
+            });
+            assert!(test.debug_bounds("variables-find-row-0").is_some());
+            assert!(test.debug_bounds("variables-find-row-1").is_none());
+            test.simulate_keystrokes("escape escape ctrl-z ctrl-z");
+            settle(test);
+            studio.read_with(test, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(draft.document().variables(), before.0);
+                assert_eq!(draft.document().body(), before.1);
+                assert_eq!(draft.editor().history_state(), before.2);
+                assert_eq!(draft.editor().undo_depth(), before.3);
             });
         }
     }

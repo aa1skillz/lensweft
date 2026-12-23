@@ -24,6 +24,8 @@ pub(super) use field_check::{RecheckNotice, RepairOrigin};
 struct DockNavigation {
     order: Vec<FocusHandle>,
     additional_focus: Vec<FocusHandle>,
+    /// Focusable children of a scrolled view, by child index.
+    rows: Option<(ScrollHandle, Vec<(usize, FocusHandle)>)>,
 }
 
 impl DockNavigation {
@@ -31,6 +33,7 @@ impl DockNavigation {
         Self {
             order,
             additional_focus: Vec::new(),
+            rows: None,
         }
     }
 }
@@ -1619,6 +1622,17 @@ impl Studio {
         {
             return;
         }
+        self.reveal_reported_step(node, painted, w, c);
+    }
+
+    /// The caller has checked the run visit and the painted control.
+    fn reveal_reported_step(
+        &mut self,
+        node: &Id,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let Some(bounds) = self.run_summary_reveal_bounds(node, w) else {
             return;
         };
@@ -1698,6 +1712,7 @@ impl Studio {
         let DockNavigation {
             mut order,
             mut additional_focus,
+            rows,
         } = navigation;
         let tools_shown = panel.tools_shown(window);
         if tools_shown {
@@ -2147,6 +2162,11 @@ impl Studio {
                         outer.scroll_to_item(*slot);
                         inner.scroll_to_item(index);
                     }
+                    if let Some((scroll, rows)) = &rows
+                        && let Some((index, _)) = rows.iter().find(|(_, row)| row == focus)
+                    {
+                        scroll.scroll_to_item(*index);
+                    }
                     w.focus(focus, c);
                     w.prevent_default();
                     c.stop_propagation();
@@ -2365,6 +2385,7 @@ impl Studio {
                         .chain(Some(back))
                         .collect(),
                     additional_focus: all_tabs.to_vec(),
+                    rows: None,
                 },
                 None,
             );
@@ -3071,6 +3092,64 @@ mod tests {
                     assert!(ax.contains(Mark::Failed.label(locale)));
                 }
             });
+            if fail {
+                // Canvas keys on a tool tab edit nothing.
+                for tool in [
+                    "run-dock-tool-run",
+                    "run-dock-tool-data-lens",
+                    "run-dock-tool-problems",
+                ] {
+                    let at = test.debug_bounds(tool).unwrap().center();
+                    test.simulate_click(at, Modifiers::default());
+                    draw(test);
+                    for key in ["delete", "alt-down", "a"] {
+                        test.simulate_keystrokes(key);
+                        draw(test);
+                        test.update(|_, c| {
+                            let s = studio.read(c);
+                            assert!(s.in_memory.is_some() && s.picker.is_none(), "{tool} {key}");
+                            assert_eq!(snapshot(s, c), before, "{tool} {key}");
+                        });
+                    }
+                }
+                // The failed step's problem leads to its card and edits nothing.
+                let tool = test.debug_bounds("run-dock-tool-problems").unwrap();
+                test.simulate_click(tool.center(), Modifiers::default());
+                draw(test);
+                assert!(test.debug_bounds("run-problem-0").unwrap().size.height >= px(24.));
+                let shown = |s: &Studio| {
+                    let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                    active.summary.as_ref().unwrap().revealed.clone()
+                };
+                assert!(studio.read_with(test, |s, _| shown(s)).is_none());
+                test.simulate_keystrokes("tab tab enter");
+                draw(test);
+                test.update(|w, c| {
+                    let s = studio.read(c);
+                    assert_eq!(shown(s), Some(id("last")));
+                    let card = s.run_summary_reveal_bounds(&id("last"), w).unwrap();
+                    assert!(card.intersects(&s.scroll.bounds()));
+                    let ax = w.debug_a11y_tree_json().unwrap();
+                    assert!(ax.contains("Hiện trong trình thiết kế"));
+                    assert_eq!(snapshot(s, c), before);
+                });
+                // A control from another run is refused.
+                studio.update_in(test, |s, w, c| {
+                    let panel = s.in_memory.as_mut().unwrap();
+                    let active = panel.active.as_mut().unwrap();
+                    active.summary.as_mut().unwrap().revealed = None;
+                    let mut other = active.identity;
+                    other.run = other.run.checked_add(1).unwrap();
+                    s.reveal_run_problem(other, 0, &id("last"), w, c);
+                    assert!(shown(s).is_none());
+                });
+                let row = test.debug_bounds("run-problem-0").unwrap();
+                test.simulate_click(row.center(), Modifiers::default());
+                draw(test);
+                assert_eq!(studio.read_with(test, |s, _| shown(s)), Some(id("last")));
+                test.simulate_keystrokes("escape");
+                draw(test);
+            }
             let debug = test.debug_bounds("run-dock-debugger").unwrap().center();
             test.simulate_click(debug, Modifiers::default());
             draw(test);
@@ -3793,25 +3872,6 @@ mod tests {
             assert!(test.debug_bounds("run-tool-reading").is_some());
             assert!(test.debug_bounds("run-problem-0").is_none());
             assert!(test.debug_bounds("run-results-reading").is_none());
-            // Canvas keys on a tool tab edit nothing.
-            for tool in [
-                "run-dock-tool-run",
-                "run-dock-tool-data-lens",
-                "run-dock-tool-problems",
-            ] {
-                let at = test.debug_bounds(tool).unwrap().center();
-                test.simulate_click(at, Modifiers::default());
-                draw(test);
-                for key in ["delete", "alt-down", "a"] {
-                    test.simulate_keystrokes(key);
-                    draw(test);
-                    test.update(|_, c| {
-                        let s = studio.read(c);
-                        assert!(s.in_memory.is_some() && s.picker.is_none(), "{tool} {key}");
-                        assert_eq!(snapshot(s, c), before, "{tool} {key}");
-                    });
-                }
-            }
             test.simulate_keystrokes("right");
             draw(test);
             // The selected Trim step binds one declared output.

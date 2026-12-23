@@ -117,6 +117,14 @@ impl SavedInput {
         }
     }
 
+    pub(super) fn mode_selector(self) -> &'static str {
+        match self {
+            Self::Worksheet => "edit-excel-read-worksheet-mode",
+            Self::Range => "edit-excel-read-range-mode",
+            Self::Path => "excel-read-file-saved-path-mode",
+        }
+    }
+
     pub(super) fn slot(self) -> usize {
         match self {
             Self::Worksheet => 1,

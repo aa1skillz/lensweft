@@ -259,6 +259,10 @@ impl Settings {
         self.trail.last().map(|visit| visit.from)
     }
 
+    pub(super) fn is_manager_workspace(&self) -> bool {
+        self.page == Page::Workspace(WorkspacePage::Manager)
+    }
+
     pub(super) fn workspace_back_target(&self) -> Option<WorkspaceBackTarget> {
         self.back_target()
             .map(WorkspaceBackTarget::Page)

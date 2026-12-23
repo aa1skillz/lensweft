@@ -63,7 +63,7 @@ fn catalog_is_unique_sorted_and_versioned() {
     }
     assert_eq!(
         (actions, controls, inputs, outputs, any, unconfirmed),
-        (152, 10, 337, 102, 5, 20)
+        (154, 10, 342, 104, 5, 20)
     );
 }
 

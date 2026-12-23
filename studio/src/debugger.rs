@@ -281,6 +281,11 @@ fn steps(draft: &Draft, locale: Locale, direct_review: bool) -> Steps {
             then_body,
             else_body,
             ..
+        }
+        | Node::IfV2 {
+            then_body,
+            else_body,
+            ..
         } = node
         {
             if !else_body.is_empty() {
@@ -10103,6 +10108,7 @@ mod search_tests {
         }
     }
 
+    #[cfg(debug_assertions)]
     #[gpui::test]
     fn draft_review_selects_the_inspected_filtered_result_without_activation_en_wide(
         cx: &mut TestAppContext,

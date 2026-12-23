@@ -122,7 +122,38 @@ def generate(read):
     for group_id, group in groups.items():
         yield f'const GROUP_{group_id.upper()}: Group = Group {{ id: {quote(group_id)}, title: {localized(group["title"])}, section: {quote(group["section"])}, icon: {quote(group["icon"])} }};'
     yield "pub static ENTRIES: &[Entry] = &["
-    for key, entry in sorted(entries.items()):
+    # Owner V36: admit only the exact additive Text Case profile.
+    assert "text.case" not in entries
+    assert "text.compare" not in entries
+    for key in sorted(entries.keys() | {"text.case", "text.compare"}):
+        if key == "text.case":
+            yield from (
+                '    Entry { id: "text.case", title: Titles { en: "Change text case", vi: "Đổi kiểu chữ" },',
+                '        group: &GROUP_TEXT, subgroup: "text", subgroup_title: Some("Text"), icon: "text",',
+                '        aliases: &["text.case", "Change text case", "Đổi kiểu chữ"],',
+                '        kind: Kind::Action(Action { version: 1, effect: Effect::Pure,',
+                '            capabilities: &[], fields: &[',
+                '                Field { key: "text", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Unspecified },',
+                '                Field { key: "mode", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Known(TEXT_CASE_MODES) },',
+                '                Field { key: "text", role: Role::Output, ty: FieldType::Text, required: true, choices: Choices::Unspecified },',
+                '            ] }) },',
+            )
+            continue
+        if key == "text.compare":
+            yield from (
+                '    Entry { id: "text.compare", title: Titles { en: "Compare text", vi: "So sánh văn bản" },',
+                '        group: &GROUP_TEXT, subgroup: "text", subgroup_title: Some("Text"), icon: "validate",',
+                '        aliases: &["text.compare", "Compare text", "So sánh văn bản"],',
+                '        kind: Kind::Action(Action { version: 1, effect: Effect::Pure,',
+                '            capabilities: &[], fields: &[',
+                '                Field { key: "left", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Unspecified },',
+                '                Field { key: "right", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Unspecified },',
+                '                Field { key: "operator", role: Role::Input, ty: FieldType::Text, required: true, choices: Choices::Known(TEXT_COMPARE_OPERATORS) },',
+                '                Field { key: "result", role: Role::Output, ty: FieldType::Boolean, required: true, choices: Choices::Unspecified },',
+                '            ] }) },',
+            )
+            continue
+        entry = entries[key]
         group, sub = entry["group"], entry["subgroup"]
         assert group in groups
         label = f'Some({quote(taxonomy["subgroups"][sub])})' if sub in taxonomy["subgroups"] else "None"

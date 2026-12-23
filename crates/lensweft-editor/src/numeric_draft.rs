@@ -400,8 +400,9 @@ mod tests {
     }
 
     #[test]
-    fn workflow_v1_still_declines_integer_and_decimal_variables() {
-        use crate::workflow::{decode, OpenedWorkflow};
+    fn workflow_v1_admits_integer_input_but_no_other_numeric_variable_scope() {
+        use crate::workflow::{decode, OpenedWorkflow, ReadOnlyReason};
+        use crate::{Id, Scalar, Scope, Variable};
         let mut doc = serde_json::json!({
             "schema_version": 1, "workflow_id": "flow", "name": "Synthetic", "revision": 7,
             "resources": [], "subflows": [], "layout": { "positions": {} }, "body": [],
@@ -409,9 +410,50 @@ mod tests {
         });
         let decode_doc = |doc: &serde_json::Value| decode(&serde_json::to_vec(doc).unwrap());
         assert!(matches!(decode_doc(&doc), Ok(OpenedWorkflow::Editable(_))));
-        for name in ["Integer", "Decimal"] {
-            doc["variables"][0]["type"] = name.into();
-            assert!(!matches!(decode_doc(&doc), Ok(OpenedWorkflow::Editable(_))));
+
+        doc["variables"][0]["type"] = "Integer".into();
+        let Ok(OpenedWorkflow::Editable(draft)) = decode_doc(&doc) else {
+            panic!("the approved Integer Workflow Input must be editable");
+        };
+        assert_eq!(
+            draft.editor().document().variables(),
+            &[Variable {
+                id: Id::new("x").unwrap(),
+                name: "X".into(),
+                ty: Scalar::Integer,
+                scope: Scope::Input,
+            }]
+        );
+        let saved = draft.to_bytes().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&saved).unwrap(),
+            doc
+        );
+        let Ok(OpenedWorkflow::Editable(reopened)) = decode(&saved) else {
+            panic!("the authored Integer input must reopen as editable");
+        };
+        assert_eq!(reopened.editor().document(), draft.editor().document());
+        assert_eq!(reopened.to_bytes().unwrap(), saved);
+
+        for (ty, scope) in [
+            ("Integer", "local"),
+            ("Integer", "output"),
+            ("Decimal", "input"),
+            ("Decimal", "local"),
+            ("Decimal", "output"),
+        ] {
+            doc["variables"][0]["type"] = ty.into();
+            doc["variables"][0]["scope"] = scope.into();
+            let original = serde_json::to_vec(&doc).unwrap();
+            let Ok(OpenedWorkflow::ReadOnly(saved)) = decode(&original) else {
+                panic!("{ty} {scope} must remain unsupported and read-only");
+            };
+            assert_eq!(
+                saved.reason(),
+                &ReadOnlyReason::UnsupportedV1("variables, resources or subflows"),
+                "{ty} {scope}",
+            );
+            assert_eq!(saved.original_bytes(), original, "{ty} {scope}");
         }
     }
 }

@@ -51,7 +51,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
     });
 
     // Trim has separate Value/Variable mode and source controls; File Exists
-    // still uses the single path choice control.
+    // reaches its path choice after the file dialog.
     for (query, binding_keys, action, input, id, output, destination) in [
         (
             "a t r i m enter",
@@ -64,7 +64,7 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
         ),
         (
             "a e x i s t s enter",
-            "tab space tab",
+            "tab tab space tab",
             "file.exists",
             "path",
             &path,

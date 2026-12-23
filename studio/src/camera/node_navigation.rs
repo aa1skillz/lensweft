@@ -13,6 +13,12 @@ fn collect<'a>(nodes: &'a [Node], parent: Option<&'a Id>, out: &mut Vec<Step<'a>
             then_body,
             else_body,
             ..
+        }
+        | Node::IfV2 {
+            id,
+            then_body,
+            else_body,
+            ..
         } = node
         {
             // This is the editor's structural order, not an execution trace.

@@ -166,6 +166,10 @@ impl Plan {
                     problems.push(report(Problem::Unsupported(id.clone(), action.id())));
                     continue;
                 }
+                Node::IfV2 { .. } => {
+                    problems.push(report(Problem::Unsupported(id.clone(), "control.if")));
+                    continue;
+                }
                 Node::If {
                     condition,
                     then_body,

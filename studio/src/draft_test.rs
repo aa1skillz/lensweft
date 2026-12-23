@@ -13,6 +13,9 @@ use std::time::Duration;
 #[path = "draft_help.rs"]
 mod help;
 
+/// Height of a "Check again" notice, which the shell layout subtracts.
+pub(super) const RECHECK_HEIGHT: f32 = 32.;
+
 pub(super) struct Panel {
     draft_pin: DraftPin,
     draft_instance: Rc<()>,
@@ -326,7 +329,7 @@ impl Studio {
                 .flex()
                 .items_center()
                 .w_full()
-                .h(px(32.))
+                .h(px(RECHECK_HEIGHT))
                 .flex_none()
                 .min_w_0()
                 .px_3()
@@ -7315,6 +7318,14 @@ mod tests {
                 .expect("current standalone Log repair offers explicit Check again");
             assert!(action.left() >= px(0.) && action.right() <= viewport.width);
             assert!(action.top() >= px(0.) && action.bottom() <= viewport.height);
+            // The notice takes its height from the Canvas, which must not
+            // grow over the Designer header instead.
+            let header = cx.debug_bounds("designer-canvas-header").unwrap();
+            let canvas = cx.debug_bounds("designer-scroll").unwrap();
+            assert!(
+                canvas.top() >= header.bottom(),
+                "{canvas:?} over {header:?}"
+            );
             cx.simulate_click(action.center(), Default::default());
             draw(cx);
             cx.update(|w, c| {

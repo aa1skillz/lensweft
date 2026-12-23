@@ -20,6 +20,49 @@ pub(super) fn caption_size(base: f32, zoom: f32) -> f32 {
     (base * zoom).max(LEGIBLE_TEXT_DIPS)
 }
 
+/// A branch name in the empty corner outside its arm. Measured from the fork
+/// corner in screen pixels, so readable text at low zoom never reaches a wire,
+/// a card or the other arm.
+pub(super) fn branch_caption(
+    orientation: lensweft_editor::Orientation,
+    then_arm: bool,
+    label: &'static str,
+    zoom: f32,
+) -> gpui::Div {
+    use gpui::{InteractiveElement, ParentElement, Styled, div, px};
+    use lensweft_editor::Orientation::*;
+    // Clears the insertion target, which reaches 5 px before the corner at
+    // minimum zoom.
+    const GAP: f32 = 6.;
+    let text = caption_size(11., zoom);
+    let place = div()
+        .absolute()
+        .text_size(px(text))
+        .line_height(px((text * 1.3).ceil()))
+        .whitespace_nowrap()
+        .debug_selector(move || {
+            if then_arm {
+                "flowchart-branch-then"
+            } else {
+                "flowchart-branch-else"
+            }
+            .into()
+        })
+        .child(label);
+    // Vertical: above the fork, outside each arm. Horizontal: before the fork,
+    // outside each arm.
+    let place = if orientation == Horizontal || then_arm {
+        place.right(px(GAP))
+    } else {
+        place.left(px(GAP))
+    };
+    if orientation == Vertical || then_arm {
+        place.bottom(px(GAP))
+    } else {
+        place.top(px(GAP))
+    }
+}
+
 pub(super) fn show_detail(zoom: f32) -> bool {
     zoom >= 0.75
 }

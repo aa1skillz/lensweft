@@ -24,6 +24,25 @@ impl Kind {
     }
 }
 
+/// The caption above the first field of a role group.
+pub(super) fn heading(index: usize, kind: Kind, locale: Locale, theme: Theme) -> impl IntoElement {
+    let heading = kind.label(locale);
+    div()
+        .id(("properties-role-heading", index))
+        .when(index > 0, |h| {
+            h.border_t_1().border_color(rgb(theme.border))
+        })
+        .debug_selector(move || format!("properties-role-heading-{index}"))
+        .role(Role::Heading)
+        .aria_level(2)
+        .aria_label(heading)
+        .pt_1()
+        .text_size(px(metrics::CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(theme.muted))
+        .child(heading)
+}
+
 /// Find the first field in the adjacent canonical role group without changing
 /// Catalog order or aliasing a field by its localized caption.
 pub(super) fn adjacent<'a, I>(roles: impl Fn() -> I, index: usize, forward: bool) -> Option<usize>
@@ -105,7 +124,9 @@ pub(super) fn section_keys(
                 || !studio.document.editable().is_some_and(|d| {
                     d.selected.as_ref() == Some(&node)
                         && matches!(d.selected_node(), Some(Node::Action { action, .. })
-                            if binding_entry(action).is_some_and(|live| std::ptr::eq(live, entry)))
+                            if binding_entry(action)
+                                .or_else(|| saved_all::editable(d))
+                                .is_some_and(|live| std::ptr::eq(live, entry)))
                 })
                 || !studio.file_focus[index].is_focused(w)
                 || !studio.file_focus[index].is_rendered(w)

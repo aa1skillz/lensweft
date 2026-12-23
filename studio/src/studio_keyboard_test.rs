@@ -1436,7 +1436,8 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
         assert!(path.is_rendered(window) && path.is_focused(window));
         press(window, cx, &["x"]);
         let (path, out, fields, cancel, add) = observe(cx, "x", false);
-        assert_eq!(fields.len(), optional.len() + 2);
+        // Path, its file dialog, the optional fields and the destination.
+        assert_eq!(fields.len(), optional.len() + 3);
         assert_eq!(fields.first(), Some(&path));
         assert_eq!(fields.last(), Some(&out));
         for focus in &fields[1..] {
@@ -1503,22 +1504,27 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
             assert_eq!(d.workflow_bytes(), wire_before_edit);
             assert_eq!(d.editor().history_state(), history_before_edit);
             let path = form.assert_inert_file_read_path(cx, action, true, value);
-            assert_eq!(form.controls(cx).as_slice(), std::slice::from_ref(&path));
-            (path, p.cancel.clone(), p.submit.clone())
+            let [editor, browse] = form.controls(cx).try_into().unwrap();
+            assert_eq!(editor, path);
+            (path, browse, p.cancel.clone(), p.submit.clone())
         };
-        let (path, cancel, apply) = saved(cx, "x");
+        let (path, browse, cancel, apply) = saved(cx, "x");
         assert!(path.is_rendered(window) && path.is_focused(window));
         press(window, cx, &["ctrl-a", "z"]);
-        assert_eq!(saved(cx, "z"), (path, cancel.clone(), apply.clone()));
+        assert_eq!(
+            saved(cx, "z"),
+            (path, browse.clone(), cancel.clone(), apply.clone())
+        );
         assert!(
             studio
                 .read(cx)
                 .configuration_back_focus(window, cx)
                 .is_none()
         );
+        tab_to(window, cx, &browse, "saved Path file dialog");
         tab_to(window, cx, &cancel, "saved Path Cancel");
         tab_to(window, cx, &apply, "saved Path Apply");
-        assert_eq!(saved(cx, "z").2, apply);
+        assert_eq!(saved(cx, "z").3, apply);
         press(window, cx, &["enter"]);
         assert!(studio.read(cx).picker.is_none());
         let edited = draft(studio, cx);
@@ -1578,13 +1584,14 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         studio.read(cx).picker.as_ref().unwrap().phase,
         super::Phase::Bindings(_)
     ));
-    // Cycle each input from literal to its sole type-compatible input variable.
+    // Pass the file dialog, then cycle each input from literal to its sole type-compatible input variable.
     // The destination cycles past the local variable to the declared output.
     press(
         window,
         cx,
         &[
-            "tab", "space", "tab", "tab", "space", "tab", "space", "space", "tab", "tab", "enter",
+            "tab", "tab", "space", "tab", "tab", "space", "tab", "space", "space", "tab", "tab",
+            "enter",
         ],
     );
     let current = draft(studio, cx);
@@ -1661,16 +1668,17 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     let before = draft(studio, cx).document().clone();
     window.focus(&studio.read(cx).library_search.focus_handle(cx), cx);
     press(window, cx, &["ctrl-a", "c", "s", "v", "enter"]);
-    // All three inputs have both literal and variable controls. Check both
+    // All three inputs have both literal and variable controls, and the
+    // path has its file dialog. Check both
     // ends of the scroll area before changing any bindings.
     for (key, field) in [("tab", 3), ("shift-tab", 0)] {
-        press(window, cx, &[key; 6]);
+        press(window, cx, &[key; 7]);
         window.refresh();
         window.draw(cx).clear(cx);
         let super::Phase::Bindings(form) = &studio.read(cx).picker.as_ref().unwrap().phase else {
             panic!()
         };
-        assert!(form.controls(cx)[if field == 3 { 6 } else { 0 }].is_focused(window));
+        assert!(form.controls(cx)[if field == 3 { 7 } else { 0 }].is_focused(window));
         let viewport = form.scroll.bounds();
         let bounds = form.scroll.bounds_for_item(field + 2).unwrap();
         let y = form.scroll.offset().y;
@@ -1684,7 +1692,7 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         window,
         cx,
         &[
-            "tab", "space", "tab", ";", "tab", "tab", "tab", "space", "tab",
+            "tab", "tab", "space", "tab", ";", "tab", "tab", "tab", "space", "tab",
         ],
     );
     // Skip the local table in favor of the identically named output.

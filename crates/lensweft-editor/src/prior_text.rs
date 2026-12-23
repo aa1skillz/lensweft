@@ -45,13 +45,13 @@ pub struct PriorSourceAdvisory<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Sequence<'a> {
+pub(super) enum Sequence<'a> {
     Root,
     Branch { parent: &'a Id, branch: Branch },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Cursor<'a> {
+pub(super) enum Cursor<'a> {
     Before(&'a Id),
     End(Sequence<'a>),
 }
@@ -98,9 +98,10 @@ impl EditorSession {
         let Kind::Action(descriptor) = &entry.kind else {
             return Err(EditError::InvalidBinding);
         };
-        if !profile(entry.id, descriptor.version)
+        if !consumer_field(entry.id, descriptor.version, field.key)
             || field.role != Role::Input
             || field.ty != FieldType::Text
+            || (entry.id == "text.case" && field.key != "text")
             || !descriptor.fields.iter().any(|row| std::ptr::eq(row, field))
         {
             return Err(EditError::InvalidBinding);
@@ -211,7 +212,7 @@ impl EditorSession {
     }
 }
 
-fn slot_cursor<'a>(
+pub(super) fn slot_cursor<'a>(
     document: &'a WorkflowDocument,
     slot: &InsertionSlot,
 ) -> Result<Cursor<'a>, EditError> {
@@ -221,17 +222,13 @@ fn slot_cursor<'a>(
     let mut body = document.body();
     let mut location = Sequence::Root;
     for step in &slot.scope {
-        let Some(Node::If {
-            id,
-            then_body,
-            else_body,
-            ..
-        }) = body.iter().find(|node| node.id() == &step.parent)
-        else {
-            return Err(EditError::InvalidScope);
-        };
+        let parent = body
+            .iter()
+            .find(|node| node.id() == &step.parent)
+            .ok_or(EditError::InvalidScope)?;
+        let (then_body, else_body) = parent.if_branches().ok_or(EditError::InvalidScope)?;
         location = Sequence::Branch {
-            parent: id,
+            parent: parent.id(),
             branch: step.branch,
         };
         body = match step.branch {
@@ -245,8 +242,26 @@ fn slot_cursor<'a>(
         .map_or(Cursor::End(location), |node| Cursor::Before(node.id())))
 }
 
-pub(super) fn profile(action: &str, version: u32) -> bool {
-    matches!((action, version), ("text.trim" | "text.replace", 1))
+fn produces_text(action: &str, version: u32) -> bool {
+    matches!(
+        (action, version),
+        ("text.trim" | "text.replace" | "text.case", 1)
+    )
+}
+
+pub(super) fn consumer_field(action: &str, version: u32, key: &str) -> bool {
+    matches!(
+        (action, version, key),
+        ("text.trim" | "text.case", 1, "text")
+            | ("text.replace", 1, "text" | "from" | "to")
+            | (catalog::TEXT_COMPARE_ID, 1, "left" | "right")
+    )
+}
+
+fn catalog_action_has_read(document: &WorkflowDocument, node: &super::CatalogAction) -> bool {
+    node.bindings().inputs.iter().any(|(key, input)| {
+        consumer_field(node.id, node.version, key) && is_produced_reference(document, input)
+    })
 }
 
 fn is_produced_reference(document: &WorkflowDocument, input: &Input) -> bool {
@@ -267,12 +282,7 @@ fn action_has_read(document: &WorkflowDocument, action: &Action) -> bool {
     let Action::Catalog(node) = action else {
         return false;
     };
-    profile(action.id(), action.version())
-        && node
-            .bindings()
-            .inputs
-            .values()
-            .any(|input| is_produced_reference(document, input))
+    catalog_action_has_read(document, node)
 }
 
 pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
@@ -290,14 +300,7 @@ pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) ->
         Command::SetBinding {
             binding: Binding::Catalog(node),
             ..
-        } => {
-            profile(node.id, node.version)
-                && node
-                    .bindings()
-                    .inputs
-                    .values()
-                    .any(|input| is_produced_reference(document, input))
-        }
+        } => catalog_action_has_read(document, node),
         Command::SetBinding {
             binding:
                 Binding::Field {
@@ -305,11 +308,12 @@ pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) ->
                     version,
                     change:
                         Change::Input {
-                            value: Some(input), ..
+                            key,
+                            value: Some(input),
                         },
                 },
             ..
-        } => profile(action, *version) && is_produced_reference(document, input),
+        } => consumer_field(action, *version, key) && is_produced_reference(document, input),
         _ => false,
     }
 }
@@ -350,27 +354,26 @@ fn validate_sequence<'a>(
                 ..
             } => {
                 let bindings = action.bindings();
-                let admitted = profile(action.id, action.version);
-                if admitted {
-                    for input in bindings.inputs.values() {
-                        if !is_produced_reference(document, input) {
-                            continue;
-                        }
-                        let Input::Variable(source) = input else {
-                            unreachable!()
-                        };
-                        if !available.contains(source)
-                            || bindings
-                                .outputs
-                                .values()
-                                .any(|destination| destination == source)
-                        {
-                            return Err(EditError::InvalidScope);
-                        }
+                for (key, input) in &bindings.inputs {
+                    if !consumer_field(action.id, action.version, key)
+                        || !is_produced_reference(document, input)
+                    {
+                        continue;
+                    }
+                    let Input::Variable(source) = input else {
+                        unreachable!()
+                    };
+                    if !available.contains(source)
+                        || bindings
+                            .outputs
+                            .values()
+                            .any(|destination| destination == source)
+                    {
+                        return Err(EditError::InvalidScope);
                     }
                 }
                 // Any other writer invalidates earlier proven provenance.
-                // Only the two exact supported producer Actions can create
+                // Only exact supported Text producer Actions can create
                 // this authoring fact; no effects or generic output authority.
                 // Set Variable is admitted as a *producer* in the existing
                 // exact literal-Text subset only. It is not a new source mode
@@ -383,7 +386,7 @@ fn validate_sequence<'a>(
                             && bindings.outputs.contains_key(output.key)
                     });
                 for destination in bindings.outputs.values() {
-                    if admitted || set_text {
+                    if produces_text(action.id, action.version) || set_text {
                         available.insert(destination);
                     } else {
                         available.remove(destination);
@@ -395,6 +398,12 @@ fn validate_sequence<'a>(
                 ..
             } => (),
             Node::If {
+                id,
+                then_body,
+                else_body,
+                ..
+            }
+            | Node::IfV2 {
                 id,
                 then_body,
                 else_body,

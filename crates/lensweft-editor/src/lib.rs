@@ -8,6 +8,8 @@ mod action;
 mod date;
 mod edit_fields;
 pub use edit_fields::{DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS};
+mod if_structure;
+mod if_v2;
 mod prior_text;
 mod saved_local;
 pub use action::{
@@ -20,10 +22,23 @@ pub use action::{
     FILE_WRITE_TEXT_ID, SET_VARIABLE_ID, SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID,
 };
 pub use date::Date;
+pub use if_v2::{IfV2Condition, IfV2Target};
 pub mod numeric_draft;
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
 pub mod workflow;
+
+/// Canonical types that the exact Workflow Input declaration command admits.
+/// Existing order is preserved; V35 adds Boolean and signed Integer only.
+/// This list is authoring metadata, not a grant to bind or execute any Action.
+pub const WORKFLOW_INPUT_TYPES: [Scalar; 6] = [
+    Scalar::Text,
+    Scalar::FilePath,
+    Scalar::DataTable,
+    Scalar::Record,
+    Scalar::Boolean,
+    Scalar::Integer,
+];
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Id(String);
@@ -79,24 +94,57 @@ pub enum Node {
         then_body: Vec<Node>,
         else_body: Vec<Node>,
     },
+    IfV2 {
+        id: Id,
+        condition: IfV2Condition,
+        then_body: Vec<Node>,
+        else_body: Vec<Node>,
+    },
 }
 
 impl Node {
     pub fn id(&self) -> &Id {
         match self {
-            Self::Action { id, .. } | Self::If { id, .. } => id,
+            Self::Action { id, .. } | Self::If { id, .. } | Self::IfV2 { id, .. } => id,
         }
     }
 
-    fn children(&self) -> impl Iterator<Item = &Node> {
-        let (then_body, else_body): (&[Node], &[Node]) = match self {
-            Self::Action { .. } => (&[], &[]),
+    /// Both structural If versions share the same branch roles and IDs.
+    /// Callers that evaluate conditions must still distinguish the versions.
+    pub fn if_branches(&self) -> Option<(&[Node], &[Node])> {
+        match self {
+            Self::Action { .. } => None,
             Self::If {
                 then_body,
                 else_body,
                 ..
-            } => (then_body, else_body),
-        };
+            }
+            | Self::IfV2 {
+                then_body,
+                else_body,
+                ..
+            } => Some((then_body, else_body)),
+        }
+    }
+
+    fn if_branches_mut(&mut self) -> Option<(&mut Vec<Node>, &mut Vec<Node>)> {
+        match self {
+            Self::Action { .. } => None,
+            Self::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | Self::IfV2 {
+                then_body,
+                else_body,
+                ..
+            } => Some((then_body, else_body)),
+        }
+    }
+
+    fn children(&self) -> impl Iterator<Item = &Node> {
+        let (then_body, else_body) = self.if_branches().unwrap_or((&[], &[]));
         then_body.iter().chain(else_body)
     }
 }
@@ -135,6 +183,8 @@ pub enum Orientation {
 pub enum Binding {
     /// Existing v1 If literal only. No expression evaluation or new wire kind.
     Condition(bool),
+    /// Edit an existing typed If without upgrading or changing a legacy node.
+    ConditionV2(IfV2Condition),
     /// system.log@1, inputs.message, literal Text. Other keys, directions and
     /// binding kinds cannot be constructed for this action.
     LogMessage(String),
@@ -197,6 +247,12 @@ pub enum Command {
         node_id: Id,
         condition: bool,
     },
+    /// Insert a typed If at a pinned root-body gap. Both branches start empty.
+    InsertIfV2 {
+        slot: InsertionSlot,
+        node_id: Id,
+        condition: IfV2Condition,
+    },
     /// Insert a catalog action and declare its new writable Local destination
     /// as one authoring edit. The action must bind that exact ID as an output.
     InsertActionWithLocal {
@@ -212,9 +268,23 @@ pub enum Command {
         scope: Vec<BranchStep>,
         node_id: Id,
     },
+    /// Delete a Typed If subtree from its exact current parent sequence.
+    DeleteIfV2 {
+        workflow: Id,
+        revision: u64,
+        scope: Vec<BranchStep>,
+        node_id: Id,
+    },
     /// Move earlier or later within slot.scope. Both anchors refer to the
     /// sequence before removal. Either gap touching the source is a no-op.
     MoveAction {
+        slot: InsertionSlot,
+        node_id: Id,
+    },
+    /// Move a Typed If subtree within its exact current parent sequence.
+    /// Both slot anchors are evaluated before removal. A gap touching the
+    /// source is a no-op; crossing a branch or scope is not allowed.
+    MoveIfV2 {
         slot: InsertionSlot,
         node_id: Id,
     },
@@ -277,6 +347,7 @@ impl WorkflowDocument {
                 (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
                     || (matches!(v.ty, Scalar::ExcelSession | Scalar::WordSession)
                         && v.scope != Scope::Local)
+                    || (v.ty == Scalar::Integer && v.scope != Scope::Input)
             })
         {
             return Err(EditError::InvalidScope);
@@ -313,6 +384,7 @@ impl WorkflowDocument {
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(&document)?;
         prior_text::validate(&document)?;
+        if_v2::validate(&document)?;
         Ok(document)
     }
 
@@ -371,6 +443,10 @@ enum UndoEntry {
     Condition {
         node_id: Id,
         previous: bool,
+    },
+    ConditionV2 {
+        node_id: Id,
+        previous: IfV2Condition,
     },
     Insertion {
         scope: Vec<BranchStep>,
@@ -491,6 +567,8 @@ impl EditorSession {
                                 | "text.format"
                                 | "text.regex"
                                 | "text.replace"
+                                | "text.case"
+                                | lensweft_catalog::TEXT_COMPARE_ID
                                 | "file.info"
                                 | FILE_WRITE_TEXT_ID
                                 | "system.wait"
@@ -575,6 +653,8 @@ impl EditorSession {
                                     | "text.format"
                                     | "text.regex"
                                     | "text.replace"
+                                    | "text.case"
+                                    | lensweft_catalog::TEXT_COMPARE_ID
                                     | "queue.raise_business"
                                     | "system.environment"
                                     | "system.notify"
@@ -705,7 +785,11 @@ impl EditorSession {
                         ))
             }
             Command::DeclareWorkflowInput { variable, .. } => {
-                persisted_draft && matches!(variable.ty, Scalar::DataTable | Scalar::Record)
+                // New scalar declarations must fit the bounded wire before either
+                // public Editor or persisted Draft exposes a revision or Undo.
+                matches!(variable.ty, Scalar::Boolean | Scalar::Integer)
+                    || (persisted_draft
+                        && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
             }
             Command::AddVariable { variable, .. } => {
                 persisted_draft
@@ -715,9 +799,9 @@ impl EditorSession {
                         Scalar::Json | Scalar::DataTable | Scalar::Record | Scalar::List
                     )
             }
-            Command::InsertIf { .. } => persisted_draft,
+            Command::InsertIf { .. } | Command::InsertIfV2 { .. } => persisted_draft,
             Command::SetBinding {
-                binding: Binding::Condition(_),
+                binding: Binding::Condition(_) | Binding::ConditionV2(_),
                 ..
             } => persisted_draft,
             _ => false,
@@ -728,7 +812,17 @@ impl EditorSession {
         let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
             && (prior_text::has_reads(&self.document)
                 || prior_text::introduces_read(&self.document, &command));
-        if !guarded_excel && !guarded_word && !check_wire && !guarded_text {
+        let guarded_if = !matches!(&command, Command::Undo | Command::SetOrientation(_))
+            && (if_v2::is_present(&self.document)
+                || matches!(
+                    &command,
+                    Command::InsertIfV2 { .. }
+                        | Command::SetBinding {
+                            binding: Binding::ConditionV2(_),
+                            ..
+                        }
+                ));
+        if !guarded_excel && !guarded_word && !check_wire && !guarded_text && !guarded_if {
             return self.dispatch_command(command);
         }
 
@@ -770,6 +864,7 @@ impl EditorSession {
         // This path is also used by proof-gated authoring transactions.
         // Check before exposing new bytes, history, or an allocated revision.
         prior_text::validate(&candidate.document)?;
+        if_v2::validate(&candidate.document)?;
         validate_wire(&candidate)?;
         self.document = candidate.document;
         self.last_issued = candidate.last_issued;
@@ -806,7 +901,28 @@ impl EditorSession {
                 slot,
                 node_id,
                 condition,
-            } => self.insert_if(slot, node_id, condition),
+            } => self.insert_if(
+                slot,
+                Node::If {
+                    id: node_id,
+                    condition,
+                    then_body: Vec::new(),
+                    else_body: Vec::new(),
+                },
+            ),
+            Command::InsertIfV2 {
+                slot,
+                node_id,
+                condition,
+            } => self.insert_if(
+                slot,
+                Node::IfV2 {
+                    id: node_id,
+                    condition,
+                    then_body: Vec::new(),
+                    else_body: Vec::new(),
+                },
+            ),
             Command::InsertActionWithLocal {
                 slot,
                 node_id,
@@ -900,7 +1016,18 @@ impl EditorSession {
                 self.record_edit(revision, state, UndoEntry::Deletion { scope, index, node });
                 Ok(())
             }
-            Command::MoveAction { slot, node_id } => self.move_action(slot, node_id),
+            Command::DeleteIfV2 {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            } => self.delete_if_v2(&workflow, revision, scope, &node_id),
+            Command::MoveAction { slot, node_id } => {
+                self.move_in_sequence(slot, node_id, action_index)
+            }
+            Command::MoveIfV2 { slot, node_id } => {
+                self.move_in_sequence(slot, node_id, if_v2_index)
+            }
             Command::Undo => self.undo(),
             Command::SetOrientation(orientation) => {
                 self.orientation = orientation;
@@ -1022,31 +1149,18 @@ impl EditorSession {
         Ok(())
     }
 
-    fn insert_if(
-        &mut self,
-        slot: InsertionSlot,
-        node_id: Id,
-        condition: bool,
-    ) -> Result<(), EditError> {
+    fn insert_if(&mut self, slot: InsertionSlot, node: Node) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if !slot.scope.is_empty() {
             return Err(EditError::InvalidScope);
         }
-        if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
-            return Err(EditError::DuplicateNode(node_id));
+        if all_nodes(&self.document.body).any(|existing| existing.id() == node.id()) {
+            return Err(EditError::DuplicateNode(node.id().clone()));
         }
         let index = slot.index_in(&self.document.body)?;
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
-        self.document.body.insert(
-            index,
-            Node::If {
-                id: node_id,
-                condition,
-                then_body: Vec::new(),
-                else_body: Vec::new(),
-            },
-        );
+        self.document.body.insert(index, node);
         self.record_edit(
             revision,
             state,
@@ -1059,13 +1173,18 @@ impl EditorSession {
         Ok(())
     }
 
-    fn move_action(&mut self, slot: InsertionSlot, node_id: Id) -> Result<(), EditError> {
+    fn move_in_sequence(
+        &mut self,
+        slot: InsertionSlot,
+        node_id: Id,
+        source_index: fn(&[Node], &Id) -> Result<usize, EditError>,
+    ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         let next = self.next_revision();
-        // A direct sibling lookup rules out cross-scope moves. The enclosing
-        // transaction also checks any prior-produced Text dependencies.
+        // Look up the exact source kind as a direct sibling, never in another
+        // arm. The enclosing transaction validates whole-workflow facts.
         let body = body_at(&mut self.document.body, &slot.scope)?;
-        let from = action_index(body, &node_id)?;
+        let from = source_index(body, &node_id)?;
         let gap = slot.index_in(body)?;
         let to = gap - usize::from(from < gap);
         if from == to {
@@ -1110,6 +1229,21 @@ impl EditorSession {
             let state = self.last_issued.next()?;
             let previous = std::mem::replace(condition, value);
             self.record_edit(revision, state, UndoEntry::Condition { node_id, previous });
+            return Ok(());
+        }
+        if let Binding::ConditionV2(value) = binding {
+            let condition = condition_v2_mut(&mut self.document.body, &node_id)?;
+            if *condition == value {
+                return Ok(());
+            }
+            let revision = next_revision?;
+            let state = self.last_issued.next()?;
+            let previous = std::mem::replace(condition, value);
+            self.record_edit(
+                revision,
+                state,
+                UndoEntry::ConditionV2 { node_id, previous },
+            );
             return Ok(());
         }
         let action = action_mut(&mut self.document.body, &node_id)?;
@@ -1175,6 +1309,9 @@ impl EditorSession {
             UndoEntry::Condition { node_id, previous } => {
                 *condition_mut(&mut self.document.body, node_id)? = *previous;
             }
+            UndoEntry::ConditionV2 { node_id, previous } => {
+                condition_v2_mut(&mut self.document.body, node_id)?.clone_from(previous);
+            }
             UndoEntry::Binding { node_id, previous } => {
                 action_mut(&mut self.document.body, node_id)?.clone_from(previous);
             }
@@ -1217,10 +1354,7 @@ impl EditorSession {
         if variable.scope != Scope::Input {
             return Err(EditError::InvalidScope);
         }
-        if !matches!(
-            variable.ty,
-            Scalar::Text | Scalar::FilePath | Scalar::DataTable | Scalar::Record
-        ) {
+        if !WORKFLOW_INPUT_TYPES.contains(&variable.ty) {
             return Err(EditError::InvalidBinding);
         }
         self.validate_declaration(&variable.id, &variable.name)?;
@@ -1292,6 +1426,12 @@ fn action_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
         .ok_or(EditError::InvalidScope)
 }
 
+fn if_v2_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
+    body.iter()
+        .position(|node| matches!(node, Node::IfV2 { id, .. } if id == node_id))
+        .ok_or(EditError::InvalidScope)
+}
+
 fn move_sibling(body: &mut Vec<Node>, from: usize, to: usize) {
     let node = body.remove(from);
     body.insert(to, node);
@@ -1311,18 +1451,23 @@ fn condition_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut bool,
     }
 }
 
+fn condition_v2_mut<'a>(
+    body: &'a mut [Node],
+    node_id: &Id,
+) -> Result<&'a mut IfV2Condition, EditError> {
+    match node_mut(body, node_id)? {
+        Node::IfV2 { condition, .. } => Ok(condition),
+        _ => Err(EditError::InvalidBinding),
+    }
+}
+
 fn node_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Node, EditError> {
     let mut pending: Vec<_> = body.iter_mut().collect();
     while let Some(node) = pending.pop() {
         if node.id() == node_id {
             return Ok(node);
         }
-        if let Node::If {
-            then_body,
-            else_body,
-            ..
-        } = node
-        {
+        if let Some((then_body, else_body)) = node.if_branches_mut() {
             pending.extend(then_body);
             pending.extend(else_body);
         }
@@ -1344,11 +1489,10 @@ fn body_at<'a>(
     scope: &[BranchStep],
 ) -> Result<&'a mut Vec<Node>, EditError> {
     for step in scope {
-        let Some(Node::If {
-            then_body,
-            else_body,
-            ..
-        }) = body.iter_mut().find(|node| node.id() == &step.parent)
+        let Some((then_body, else_body)) = body
+            .iter_mut()
+            .find(|node| node.id() == &step.parent)
+            .and_then(Node::if_branches_mut)
         else {
             return Err(EditError::InvalidScope);
         };

@@ -46,6 +46,7 @@ pub(super) struct Lens {
     pub(super) variable: Variable,
     pub(super) uses: Vec<Usage>,
     pub(super) total: usize,
+    pub(super) typed_if_conditions: usize,
     pub(super) json_declared_target: bool,
     pub(super) extract_json_declared_target: bool,
     origin_branch: Option<BranchKey>,
@@ -493,8 +494,11 @@ fn inspect_page_with_find(
         None
     };
     let next = collect_with_find(draft, variable, origin, branch, page, search);
-    (next.total == lens.total && next.origin_branch == lens.origin_branch && page < next.pages())
-        .then_some(next)
+    (next.total == lens.total
+        && next.typed_if_conditions == lens.typed_if_conditions
+        && next.origin_branch == lens.origin_branch
+        && page < next.pages())
+    .then_some(next)
 }
 
 fn collect(
@@ -525,6 +529,7 @@ fn collect_with_find(
     let mut uses = Vec::new();
     let skip = page.saturating_mul(ROW_LIMIT);
     let mut total = 0;
+    let mut typed_if_conditions = 0;
     let mut json_declared_target = false;
     let mut extract_json_declared_target = false;
     let mut ordinal = 0;
@@ -564,6 +569,22 @@ fn collect_with_find(
                 else_body,
                 ..
             } => {
+                pending.push(Walk::Enter(else_body, id, BranchArm::Else));
+                pending.push(Walk::Enter(then_body, id, BranchArm::Then));
+            }
+            Node::IfV2 {
+                id,
+                condition,
+                then_body,
+                else_body,
+            } => {
+                if (branch.is_none() || arms.last().is_some_and(|(_, _, active)| *active))
+                    && variable.ty == lensweft_editor::Scalar::Boolean
+                    && matches!(condition, lensweft_editor::IfV2Condition::Variable(source) if source == &variable.id)
+                {
+                    // Count a real conditioned read without adding an editable Catalog row.
+                    typed_if_conditions += 1;
+                }
                 pending.push(Walk::Enter(else_body, id, BranchArm::Else));
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
@@ -623,6 +644,7 @@ fn collect_with_find(
         variable: variable.clone(),
         uses,
         total,
+        typed_if_conditions,
         json_declared_target,
         extract_json_declared_target,
         origin_branch,

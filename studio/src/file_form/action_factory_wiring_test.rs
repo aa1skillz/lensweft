@@ -1197,7 +1197,7 @@ fn factory_parse_json_picker_inserts_opaque_text_and_keeps_specialized_propertie
     assert!(cx.debug_bounds("json-literal-syntax").is_some());
     assert!(cx.debug_bounds("edit-json-text").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (undone, depth) = snapshot(&studio, cx);
@@ -1702,7 +1702,7 @@ fn business_picker_inserts_two_inputs_no_output_and_keeps_optional_message(
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -1898,7 +1898,7 @@ fn environment_picker_authors_stable_text_bindings_without_permission(cx: &mut T
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -2144,7 +2144,7 @@ fn date_parse_initial_factory_keeps_unset_empty_opaque_and_referenced_timezone(
         // This candidate restores only initial authoring, not that saved route.
         assert!(cx.debug_bounds("edit-date-timezone").is_none());
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -2296,7 +2296,7 @@ fn factory_date_format_insert_keeps_typed_date_and_explicit_locale_modes(cx: &mu
             let form = binding_form(s);
             assert_eq!((form.entry.id, form.entry.version), ("date.format", 1));
             assert!(form.entry.factory_insert_only() && !form.editing());
-            assert!(saved_form_fields(form.entry, FormMode::All).is_none());
+            assert!(saved_form_fields(form.entry, FormMode::All).is_some());
             let fields: Vec<_> = form.rows.iter().map(|row| row.field).collect();
             assert_eq!(
                 directed(&fields),
@@ -2403,7 +2403,7 @@ fn factory_date_format_insert_keeps_typed_date_and_explicit_locale_modes(cx: &mu
         select(cx, 0);
         assert!(
             cx.debug_bounds("file-edit-0").is_none()
-                && cx.debug_bounds("edit-all-fields").is_none()
+                && cx.debug_bounds("edit-all-fields").is_some()
         );
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -2575,7 +2575,7 @@ fn saved_date_parse_format_switches_modes_and_restores_the_same_keyboard_trigger
     assert_eq!(baseline.1, 0);
     assert!(cx.debug_bounds("edit-date-timezone").is_none());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
 
     let trigger = "edit-date-parse-format";
     let assert_trigger_focus = |cx: &mut VisualTestContext| {
@@ -2803,10 +2803,10 @@ fn saved_date_parse_source_rebind_keeps_format_timezone_and_destination(cx: &mut
         "edit-date-parse-destination",
         "edit-date-parse-timezone",
         "edit-date-timezone",
-        "edit-all-fields",
     ] {
         assert!(cx.debug_bounds(outside_scope).is_none(), "{outside_scope}");
     }
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     click(cx, trigger);
     click(cx, "commit-insert");
     assert_eq!(
@@ -3027,14 +3027,14 @@ fn factory_map_columns_insert_keeps_same_key_rows_and_has_no_saved_authority(
     for field in [source, mapping, destination] {
         assert!(saved_form_fields(insert, FormMode::Single(field)).is_none());
     }
-    assert!(saved_form_fields(insert, FormMode::All).is_none());
+    assert!(saved_form_fields(insert, FormMode::All).is_some());
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert!(!portable_draft::eligible(draft.document()));
         assert!(!portable_split_draft::eligible(draft.document()));
     });
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
 
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
@@ -3099,7 +3099,7 @@ fn saved_map_columns_edits_only_the_pinned_existing_table_destination(cx: &mut T
     assert!(cx.debug_bounds("edit-map-columns-table").is_none());
     assert!(cx.debug_bounds("edit-map-columns-mapping").is_none());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     let assert_trigger_focus = |cx: &mut VisualTestContext| {
         cx.update(|window, app| {
             let handle = &studio.read(app).file_focus[0];
@@ -3340,7 +3340,7 @@ fn notify_picker_authors_only_two_text_fields_with_roundtrip_and_undo(cx: &mut T
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -3640,13 +3640,10 @@ fn saved_date_parse_edits_only_an_existing_writable_date_destination(cx: &mut Te
     for existing in ["edit-date-parse-source", "edit-date-parse-format"] {
         assert!(cx.debug_bounds(existing).is_some());
     }
-    for excluded in [
-        "edit-date-parse-timezone",
-        "edit-date-timezone",
-        "edit-all-fields",
-    ] {
+    for excluded in ["edit-date-parse-timezone", "edit-date-timezone"] {
         assert!(cx.debug_bounds(excluded).is_none());
     }
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     let selected = |cx: &mut VisualTestContext, id| {
         studio.read_with(cx, |s, _| {
             assert_eq!(binding_form(s).rows[0].selected().unwrap().0.as_str(), id)
@@ -4221,7 +4218,7 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
         for &field in &rows {
             assert!(saved_form_fields(form.entry, FormMode::Single(field)).is_none());
         }
-        assert!(saved_form_fields(form.entry, FormMode::All).is_none());
+        assert!(saved_form_fields(form.entry, FormMode::All).is_some());
         assert_eq!(
             directed(&rows),
             [
@@ -4293,7 +4290,7 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
     assert!(cx.debug_bounds("edit-text-format-template").is_some());
     assert!(cx.debug_bounds("edit-text-format-values").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (undone, depth) = snapshot(&studio, cx);
@@ -4324,9 +4321,10 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
     assert!(cx.debug_bounds("saved-format-output-passive").is_some());
     assert!(cx.debug_bounds("edit-text-format-template").is_some());
     assert!(cx.debug_bounds("edit-text-format-values").is_some());
-    for selector in ["edit-text-format-output", "file-edit-0", "edit-all-fields"] {
+    for selector in ["edit-text-format-output", "file-edit-0"] {
         assert!(cx.debug_bounds(selector).is_none(), "{selector}");
     }
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     assert_eq!(snapshot(&studio, cx), (singleton, 0));
 }
 
@@ -4412,7 +4410,7 @@ fn exercise_saved_format_values_record_rebind(cx: &mut TestAppContext, disk_roun
         });
     };
 
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     click(cx, trigger);
     expect_choice(cx, "record_b");
     click(cx, apply);
@@ -4737,7 +4735,7 @@ fn saved_format_template_values_and_output_round_trip_and_undo_independently_in_
 
     install(cx, &seed);
     select(cx, 0);
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     let base = snapshot(&studio, cx);
     assert_eq!(base.1, 0);
     let check_row =
@@ -4953,7 +4951,7 @@ fn saved_format_values_search_stages_only_existing_record_inputs_on_release_in_m
     install(cx, &seed);
     select(cx, 0);
     let before = snapshot(&studio, cx);
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     let row = |cx: &mut VisualTestContext, id: &str| {
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -5232,7 +5230,7 @@ fn factory_regex_picker_inserts_opaque_pattern_without_generic_edit_authority(
     assert!(cx.debug_bounds("edit-regex-pattern").is_some());
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (undone, depth) = snapshot(&studio, cx);
@@ -6279,7 +6277,7 @@ fn saved_regex_source_and_pattern_keep_disjoint_modes_and_reject_same_wire_repla
     let mode = "ea-text-mode-0";
     let variable = "ea-text-variable-0";
     let apply = "commit-insert";
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
 
@@ -6457,7 +6455,7 @@ fn saved_regex_pattern_search_stages_only_on_result_release_in_memory(cx: &mut T
     assert!(cx.debug_bounds("binding-source-filter").is_some());
     click(cx, "cancel-insert");
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
 
     let staged = |cx: &mut VisualTestContext, expected: &str| {
         studio.read_with(cx, |s, _| {
@@ -6655,7 +6653,7 @@ fn saved_regex_source_and_pattern_direct_search_keep_two_distinct_transactions_i
     seed_saved_regex(&studio, cx, Locale::Vi, &seed);
     select(cx, 0);
     let before = snapshot(&studio, cx);
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
     let mode = "ea-text-mode-0";
     let staged = |cx: &mut VisualTestContext, key: &str, expected: Option<&str>| {
@@ -7026,7 +7024,7 @@ fn saved_regex_matches_rebinds_writable_list_and_round_trips_in_memory(cx: &mut 
         &serde_json::to_vec(&fixture).unwrap(),
     );
     select(cx, 0);
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
     let original = snapshot(&studio, cx);
     let trigger = "edit-regex-matches-destination";
@@ -7174,7 +7172,7 @@ fn saved_regex_matches_search_stages_only_the_exact_writable_list_before_apply_i
     select(cx, 0);
     let before = snapshot(&studio, cx);
     let trigger = "edit-regex-matches-destination";
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     let staged = |cx: &mut VisualTestContext, expected: &str| {
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -7456,10 +7454,10 @@ fn saved_format_template_opens_with_passive_output_and_rejects_a_retired_mode(
         "edit-text-format-output",
         "edit-text-format-values",
         "file-edit-0",
-        "edit-all-fields",
     ] {
         assert!(cx.debug_bounds(absent).is_none(), "{absent}");
     }
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
 
     let trigger = "edit-text-format-template";
     assert!(
@@ -11129,7 +11127,7 @@ fn v11_extract_json_insert_keeps_exact_lexemes_and_existing_writable_destination
             assert!(value.literal().is_some() && path.literal().is_some());
             assert!(output.literal().is_none() && output.new_local.is_none());
             assert!(saved_form_fields(form.entry, FormMode::Single(output.field)).is_none());
-            assert!(saved_form_fields(form.entry, FormMode::All).is_none());
+            assert!(saved_form_fields(form.entry, FormMode::All).is_some());
         });
     };
     let fill = |cx: &mut VisualTestContext, index: usize, value: &str| {
@@ -12240,9 +12238,8 @@ fn file_write_text_saved_path_is_opaque_and_refuses_blank_before_any_edit(cx: &m
             cx.debug_bounds("file-write-saved-edit-destination")
                 .is_some()
         );
-        for forbidden in ["file-write-saved-edit-result", "edit-all-fields"] {
-            assert!(cx.debug_bounds(forbidden).is_none(), "{forbidden}");
-        }
+        assert!(cx.debug_bounds("file-write-saved-edit-result").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.update(|w, app| {
             w.refresh();
             w.draw(app).clear(app);
@@ -14060,7 +14057,7 @@ fn file_write_text_saved_text_masks_passive_content_and_applies_only_active_mode
         cx.run_until_parked();
         select(cx, 0);
         let before = snapshot(&studio, cx);
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         assert!(
             cx.debug_bounds("file-write-saved-edit-text").is_some(),
             "already-authored File Write Text must expose the exact saved Text control"
@@ -15357,7 +15354,7 @@ fn file_write_text_saved_output_rebinds_existing_destination_only(cx: &mut TestA
                 .is_some(),
             "File Write Text must expose the exact saved destination for two writable declarations"
         );
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         let before = snapshot(&studio, cx);
 
         click(cx, "file-write-saved-edit-destination");
@@ -16736,7 +16733,7 @@ fn file_write_text_saved_encoding_edits_only_unset_or_explicit_utf8(cx: &mut Tes
         );
         assert!(cx.debug_bounds("file-write-saved-edit-path").is_some());
         assert!(cx.debug_bounds("file-write-saved-edit-text").is_some());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         let stage = |cx: &mut VisualTestContext, expected: bool| {
             studio.read_with(cx, |s, app| {
                 let form = binding_form(s);
@@ -17167,7 +17164,7 @@ fn factory_date_add_historical_day_route_picker_library_reopen_undo_in_memory(
             let form = binding_form(s);
             assert_eq!((form.entry.id, form.entry.version), ("date.add", 1));
             assert!(form.entry.factory_insert_only() && !form.editing());
-            assert!(saved_form_fields(form.entry, FormMode::All).is_none());
+            assert!(saved_form_fields(form.entry, FormMode::All).is_some());
             let rows: Vec<_> = form.rows.iter().map(|row| row.field).collect();
             assert_eq!(
                 directed(&rows),
@@ -17334,7 +17331,7 @@ fn saved_date_parse_opaque_text_navigation_stays_on_the_logical_line(cx: &mut Te
         let before = snapshot(&studio, cx);
         assert_eq!(before.1, 0);
         assert!(cx.debug_bounds("edit-date-timezone").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
 
         let open_value = |cx: &mut VisualTestContext| {
             click(cx, trigger);
@@ -20100,7 +20097,7 @@ fn saved_csv_read_optional_presence_fixture(
         select(cx, 0);
         let before = snapshot(&studio, cx);
         assert_eq!((&before.0, before.1), (&imported, 0));
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         click(cx, opener);
         studio.read_with(cx, |s, app| {
             let form = binding_form(s);
@@ -21103,7 +21100,7 @@ fn factory_wait_v2_authors_literal_milliseconds_in_picker_and_library_without_ru
         assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), wire);
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -21530,7 +21527,7 @@ fn factory_file_write_text_authors_existing_destination_without_opening_files(
         cx.run_until_parked();
         assert_eq!(std::fs::read(&workflow).unwrap(), bytes);
         select(cx, 0);
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let mut restored = before.0;
@@ -22806,7 +22803,7 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
         select(cx, 0);
         assert_eq!(snapshot(&studio, cx), (inserted.0, 0));
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         studio.read_with(cx, |s, _| {
             let document = s.document.editable().unwrap().document();
             let [Node::Action { action, .. }] = document.body() else {
@@ -24708,7 +24705,8 @@ fn file_list_factory_authors_opaque_folder_and_exact_list_without_enabling_execu
             cx.run_until_parked();
         }
 
-        cx.simulate_keystrokes(if use_reference { "tab" } else { "tab tab" });
+        // The literal is followed by its folder dialog, then its mode.
+        cx.simulate_keystrokes(if use_reference { "tab" } else { "tab tab tab" });
         cx.run_until_parked();
         cx.update(|w, app| assert!(binding_form(studio.read(app)).rows[1].focus.is_focused(w)));
         // The shared Text-mode renderer sets the final selector on the Pattern button.
@@ -25145,7 +25143,7 @@ fn file_info_insert_journey(cx: &mut TestAppContext, locale: Locale) {
     cx.run_until_parked();
     select(cx, 0);
     assert_eq!(snapshot(&studio, cx), (inserted, 0));
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(cx.debug_bounds("edit-all-fields").is_some());
     assert!(cx.debug_bounds("edit-file-info-path").is_some());
     assert!(cx.debug_bounds("file-info-insert-path").is_none());
     assert_eq!(fs::read(&saved).unwrap(), saved_bytes);
@@ -27192,7 +27190,7 @@ fn saved_date_parse_format_wire_refusal_returns_keyboard_to_its_literal_in_memor
     };
     let open_format = |cx: &mut VisualTestContext| {
         assert!(cx.debug_bounds("edit-date-parse-timezone").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         click(cx, "edit-date-parse-format");
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -27390,7 +27388,7 @@ fn saved_date_parse_format_reference_wire_refusal_returns_to_the_existing_choice
     };
     let try_overflow = |cx: &mut VisualTestContext, locale: Locale| {
         assert!(cx.debug_bounds("edit-date-parse-timezone").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(cx.debug_bounds("edit-all-fields").is_some());
         click(cx, "edit-date-parse-format");
         selected(cx, INCUMBENT);
         click(cx, "ea-text-variable-0");
@@ -30463,17 +30461,24 @@ fn file_write_text_saved_edit_all_is_one_atomic_inert_journey(app: &mut TestAppC
                 s.reveal_edit_all_focus(w, c);
             });
             cx.run_until_parked();
-            click(cx, "file-write-saved-edit-all");
+            click(cx, "edit-all-fields");
             studio.read_with(cx, |s, _| {
                 let form = binding_form(s);
-                assert!(form.editing() && form.saved_field_pin.is_some());
-                assert!(
-                    form.rows
-                        .iter()
-                        .map(|row| row.field.key)
-                        .eq(["path", "text", "encoding", "file"])
-                );
+                assert!(form.saved_all() && form.inert_insert_pin.is_some());
+                assert!(form.rows.iter().map(|row| row.field.key).eq([
+                    "path",
+                    "text",
+                    "collision",
+                    "encoding",
+                    "file"
+                ]));
                 assert!(form.rows.iter().all(|row| row.new_local.is_none()));
+                let policy = &form.rows[2];
+                assert_eq!(policy.collision, Some(CollisionChoice::FailIfExists));
+                assert_eq!(
+                    policy.collision.unwrap().binding(policy.index).unwrap(),
+                    Input::Text(lensweft_catalog::FILE_WRITE_TEXT_FAIL_IF_EXISTS.into())
+                );
             });
         };
         let focus = |cx: &mut VisualTestContext, index: usize, literal: bool| {
@@ -30499,15 +30504,31 @@ fn file_write_text_saved_edit_all_is_one_atomic_inert_journey(app: &mut TestAppC
                 cx.simulate_input(value);
                 cx.run_until_parked();
             }
-            focus(cx, 2, false);
-            click(cx, "file-write-text-encoding");
+            let activate = |cx: &mut VisualTestContext| {
+                cx.simulate_keystrokes("enter");
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                });
+                cx.run_until_parked();
+            };
             focus(cx, 3, false);
-            click(cx, "file-write-saved-destination-choice");
+            activate(cx);
+            focus(cx, 4, false);
+            for _ in 0..3 {
+                if studio.read_with(cx, |s, _| {
+                    binding_form(s).rows[4]
+                        .selected()
+                        .is_some_and(|(id, _)| id.as_str() == "workflow_file_destination")
+                }) {
+                    break;
+                }
+                activate(cx);
+            }
             studio.read_with(cx, |s, _| {
                 let form = binding_form(s);
-                assert_eq!(form.rows[2].index, 0);
+                assert_eq!(form.rows[3].index, 0);
                 assert_eq!(
-                    form.rows[3].selected().unwrap().0.as_str(),
+                    form.rows[4].selected().unwrap().0.as_str(),
                     "workflow_file_destination"
                 );
             });

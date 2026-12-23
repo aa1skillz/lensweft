@@ -1,7 +1,6 @@
 //! Read-only action identity shared by the committed Inspector and the staged form.
 //! Catalog effect class is descriptive, never a capability grant or run decision.
 use super::*;
-use herogpui_components::{Chip, ChipLabel, ChipVariant, Size};
 use lensweft_catalog::{Effect, Kind};
 
 fn effect_label(entry: &Entry, locale: Locale) -> Option<&'static str> {
@@ -134,15 +133,9 @@ impl Header<'_> {
                         .max_w(px(112.))
                         .min_w_0()
                         .child(
-                            Chip::new()
-                                .size(Size::Sm)
-                                .variant(ChipVariant::Soft)
-                                .sx(|chip| chip.max_w(px(112.)).min_w_0())
-                                .child(
-                                    ChipLabel::new()
-                                        .sx(|label| label.min_w_0().truncate())
-                                        .child(short_effect),
-                                ),
+                            run_rows::badge(theme, short_effect, theme.muted)
+                                .max_w(px(112.))
+                                .truncate(),
                         ),
                 )
             })

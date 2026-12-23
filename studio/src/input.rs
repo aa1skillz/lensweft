@@ -255,6 +255,24 @@ impl TextInput {
         self.marked_range.is_some()
     }
 
+    /// Put back exact text this buffer already held; no newline is rewritten.
+    pub(crate) fn restore_value(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_composing() || self.value() == value {
+            return;
+        }
+        self.content = value.to_owned().into();
+        self.retire_diagnostic_caret();
+        self.selected_range = value.len()..value.len();
+        self.selection_reversed = false;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
     pub(crate) fn clear_if_current(
         &mut self,
         expected: &str,
