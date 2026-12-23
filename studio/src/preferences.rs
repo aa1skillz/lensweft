@@ -74,7 +74,7 @@ pub(crate) struct Store {
 
 #[path = "preferences_recents.rs"]
 mod history;
-pub(super) use history::{RecentEdit, RecentStore, Recents};
+pub(super) use history::{RecentEdit, RecentStore, Recents, now};
 
 fn writer_lock(dir: &Path, name: &str) -> Result<File, Access> {
     use Access::{Conflict, Failed};

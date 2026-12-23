@@ -968,6 +968,7 @@ impl Studio {
                 )
             });
         let theme = self.theme();
+        let names = file_form::name_counts(draft.document().variables());
         let inputs: Vec<_> = if unsupported_inputs {
             Vec::new()
         } else {
@@ -992,7 +993,10 @@ impl Studio {
                         } else {
                             TextInput::single_line(theme, "", label, cx)
                         }
-                        .with_accessible_name(format!("{} · {label}", var.name))
+                        .with_accessible_name(format!(
+                            "{} · {label}",
+                            file_form::variable_label(var, &names)
+                        ))
                     });
                     let watch =
                         TextInput::observe_committed_changes(&field, c, |_, cx| cx.notify());

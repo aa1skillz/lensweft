@@ -128,7 +128,9 @@ impl Summary {
         for event in &report.events {
             let entry = facts.entry(event.node.clone()).or_default();
             match event.phase {
-                Phase::Iteration { .. } | Phase::Started => entry.started = true,
+                Phase::Iteration { .. } => entry.started = true,
+                // A loop starts the same step again; only its last round counts.
+                Phase::Started => (entry.started, entry.completed) = (true, false),
                 Phase::Completed => entry.completed = true,
                 Phase::Selected(branch) => entry.selected = Some(branch),
             }
@@ -168,7 +170,7 @@ impl Summary {
                     let rejected = self.report.rejected_node.as_ref() == Some(node.id());
                     if self.steps.len() == MAX_STEPS && !rejected {
                         if self.report.rejected_node.is_none()
-                            || self.steps[0].state == State::Rejected
+                            || self.report.rejected_node.as_ref() == Some(&self.steps[0].id)
                         {
                             return;
                         }
@@ -182,12 +184,19 @@ impl Summary {
                     }
                     let facts = self.facts.get(node.id()).copied().unwrap_or_default();
                     let state = if rejected {
-                        State::Rejected
+                        // A loop that reached a limit had already run some rounds.
+                        if matches!(
+                            self.report.terminal,
+                            lensweft_runtime::runtime_v1::Terminal::Rejected(_)
+                        ) {
+                            State::Rejected
+                        } else {
+                            State::Failed
+                        }
                     } else if facts.started
                         && matches!(node, Node::Action { .. })
                         && self.failed_action == Some(node.id())
                     {
-                        // Before Completed: a loop may have finished this step for earlier items.
                         State::Failed
                     } else if facts.completed {
                         State::Completed

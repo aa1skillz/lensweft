@@ -1217,7 +1217,11 @@ fn native_report_details(
     if let Some(node) = &report.rejected_node {
         details = details.child(format!(
             "{}: {}",
-            label(locale, "Rejected step", "Bước bị từ chối"),
+            if matches!(report.terminal, NativeTerminal::Rejected(_)) {
+                label(locale, "Rejected step", "Bước bị từ chối")
+            } else {
+                label(locale, "Stopped at step", "Dừng ở bước")
+            },
             node.as_str()
         ));
     }

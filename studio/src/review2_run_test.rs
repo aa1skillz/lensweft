@@ -53,10 +53,10 @@ fn review2_loop(body: Vec<Node>) -> WorkflowDocument {
 }
 
 /// Save, reopen from disk like a user, then open Run setup.
-fn review2_setup<'a>(
-    app: &'a mut TestAppContext,
+fn review2_setup(
+    app: &mut TestAppContext,
     doc: WorkflowDocument,
-) -> (Entity<Studio>, &'a mut VisualTestContext) {
+) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(|c| {
         bind_keys(c);
         crate::input::bind_keys(c);
@@ -151,38 +151,44 @@ fn review2_run_refused_inside_a_loop_offers_that_step(app: &mut TestAppContext) 
     });
 }
 
-#[gpui::test]
-fn review2_run_failed_on_the_second_item_is_not_shown_as_completed(app: &mut TestAppContext) {
-    // The items are "x" and "": Replace refuses the second, an empty Find value.
-    let item = Input::Variable(Id::new("part").unwrap());
-    let mut doc = review2_loop(vec![review2_action(
-        "replace",
-        "text.replace",
-        &[
-            ("text", Input::Text("b".into())),
-            ("from", item),
-            ("to", Input::Text("c".into())),
-        ],
-        ("text", "clean"),
-    )]);
-    let mut body = doc.body().to_vec();
-    body[0] = review2_action(
+/// `Split` makes `items`, then the loop runs `body` for each.
+fn review2_loop_over(items: String, body: Vec<Node>) -> WorkflowDocument {
+    let doc = review2_loop(body);
+    let mut nodes = doc.body().to_vec();
+    nodes[0] = review2_action(
         "split",
         "text.split",
         &[
-            ("text", Input::Text("x,".into())),
+            ("text", Input::Text(items)),
             ("delimiter", Input::Text(",".into())),
         ],
         ("parts", "parts"),
     );
-    doc = WorkflowDocument::with_variables(
-        Id::new("loop").unwrap(),
-        0,
-        body,
-        doc.variables().to_vec(),
-    )
-    .unwrap();
-    let (studio, test) = review2_setup(app, doc);
+    let id = Id::new("loop").unwrap();
+    WorkflowDocument::with_variables(id, 0, nodes, doc.variables().to_vec()).unwrap()
+}
+
+#[gpui::test]
+fn review2_run_failed_on_the_second_item_is_not_shown_as_completed(app: &mut TestAppContext) {
+    // The items are "x" and "": Replace refuses the second, an empty Find value.
+    let id = |s: &str| Id::new(s).unwrap();
+    let replace = review2_action(
+        "replace",
+        "text.replace",
+        &[
+            ("text", Input::Text("b".into())),
+            ("from", Input::Variable(id("part"))),
+            ("to", Input::Text("c".into())),
+        ],
+        ("text", "clean"),
+    );
+    let around = Node::IfV2 {
+        id: id("around"),
+        condition: lensweft_editor::IfV2Condition::Literal(true),
+        then_body: vec![replace],
+        else_body: vec![],
+    };
+    let (studio, test) = review2_setup(app, review2_loop_over("x,".into(), vec![around]));
     review2_run(test);
     studio.read_with(test, |s, _| {
         let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
@@ -190,11 +196,62 @@ fn review2_run_failed_on_the_second_item_is_not_shown_as_completed(app: &mut Tes
             active.report.as_ref().unwrap().terminal,
             runtime_v1::Terminal::Failed(runtime_v1::Failure::EmptyPattern)
         );
+        let summary = active.summary.as_ref().unwrap();
+        assert_eq!(summary.failed_step(), Some(&id("replace")));
         assert_eq!(
-            active.summary.as_ref().unwrap().failed_step(),
-            Some(&Id::new("replace").unwrap())
+            summary.terminal_mark(&id("around")),
+            None,
+            "the If around the failed step did not finish its last round"
         );
     });
+}
+
+#[gpui::test]
+fn review2_run_loop_stopped_by_the_size_limit_is_failed_not_refused(app: &mut TestAppContext) {
+    let id = |s: &str| Id::new(s).unwrap();
+    let trim = review2_action(
+        "trim",
+        "text.trim",
+        &[("text", Input::Text("x".repeat(300)))],
+        ("text", "clean"),
+    );
+    let (studio, test) = review2_setup(app, review2_loop_over(["a"; 256].join(","), vec![trim]));
+    review2_run(test);
+    studio.read_with(test, |s, _| {
+        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let report = active.report.as_ref().unwrap();
+        assert_eq!(
+            (report.terminal, report.rejected_node.as_ref()),
+            (
+                runtime_v1::Terminal::Failed(runtime_v1::Failure::Limit),
+                Some(&id("each"))
+            )
+        );
+        assert_eq!(
+            active.summary.as_ref().unwrap().terminal_mark(&id("each")),
+            Some(run_summary::TerminalMark::Failed)
+        );
+    });
+}
+
+#[gpui::test]
+fn review2_run_setup_checks_fields_inside_a_loop(app: &mut TestAppContext) {
+    let replace = review2_action(
+        "replace",
+        "text.replace",
+        &[
+            ("text", Input::Text("b".into())),
+            ("from", Input::Text(String::new())),
+            ("to", Input::Text("c".into())),
+        ],
+        ("text", "clean"),
+    );
+    let (_studio, test) = review2_setup(app, review2_loop(vec![replace]));
+    assert!(
+        test.debug_bounds("runtime-v1-authored-check-detail")
+            .is_some(),
+        "the empty Find value is found before the run"
+    );
 }
 
 #[gpui::test]
@@ -208,7 +265,7 @@ fn review2_run_inputs_of_one_type_have_their_own_names(app: &mut TestAppContext)
     .into_iter()
     .map(|(key, scope)| Variable {
         id: id(key),
-        name: key.into(),
+        name: "Amount".into(),
         ty: Scalar::Integer,
         scope,
     })
@@ -232,9 +289,7 @@ fn review2_run_inputs_of_one_type_have_their_own_names(app: &mut TestAppContext)
         .values()
         .filter(|n| n["aria"]["role"] == "TextInput")
         .filter_map(|n| n["aria"]["label"].as_str())
-        .filter(|label| {
-            label.contains("Integer") || label.contains("price") || label.contains("fee")
-        })
+        .filter(|label| label.contains("Amount"))
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert_ne!(names[0], names[1], "SAME_ACCESSIBLE_NAME");

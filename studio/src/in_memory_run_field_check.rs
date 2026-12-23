@@ -166,6 +166,7 @@ fn known_checks(draft: &Draft) -> Option<(Vec<Target>, bool)> {
                 pending.extend(else_body.iter().rev());
                 pending.extend(then_body.iter().rev());
             }
+            Node::ForEach { body, .. } => pending.extend(body.iter().rev()),
             _ => {}
         }
     }

@@ -108,6 +108,33 @@ fn every_removal_that_was_not_saved_is_reported(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_removal_not_saved_during_a_search_is_reported(app: &mut TestAppContext) {
+    let (studio, cx, dir, paths) = listed(app);
+    let _lock = other_window_is_writing(&dir);
+    let find = cx.debug_bounds("manager-find").unwrap();
+    cx.simulate_click(find.center(), Default::default());
+    cx.simulate_input("newest");
+    cx.simulate_keystrokes("enter");
+    repaint_workspace_visit(cx);
+    let remove = ["manager-remove-0", "manager-remove-1", "manager-remove-2"]
+        .into_iter()
+        .find_map(|name| cx.debug_bounds(name))
+        .expect("the search lists the file");
+    cx.simulate_click(remove.center(), Default::default());
+    repaint_workspace_visit(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(
+            !s.recent_workflows.contains(&paths[0]),
+            "the row is removed"
+        );
+    });
+    assert!(
+        cx.debug_bounds("manager-history-warning").is_some(),
+        "an unsaved removal is reported while searching"
+    );
+}
+
+#[gpui::test]
 fn each_recent_row_has_its_own_remove_button_name(app: &mut TestAppContext) {
     let (_studio, cx, _dir, paths) = listed(app);
     let tree: serde_json::Value =

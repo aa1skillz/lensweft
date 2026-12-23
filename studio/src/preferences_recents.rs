@@ -11,6 +11,13 @@ const LIMIT: u64 = (workflow_manager::RECENT_LIMIT * PATH_UNITS * 6 + 1024) as u
 
 pub(in crate::studio) type Recents = Vec<(PathBuf, u64)>;
 
+pub(in crate::studio) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64
+}
+
 fn storable(path: &Path) -> bool {
     path.is_absolute()
         && path.file_name().is_some()
@@ -71,8 +78,8 @@ pub(in crate::studio) struct RecentStore {
     pub(in crate::studio) entries: Recents,
     pub(in crate::studio) access: Access,
     session_only: Recents,
-    /// Removals not yet on disk, with the time of the visit they removed. A
-    /// later visit from another window is newer and stays.
+    /// Removals not yet on disk, with the time of the removal. A visit
+    /// another window records after that is newer and stays.
     unsaved_removals: Recents,
 }
 
@@ -138,16 +145,19 @@ impl RecentStore {
                 Ok(())
             }
             Err(reason) => {
-                let removed: Recents = self
-                    .entries
-                    .iter()
-                    .filter(|(path, _)| match edit {
-                        RecentEdit::Visit(_, _, old) => Some(path.as_path()) == *old,
-                        RecentEdit::Forget(paths) => paths.contains(path),
-                    })
-                    .cloned()
-                    .collect();
-                self.unsaved_removals.extend(removed);
+                let now = now();
+                match edit {
+                    RecentEdit::Forget(paths) => self
+                        .unsaved_removals
+                        .extend(paths.iter().map(|path| (path.clone(), now))),
+                    RecentEdit::Visit(path, _, old) => {
+                        // Opened again: the user wants this entry back.
+                        self.unsaved_removals.retain(|(removed, _)| removed != path);
+                        if let Some(old) = old {
+                            self.unsaved_removals.push((old.to_path_buf(), now));
+                        }
+                    }
+                }
                 edit.apply(&mut self.session_only);
                 edit.apply(&mut self.entries);
                 Err(reason)
@@ -355,5 +365,49 @@ mod tests {
         corrupt.reset().unwrap();
         assert_eq!(fs::read(&history).unwrap(), before);
         assert_eq!(RecentStore::load(dir.path().into()).entries, [(path, 3)]);
+    }
+
+    fn while_locked(dir: &Path, edit: impl FnOnce()) {
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join(LOCK))
+            .unwrap();
+        lock.lock().unwrap();
+        edit();
+    }
+
+    #[test]
+    fn a_path_opened_again_after_an_unsaved_removal_stays_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["a.lwflow", "b.lwflow"].map(|name| dir.path().join(name));
+        let mut store = RecentStore::load(dir.path().into());
+        store.edit(&RecentEdit::Visit(&a, 10, None)).unwrap();
+        while_locked(dir.path(), || {
+            let forget = RecentEdit::Forget(std::slice::from_ref(&a));
+            assert_eq!(store.edit(&forget), Err(Access::Conflict));
+            assert!(store.edit(&RecentEdit::Visit(&a, 20, None)).is_err());
+        });
+        store.edit(&RecentEdit::Visit(&b, 30, None)).unwrap();
+        let saved = RecentStore::load(dir.path().into()).entries;
+        assert!(saved.iter().any(|(path, _)| path == &a), "{saved:?}");
+    }
+
+    #[test]
+    fn an_unsaved_removal_also_covers_a_visit_this_window_had_not_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b] = ["a.lwflow", "b.lwflow"].map(|name| dir.path().join(name));
+        let mut store = RecentStore::load(dir.path().into());
+        store.edit(&RecentEdit::Visit(&a, 10, None)).unwrap();
+        let mut other = RecentStore::load(dir.path().into());
+        other.edit(&RecentEdit::Visit(&a, 50, None)).unwrap();
+        while_locked(dir.path(), || {
+            let forget = RecentEdit::Forget(std::slice::from_ref(&a));
+            assert!(store.edit(&forget).is_err());
+        });
+        store.edit(&RecentEdit::Visit(&b, 60, None)).unwrap();
+        assert_eq!(RecentStore::load(dir.path().into()).entries, [(b, 60)]);
     }
 }
