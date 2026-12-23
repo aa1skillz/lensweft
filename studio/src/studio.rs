@@ -2996,7 +2996,7 @@ impl Studio {
                                 }),
                         )
                         .child(
-                            crate::ui::dialog::primary(theme, button(theme, "apply-message"))
+                            crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
                                 .debug_selector(|| "apply-message".into())
                                 .track_focus(&edit.apply)
                                 .key_context("MessageApply")
@@ -4744,13 +4744,13 @@ impl Studio {
                             })),
                     )
                     .when_some(sort, |footer, sort| {
-                        footer.child(crate::ui::dialog::primary(
+                        footer.child(crate::ui::dialog::primary_with_hover(
                             theme,
                             self.native_sort_submit_button(picker, sort, theme, cx),
                         ))
                     })
                     .when_some(predicate, |footer, predicate| {
-                        footer.child(crate::ui::dialog::primary(
+                        footer.child(crate::ui::dialog::primary_with_hover(
                             theme,
                             self.native_predicate_submit_button(picker, predicate, theme, cx),
                         ))

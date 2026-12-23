@@ -926,7 +926,10 @@ fn schema_button(
     let click_token = Rc::clone(token);
     let keyboard_token = Rc::clone(token);
     let click = action.clone();
-    button(theme, key)
+    button_base(theme, key)
+        .when(!matches!(action, SchemaAction::Apply), |item| {
+            item.hover(move |d| d.bg(rgb(theme.hover)))
+        })
         .debug_selector(move || key_selector.clone())
         .track_focus(focus)
         .key_context("ActivateChoice")

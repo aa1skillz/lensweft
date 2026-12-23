@@ -680,7 +680,7 @@ impl Studio {
                                     this.close_typed_json(&cancel_visit, w, c);
                                 }
                             })))
-                        .child(crate::ui::dialog::primary(theme, button(theme, &edit.apply)).track_focus(&edit.apply).aria_label(apply).px_2().child(apply)
+                        .child(crate::ui::dialog::primary(theme, button_base(theme, &edit.apply)).track_focus(&edit.apply).aria_label(apply).px_2().child(apply)
                             .debug_selector(|| "typed-json-apply".into())
                             .on_click(c.listener(move |this, _, w, c| this.typed_json_request(&apply_visit, Request::Apply, w, c))))),
             )

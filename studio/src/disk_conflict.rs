@@ -54,7 +54,13 @@ impl Studio {
                 .aria_label(text)
                 .px_2()
                 .border_color(rgb(theme.control_outline))
-                .hover(move |d| d.bg(rgb(theme.hover)))
+                .hover(move |d| {
+                    d.bg(rgb(if index == 0 {
+                        PRIMARY_HOVER
+                    } else {
+                        theme.hover
+                    }))
+                })
                 .child(text)
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                     if Rc::ptr_eq(&keyboard, &s.document_session) && !s.blocked(c) {
@@ -101,7 +107,7 @@ impl Studio {
                         action(0, "readonly-copy", COPY, Self::copy_read_only)
                             .bg(rgb(PRIMARY))
                             .text_color(rgb(PRIMARY_TEXT))
-                            .hover(|d| d.bg(rgb(PRIMARY_HOVER))),
+                            .focus_visible(move |d| theme.primary_focus_ring(d)),
                     )
                     .child(action(1, "readonly-retry", RETRY, |s, w, c| {
                         if let Some(path) = s.document.path() {

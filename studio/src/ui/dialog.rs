@@ -25,13 +25,16 @@ pub(crate) fn secondary(theme: Theme, button: Stateful<Div>) -> Stateful<Div> {
     action(button)
         .border_1()
         .border_color(rgb(theme.control_outline))
-        .hover(move |style| style.bg(rgb(theme.hover)))
 }
 
 pub(crate) fn primary(theme: Theme, button: Stateful<Div>) -> Stateful<Div> {
+    primary_with_hover(theme, button.hover(|style| style.bg(rgb(PRIMARY_HOVER))))
+}
+
+// Native picker controls already own their hover style.
+pub(crate) fn primary_with_hover(theme: Theme, button: Stateful<Div>) -> Stateful<Div> {
     action(button)
         .bg(rgb(PRIMARY))
         .text_color(rgb(PRIMARY_TEXT))
         .focus_visible(move |style| theme.primary_focus_ring(style))
-        .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
 }

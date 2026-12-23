@@ -641,7 +641,7 @@ impl Studio {
                     })),
             )
             .child(
-                crate::ui::dialog::primary(theme, button(theme, "apply-message"))
+                crate::ui::dialog::primary(theme, button_base(theme, "apply-message"))
                     .debug_selector(|| "apply-message".into())
                     .track_focus(&edit.apply)
                     // Use the native button's focus-generation check and pinned click.

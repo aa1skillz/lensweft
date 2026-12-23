@@ -1135,7 +1135,9 @@ impl Studio {
                 .aria_label(label)
                 .justify_center()
                 .border_color(rgb(theme.control_outline))
-                .hover(move |style| style.bg(rgb(theme.hover)))
+                .when(index != APPLY, |item| {
+                    item.hover(move |style| style.bg(rgb(theme.hover)))
+                })
                 .when_some(active, |item, selected| {
                     item.aria_toggled(toggled(selected)).when(selected, |item| {
                         item.bg(rgb(theme.selection))

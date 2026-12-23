@@ -278,7 +278,7 @@ impl Studio {
                         Role::Button,
                     ),
                 ))
-                .child(crate::ui::dialog::primary(
+                .child(crate::ui::dialog::primary_with_hover(
                     theme,
                     control(
                         "run-setting-apply",
