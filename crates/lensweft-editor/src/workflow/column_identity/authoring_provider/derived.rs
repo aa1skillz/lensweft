@@ -1,0 +1,220 @@
+//! Columns of the tables that saved table steps write.
+//!
+//! A table step fixes the columns of its result: Filter keeps them, Group
+//! keeps its keys and adds the count. Deriving them from the live source
+//! schema lets the next step be authored on the result without typing the
+//! same definition again. No row is read and nothing is written to the draft.
+use std::collections::HashSet;
+
+use super::{AuthoringMetadataProvider, ColumnSpec, NativeSortSchemaAttachment, TableMetadata};
+use crate::workflow::{
+    column_identity::{
+        saved::{grouping_options, join_options},
+        ColumnRef,
+    },
+    deduplicate_binding as dedup,
+    group_join::{group, join},
+    predicate, sort_binding,
+};
+use crate::{Action, CatalogAction, Id, Input, Node, Scalar, WorkflowDocument};
+
+/// What an unmatched Join row says about itself.
+const DIAGNOSTIC: [&str; 3] = ["side", "row_id", "reason"];
+
+fn text(caption: &str) -> ColumnSpec {
+    ColumnSpec {
+        caption: caption.into(),
+        kind: Scalar::Text,
+        nullable: false,
+        available: true,
+    }
+}
+
+fn reference(
+    provider: &AuthoringMetadataProvider,
+    table: &Id,
+    schema: &TableMetadata,
+    column: &str,
+) -> Option<ColumnRef> {
+    ColumnRef::new(
+        table.clone(),
+        provider.provider_id().as_str().into(),
+        schema.id().as_str().into(),
+        schema.revision().as_str().into(),
+        column.into(),
+    )
+    .ok()
+}
+
+impl AuthoringMetadataProvider {
+    fn specs(&self, table: &Id) -> Option<Vec<ColumnSpec>> {
+        let schema = self.tables.get(table)?;
+        Some(schema.columns().iter().map(|c| c.spec().clone()).collect())
+    }
+
+    /// Exact live identity only. A key saved on an older schema derives nothing.
+    fn key_specs(&self, table: &Id, keys: &[ColumnRef]) -> Option<Vec<ColumnSpec>> {
+        let schema = self.tables.get(table)?;
+        keys.iter()
+            .map(|key| {
+                schema
+                    .columns()
+                    .iter()
+                    .find(|c| reference(self, table, schema, c.id().as_str()).as_ref() == Some(key))
+                    .map(|c| c.spec().clone())
+            })
+            .collect()
+    }
+
+    /// The columns of each table that one saved table step writes.
+    fn step_columns(&self, node: &CatalogAction) -> Vec<(Id, Option<Vec<ColumnSpec>>)> {
+        let source = |key: &str| match node.bindings().inputs.get(key) {
+            Some(Input::Variable(id)) => Some(id),
+            _ => None,
+        };
+        let same = || self.specs(source("table")?);
+        let columns: Vec<(&str, Option<Vec<ColumnSpec>>)> = match (node.id, node.version) {
+            (predicate::FILTER_ID | sort_binding::SORT_ID, 1) => vec![("table", same())],
+            (predicate::VALIDATE_ID, 1) => vec![("valid", same()), ("errors", same())],
+            (dedup::ID, 1) => vec![("table", same()), ("duplicates", same())],
+            (group::ID, 1) => vec![("table", self.group_columns(node, source("table")))],
+            (join::ID, 1) => vec![
+                (
+                    "table",
+                    self.join_columns(node, source("left"), source("right")),
+                ),
+                (
+                    "unmatched",
+                    Some(DIAGNOSTIC.iter().copied().map(text).collect()),
+                ),
+            ],
+            _ => Vec::new(),
+        };
+        columns
+            .into_iter()
+            .filter_map(|(key, specs)| Some((node.bindings().outputs.get(key)?.clone(), specs)))
+            .collect()
+    }
+
+    fn group_columns(&self, node: &CatalogAction, source: Option<&Id>) -> Option<Vec<ColumnSpec>> {
+        let (keys, alias) = grouping_options(node)?;
+        let mut specs = self.key_specs(source?, &keys)?;
+        specs.push(ColumnSpec {
+            kind: Scalar::Integer,
+            ..text(&alias?)
+        });
+        Some(specs)
+    }
+
+    fn join_columns(
+        &self,
+        node: &CatalogAction,
+        left: Option<&Id>,
+        right: Option<&Id>,
+    ) -> Option<Vec<ColumnSpec>> {
+        let options = join_options(node)?;
+        let (_, right_keys): (Vec<_>, Vec<_>) = options
+            .paired_keys()
+            .map(|(a, b)| (a.clone(), b.clone()))
+            .unzip();
+        let right = right?;
+        // The keys must resolve on this schema before any column is left out.
+        self.key_specs(right, &right_keys)?;
+        let mut specs = self.specs(left?)?;
+        specs.extend(
+            self.tables
+                .get(right)?
+                .columns()
+                .iter()
+                .filter(|c| {
+                    !right_keys
+                        .iter()
+                        .any(|k| k.matches_column_id(c.id().as_str()))
+                })
+                .map(|c| c.spec().clone()),
+        );
+        Some(specs)
+    }
+}
+
+// Document order, so a result is derived before the step that reads it.
+fn steps<'a>(nodes: Vec<&'a Node>, found: &mut Vec<&'a CatalogAction>) {
+    for node in nodes {
+        if let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = node
+        {
+            found.push(action);
+        }
+        steps(node.children().collect(), found);
+    }
+}
+
+impl NativeSortSchemaAttachment {
+    /// Bring every result table up to date after an accepted schema or table
+    /// step edit. An unchanged result keeps its issued column identities.
+    /// Two steps that write different columns to one table leave it undefined.
+    pub(super) fn derive_step_schemas(&mut self, document: &WorkflowDocument) {
+        let mut nodes = Vec::new();
+        steps(document.body().iter().collect(), &mut nodes);
+        let mut written = HashSet::new();
+        let mut conflicting = HashSet::new();
+        for node in nodes {
+            for (table, specs) in self.authority.issuer.step_columns(node) {
+                let issuer = &mut self.authority.issuer;
+                let current = issuer.specs(&table);
+                let first = written.insert(table.clone());
+                if conflicting.contains(&table)
+                    || (specs.is_none() && !self.derived.contains(&table))
+                    || (specs.is_some() && current == specs)
+                {
+                    continue;
+                }
+                issuer.tables.remove(&table);
+                self.derived.remove(&table);
+                if !first {
+                    conflicting.insert(table);
+                } else if let Some(specs) = specs {
+                    let session = issuer.session.clone();
+                    if issuer
+                        .register_schema(document, &session, &table, specs)
+                        .is_ok()
+                    {
+                        self.derived.insert(table);
+                    }
+                }
+            }
+        }
+        let issuer = &mut self.authority.issuer;
+        self.derived.retain(|table| {
+            let keep = written.contains(table);
+            if !keep {
+                issuer.tables.remove(table);
+            }
+            keep
+        });
+    }
+
+    /// The caption behind every column identity this issuer can currently
+    /// resolve. A run needs it because a saved step stores identities only.
+    pub fn column_captions(&self) -> Vec<(ColumnRef, String)> {
+        let issuer = &self.authority.issuer;
+        issuer
+            .tables
+            .iter()
+            .flat_map(|(table, schema)| {
+                schema
+                    .columns()
+                    .iter()
+                    .filter(|column| column.spec().available)
+                    .filter_map(move |column| {
+                        Some((
+                            reference(issuer, table, schema, column.id().as_str())?,
+                            column.spec().caption.clone(),
+                        ))
+                    })
+            })
+            .collect()
+    }
+}

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 
-use crate::{Id, Scalar, Scope, WorkflowDocument};
+use crate::{Action, Id, Node, Scalar, Scope, WorkflowDocument};
 
 pub mod authoring_provider;
 pub mod metadata_reference;
@@ -140,7 +140,7 @@ impl<'a> TextColumnChoice<'a> {
 impl AuthenticatedSchema<'_> {
     /// Available non-null Text choices in the original issuer order.
     pub fn text_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
-        if !declared_table(self.document, self.table_id, |scope| scope == Scope::Input) {
+        if !readable_table(self.document, self.table_id) {
             return Err(ColumnIdentityError::InvalidTable);
         }
         self.verify_column_ids()?;
@@ -243,6 +243,22 @@ fn declared_table(
         && matches.next().is_none()
 }
 
+/// A table that a step may read: a workflow Input, or a declared table that a
+/// Catalog step of this document writes. This says nothing about order. The
+/// definite-assignment walk proves the write comes first before publication.
+pub(super) fn readable_table(document: &WorkflowDocument, id: &Id) -> bool {
+    declared_table(document, id, |scope| scope == Scope::Input) || produced_table(document, id)
+}
+
+fn produced_table(document: &WorkflowDocument, id: &Id) -> bool {
+    declared_table(document, id, |scope| {
+        matches!(scope, Scope::Local | Scope::Output)
+    }) && crate::all_nodes(document.body()).any(|node| {
+        matches!(node, Node::Action { action: Action::Catalog(action), .. }
+            if action.bindings.outputs.values().any(|output| output == id))
+    })
+}
+
 /// Verify non-null Text references in-place. Repeated columns are allowed
 /// here (two Filter clauses can refer to the same column). Consumers with
 /// ordered unique keys use the stricter verification below.
@@ -265,7 +281,7 @@ fn verify_columns<'a>(
     if !(1..=MAX_COLUMNS).contains(&columns.len()) {
         return Err(ColumnIdentityError::InvalidCount);
     }
-    if !declared_table(document, table, |scope| scope == Scope::Input) {
+    if !readable_table(document, table) {
         return Err(ColumnIdentityError::InvalidTable);
     }
     let current = current.ok_or(ColumnIdentityError::ProviderUnavailable)?;

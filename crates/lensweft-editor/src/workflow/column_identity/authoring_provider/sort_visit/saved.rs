@@ -88,16 +88,16 @@ impl NativeSortSchemaAttachment {
         if !draft.has_native_sort_attachment(self) {
             return Err(MetadataError::ForeignDocument.into());
         }
-        let incumbent = current_saved(draft, &request.target, &self.table)?.clone();
+        let incumbent = current_saved(draft, &request.target, &lease.table)?.clone();
         let document = draft.editor().document();
-        let proof = self.authenticated_schema(document, session, visit, &self.table, lease)?;
-        let literal = build_sort_literal(document, &self.table, &proof, request.ordered_keys)?;
+        let proof = self.authenticated_schema(document, session, visit, &lease.table, lease)?;
+        let literal = build_sort_literal(document, &lease.table, &proof, request.ordered_keys)?;
         let fields = sort_authoring_fields().ok_or(SortBindingIssue::Descriptor)?;
         stage_sort_authoring(
             fields,
             &literal,
             document,
-            &self.table,
+            &lease.table,
             request.destination,
             Some(&proof),
         )?;
@@ -129,19 +129,19 @@ impl NativeSortSchemaAttachment {
             return Err(MetadataError::ForeignSession.into());
         }
         if expected_target != &staged.target
-            || current_saved(draft, &staged.target, &self.table)? != &staged.incumbent
+            || current_saved(draft, &staged.target, &lease.table)? != &staged.incumbent
         {
             return Err(SortControlIssue::TargetChanged);
         }
         let action = {
             let document = draft.editor().document();
-            let proof = self.authenticated_schema(document, session, visit, &self.table, lease)?;
+            let proof = self.authenticated_schema(document, session, visit, &lease.table, lease)?;
             let fields = sort_authoring_fields().ok_or(SortBindingIssue::Descriptor)?;
             stage_sort_authoring(
                 fields,
                 &staged.literal,
                 document,
-                &self.table,
+                &lease.table,
                 &staged.destination,
                 Some(&proof),
             )?

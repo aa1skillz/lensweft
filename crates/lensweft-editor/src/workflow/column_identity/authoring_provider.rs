@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use crate::workflow::WorkflowDraft;
-use crate::{Id, Scalar, Scope, WorkflowDocument};
+use crate::{Id, Scalar, WorkflowDocument};
 
-use super::{declared_table, AuthenticatedSchema, ColumnEvidence};
+use super::{readable_table, AuthenticatedSchema, ColumnEvidence};
+mod derived;
 mod schema_change;
 pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,
@@ -202,7 +203,7 @@ impl AuthoringMetadataProvider {
         table: &Id,
     ) -> Result<(), MetadataError> {
         self.check_session(document, session)?;
-        if !declared_table(document, table, |scope| scope == Scope::Input) {
+        if !readable_table(document, table) {
             return Err(MetadataError::InvalidTable);
         }
         Ok(())
@@ -414,8 +415,8 @@ impl NativeSortDefineState {
 }
 
 impl WorkflowDraft {
-    /// Stage the owning native host's explicit Define for one declared Input
-    /// DataTable. No namespace, column ID, attachment or Sort visit is issued.
+    /// Stage the owning native host's explicit Define for one declared
+    /// DataTable: a workflow Input, or a table that a step writes. No namespace, column ID, attachment or Sort visit is issued.
     pub fn stage_native_sort_define(
         &self,
         session: &Rc<()>,
@@ -423,7 +424,7 @@ impl WorkflowDraft {
         columns: Vec<ColumnSpec>,
     ) -> Result<NativeSortDefineRequest, MetadataError> {
         let document = self.editor.document();
-        if !declared_table(document, table, |scope| scope == Scope::Input) {
+        if !readable_table(document, table) {
             return Err(MetadataError::InvalidTable);
         }
         if self.native_sort_define.occupied_at(document) {
@@ -466,7 +467,7 @@ impl WorkflowDraft {
         if self.native_sort_define.occupied_at(document) {
             return Err(MetadataError::SchemaAlreadyRegistered);
         }
-        if !declared_table(document, &request.table, |scope| scope == Scope::Input) {
+        if !readable_table(document, &request.table) {
             return Err(MetadataError::InvalidTable);
         }
         validate_schema_definition(&request.columns)?;
@@ -482,12 +483,13 @@ impl WorkflowDraft {
 
         let installation = Arc::new(());
         let revision = document.revision();
-        let attachment = NativeSortSchemaAttachment::from_issuer(
+        let mut attachment = NativeSortSchemaAttachment::from_issuer(
             issuer,
             request.workflow,
             request.table,
             Arc::clone(&installation),
         );
+        attachment.derive_step_schemas(document);
         // Only an accepted real Define retires pending receipts or claims the
         // vacancy. The weak record does not keep a dropped attachment alive.
         self.native_sort_define = NativeSortDefineState {
@@ -520,6 +522,7 @@ impl NativeSortSchemaAttachment {
         self.invalidate_sort_visits();
         let revision = draft.editor.document().revision();
         self.authority.issuer.workflow_revision = revision;
+        self.derive_step_schemas(draft.editor.document());
         draft.native_sort_define.installed = Some((revision, Arc::downgrade(&self.installation)));
     }
 
@@ -581,6 +584,7 @@ impl NativeSortSchemaAttachment {
         let change = issuer.stage_schema_change(document, session, table, change)?;
         let outcome = issuer.apply_schema_change(document, session, change)?;
         if !matches!(outcome, SchemaChangeOutcome::Unchanged { .. }) {
+            self.derive_step_schemas(document);
             self.invalidate_sort_visits();
         }
         Ok(outcome)
@@ -615,7 +619,7 @@ impl NativeSchemaMetadata {
         table: &Id,
         columns: Vec<ColumnSpec>,
     ) -> Result<(Self, SchemaChangeOutcome), MetadataError> {
-        if !declared_table(document, table, |scope| scope == Scope::Input) {
+        if !readable_table(document, table) {
             return Err(MetadataError::InvalidTable);
         }
         validate_schema_definition(&columns)?;
@@ -654,7 +658,7 @@ impl NativeSchemaMetadata {
 #[cfg(test)]
 mod native_metadata_tests {
     use super::*;
-    use crate::Variable;
+    use crate::{Scope, Variable};
 
     fn fixture(scope: Scope) -> WorkflowDocument {
         WorkflowDocument::with_variables(

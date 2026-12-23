@@ -2,6 +2,7 @@
 //! do not issue a schema, change workflow bytes, or keep proof alive.
 
 use std::{
+    collections::HashSet,
     rc::{Rc, Weak},
     sync::{Arc, Weak as InstallationWeak},
 };
@@ -11,6 +12,7 @@ use super::{
     SortSchemaLease,
 };
 use crate::workflow::{
+    column_identity::produced_table,
     sort_binding::{SortInsertIssue, SortInsertion},
     WorkflowDraft,
 };
@@ -23,6 +25,8 @@ pub use saved::{SortControlIssue, SortSavedStage, StagedSavedSort};
 pub struct NativeSortSchemaAttachment {
     pub(super) authority: SortSchemaAuthority,
     pub(super) table: Id,
+    /// Result tables whose columns follow from a saved table step.
+    pub(super) derived: HashSet<Id>,
     pub(super) installation: Arc<()>,
     live_visit: Weak<()>,
     pub(super) predicate_visit: Weak<()>,
@@ -52,6 +56,7 @@ impl NativeSortSchemaAttachment {
                 visit: Rc::new(()),
             },
             table,
+            derived: HashSet::new(),
             installation,
             live_visit: Weak::new(),
             predicate_visit: Weak::new(),
@@ -66,9 +71,7 @@ impl NativeSortSchemaAttachment {
         document: &WorkflowDocument,
         session: &Rc<()>,
     ) -> Result<SortConsumerVisit, MetadataError> {
-        self.authority
-            .issuer
-            .schema(document, session, &self.table)?;
+        self.authority.issuer.check_session(document, session)?;
         if document.id() != &self.authority.workflow {
             return Err(MetadataError::ForeignDocument);
         }
@@ -95,8 +98,10 @@ impl NativeSortSchemaAttachment {
         }
     }
 
-    fn require_table(&self, table: &Id) -> Result<(), MetadataError> {
-        if table == &self.table {
+    // Among the workflow Inputs only the original definition lends a Sort
+    // proof. A table that a step writes has no such original to protect.
+    fn require_table(&self, document: &WorkflowDocument, table: &Id) -> Result<(), MetadataError> {
+        if table == &self.table || produced_table(document, table) {
             Ok(())
         } else {
             Err(MetadataError::InvalidTable)
@@ -113,7 +118,7 @@ impl NativeSortSchemaAttachment {
         table: &Id,
     ) -> Result<SortSchemaLease, MetadataError> {
         self.require_visit(visit)?;
-        self.require_table(table)?;
+        self.require_table(document, table)?;
         self.authority
             .lease(document, session, &self.authority.visit, table)
     }
@@ -129,7 +134,7 @@ impl NativeSortSchemaAttachment {
         lease: &'a SortSchemaLease,
     ) -> Result<AuthenticatedSchema<'a>, MetadataError> {
         self.require_visit(visit)?;
-        self.require_table(table)?;
+        self.require_table(document, table)?;
         self.authority
             .authenticated_schema(document, session, &self.authority.visit, table, lease)
     }
@@ -148,7 +153,7 @@ impl NativeSortSchemaAttachment {
     ) -> Result<(), SortInsertIssue> {
         self.require_visit(visit)
             .map_err(SortInsertIssue::Authority)?;
-        self.require_table(request.source)
+        self.require_table(draft.editor.document(), request.source)
             .map_err(SortInsertIssue::Authority)?;
         if !draft.has_native_sort_attachment(self) {
             return Err(SortInsertIssue::Authority(MetadataError::ForeignDocument));

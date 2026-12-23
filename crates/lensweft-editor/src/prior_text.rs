@@ -358,6 +358,38 @@ impl EditorSession {
         self.available_sources(slot_cursor(self.document(), slot)?, Scalar::List, None)
     }
 
+    /// Tables that an earlier step has certainly written at this exact gap,
+    /// the closest step first. Inserting a table step rechecks the slot.
+    pub fn prior_tables(&self, slot: &InsertionSlot) -> Result<Vec<&Id>, EditError> {
+        self.check_target(&slot.workflow, slot.revision)?;
+        let document = self.document();
+        let mut tables =
+            self.available_sources(slot_cursor(document, slot)?, Scalar::DataTable, None)?;
+        let mut body = document.body();
+        let mut before = Vec::new();
+        for step in &slot.scope {
+            let parent = body
+                .iter()
+                .position(|node| node.id() == &step.parent)
+                .ok_or(EditError::InvalidScope)?;
+            before.extend(&body[..parent]);
+            body = body[parent]
+                .branch(step.branch)
+                .ok_or(EditError::InvalidScope)?;
+        }
+        before.extend(&body[..slot.index_in(body)?]);
+        let distance = |table: &Id| {
+            before.iter().rev().position(|node| {
+                all_nodes(std::slice::from_ref(*node)).any(|node| {
+                    matches!(node, Node::Action { action: Action::Catalog(action), .. }
+                        if action.bindings.outputs.values().any(|id| id == table))
+                })
+            })
+        };
+        tables.sort_by_key(|table| distance(table).unwrap_or(usize::MAX));
+        Ok(tables)
+    }
+
     fn available_sources(
         &self,
         cursor: Cursor<'_>,
@@ -531,6 +563,12 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
     match (action, version, key) {
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
+        (
+            "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate",
+            1,
+            "table",
+        )
+        | ("data.join", 1, "left" | "right") => Some(Scalar::DataTable),
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
                 if operation.integer_input(key) {
@@ -570,6 +608,14 @@ pub(super) fn structured_producer_type(
         ("text.split", 1, "parts") | ("text.regex", 1, "matches") => Some(Scalar::List),
         (catalog::TEXT_COMPARE_ID, 1, "result") => Some(Scalar::Boolean),
         ("text.length", 1, "length") => Some(Scalar::Integer),
+        (
+            "csv.read" | "excel.read_file" | "data.filter" | "data.sort" | "data.group",
+            1,
+            "table",
+        )
+        | ("data.validate", 1, "valid" | "errors")
+        | ("data.deduplicate", 1, "table" | "duplicates")
+        | ("data.join", 1, "table" | "unmatched") => Some(Scalar::DataTable),
         _ if output_key == "result" => {
             crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {
                 if operation.output_integer() {
