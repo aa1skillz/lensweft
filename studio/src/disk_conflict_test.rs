@@ -302,3 +302,49 @@ fn the_solved_canvas_is_where_it_is_painted_under_the_bar(app: &mut TestAppConte
     refuse(cx, &path, &theirs);
     painted_as_solved(cx);
 }
+
+#[gpui::test]
+fn reactivation_checks_source_without_reloading_or_writing(app: &mut TestAppContext) {
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::En, true, 640., 430.),
+        (Locale::Vi, false, 640., 430.),
+    ] {
+        let (studio, cx, _dir, path, theirs) = opened(app, locale, size(px(width), px(height)));
+        studio.update(cx, |s, c| s.apply_theme(dark, c));
+        edit(&studio, cx);
+        let mine = bytes(&studio, cx);
+        let original = std::fs::read(&path).unwrap();
+        for state in [Some(&original), Some(&theirs), None, Some(&original)] {
+            cx.deactivate_window();
+            match state {
+                Some(data) => std::fs::write(&path, data).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            cx.update(|w, _| w.activate_window());
+            frame(cx);
+            assert_eq!(bytes(&studio, cx), mine);
+            assert_eq!(std::fs::read(&path).ok().as_ref(), state);
+            assert_eq!(
+                cx.debug_bounds("disk-conflict").is_some(),
+                state != Some(&original)
+            );
+            assert_eq!(
+                cx.debug_bounds("disk-conflict-reload").is_some(),
+                state == Some(&theirs)
+            );
+            if state == Some(&theirs) {
+                studio.update_in(cx, |s, w, c| {
+                    w.focus(&s.open_disk_conflict().unwrap().reload, c)
+                });
+                cx.simulate_keystrokes("enter");
+                frame(cx);
+                assert!(cx.has_pending_prompt());
+                let cancel = studio.read_with(cx, |s, _| s.locale.label(Msg::Cancel));
+                cx.simulate_prompt_answer(cancel);
+                frame(cx);
+            }
+        }
+    }
+}

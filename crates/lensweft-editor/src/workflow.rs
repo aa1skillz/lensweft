@@ -27,7 +27,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use lensweft_publication::{publish, Mode, PublicationError};
+use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
@@ -363,6 +363,11 @@ impl WorkflowDraft {
         self.source.as_ref().map(|source| source.path.as_path())
     }
 
+    /// Exact comparison baseline from Open or the last visible publication.
+    pub fn source_bytes(&self) -> Option<&[u8]> {
+        self.source.as_ref().map(|source| source.bytes.as_slice())
+    }
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, WorkflowError> {
         v1::encode(&self.editor, &self.metadata)
     }
@@ -554,7 +559,8 @@ fn absolute_destination(path: &Path) -> Result<PathBuf, WorkflowError> {
     Ok(fs::canonicalize(parent.unwrap_or(Path::new(".")))?.join(name))
 }
 
-fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
+/// Read bounded workflow bytes without interpreting or rewriting them.
+pub fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(WorkflowError::NotRegularFile);
     }

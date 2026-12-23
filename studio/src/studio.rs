@@ -429,6 +429,7 @@ pub struct Studio {
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
     recheck_height: std::cell::Cell<f32>,
@@ -752,7 +753,10 @@ impl Studio {
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
+            this.disk_check = Rc::new(());
+            if window.is_window_active() {
+                this.check_disk(window, cx);
+            } else {
                 this.cancel_navigation();
                 this.cancel_resize();
                 cx.notify();
@@ -792,6 +796,7 @@ impl Studio {
             recent_workflows: Vec::new(),
             file_busy: false,
             open_file_request: None,
+            disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
             focus,
@@ -1248,6 +1253,8 @@ impl Studio {
             }
         }
         self.tabular_metadata = None;
+        self.disk_check = Rc::new(());
+        self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
         #[cfg(all(test, target_os = "linux"))]
@@ -1429,6 +1436,7 @@ impl Studio {
     }
 
     fn report_save(&mut self, result: &Result<(), WorkflowError>, cx: &App) {
+        self.disk_check = Rc::new(());
         match result {
             Ok(()) => {
                 self.disk_conflict = None;

@@ -2,7 +2,7 @@
 //! never overwrites it, so the choices are a new file or the one on disk.
 use super::*;
 
-/// One refused Save, for the document it was refused for.
+/// One observed conflict, scoped to the open document.
 pub(super) struct DiskConflict {
     session: Rc<()>,
     missing: bool,
@@ -27,6 +27,47 @@ const STATE_CHANGED: Msg = Msg::Source("Changed on disk", "Đã đổi trên đ�
 const STATE_MISSING: Msg = Msg::Source("File not found", "Không tìm thấy tệp");
 
 impl Studio {
+    // Never compare against the serialized draft: unsaved edits and even
+    // insignificant whitespace differ from the source that Save protects.
+    pub(super) fn check_disk(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.document.path().map(Path::to_owned) else {
+            return;
+        };
+        let check = self.disk_check.clone();
+        let read =
+            cx.background_spawn(async move { lensweft_editor::workflow::read_regular(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            this.update_in(cx, |studio, window, cx| {
+                if !Rc::ptr_eq(&check, &studio.disk_check) || !window.is_window_active() {
+                    return;
+                }
+                let baseline = match &studio.document {
+                    Document::Editable(draft) => draft.workflow_draft().source_bytes(),
+                    Document::ReadOnly { workflow, .. } => Some(workflow.original_bytes()),
+                };
+                let missing = match result {
+                    Ok(bytes) if Some(bytes.as_slice()) == baseline => {
+                        if studio.open_disk_conflict().is_some() {
+                            studio.leave_disk_conflict(true, window, cx);
+                            studio.disk_conflict = None;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    Ok(_) | Err(WorkflowError::TooLarge | WorkflowError::NotRegularFile) => false,
+                    Err(WorkflowError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => true,
+                    Err(_) => return,
+                };
+                studio.show_disk_conflict(missing, cx);
+                studio.settle_disk_conflict_focus(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn note_disk_conflict(&mut self, cx: &App) {
         // A file that cannot be inspected is not known to be gone.
         let Some(missing) = self
@@ -37,6 +78,10 @@ impl Studio {
             self.disk_conflict = None;
             return;
         };
+        self.show_disk_conflict(missing, cx);
+    }
+
+    fn show_disk_conflict(&mut self, missing: bool, cx: &App) {
         // Another refused Save keeps the controls, and so the keyboard, in place.
         let (save_as, reload) = self.open_disk_conflict().map_or_else(
             || {
