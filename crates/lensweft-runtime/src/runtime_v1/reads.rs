@@ -4,8 +4,9 @@
 use super::{table, Budget, Failure, Value};
 use crate::{
     check_budget, csv,
-    workbook::{self, Area, MAX_WORKBOOK_BYTES},
-    ReadError, SelectedFile, MAX_BYTES,
+    limits::{MAX_TABLE_FILE_BYTES, MAX_TEXT_FILE_BYTES},
+    workbook::{self, Area},
+    ReadError, SelectedFile,
 };
 use lensweft_editor::{
     list_text::{MAX_LIST_TEXT_BYTES, MAX_LIST_TEXT_PARTS},
@@ -315,9 +316,11 @@ impl<'a> ReadOperation<'a> {
 
     fn access(&self) -> Access {
         match self.reader {
-            Reader::Csv | Reader::Text => Access::Content { limit: MAX_BYTES },
-            Reader::Sheet { .. } => Access::Content {
-                limit: MAX_WORKBOOK_BYTES,
+            Reader::Csv | Reader::Sheet { .. } => Access::Content {
+                limit: MAX_TABLE_FILE_BYTES,
+            },
+            Reader::Text => Access::Content {
+                limit: MAX_TEXT_FILE_BYTES,
             },
             Reader::Info => Access::Facts,
             Reader::Exists => Access::Presence,
@@ -389,6 +392,11 @@ impl<'a> ReadOperation<'a> {
         }
     }
 
+    /// Whether the result is the content of a file, which counts as data.
+    pub(super) fn gives_content(&self) -> bool {
+        matches!(self.access(), Access::Content { .. })
+    }
+
     pub(super) fn evaluate(
         &self,
         read: FileRead<'_>,
@@ -398,25 +406,26 @@ impl<'a> ReadOperation<'a> {
         let check = || budget.poll().map_err(ReadError::Wait);
         check()?;
         let content = |limit| files.content(read, limit, &check);
+        // The host keeps the content as well, to notice a later change.
+        let parsed = |reader: &TableReader| {
+            let bytes = content(MAX_TABLE_FILE_BYTES)?;
+            let table = reader.parse(&bytes, &check)?;
+            let size = bytes.len() + table::held_bytes(&table);
+            Ok((Value::Table(table), size))
+        };
         match self.reader {
-            Reader::Csv => {
-                let table = TableReader::Csv.parse(&content(MAX_BYTES)?, &check)?;
-                let size = table::table_bytes(&table);
-                Ok((Value::Table(table), size))
-            }
+            Reader::Csv => parsed(&TableReader::Csv),
             Reader::Sheet { name, area } => {
                 let reader = TableReader::Sheet {
                     name: name.to_owned(),
                     area,
                 };
-                let table = reader.parse(&content(MAX_WORKBOOK_BYTES)?, &check)?;
-                let size = table::table_bytes(&table);
-                Ok((Value::Table(table), size))
+                parsed(&reader)
             }
             Reader::Text => {
-                let text = String::from_utf8(content(MAX_BYTES)?)
+                let text = String::from_utf8(content(MAX_TEXT_FILE_BYTES)?)
                     .map_err(|_| Failure::File(ReadError::InvalidUtf8))?;
-                let size = text.len();
+                let size = 2 * text.len();
                 Ok((Value::Text(text), size))
             }
             Reader::Info => {
@@ -462,7 +471,7 @@ enum TableReader {
 impl TableReader {
     fn parse(&self, bytes: &[u8], check: &ReadCheck<'_>) -> Result<csv::DataTable, ReadError> {
         let table = match self {
-            Self::Csv => csv::parse(bytes, check),
+            Self::Csv => csv::parse_file(bytes, check),
             Self::Sheet { name, area } => workbook::sheet(bytes, name, *area, check),
         };
         check()?;
@@ -485,10 +494,7 @@ impl TableHeader {
         control: Arc<WaitControl>,
         deadline: Deadline,
     ) -> Result<Vec<String>, ReadError> {
-        let limit = match self.0 {
-            TableReader::Csv => MAX_BYTES,
-            TableReader::Sheet { .. } => MAX_WORKBOOK_BYTES,
-        };
+        let limit = MAX_TABLE_FILE_BYTES;
         let file = SelectedFile::hold_up_to(path, limit as u64, Arc::clone(&control), deadline)?;
         let file = file.capture()?;
         let table = self

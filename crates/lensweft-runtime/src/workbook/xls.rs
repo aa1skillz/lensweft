@@ -3,14 +3,15 @@
 //! belongs to one sheet only, shared text is counted once per cell that uses
 //! it, and formulas, names and merged areas, which this version never shows,
 //! are taken out.
-use super::{invalid, Check, ReadError, MAX_WORKBOOK_BYTES};
+use super::{invalid, Check, ReadError, MAX_TABLE_FILE_BYTES, MAX_TABLE_TEXT};
 use cfb::CompoundFile;
 use std::{
     collections::HashSet,
     io::{Cursor, Read, Seek, Write},
 };
 
-const MAX_SHARED_TEXT: usize = 32 * 1024 * 1024;
+/// Counted as three bytes for each stored character.
+const MAX_SHARED_TEXT: usize = 3 * MAX_TABLE_TEXT;
 
 const FORMULA: u16 = 0x0006;
 const END: u16 = 0x000A;
@@ -33,10 +34,10 @@ pub(super) fn bounded(reader: impl Read + Seek, check: &Check<'_>) -> Result<Vec
         Err(_) => file.open_stream("Book").map_err(invalid)?,
     };
     let mut stream = Vec::new();
-    book.take(MAX_WORKBOOK_BYTES as u64 + 1)
+    book.take(MAX_TABLE_FILE_BYTES as u64 + 1)
         .read_to_end(&mut stream)
         .map_err(invalid)?;
-    if stream.len() > MAX_WORKBOOK_BYTES {
+    if stream.len() > MAX_TABLE_FILE_BYTES {
         return Err(ReadError::TooLarge);
     }
     reduce(&mut stream, check)?;

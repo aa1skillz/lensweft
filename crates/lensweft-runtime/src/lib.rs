@@ -5,6 +5,7 @@ pub mod csv;
 pub mod debugger_observation;
 pub mod file_grants;
 pub mod folder;
+pub mod limits;
 pub mod live_observation;
 mod local;
 pub mod observation_handoff;
@@ -43,12 +44,24 @@ use std::{
 pub const MAX_BYTES: usize = 4096;
 const CHUNK: usize = 256;
 
+/// Bytes read between two checks. Only files over the old limit, which only a
+/// run can read, are read in larger pieces.
+fn chunk(len: usize) -> usize {
+    if len > MAX_BYTES {
+        64 * 1024
+    } else {
+        CHUNK
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadError {
     Denied,
     UnverifiedPath,
     Changed,
     TooLarge,
+    /// The file has more than a run may read, with both numbers.
+    OverLimit(limits::Excess),
     InvalidBinding,
     Unsupported,
     InvalidUtf8,
@@ -116,7 +129,10 @@ impl SelectedFile {
         control: Arc<WaitControl>,
         deadline: Deadline,
     ) -> Result<Self, ReadError> {
-        Self::hold_up_to(scope, MAX_BYTES as u64, control, deadline)
+        Self::hold_up_to(scope, MAX_BYTES as u64, control, deadline).map_err(|error| match error {
+            ReadError::OverLimit(_) => ReadError::TooLarge,
+            error => error,
+        })
     }
 
     /// `hold` for a step that reads files up to another size, or only their
@@ -148,7 +164,11 @@ impl SelectedFile {
         check()?;
         let len = meta.map_err(|_| ReadError::UnverifiedPath)?.len();
         if len > limit {
-            return Err(ReadError::TooLarge);
+            return Err(ReadError::OverLimit(limits::Excess {
+                what: limits::Quantity::FileBytes,
+                found: len,
+                limit,
+            }));
         }
         let len = usize::try_from(len).map_err(|_| ReadError::TooLarge)?;
         let stamp = local::verify_selection(&file, &scope, len, check);
@@ -234,9 +254,10 @@ impl SelectedFile {
             pinned.file = opened?;
             pinned.verify(check)?;
         }
-        for (index, chunk) in pinned.bytes.chunks_mut(CHUNK).enumerate() {
+        let size = chunk(len);
+        for (index, chunk) in pinned.bytes.chunks_mut(size).enumerate() {
             check()?;
-            let n = local::read(&pinned.file, chunk, (index * CHUNK) as u64);
+            let n = local::read(&pinned.file, chunk, (index * size) as u64);
             check()?;
             if n? != chunk.len() {
                 return Err(ReadError::Changed);
@@ -262,14 +283,21 @@ impl PinnedFile {
     }
 
     pub fn resource_digest(&self) -> [u8; 32] {
+        self.digest(&|| Ok(())).expect("nothing ends this")
+    }
+
+    fn digest(&self, check: &Check<'_>) -> Result<[u8; 32], ReadError> {
         let mut hash = Sha256::new();
         hash.update(b"lensweft/file.read/v1\0");
         hash.update(self.stamp.identity);
         hash.update(self.stamp.change.0.to_le_bytes());
         hash.update(self.stamp.change.1.to_le_bytes());
         hash.update((self.bytes.len() as u64).to_le_bytes());
-        hash.update(&self.bytes);
-        hash.finalize().into()
+        for chunk in self.bytes.chunks(chunk(self.bytes.len())) {
+            check()?;
+            hash.update(chunk);
+        }
+        Ok(hash.finalize().into())
     }
 
     fn verify(&self, check: &Check<'_>) -> Result<(), ReadError> {
@@ -285,11 +313,11 @@ impl PinnedFile {
     fn compare(&self, check: &dyn Fn() -> Result<(), ReadError>) -> Result<(), ReadError> {
         check()?;
         self.verify(check)?;
-        let mut buf = [0; CHUNK];
+        let mut buf = vec![0; chunk(self.bytes.len())];
         let mut offset = 0;
         while offset < self.bytes.len() {
             check()?;
-            let size = CHUNK.min(self.bytes.len() - offset);
+            let size = buf.len().min(self.bytes.len() - offset);
             let n = local::read(&self.file, &mut buf[..size], offset as u64);
             check()?;
             let n = n?;
