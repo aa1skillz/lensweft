@@ -1,7 +1,7 @@
 //! Canonical V36 Case authoring only: exact Text references and pending
 //! authorable output. No workflow execution or new Integer declarations.
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, ReadOnlyReason, WorkflowDraft},
+    workflow::{decode, OpenedWorkflow, WorkflowDraft},
     Action, Binding, Bindings, Branch, BranchStep, Change, Command, EditError, EditorSession, Id,
     Input, InsertionSlot, PriorTextTarget, Scalar, Scope, Variable, WorkflowDocument,
 };
@@ -242,7 +242,7 @@ fn exact_case_refuses_modes_alias_limits_forward_branch_and_integer_scope() {
     .is_err());
     assert_eq!(d.to_bytes().unwrap(), before);
     assert_eq!(d.editor().undo_depth(), depth);
-    // Signed legacy V1 has no Integer declaration; Date Add's literal is unrelated.
+    // Writable Integers now round-trip, but cannot receive Text Case output.
     let mut candidate: serde_json::Value = serde_json::from_slice(&before).unwrap();
     candidate["variables"]
         .as_array_mut()
@@ -251,13 +251,34 @@ fn exact_case_refuses_modes_alias_limits_forward_branch_and_integer_scope() {
             "id": "count", "name": "Count", "scope": "output", "type": "Integer"
         }));
     let candidate = serde_json::to_vec(&candidate).unwrap();
-    let OpenedWorkflow::ReadOnly(refused) = decode(&candidate).unwrap() else {
-        panic!("legacy Integer declaration must remain read-only");
+    let OpenedWorkflow::Editable(mut reopened) = decode(&candidate).unwrap() else {
+        panic!("Integer output must be writable");
     };
+    let stored = reopened.to_bytes().unwrap();
     assert_eq!(
-        refused.reason(),
-        &ReadOnlyReason::UnsupportedV1("variables, resources or subflows")
+        serde_json::from_slice::<serde_json::Value>(&stored).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&candidate).unwrap()
     );
-    assert_eq!(refused.original_bytes(), candidate);
+    assert_eq!(
+        insert(
+            &mut reopened,
+            vec![],
+            Some("if"),
+            "case",
+            case(Input::Variable(id("input")), literal(), "count").unwrap()
+        ),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(reopened.to_bytes().unwrap(), stored);
+    // The same step into a Text output is accepted: only the type was wrong.
+    insert(
+        &mut reopened,
+        vec![],
+        Some("if"),
+        "case",
+        case(Input::Variable(id("input")), literal(), "cased").unwrap(),
+    )
+    .unwrap();
+    assert_ne!(reopened.to_bytes().unwrap(), stored);
     assert!(Action::catalog("text.length", 1, Bindings::default()).is_err());
 }

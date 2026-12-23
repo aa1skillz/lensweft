@@ -663,7 +663,7 @@ impl Studio {
                             .role(Role::Alert).aria_label(error.clone()).flex_none().whitespace_normal()
                             .text_color(rgb(theme.danger)).child(error))
                     })
-                    .child(div().flex().flex_none().flex_wrap().justify_end().gap_2()
+                    .child(crate::ui::dialog::footer()
                         .when(matches!(&edit.draft, EditDraft::Json(_)), |footer| {
                             footer.child(button(theme, &edit.restore)
                                 .debug_selector(|| "typed-json-restore-original".into())
@@ -673,14 +673,14 @@ impl Studio {
                                     this.restore_original_json(&restore_visit, w, c);
                                 })))
                         })
-                        .child(button(theme, &edit.cancel).track_focus(&edit.cancel).aria_label(cancel).px_2().child(cancel)
+                        .child(crate::ui::dialog::secondary(theme, button(theme, &edit.cancel)).track_focus(&edit.cancel).aria_label(cancel).px_2().child(cancel)
                             .debug_selector(|| "typed-json-cancel".into())
                             .on_click(c.listener(move |this, _, w, c| {
                                 if this.typed_json_edit.as_ref().is_some_and(|edit| !edit.draft.composing(c)) {
                                     this.close_typed_json(&cancel_visit, w, c);
                                 }
                             })))
-                        .child(button(theme, &edit.apply).track_focus(&edit.apply).aria_label(apply).px_2().child(apply)
+                        .child(crate::ui::dialog::primary(theme, button_base(theme, &edit.apply)).track_focus(&edit.apply).aria_label(apply).px_2().child(apply)
                             .debug_selector(|| "typed-json-apply".into())
                             .on_click(c.listener(move |this, _, w, c| this.typed_json_request(&apply_visit, Request::Apply, w, c))))),
             )

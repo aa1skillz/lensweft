@@ -11,6 +11,15 @@ mod family_navigation;
 #[path = "library/live_status.rs"]
 mod live_status;
 
+/// Preserve the original selector when only one profile has a row.
+pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
+    if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
+        format!("{prefix}-{}@{}", entry.id, entry.version)
+    } else {
+        format!("{prefix}-{}", entry.id)
+    }
+}
+
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
@@ -1377,7 +1386,7 @@ impl Studio {
                 };
                 list = list.child(
                     button(theme, id)
-                        .debug_selector(move || format!("library-{}", entry.id))
+                        .debug_selector(move || row_selector("library", entry))
                         .key_context("ActivateChoice LibraryRow")
                         .track_focus(&self.library_rows[&id])
                         .aria_keyshortcuts(if fields {
@@ -1842,7 +1851,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 55); // 49 insertable and 6 view-only.
+        assert_eq!(checked, 89); // 83 insertable and 6 view-only.
     }
 
     #[test]
@@ -1965,15 +1974,15 @@ mod tests {
                     (Group::File, 12),
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
-                    (Group::Text, 10),
-                    (Group::Data, 5),
+                    (Group::Text, 23),
+                    (Group::Data, 26),
                     (Group::Clipboard, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                55
+                89
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -2010,10 +2019,31 @@ mod tests {
                 data,
                 [
                     (crate::catalog::SET_VARIABLE_ID, 1),
+                    (crate::catalog::SET_VARIABLE_ID, 2),
+                    ("boolean.and", 1),
+                    ("boolean.not", 1),
+                    ("boolean.or", 1),
+                    ("number.add", 1),
+                    ("number.compare", 1),
+                    ("number.divide", 1),
+                    ("number.multiply", 1),
+                    ("number.subtract", 1),
+                    ("number.remainder", 1),
+                    ("number.abs", 1),
+                    ("number.min", 1),
+                    ("number.max", 1),
+                    ("number.negate", 1),
+                    ("number.clamp", 1),
+                    ("list.length", 1),
+                    ("list.get", 1),
+                    ("list.contains", 1),
+                    ("list.slice", 1),
+                    ("list.reverse", 1),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
                     (crate::catalog::EXTRACT_JSON_ID, 1),
+                    (crate::catalog::EXTRACT_JSON_ID, 2),
                 ]
             );
             let clipboard: Vec<_> = entries
@@ -2028,7 +2058,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 49);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 83);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

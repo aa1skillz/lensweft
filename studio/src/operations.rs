@@ -274,12 +274,7 @@ impl Studio {
                     .children(SOURCE_CARDS.iter().map(status)),
             )
             .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .px_4()
                     .py_2()
                     .border_t_1()

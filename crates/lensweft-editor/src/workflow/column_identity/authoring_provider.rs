@@ -24,16 +24,23 @@ pub use join_visit::{
     JoinFormSelection, JoinFormStage, JoinInputColumn, JoinInputDraft, JoinInputDraftError,
     JoinInputIncomplete, JoinInputRowDraft, JoinInputRowToken, JoinInputSide, JoinInsertionApply,
     JoinInsertionStage, JoinProjectionError, JoinProjectionSelectionError, JoinResultInspection,
-    JoinResultProjection, JoinResultSide, JoinRowId, JoinSourceLease, PreparedJoinForm,
-    StagedJoinInsertion, SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+    JoinResultProjection, JoinResultSide, JoinRowId, JoinSavedApply, JoinSavedFormStage,
+    JoinSavedStage, JoinSourceLease, PreparedJoinForm, StagedJoinInsertion, StagedSavedJoin,
+    SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
 };
 mod predicate_visit;
 pub use predicate_visit::{
-    NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSchemaLease,
-    PredicateStage, PredicateTargets, StagedPredicate,
+    GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
+    GroupingSavedStage, GroupingSchemaLease, GroupingStage, GroupingTargets,
+    NativeGroupingOperation, NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
+    PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget,
+    StagedGrouping, StagedPredicate, StagedSavedGrouping, StagedSavedPredicate,
 };
 mod sort_visit;
-pub use sort_visit::{NativeSortSchemaAttachment, SortConsumerVisit};
+pub use sort_visit::{
+    NativeSortSchemaAttachment, SortConsumerVisit, SortControlIssue, SortSavedStage,
+    StagedSavedSort,
+};
 
 const MAX_SCHEMAS: usize = 256;
 const MAX_COLUMNS: usize = 512;
@@ -146,13 +153,19 @@ static NEXT_NAMESPACE: AtomicU64 = AtomicU64::new(1);
 
 impl AuthoringMetadataProvider {
     fn new(document: &WorkflowDocument, session: Rc<()>) -> Result<Self, MetadataError> {
-        let serial = NEXT_NAMESPACE
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| MetadataError::IssuerExhausted)?;
-        let provider_id = Id::new(&format!("studio_variables_schema_{serial}"))
-            .map_err(|_| MetadataError::InvalidIdentity)?;
+        let reserved = super::saved::reserved_providers(document);
+        let provider_id = loop {
+            let serial = NEXT_NAMESPACE
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .map_err(|_| MetadataError::IssuerExhausted)?;
+            let provider_id = Id::new(&format!("studio_variables_schema_{serial}"))
+                .map_err(|_| MetadataError::InvalidIdentity)?;
+            if !reserved.contains(provider_id.as_str()) {
+                break provider_id;
+            }
+        };
         Ok(Self {
             provider_id,
             document,
@@ -277,6 +290,7 @@ impl AuthoringMetadataProvider {
 /// A receipt for one already-attached Sort schema and its current visit.
 /// It is not proof by itself and cannot be constructed, cloned, or decoded.
 pub struct SortSchemaLease {
+    identity: Rc<()>,
     visit: Rc<()>,
     issuer: Id,
     table: Id,
@@ -321,6 +335,7 @@ impl SortSchemaAuthority {
     ) -> Result<SortSchemaLease, MetadataError> {
         let schema = self.current_schema(document, session, visit, table)?;
         Ok(SortSchemaLease {
+            identity: Rc::new(()),
             visit: Rc::clone(visit),
             issuer: self.issuer.provider_id().clone(),
             table: table.clone(),
@@ -498,6 +513,16 @@ impl WorkflowDraft {
 }
 
 impl NativeSortSchemaAttachment {
+    // Only a successful, closed table transaction can carry unchanged input
+    // definitions to its immediate successor. Undo, replacement, unrelated
+    // edits and cold Open still require a fresh explicit Define.
+    fn finish_tabular_edit(&mut self, draft: &mut WorkflowDraft) {
+        self.invalidate_sort_visits();
+        let revision = draft.editor.document().revision();
+        self.authority.issuer.workflow_revision = revision;
+        draft.native_sort_define.installed = Some((revision, Arc::downgrade(&self.installation)));
+    }
+
     /// Current metadata for the same native Define-Columns UI, without any
     /// row values. Only the separate active consumer visit may borrow proof.
     pub fn schema(

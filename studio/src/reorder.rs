@@ -37,6 +37,7 @@ impl StepsHold {
                 return None;
             };
             let nodes = match step.branch {
+                Branch::Body => return None,
                 Branch::Then => then_body,
                 Branch::Else => else_body,
             };

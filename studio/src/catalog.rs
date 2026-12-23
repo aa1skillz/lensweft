@@ -22,6 +22,8 @@ pub use i18n::{Locale, Msg, Pattern};
 )]
 #[path = "catalog/action_factory.rs"]
 pub(crate) mod action_factory;
+#[path = "catalog/pure.rs"]
+mod pure;
 pub(crate) use lensweft_editor::workflow::excel_session::excel_session_v1_fields;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,13 +236,26 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
             Group::Text
                 if matches!(
                     id,
-                    DATE_ADD_ID | DATE_FORMAT_ID | "date.boundary" | "date.parse"
+                    DATE_ADD_ID
+                        | DATE_FORMAT_ID
+                        | "date.boundary"
+                        | "date.parse"
+                        | "date.difference"
+                        | "date.compare"
+                        | "date.weekday"
+                        | "date.components"
                 ) =>
             {
                 "Logic & data Text & date/time Date & time"
             }
             Group::Text => "Logic & data text",
-            Group::Data if id == SET_VARIABLE_ID => "Logic & data data Variables",
+            Group::Data
+                if id == SET_VARIABLE_ID
+                    || id.starts_with("number.")
+                    || id.starts_with("boolean.") =>
+            {
+                "Logic & data data Variables"
+            }
             Group::Data => "Logic & data data Data tables & JSON",
             Group::Clipboard => "Applications Mouse & keyboard Chuột và bàn phím Input Clipboard",
             _ => unreachable!(),
@@ -314,7 +329,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 55]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 89]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -405,11 +420,57 @@ static ENTRIES: std::sync::LazyLock<[Entry; 55]> = std::sync::LazyLock::new(|| {
         form_entry(DATE_FORMAT_ID, Group::Text, true),
         form_entry(FORMAT_ID, Group::Text, true),
         form_entry(REGEX_ID, Group::Text, true),
+        form_entry("text.case", Group::Text, true),
+        form_entry("text.length", Group::Text, true),
+        form_entry("text.compare", Group::Text, true),
+        form_entry("text.join", Group::Text, true),
+        form_entry("text.substring", Group::Text, true),
+        form_entry("text.index_of", Group::Text, true),
+        form_entry("text.repeat", Group::Text, true),
+        form_entry("text.pad", Group::Text, true),
+        form_entry("text.count", Group::Text, true),
+        form_entry("date.difference", Group::Text, true),
+        form_entry("date.compare", Group::Text, true),
+        form_entry("date.weekday", Group::Text, true),
+        form_entry("date.components", Group::Text, true),
         form_entry(SET_VARIABLE_ID, Group::Data, true),
+        pure::v2(
+            SET_VARIABLE_ID,
+            Msg::Source(
+                "Set variable · Text, Boolean or Integer",
+                "Đặt biến · Text, Boolean hoặc Integer",
+            ),
+        ),
+        form_entry("boolean.and", Group::Data, true),
+        form_entry("boolean.not", Group::Data, true),
+        form_entry("boolean.or", Group::Data, true),
+        form_entry("number.add", Group::Data, true),
+        form_entry("number.compare", Group::Data, true),
+        form_entry("number.divide", Group::Data, true),
+        form_entry("number.multiply", Group::Data, true),
+        form_entry("number.subtract", Group::Data, true),
+        form_entry("number.remainder", Group::Data, true),
+        form_entry("number.abs", Group::Data, true),
+        form_entry("number.min", Group::Data, true),
+        form_entry("number.max", Group::Data, true),
+        form_entry("number.negate", Group::Data, true),
+        form_entry("number.clamp", Group::Data, true),
+        form_entry("list.length", Group::Data, true),
+        form_entry("list.get", Group::Data, true),
+        form_entry("list.contains", Group::Data, true),
+        form_entry("list.slice", Group::Data, true),
+        form_entry("list.reverse", Group::Data, true),
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
         form_entry(EXTRACT_JSON_ID, Group::Data, true),
+        pure::v2(
+            EXTRACT_JSON_ID,
+            Msg::Source(
+                "Extract JSON · JSON Pointer",
+                "Trích xuất JSON · Con trỏ JSON",
+            ),
+        ),
         form_entry(CLIPBOARD_READ_ID, Group::Clipboard, true),
         form_entry(CLIPBOARD_WRITE_ID, Group::Clipboard, true),
     ]
@@ -1258,6 +1319,9 @@ pub(crate) fn file_info_v1_fields() -> Option<[&'static Field; 2]> {
 }
 
 pub fn binding_label(field: &Field) -> Option<Msg> {
+    if let Some(label) = pure::label(field) {
+        return Some(label);
+    }
     let profiles: [(&str, &[Msg]); 3] = [
         (
             EXCEL_SESSION_CREATE_ID,
@@ -2127,6 +2191,9 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
+        if self.typed_pure_form() {
+            return self.fields().all(|f| pure::label(f).is_some());
+        }
         if matches!(
             self.id,
             "data.parse_json"
@@ -2713,10 +2780,44 @@ mod tests {
             DATE_FORMAT_ID,
             FORMAT_ID,
             REGEX_ID,
+            "text.case",
+            "text.length",
+            "text.compare",
+            "text.join",
+            "text.substring",
+            "text.index_of",
+            "text.repeat",
+            "text.pad",
+            "text.count",
+            "date.difference",
+            "date.compare",
+            "date.weekday",
+            "date.components",
             SET_VARIABLE_ID,
+            SET_VARIABLE_ID,
+            "boolean.and",
+            "boolean.not",
+            "boolean.or",
+            "number.add",
+            "number.compare",
+            "number.divide",
+            "number.multiply",
+            "number.subtract",
+            "number.remainder",
+            "number.abs",
+            "number.min",
+            "number.max",
+            "number.negate",
+            "number.clamp",
+            "list.length",
+            "list.get",
+            "list.contains",
+            "list.slice",
+            "list.reverse",
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
+            EXTRACT_JSON_ID,
             EXTRACT_JSON_ID,
             CLIPBOARD_READ_ID,
             CLIPBOARD_WRITE_ID,
@@ -2732,6 +2833,7 @@ mod tests {
                 SYSTEM_REQUEST_INPUT_ID => SYSTEM_REQUEST_INPUT_VERSION,
                 SYSTEM_WAIT_ID => SYSTEM_WAIT_MILLISECONDS_VERSION,
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
+                EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 _ => 1,
             };
             assert_eq!((canonical.id, action.version), (entry.id, approved_version));
@@ -2939,6 +3041,38 @@ mod tests {
                 matches!(
                     entry.id,
                     "system.log"
+                        | "text.case"
+                        | "text.length"
+                        | "text.compare"
+                        | "text.join"
+                        | "text.substring"
+                        | "text.index_of"
+                        | "text.repeat"
+                        | "text.pad"
+                        | "text.count"
+                        | "date.difference"
+                        | "date.compare"
+                        | "date.weekday"
+                        | "date.components"
+                        | "boolean.and"
+                        | "boolean.not"
+                        | "boolean.or"
+                        | "number.add"
+                        | "number.compare"
+                        | "number.divide"
+                        | "number.multiply"
+                        | "number.subtract"
+                        | "number.remainder"
+                        | "number.abs"
+                        | "number.min"
+                        | "number.max"
+                        | "number.negate"
+                        | "number.clamp"
+                        | "list.length"
+                        | "list.get"
+                        | "list.contains"
+                        | "list.slice"
+                        | "list.reverse"
                         | "file.exists"
                         | FILE_INFO_ID
                         | "file.checksum"
@@ -3037,7 +3171,14 @@ mod tests {
             assert_eq!(locale.label(binding_label(output).unwrap()), destination);
         }
         let extract = Filter::default().results(EXTRACT_JSON_ID);
-        assert!(matches!(extract.as_slice(), [entry] if entry.extract_json_insert()));
+        assert!(matches!(extract.as_slice(), [legacy, pointer]
+            if legacy.extract_json_insert() && pointer.version == 2 && pointer.typed_pure_form()));
+        for version in [1, 2] {
+            let exact = Filter::default().results(&format!("{EXTRACT_JSON_ID}@{version}"));
+            assert!(
+                matches!(exact.as_slice(), [entry] if entry.version == version && entry.can_insert())
+            );
+        }
         assert!(!std::ptr::eq(extract[0], entry));
     }
 
@@ -3051,23 +3192,68 @@ mod tests {
             ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
             ("text.split", 1) => &[Input("text"), Input("delimiter"), Output("parts")],
             ("text.trim", 1) => &[Input("text"), Output("text")],
+            ("text.case", 1) => &[Input("text"), Input("mode"), Output("text")],
+            ("text.length", 1) => &[Input("text"), Input("unit"), Output("length")],
+            ("text.compare", 1) => &[
+                Input("left"),
+                Input("right"),
+                Input("operator"),
+                Output("result"),
+            ],
+            ("text.join", 1) => &[Input("parts"), Input("delimiter"), Output("text")],
+            ("text.substring", 1) => &[
+                Input("text"),
+                Input("start"),
+                Input("count"),
+                Output("text"),
+            ],
+            ("text.index_of", 1) => &[Input("text"), Input("needle"), Output("index")],
+            ("text.repeat", 1) => &[Input("text"), Input("count"), Output("text")],
+            ("text.pad", 1) => &[
+                Input("text"),
+                Input("width"),
+                Input("pad"),
+                Input("side"),
+                Output("text"),
+            ],
+            ("text.count", 1) => &[Input("text"), Input("needle"), Output("count")],
             _ => return false,
         };
         fields
             .map(|f| match f.role {
-                Role::Input => (Input(f.key), &f.ty, f.required, &f.choices),
+                Role::VariableInput if id == "text.join" && f.key == "parts" => {
+                    (Input(f.key), &f.ty, f.required, &f.choices)
+                }
+                Role::Input if id != "text.join" || f.key != "parts" => {
+                    (Input(f.key), &f.ty, f.required, &f.choices)
+                }
                 Role::Output => (Output(f.key), &f.ty, f.required, &f.choices),
                 _ => panic!("unexpected role"),
             })
             .eq(expected.iter().map(|&key| {
                 let ty = match (id, key) {
                     ("text.format", Input("values")) => &FieldType::Record,
+                    ("text.join", Input("parts")) => &FieldType::List,
+                    ("text.compare", Output("result")) => &FieldType::Boolean,
+                    (
+                        _,
+                        Input("start" | "count" | "width") | Output("index" | "length" | "count"),
+                    ) => &FieldType::Integer,
                     ("text.regex", Output("matches")) | ("text.split", Output("parts")) => {
                         &FieldType::List
                     }
                     _ => &FieldType::Text,
                 };
-                (key, ty, true, &Choices::Unspecified)
+                let choices = match key {
+                    Input("mode") => &Choices::Known(&["upper", "lower"]),
+                    Input("unit") => &Choices::Known(&["unicode_scalar"]),
+                    Input("operator") => {
+                        &Choices::Known(&["eq", "ne", "contains", "starts_with", "ends_with"])
+                    }
+                    Input("side") => &Choices::Known(&["left", "right"]),
+                    _ => &Choices::Unspecified,
+                };
+                (key, ty, true, choices)
             }))
     }
 

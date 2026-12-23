@@ -1,0 +1,203 @@
+//! Studio's bounded, non-executing table projection. Generic import and
+//! ordinary catalog construction remain closed. Never restore an issuer,
+//! receipt, row or output authority from persisted configuration.
+use std::{collections::HashSet, path::Path};
+
+use lensweft_catalog::{FieldType, Role};
+use serde_json::{Map, Value};
+
+use super::ColumnRef;
+use crate::workflow::{
+    absolute_destination, decode_owned, deduplicate_binding as dedup,
+    group_join::{group, join},
+    predicate, read_regular, sort_binding, v1, JsonLiteral, OpenedWorkflow, WorkflowError,
+};
+use crate::{Action, Bindings, CatalogAction, Id, Input, Node, WorkflowDocument};
+
+/// Explicitly opt into the native table Properties route. This accepts only
+/// exact v1 forms; generic Open retains unsupported actions byte for byte.
+pub fn open_for_authoring(path: impl AsRef<Path>) -> Result<OpenedWorkflow, WorkflowError> {
+    let path = absolute_destination(path.as_ref())?;
+    let bytes = read_regular(&path)?;
+    decode_owned(bytes, Some(path), true)
+}
+
+fn literal(node: &CatalogAction, key: &str, kind: &str) -> Option<String> {
+    let value = match node.bindings.inputs.get(key)? {
+        Input::Json(v) => v.as_value().clone(),
+        Input::Text(v) => Value::String(v.clone()),
+        _ => return None,
+    };
+    Some(serde_json::json!({"kind":"literal","value":{"type":kind,"value":value}}).to_string())
+}
+
+/// Checked configuration only. Keys must be compared with live choices by
+/// the full ColumnRef, including provider and schema revision.
+pub fn grouping_options(node: &CatalogAction) -> Option<(Vec<ColumnRef>, Option<String>)> {
+    let keys = literal(node, "keys", "List")?;
+    match node.id {
+        group::ID => {
+            let options =
+                group::parse_group_options(&keys, &literal(node, "aggregations", "JSON")?).ok()?;
+            Some((
+                options.ordered_keys().to_vec(),
+                Some(options.count_alias().to_owned()),
+            ))
+        }
+        dedup::ID => {
+            let options =
+                dedup::parse_deduplicate_literals(&keys, &literal(node, "policy", "Text")?).ok()?;
+            Some((options.ordered_keys().to_vec(), None))
+        }
+        _ => None,
+    }
+}
+
+pub fn join_options(node: &CatalogAction) -> Option<join::JoinOptions> {
+    join::parse_join_options(
+        &literal(node, "keys", "List")?,
+        &literal(node, "mode", "Text")?,
+        &literal(node, "cardinality", "Text")?,
+    )
+    .ok()
+}
+
+fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
+    let variable = |key: &str| match node.bindings.inputs.get(key)? {
+        Input::Variable(id) => Some(id),
+        _ => None,
+    };
+    if node.id == join::ID {
+        let left = variable("left")?;
+        let right = variable("right")?;
+        let options = join_options(node)?;
+        if left == right
+            || options
+                .paired_keys()
+                .any(|(a, b)| &a.table_id != left || &b.table_id != right)
+        {
+            return None;
+        }
+        return Some(
+            options
+                .paired_keys()
+                .flat_map(|(a, b)| [a.clone(), b.clone()])
+                .collect(),
+        );
+    }
+    let table = variable("table")?;
+    let columns: Vec<_> = match node.id {
+        sort_binding::SORT_ID => sort_binding::saved_sort_keys(node)?
+            .into_iter()
+            .map(|k| k.column)
+            .collect(),
+        predicate::FILTER_ID | predicate::VALIDATE_ID => {
+            let key = if node.id == predicate::FILTER_ID {
+                "condition"
+            } else {
+                "schema"
+            };
+            let Input::Json(literal) = node.bindings.inputs.get(key)? else {
+                return None;
+            };
+            predicate::saved_predicate_rules(literal, table)?
+                .into_iter()
+                .map(|(c, _, _)| c)
+                .collect()
+        }
+        _ => grouping_options(node)?.0,
+    };
+    columns
+        .iter()
+        .all(|c| &c.table_id == table)
+        .then_some(columns)
+}
+
+// Namespaces are process-local. Even on a fresh process the next deliberate
+// Define must never accidentally resolve an imported key by reusing its ID.
+pub(super) fn reserved_providers(doc: &WorkflowDocument) -> HashSet<String> {
+    crate::all_nodes(doc.body())
+        .filter_map(|n| match n {
+            Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } if node.id == sort_binding::SORT_ID
+                || crate::workflow::tabular_successor_requires_active_route(
+                    node.id,
+                    node.version,
+                ) =>
+            {
+                references(node)
+            }
+            _ => None,
+        })
+        .flatten()
+        .map(|c| c.provider_id)
+        .collect()
+}
+
+pub(in crate::workflow) fn project(
+    id: &str,
+    inputs: &Map<String, Value>,
+    outputs: &Map<String, Value>,
+) -> Option<Action> {
+    let (id, fields) = match id {
+        sort_binding::SORT_ID => (
+            sort_binding::SORT_ID,
+            sort_binding::sort_authoring_fields()?.to_vec(),
+        ),
+        predicate::FILTER_ID => (
+            predicate::FILTER_ID,
+            predicate::filter_authoring_fields()?.to_vec(),
+        ),
+        predicate::VALIDATE_ID => (
+            predicate::VALIDATE_ID,
+            predicate::validate_authoring_fields()?.to_vec(),
+        ),
+        group::ID => (group::ID, group::group_v1_fields()?.to_vec()),
+        dedup::ID => (dedup::ID, dedup::deduplicate_v1_fields()?.to_vec()),
+        join::ID => (join::ID, join::join_v1_fields()?.to_vec()),
+        _ => return None,
+    };
+    let mut bindings = Bindings::default();
+    let mut sort_columns = None;
+    let mut destinations = HashSet::new();
+    for field in fields {
+        let key = field.key;
+        if field.role == Role::Output {
+            let dest = Id::new(outputs.get(key)?.as_str()?).ok()?;
+            if !destinations.insert(dest.clone()) {
+                return None;
+            }
+            bindings.outputs.insert(key.into(), dest);
+            continue;
+        }
+        let wire = inputs.get(key)?;
+        let body = &wire["value"]["value"];
+        let input = match field.ty {
+            FieldType::DataTable => Input::Variable(Id::new(wire["id"].as_str()?).ok()?),
+            FieldType::Text => Input::Text(body.as_str()?.to_owned()),
+            FieldType::List if id == sort_binding::SORT_ID => {
+                sort_columns = Some(JsonLiteral::from_projected(wire.clone()).ok()?);
+                continue;
+            }
+            FieldType::List | FieldType::JSON => {
+                Input::Json(JsonLiteral::from_projected(body.clone()).ok()?)
+            }
+            _ => return None,
+        };
+        bindings.inputs.insert(key.into(), input);
+    }
+    let node = CatalogAction {
+        id,
+        version: 1,
+        bindings,
+        sort_columns,
+    };
+    references(&node)?;
+    let action = Action::Catalog(Box::new(node));
+    // Enforce the full closed envelopes, including directed keys, kind,
+    // type, and the absence of extra fields before returning an editable node.
+    let (i, o) = v1::encode_bindings(&action);
+    (i.as_object()? == inputs && o.as_object()? == outputs).then_some(action)
+}

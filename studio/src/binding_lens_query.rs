@@ -572,6 +572,7 @@ fn collect_with_find(
                 pending.push(Walk::Enter(else_body, id, BranchArm::Else));
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
+            Node::ForEach { body, .. } => pending.push(Walk::Nodes(body)),
             Node::IfV2 {
                 id,
                 condition,

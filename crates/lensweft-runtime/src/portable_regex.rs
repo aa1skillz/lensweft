@@ -5,6 +5,7 @@
 use crate::portable_text::Error;
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, Role};
 mod regex_text;
+pub(crate) use regex_text::MAX_PATTERN_BYTES;
 
 /// Opaque exact descriptor admission, not a coordinator RunVisit.
 pub struct RegexTextV1(());

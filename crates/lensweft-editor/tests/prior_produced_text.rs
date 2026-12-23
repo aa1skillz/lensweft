@@ -24,6 +24,7 @@ fn draft() -> WorkflowDraft {
         var("result", Scalar::Text, Scope::Output),
         var("other", Scalar::Text, Scope::Output),
         var("wrong", Scalar::Boolean, Scope::Output),
+        var("format_values", Scalar::Record, Scope::Input),
     ];
     let document = WorkflowDocument::with_variables(id("flow"), 1, vec![], variables).unwrap();
     WorkflowDraft::new("Trim and replace", EditorSession::new(document))
@@ -179,30 +180,32 @@ fn rejects_forward_same_node_missing_wrong_type_and_unsupported_consumer_atomica
         text_action("text.trim", "source", "trimmed"),
     )
     .unwrap();
-    for (action, source, out, expected) in [
-        (
-            "text.replace",
-            "trimmed",
-            "trimmed",
-            EditError::InvalidScope,
-        ),
-        (
-            "text.sanitize_filename",
-            "trimmed",
-            "result",
-            EditError::InvalidScope,
-        ),
-    ] {
-        let cmd = insertion(
-            &d,
-            vec![],
-            Some("trim"),
-            None,
-            "next",
-            text_action(action, source, out),
-        );
-        reject(&mut d, cmd, expected);
-    }
+    let alias = insertion(
+        &d,
+        vec![],
+        Some("trim"),
+        None,
+        "next",
+        text_action("text.replace", "trimmed", "trimmed"),
+    );
+    reject(&mut d, alias, EditError::InvalidScope);
+    // Sanitize and Regex are now exact admitted Text consumers. Retain
+    // the unsupported-consumer negative with still-opaque Text Format.
+    let format = Action::catalog(
+        "text.format",
+        1,
+        Bindings {
+            inputs: [
+                ("template".into(), Input::Variable(id("trimmed"))),
+                ("values".into(), Input::Variable(id("format_values"))),
+            ]
+            .into(),
+            outputs: [("text".into(), id("result"))].into(),
+        },
+    )
+    .unwrap();
+    let unsupported = insertion(&d, vec![], Some("trim"), None, "next", format);
+    reject(&mut d, unsupported, EditError::InvalidScope);
     let cmd = insertion(
         &d,
         vec![],
@@ -611,10 +614,23 @@ fn picker_shares_branch_intersection_and_clobber_with_authoritative_admission() 
         Some("untaken"),
         None,
         "clobber",
-        text_action("text.sanitize_filename", "source", "trimmed"),
+        Action::catalog(
+            "text.format",
+            1,
+            Bindings {
+                inputs: [
+                    ("template".into(), Input::Text("opaque template".into())),
+                    ("values".into(), Input::Variable(id("format_values"))),
+                ]
+                .into(),
+                outputs: [("text".into(), id("trimmed"))].into(),
+            },
+        )
+        .unwrap(),
     )
     .unwrap();
     // A non-admitted writer in an untaken branch kills provenance at the join.
+    // Sanitize is now admitted; opaque Text Format remains non-admitted.
     assert_eq!(
         offered(&d, vec![], Some("choice"), None).unwrap(),
         vec![id("local")]
@@ -708,6 +724,13 @@ fn r4_prior_source_advisories_follow_exact_live_pool_and_first_failure() {
                 A::WrongType {
                     expected: Scalar::Text,
                     actual: Scalar::Boolean
+                }
+            ),
+            (
+                "format_values",
+                A::WrongType {
+                    expected: Scalar::Text,
+                    actual: Scalar::Record
                 }
             ),
         ]
@@ -855,4 +878,195 @@ fn r4_prior_source_advisories_never_infer_branch_proof_or_promote_shape_only_out
         ),
         Err(EditError::WrongWorkflow)
     );
+}
+
+#[test]
+fn sanitize_prior_source_and_name_are_exact_in_insert_saved_picker_and_undo() {
+    use lensweft_catalog::Role;
+    for (first, second) in [
+        ("text.sanitize_filename", "text.trim"),
+        ("text.trim", "text.sanitize_filename"),
+    ] {
+        let mut d = draft();
+        let forward = insertion(
+            &d,
+            vec![],
+            None,
+            None,
+            "consumer",
+            text_action(second, "trimmed", "result"),
+        );
+        reject(&mut d, forward, EditError::InvalidScope);
+        insert(
+            &mut d,
+            vec![],
+            None,
+            None,
+            "producer",
+            text_action(first, "source", "trimmed"),
+        )
+        .unwrap();
+        let initial = d.editor().document().body().to_vec();
+        let history = d.editor().history_state();
+        let gap = slot(&d, vec![], Some("producer"), None);
+        let field = prior_text_field(second, Role::Input, "text");
+        assert_eq!(
+            d.editor()
+                .prior_produced_text_sources(PriorTextTarget::Insert(&gap), second, 1, field, None)
+                .unwrap(),
+            vec![&id("trimmed")]
+        );
+        assert!(d
+            .editor()
+            .prior_produced_text_sources(
+                PriorTextTarget::Insert(&gap),
+                second,
+                1,
+                field,
+                Some(&id("trimmed"))
+            )
+            .unwrap()
+            .is_empty());
+        let alias = insertion(
+            &d,
+            vec![],
+            Some("producer"),
+            None,
+            "consumer",
+            text_action(second, "trimmed", "trimmed"),
+        );
+        reject(&mut d, alias, EditError::InvalidScope);
+        insert(
+            &mut d,
+            vec![],
+            Some("producer"),
+            None,
+            "consumer",
+            text_action(second, "source", "result"),
+        )
+        .unwrap();
+        let saved_history = d.editor().history_state();
+        let saved_body = d.editor().document().body().to_vec();
+        let workflow = id("flow");
+        let consumer = id("consumer");
+        let revision = d.editor().document().revision();
+        let saved = PriorTextTarget::Saved {
+            workflow: &workflow,
+            revision,
+            node: &consumer,
+        };
+        assert_eq!(
+            d.editor()
+                .prior_produced_text_sources(saved, second, 1, field, None)
+                .unwrap(),
+            vec![&id("trimmed")]
+        );
+        let update = set(
+            &d,
+            "consumer",
+            second,
+            Change::Input {
+                key: "text".into(),
+                value: Some(Input::Variable(id("trimmed"))),
+            },
+        );
+        d.dispatch(update.clone()).unwrap();
+        let bytes = d.to_bytes().unwrap();
+        let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+            panic!("exact prior-produced Sanitize Text binding must reopen");
+        };
+        assert_eq!(reopened.to_bytes().unwrap(), bytes);
+        let live_revision = d.editor().document().revision();
+        let delete = Command::DeleteAction {
+            workflow: workflow.clone(),
+            revision: live_revision,
+            scope: vec![],
+            node_id: id("producer"),
+        };
+        reject(&mut d, delete, EditError::InvalidScope);
+        let move_after = Command::MoveAction {
+            slot: slot(&d, vec![], Some("consumer"), None),
+            node_id: id("producer"),
+        };
+        reject(&mut d, move_after, EditError::InvalidScope);
+        reject(
+            &mut d,
+            update,
+            EditError::StaleRevision {
+                expected: revision,
+                actual: live_revision,
+            },
+        );
+        d.dispatch(Command::Undo).unwrap();
+        assert_eq!(d.editor().document().body(), saved_body);
+        assert_eq!(d.editor().history_state(), saved_history);
+        d.dispatch(Command::Undo).unwrap();
+        assert_eq!(d.editor().document().body(), initial);
+        assert_eq!(d.editor().history_state(), history);
+    }
+}
+
+#[test]
+fn sanitize_requires_both_branch_assignments_before_a_join() {
+    let mut d = draft();
+    d.dispatch(Command::InsertIf {
+        slot: slot(&d, vec![], None, None),
+        node_id: id("choice"),
+        condition: false,
+    })
+    .unwrap();
+    let branch = |branch| {
+        vec![BranchStep {
+            parent: id("choice"),
+            branch,
+        }]
+    };
+    insert(
+        &mut d,
+        branch(Branch::Then),
+        None,
+        None,
+        "suggest",
+        text_action("text.sanitize_filename", "source", "trimmed"),
+    )
+    .unwrap();
+    let join = insertion(
+        &d,
+        vec![],
+        Some("choice"),
+        None,
+        "joined",
+        text_action("text.trim", "trimmed", "result"),
+    );
+    reject(&mut d, join, EditError::InvalidScope);
+    insert(
+        &mut d,
+        branch(Branch::Else),
+        None,
+        None,
+        "other",
+        text_action("text.sanitize_filename", "source", "trimmed"),
+    )
+    .unwrap();
+    insert(
+        &mut d,
+        vec![],
+        Some("choice"),
+        None,
+        "joined",
+        text_action("text.trim", "trimmed", "result"),
+    )
+    .unwrap();
+    let bytes = d.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(reopened) = decode(&bytes).unwrap() else {
+        panic!("same definite assignment on both branches must reopen");
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+    let delete = Command::DeleteAction {
+        workflow: id("flow"),
+        revision: d.editor().document().revision(),
+        scope: branch(Branch::Else),
+        node_id: id("other"),
+    };
+    reject(&mut d, delete, EditError::InvalidScope);
 }

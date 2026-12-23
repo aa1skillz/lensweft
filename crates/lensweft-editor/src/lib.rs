@@ -1,6 +1,6 @@
 //! Headless slice of the R3 structural editing, binding and undo contract.
 //!
-//! Models ordered root and if/else sequences, with catalog-checked action bindings.
+//! Models ordered root, if/else and loop sequences, with catalog-checked action bindings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,28 +16,39 @@ pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
     excel_read_file_v1_fields, file_copy_authoring_fields, file_list_authoring_fields,
     file_mkdir_authoring_fields, file_move_authoring_fields, file_unzip_authoring_fields,
-    file_write_text_authoring_fields, request_input_schema_valid, set_variable_text_fields,
-    system_choose_file_authoring_fields, system_choose_folder_authoring_field, Bindings,
-    CatalogAction, Change, Input, Scalar, Scope, TextField, Variable, EXCEL_READ_FILE_ID,
-    FILE_WRITE_TEXT_ID, SET_VARIABLE_ID, SYSTEM_CHOOSE_FILE_ID, SYSTEM_CHOOSE_FOLDER_ID,
+    file_write_text_authoring_fields, request_input_schema_valid, set_variable_scalar_fields,
+    set_variable_scalar_type, set_variable_text_fields, system_choose_file_authoring_fields,
+    system_choose_folder_authoring_field, Bindings, CatalogAction, Change, Input, Scalar, Scope,
+    TextField, Variable, EXCEL_READ_FILE_ID, FILE_WRITE_TEXT_ID, SET_VARIABLE_ID,
+    SET_VARIABLE_SCALAR_VERSION, SET_VARIABLE_TEXT_MAX_BYTES, SYSTEM_CHOOSE_FILE_ID,
+    SYSTEM_CHOOSE_FOLDER_ID,
 };
 pub use date::Date;
 pub use if_v2::{IfV2Condition, IfV2Target};
+pub mod date_ops;
+pub mod list_text;
 pub mod numeric_draft;
+pub mod scalar_ops;
+pub mod text_index;
+
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
 pub mod workflow;
 
+/// Structural nesting cap. Saved payloads also obey the JSON depth bound.
+pub const MAX_CONTROL_DEPTH: usize = 32;
+
 /// Canonical types that the exact Workflow Input declaration command admits.
-/// Existing order is preserved; V35 adds Boolean and signed Integer only.
+/// Preserve existing ordering and append the civil Date input.
 /// This list is authoring metadata, not a grant to bind or execute any Action.
-pub const WORKFLOW_INPUT_TYPES: [Scalar; 6] = [
+pub const WORKFLOW_INPUT_TYPES: [Scalar; 7] = [
     Scalar::Text,
     Scalar::FilePath,
     Scalar::DataTable,
     Scalar::Record,
     Scalar::Boolean,
     Scalar::Integer,
+    Scalar::Date,
 ];
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -94,6 +105,13 @@ pub enum Node {
         then_body: Vec<Node>,
         else_body: Vec<Node>,
     },
+    /// The loop owns the Local Text declaration identified by `item`.
+    ForEach {
+        id: Id,
+        items: Id,
+        item: Id,
+        body: Vec<Node>,
+    },
     IfV2 {
         id: Id,
         condition: IfV2Condition,
@@ -105,7 +123,10 @@ pub enum Node {
 impl Node {
     pub fn id(&self) -> &Id {
         match self {
-            Self::Action { id, .. } | Self::If { id, .. } | Self::IfV2 { id, .. } => id,
+            Self::Action { id, .. }
+            | Self::If { id, .. }
+            | Self::IfV2 { id, .. }
+            | Self::ForEach { id, .. } => id,
         }
     }
 
@@ -113,7 +134,7 @@ impl Node {
     /// Callers that evaluate conditions must still distinguish the versions.
     pub fn if_branches(&self) -> Option<(&[Node], &[Node])> {
         match self {
-            Self::Action { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -129,7 +150,7 @@ impl Node {
 
     fn if_branches_mut(&mut self) -> Option<(&mut Vec<Node>, &mut Vec<Node>)> {
         match self {
-            Self::Action { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -143,14 +164,28 @@ impl Node {
         }
     }
 
+    /// Resolve one exact structural role. Loop bodies have no Then/Else arms.
+    pub fn branch(&self, branch: Branch) -> Option<&[Node]> {
+        match (self, branch) {
+            (Self::ForEach { body, .. }, Branch::Body) => Some(body),
+            (_, Branch::Then) => Some(self.if_branches()?.0),
+            (_, Branch::Else) => Some(self.if_branches()?.1),
+            _ => None,
+        }
+    }
+
     fn children(&self) -> impl Iterator<Item = &Node> {
-        let (then_body, else_body) = self.if_branches().unwrap_or((&[], &[]));
-        then_body.iter().chain(else_body)
+        let (first, second): (&[Node], &[Node]) = match self {
+            Self::ForEach { body, .. } => (body, &[]),
+            _ => self.if_branches().unwrap_or((&[], &[])),
+        };
+        first.iter().chain(second)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Branch {
+    Body,
     Then,
     Else,
 }
@@ -247,7 +282,14 @@ pub enum Command {
         node_id: Id,
         condition: bool,
     },
-    /// Insert a typed If at a pinned root-body gap. Both branches start empty.
+    /// Atomically declare a fresh Local Text and insert an empty loop.
+    InsertForEach {
+        slot: InsertionSlot,
+        node_id: Id,
+        items: Id,
+        item: Variable,
+    },
+    /// Insert a typed If at a pinned root or loop gap. Both branches start empty.
     InsertIfV2 {
         slot: InsertionSlot,
         node_id: Id,
@@ -298,9 +340,16 @@ pub enum EditError {
     InvalidVariableName,
     DuplicateNode(Id),
     WrongWorkflow,
-    StaleRevision { expected: u64, actual: u64 },
+    StaleRevision {
+        expected: u64,
+        actual: u64,
+    },
     InvalidScope,
     InvalidBinding,
+    /// A new Text literal is longer than one run value may be, in UTF-8 bytes.
+    TextLimit {
+        max_bytes: usize,
+    },
     ExcelSession(workflow::excel_session_lifecycle::ExcelSessionIssue),
     InvalidAnchors,
     NothingToUndo,
@@ -337,6 +386,17 @@ impl WorkflowDocument {
         body: Vec<Node>,
         variables: Vec<Variable>,
     ) -> Result<Self, EditError> {
+        Self::from_projected(id, revision, body, variables, false)
+    }
+
+    // Only the private v1 projection can opt into the closed table forms.
+    fn from_projected(
+        id: Id,
+        revision: u64,
+        body: Vec<Node>,
+        variables: Vec<Variable>,
+        table_forms: bool,
+    ) -> Result<Self, EditError> {
         let by_id: HashMap<_, _> = variables
             .iter()
             .enumerate()
@@ -347,7 +407,6 @@ impl WorkflowDocument {
                 (matches!(v.ty, Scalar::Json | Scalar::List) && v.scope == Scope::Input)
                     || (matches!(v.ty, Scalar::ExcelSession | Scalar::WordSession)
                         && v.scope != Scope::Local)
-                    || (v.ty == Scalar::Integer && v.scope != Scope::Input)
             })
         {
             return Err(EditError::InvalidScope);
@@ -359,12 +418,12 @@ impl WorkflowDocument {
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
             if let Node::Action { action, .. } = node {
-                // Proof-gated tabular nodes enter only through their exact native draft transaction.
-                if action.id() == workflow::sort_binding::SORT_ID
-                    || workflow::tabular_successor_requires_active_route(
-                        action.id(),
-                        action.version(),
-                    )
+                if !table_forms
+                    && (action.id() == workflow::sort_binding::SORT_ID
+                        || workflow::tabular_successor_requires_active_route(
+                            action.id(),
+                            action.version(),
+                        ))
                 {
                     return Err(EditError::InvalidBinding);
                 }
@@ -457,6 +516,7 @@ enum UndoEntry {
         scope: Vec<BranchStep>,
         index: usize,
         node: Node,
+        locals: Vec<(usize, Variable)>,
     },
     Move {
         scope: Vec<BranchStep>,
@@ -551,8 +611,19 @@ impl EditorSession {
         };
         let request_input_v2 =
             |id: &str, version| persisted_draft && action::is_request_input_v2_profile(id, version);
+        let typed_profile = |id: &str, version| {
+            matches!(
+                (id, version),
+                ("data.extract_json", 1 | 2)
+                    | ("text.join" | "text.length", 1)
+                    | (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION)
+            ) || date_ops::DateOperation::from_identity(id, version).is_some()
+                || list_text::ListTextOperation::from_identity(id, version).is_some()
+                || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
+                || text_index::Operation::resolve(id, version).is_some()
+        };
         let check_binding_edit = |id: &str, version| {
-            (id, version) == ("data.extract_json", 1)
+            typed_profile(id, version)
                 || wait_milliseconds(id, version)
                 || (persisted_draft
                     && matches!(
@@ -613,7 +684,7 @@ impl EditorSession {
             // Always validate complete workflow bytes and flow dependencies.
             Command::SetBindingWithLocal { .. } => true,
             Command::InsertAction { action, .. } => {
-                (action.id(), action.version()) == ("data.extract_json", 1)
+                typed_profile(action.id(), action.version())
                     || (persisted_draft && text_insert_preflights_capacity_only(action))
                     || wait_milliseconds(action.id(), action.version())
                     || request_input_v2(action.id(), action.version())
@@ -671,7 +742,7 @@ impl EditorSession {
                         ))
             }
             Command::InsertActionWithLocal { action, .. } => {
-                (action.id(), action.version()) == ("data.extract_json", 1)
+                typed_profile(action.id(), action.version())
                     || (persisted_draft
                         && matches!(
                             (action.id(), action.version()),
@@ -787,16 +858,21 @@ impl EditorSession {
             Command::DeclareWorkflowInput { variable, .. } => {
                 // New scalar declarations must fit the bounded wire before either
                 // public Editor or persisted Draft exposes a revision or Undo.
-                matches!(variable.ty, Scalar::Boolean | Scalar::Integer)
-                    || (persisted_draft
-                        && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
+                matches!(
+                    variable.ty,
+                    Scalar::Boolean | Scalar::Integer | Scalar::Date
+                ) || (persisted_draft && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
             }
             Command::AddVariable { variable, .. } => {
                 persisted_draft
                     && variable.scope == Scope::Local
                     && matches!(
                         variable.ty,
-                        Scalar::Json | Scalar::DataTable | Scalar::Record | Scalar::List
+                        Scalar::Integer
+                            | Scalar::Json
+                            | Scalar::DataTable
+                            | Scalar::Record
+                            | Scalar::List
                     )
             }
             Command::InsertIf { .. } | Command::InsertIfV2 { .. } => persisted_draft,
@@ -806,7 +882,7 @@ impl EditorSession {
             } => persisted_draft,
             _ => false,
         };
-        // Prior-produced Text needs whole-document admission, including
+        // Prior-produced values need whole-document admission, including
         // a producer edit/move/delete that could strand an existing consumer.
         // Keep the old fast path and wire checks for unrelated work.
         let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
@@ -901,7 +977,7 @@ impl EditorSession {
                 slot,
                 node_id,
                 condition,
-            } => self.insert_if(
+            } => self.insert_container(
                 slot,
                 Node::If {
                     id: node_id,
@@ -909,12 +985,13 @@ impl EditorSession {
                     then_body: Vec::new(),
                     else_body: Vec::new(),
                 },
+                None,
             ),
             Command::InsertIfV2 {
                 slot,
                 node_id,
                 condition,
-            } => self.insert_if(
+            } => self.insert_container(
                 slot,
                 Node::IfV2 {
                     id: node_id,
@@ -922,6 +999,22 @@ impl EditorSession {
                     then_body: Vec::new(),
                     else_body: Vec::new(),
                 },
+                None,
+            ),
+            Command::InsertForEach {
+                slot,
+                node_id,
+                items,
+                item,
+            } => self.insert_container(
+                slot,
+                Node::ForEach {
+                    id: node_id,
+                    items,
+                    item: item.id.clone(),
+                    body: Vec::new(),
+                },
+                Some(item),
             ),
             Command::InsertActionWithLocal {
                 slot,
@@ -957,8 +1050,16 @@ impl EditorSession {
                     (
                         "data.extract_json" | FILE_WRITE_TEXT_ID | EXCEL_READ_FILE_ID,
                         1
+                    ) | ("data.extract_json", 2)
+                        | ("text.join", 1)
+                ) || crate::date_ops::DateOperation::from_identity(action.id(), action.version())
+                    .is_some()
+                    || crate::list_text::ListTextOperation::from_identity(
+                        action.id(),
+                        action.version(),
                     )
-                ) {
+                    .is_some()
+                {
                     return Err(EditError::InvalidBinding);
                 }
                 self.insert(slot, node_id, action, Some(variable))
@@ -1013,7 +1114,16 @@ impl EditorSession {
                 let revision = next?;
                 let state = self.last_issued.next()?;
                 let node = body.remove(index);
-                self.record_edit(revision, state, UndoEntry::Deletion { scope, index, node });
+                self.record_edit(
+                    revision,
+                    state,
+                    UndoEntry::Deletion {
+                        scope,
+                        index,
+                        node,
+                        locals: Vec::new(),
+                    },
+                );
                 Ok(())
             }
             Command::DeleteIfV2 {
@@ -1044,6 +1154,7 @@ impl EditorSession {
             variable.ty,
             Scalar::Text
                 | Scalar::Boolean
+                | Scalar::Integer
                 | Scalar::DataTable
                 | Scalar::Json
                 | Scalar::List
@@ -1111,6 +1222,7 @@ impl EditorSession {
         if incomplete {
             return Err(EditError::InvalidBinding);
         }
+        action.check_set_text(None)?;
         if let Some(local) = &variable {
             self.validate_new_local(local)?;
             if node_id == local.id
@@ -1149,25 +1261,42 @@ impl EditorSession {
         Ok(())
     }
 
-    fn insert_if(&mut self, slot: InsertionSlot, node: Node) -> Result<(), EditError> {
+    fn insert_container(
+        &mut self,
+        slot: InsertionSlot,
+        node: Node,
+        local: Option<Variable>,
+    ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
-        if !slot.scope.is_empty() {
+        if !slot.scope.is_empty()
+            && !matches!(node, Node::ForEach { .. })
+            && !(matches!(node, Node::IfV2 { .. })
+                && slot.scope.iter().any(|step| step.branch == Branch::Body))
+        {
             return Err(EditError::InvalidScope);
+        }
+        if let Some(item) = &local {
+            self.validate_new_local(item)?;
         }
         if all_nodes(&self.document.body).any(|existing| existing.id() == node.id()) {
             return Err(EditError::DuplicateNode(node.id().clone()));
         }
-        let index = slot.index_in(&self.document.body)?;
         let revision = self.next_revision()?;
+        let body = body_at(&mut self.document.body, &slot.scope)?;
+        let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
-        self.document.body.insert(index, node);
+        body.insert(index, node);
+        let added_local = local.is_some();
+        if let Some(item) = local {
+            self.push_local(item);
+        }
         self.record_edit(
             revision,
             state,
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
-                added_local: false,
+                added_local,
             },
         );
         Ok(())
@@ -1300,8 +1429,16 @@ impl EditorSession {
                     self.pop_local()?;
                 }
             }
-            UndoEntry::Deletion { scope, index, node } => {
+            UndoEntry::Deletion {
+                scope,
+                index,
+                node,
+                locals,
+            } => {
                 body_at(&mut self.document.body, scope)?.insert(*index, node.clone());
+                if !locals.is_empty() {
+                    self.document.variables.restore_loop_locals(locals);
+                }
             }
             UndoEntry::Move { scope, from, to } => {
                 move_sibling(body_at(&mut self.document.body, scope)?, *to, *from);
@@ -1467,7 +1604,9 @@ fn node_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Node, Edit
         if node.id() == node_id {
             return Ok(node);
         }
-        if let Some((then_body, else_body)) = node.if_branches_mut() {
+        if let Node::ForEach { body, .. } = node {
+            pending.extend(body);
+        } else if let Some((then_body, else_body)) = node.if_branches_mut() {
             pending.extend(then_body);
             pending.extend(else_body);
         }
@@ -1489,16 +1628,15 @@ fn body_at<'a>(
     scope: &[BranchStep],
 ) -> Result<&'a mut Vec<Node>, EditError> {
     for step in scope {
-        let Some((then_body, else_body)) = body
+        let parent = body
             .iter_mut()
             .find(|node| node.id() == &step.parent)
-            .and_then(Node::if_branches_mut)
-        else {
-            return Err(EditError::InvalidScope);
-        };
-        body = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
+            .ok_or(EditError::InvalidScope)?;
+        body = match (parent, step.branch) {
+            (Node::ForEach { body, .. }, Branch::Body) => body,
+            (node, Branch::Then) => node.if_branches_mut().ok_or(EditError::InvalidScope)?.0,
+            (node, Branch::Else) => node.if_branches_mut().ok_or(EditError::InvalidScope)?.1,
+            _ => return Err(EditError::InvalidScope),
         };
     }
     Ok(body)
