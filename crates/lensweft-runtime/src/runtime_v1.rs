@@ -608,12 +608,15 @@ pub fn run(request: Request<'_>) -> RunReport {
 /// The host owns generation admission and must ignore stale updates/results.
 pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunReport {
     // UI congestion or detachment cannot block work or grant effects.
-    run_inner(
-        request,
-        Some(&|update| {
-            let _ = sink.try_send(update);
-        }),
-    )
+    run_reporting(request, &|update| {
+        let _ = sink.try_send(update);
+    })
+}
+
+/// Like `run_observed`, with the host's own delivery. The callback runs on the
+/// worker between fences: it delays the run for as long as it takes.
+pub fn run_reporting(request: Request<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
+    run_inner(request, Some(deliver))
 }
 
 fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {

@@ -1137,6 +1137,23 @@ fn supported_actions(locale: Locale) -> String {
     format!("{heading}: {profiles}")
 }
 
+/// One wording for the live observer and the terminal trace.
+pub(super) fn phase_label(phase: Phase, locale: Locale) -> &'static str {
+    match phase {
+        Phase::Started => label(locale, "Started", "Đã bắt đầu"),
+        Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
+        Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+            label(locale, "Loop iteration", "Lượt lặp")
+        }
+        Phase::Selected(lensweft_editor::Branch::Then) => {
+            label(locale, "Then selected", "Đã chọn nhánh Thì")
+        }
+        Phase::Selected(lensweft_editor::Branch::Else) => {
+            label(locale, "Else selected", "Đã chọn nhánh Khác")
+        }
+    }
+}
+
 fn output_type(value: &Value) -> &'static str {
     match value {
         Value::Text(_) => "Text",
@@ -1407,19 +1424,7 @@ fn native_report_details(
         .take(shown.end)
         .skip(shown.start)
     {
-        let phase = match event.phase {
-            Phase::Started => label(locale, "Started", "Đã bắt đầu"),
-            Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
-            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
-                label(locale, "Loop iteration", "Lượt lặp")
-            }
-            Phase::Selected(lensweft_editor::Branch::Then) => {
-                label(locale, "Then selected", "Đã chọn nhánh Thì")
-            }
-            Phase::Selected(lensweft_editor::Branch::Else) => {
-                label(locale, "Else selected", "Đã chọn nhánh Khác")
-            }
-        };
+        let phase = phase_label(event.phase, locale);
         let title = native.step_title(&event.node);
         let detail = format!(
             "{} · {title} · {} · {phase}",
