@@ -21,7 +21,7 @@ pub enum Scalar {
     Record,
     /// JSON destination on admitted fields. JSON input literals are separate from references.
     Json,
-    /// Wire declaration and output reference only. No List literal,
+    /// Declared output or prior List<Text> source. No List literal,
     /// workflow input or generic collection conversion.
     List,
     /// Symbolic workflow-local workbook binding; never a literal/runtime handle.
@@ -2480,49 +2480,19 @@ impl Action {
                 // Context-free shape only: the enclosing document/transaction
                 // proves definite assignment before admitting a produced
                 // reference. Every other field retains the original scope rules.
-                if ((node.id, node.version, field.key) == (catalog::TEXT_JOIN_ID, 1, "parts")
-                    || crate::list_text::ListTextOperation::from_identity(node.id, node.version)
-                        .is_some_and(|op| op.input_type(field.key) == Some(Scalar::List)))
-                    && field.role == Role::VariableInput
-                    && field.ty == FieldType::List
-                {
-                    if variable.ty != Scalar::List {
-                        return Err(InvalidBinding);
-                    }
-                    if !matches!(variable.scope, Scope::Local | Scope::Output) {
-                        return Err(EditError::InvalidScope);
-                    }
-                } else if (node.id, node.version, field.key)
-                    == (
-                        catalog::DATA_EXTRACT_JSON_ID,
-                        catalog::DATA_EXTRACT_JSON_POINTER_VERSION,
-                        "value",
-                    )
-                    && field.role == Role::Input
-                    && field.ty == FieldType::JSON
-                {
-                    if variable.ty != Scalar::Json {
-                        return Err(InvalidBinding);
-                    }
-                    if !matches!(variable.scope, Scope::Local | Scope::Output) {
-                        return Err(EditError::InvalidScope);
-                    }
-                } else if field.role == Role::Input
-                    && matches!(variable.scope, Scope::Local | Scope::Output)
-                    && crate::prior_text::flow_consumer_type(node.id, node.version, field.key)
-                        .is_some_and(|ty| {
-                            matches!(
-                                (ty, &field.ty),
-                                (Scalar::Text, FieldType::Text)
-                                    | (Scalar::Integer, FieldType::Integer)
-                                    | (Scalar::Boolean, FieldType::Boolean)
-                                    | (Scalar::Date, FieldType::Date)
-                            )
-                        })
-                {
-                    if crate::prior_text::flow_consumer_type(node.id, node.version, field.key)
-                        != Some(variable.ty)
+                let prior = crate::prior_text::flow_consumer_type(node.id, node.version, field.key);
+                if let Some(expected) = prior.filter(|ty| {
+                    matches!(field.role, Role::Input | Role::VariableInput)
+                        && ty.matches(&field.ty)
+                        && (variable.scope != Scope::Input
+                            || matches!(ty, Scalar::List | Scalar::Json))
+                }) {
+                    if variable.scope == Scope::Input
+                        || node.bindings.outputs.values().any(|dest| dest == id)
                     {
+                        return Err(EditError::InvalidScope);
+                    }
+                    if variable.ty != expected {
                         return Err(InvalidBinding);
                     }
                 } else {

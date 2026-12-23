@@ -263,14 +263,18 @@ mod tests {
             };
             assert_eq!(opaque.original_bytes(), original);
         }
-        let mut no_integer_declaration = baseline;
-        no_integer_declaration["variables"]
+        let mut with_integer_input = baseline;
+        with_integer_input["variables"]
             .as_array_mut()
             .unwrap()
             .push(json!({"id":"amount","name":"Amount","type":"Integer","scope":"input"}));
-        let original = serde_json::to_vec(&no_integer_declaration).unwrap();
+        // Integer declarations are supported. Date Add still requires a literal amount.
+        let _ = reopen(with_integer_input.clone());
+        with_integer_input["body"][0]["inputs"]["amount"] =
+            json!({"kind":"variable","id":"amount"});
+        let original = serde_json::to_vec(&with_integer_input).unwrap();
         let OpenedWorkflow::ReadOnly(opaque) = decode(&original).unwrap() else {
-            panic!("exact Amount literal does not grant generic Integer declarations");
+            panic!("a declared Integer does not enable a variable Date Add amount");
         };
         assert_eq!(opaque.original_bytes(), original);
     }

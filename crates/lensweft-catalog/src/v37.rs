@@ -1,5 +1,5 @@
 //! Exact Owner V37 authoring metadata. Resolving a descriptor never grants execution.
-use super::{resolve, Choices, Effect, Field, FieldType, Kind, Role};
+use super::{resolve, Effect, Field, FieldType, Kind};
 
 pub const TEXT_PAD_SIDES: &[&str] = &["left", "right"];
 pub const V37_TEXT_IDS: &[&str] = &[
@@ -63,7 +63,7 @@ pub fn v37_list_fields(id: &str, version: u32) -> Option<&'static [Field]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{availability, Availability};
+    use crate::{availability, Availability, Choices, Role};
     #[test]
     fn exact_v37_pure_profiles_are_directed_metadata_only() {
         for (ids, fields) in [

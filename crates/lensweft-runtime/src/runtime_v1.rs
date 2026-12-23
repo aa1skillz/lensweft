@@ -717,6 +717,59 @@ mod tests {
     }
 
     #[test]
+    fn typed_if_planner_requires_a_boolean_writer_on_every_path() {
+        // Test the runtime boundary directly, independently of Editor admission.
+        let flag = Variable {
+            ty: Scalar::Boolean,
+            ..variable("flag", Scope::Local)
+        };
+        let writer = Node::Action {
+            id: id("writer"),
+            action: Action::catalog(
+                "boolean.not",
+                1,
+                Bindings {
+                    inputs: [("value".into(), Input::Boolean(false))].into(),
+                    outputs: [("result".into(), id("flag"))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let nodes = [
+            Node::IfV2 {
+                id: id("outer"),
+                condition: IfV2Condition::Literal(true),
+                then_body: vec![writer],
+                else_body: vec![],
+            },
+            Node::IfV2 {
+                id: id("read"),
+                condition: IfV2Condition::Variable(id("flag")),
+                then_body: vec![],
+                else_body: vec![],
+            },
+        ];
+        let control = StopSignal::default().control();
+        let budget = Budget {
+            control: &control,
+            deadline: deadline(),
+            bytes: 0,
+        };
+        let mut planner = Planner {
+            variables: [(&flag.id, &flag)].into(),
+            host_refs: HashSet::new(),
+            count: 0,
+            last_node: None,
+            budget: &budget,
+        };
+        assert!(matches!(
+            planner.body(&nodes, &mut HashSet::new(), 0),
+            Err(Failure::MissingValue)
+        ));
+        assert_eq!(planner.last_node, Some(&id("read")));
+    }
+
+    #[test]
     fn one_pinned_wire_runs_only_the_selected_arm_without_mutating_the_draft() {
         for (condition, expected_node, expected_value) in
             [(true, "thenTrim", "one"), (false, "elseTrim", "two")]
