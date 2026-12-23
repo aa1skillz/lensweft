@@ -773,6 +773,15 @@ impl Studio {
                 _ => button,
             }
         };
+        let notice = locale.label(if editor.has_unsaved_name(cx) {
+            LONG_NAME
+        } else if editor.recalled && !editor.dirty(cx) {
+            FROM_STEPS
+        } else if keep_one_column {
+            KEEP_ONE_COLUMN
+        } else {
+            SAVED_WITH_STEPS
+        });
         let dialog = div()
             .id("define-columns-dialog")
             .debug_selector(|| "define-columns-dialog".into())
@@ -802,18 +811,12 @@ impl Studio {
                     .flex_none()
                     .text_size(px(metrics::CAPTION))
                     .id("schema-metadata-notice")
+                    .role(Role::Note)
+                    .aria_label(notice)
                     .when(keep_one_column, |notice| {
                         notice.debug_selector(|| "schema-keep-one-column".into())
                     })
-                    .child(locale.label(if editor.has_unsaved_name(cx) {
-                        LONG_NAME
-                    } else if editor.recalled && !editor.dirty(cx) {
-                        FROM_STEPS
-                    } else if keep_one_column {
-                        KEEP_ONE_COLUMN
-                    } else {
-                        SAVED_WITH_STEPS
-                    })),
+                    .child(notice),
             )
             .child(
                 div()
