@@ -1555,8 +1555,20 @@ fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_me
         frame(cx);
         assert_eq!(snapshot(&studio, cx), before);
         // The message itself is the bigger target for the same editor.
+        let clip = cx.debug_bounds("properties-scroll").unwrap();
         let message = cx.debug_bounds("edit-message-value").unwrap();
-        cx.simulate_click(message.origin + point(px(10.), px(6.)), Default::default());
+        if message.top() + px(6.) >= clip.bottom() {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: clip.center(),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), clip.center().y - message.top())),
+                ..Default::default()
+            });
+            frame(cx);
+        }
+        let message = cx.debug_bounds("edit-message-value").unwrap();
+        let at = message.origin + point(px(10.), px(6.));
+        assert!(clip.contains(&at), "{clip:?} {message:?}");
+        cx.simulate_click(at, Default::default());
         frame(cx);
         check_editor(cx);
         cx.simulate_keystrokes("escape");
