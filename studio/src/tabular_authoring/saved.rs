@@ -342,5 +342,13 @@ impl Studio {
                 false,
             );
         }
+        // Properties may be closed, so the status line says it as well.
+        let unnamed = self.document.editable().is_some_and(|draft| {
+            matches!(draft.selected_node(), Some(Node::Action { action: Action::Catalog(node), .. })
+                if keeps_names(node) == Some(false))
+        });
+        if unnamed {
+            self.set_notice(WITHOUT_NAMES, false);
+        }
     }
 }

@@ -331,14 +331,12 @@ fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppConte
                 assert!(s.picker.is_none(), "Sort is added");
                 assert_eq!(s.document.editable().unwrap().document().body().len(), 2);
             });
+            let told = Msg::Source("without its column names", "không có tên cột");
+            assert_eq!(says(cx, locale.label(told)), long, "the status line");
+            if cx.debug_bounds("properties-scroll").is_none() {
+                keys(cx, "ctrl-alt-b");
+            }
             assert_eq!(cx.debug_bounds("saved-table-without-names").is_some(), long);
-            assert_eq!(
-                says(
-                    cx,
-                    locale.label(Msg::Source("without its column names", "không có tên cột"))
-                ),
-                long
-            );
             click(cx, "saved-table-edit");
             assert!(cx.debug_bounds("sort-picker-form").is_some());
             assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
