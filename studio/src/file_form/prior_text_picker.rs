@@ -54,7 +54,7 @@ fn is_read_path(entry: &Entry, Field { key, role, .. }: &Field) -> bool {
         && matches!(
             (entry.id, entry.version, *key),
             (
-                "csv.read" | "file.read_text" | "file.exists" | "file.info",
+                "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",
                 1,
                 "path"
             )

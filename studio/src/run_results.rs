@@ -1199,8 +1199,8 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
         ),
         ReadError::TooLarge => label(
             locale,
-            "Over the limit of this version: 4,096 bytes for a text or CSV file, 256 names and 8,192 bytes of paths for a list of files.",
-            "Vượt giới hạn của phiên bản này: 4.096 byte cho tệp văn bản hoặc CSV, 256 tên và 8.192 byte đường dẫn cho danh sách tệp.",
+            "Over the limit of this version: 4,096 bytes for a text or CSV file, 256 names and 8,192 bytes of paths for a list of files. An Excel file can have 1 MB, and the part you read 4,096 cells and 16 KB of text; enter a smaller Range.",
+            "Vượt giới hạn của phiên bản này: 4.096 byte cho tệp văn bản hoặc CSV, 256 tên và 8.192 byte đường dẫn cho danh sách tệp. Tệp Excel tối đa 1 MB, phần được đọc tối đa 4.096 ô và 16 KB văn bản; hãy nhập Range nhỏ hơn.",
         ),
         ReadError::OutsideFolder => label(
             locale,
@@ -1216,6 +1216,21 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
             locale,
             "The file is not a valid CSV table. Check for repeated or empty column names, unclosed quotes and rows of a different length.",
             "Tệp không phải bảng CSV hợp lệ. Kiểm tra tên cột trùng hoặc trống, dấu nháy chưa đóng và dòng có số ô khác nhau.",
+        ),
+        ReadError::InvalidWorkbook => label(
+            locale,
+            "The file is not an .xlsx or .xls workbook that this version can read. It may be damaged or have a password.",
+            "Tệp không phải sổ tính .xlsx hoặc .xls mà phiên bản này đọc được. Tệp có thể bị hỏng hoặc có mật khẩu.",
+        ),
+        ReadError::MissingSheet => label(
+            locale,
+            "The workbook has no sheet with this exact name. Compare Sheet in the step with the tabs in the file, including upper and lower case.",
+            "Sổ tính không có trang nào mang đúng tên này. Hãy so Sheet trong bước với các thẻ trang trong tệp, kể cả chữ hoa và chữ thường.",
+        ),
+        ReadError::InvalidHeader => label(
+            locale,
+            "The first row to read must name every column, each name once. Correct the header, or enter a Range that starts at it.",
+            "Dòng đầu tiên cần đọc phải đặt tên cho mọi cột, mỗi tên một lần. Hãy sửa dòng tiêu đề hoặc nhập Range bắt đầu từ dòng đó.",
         ),
         ReadError::Wait(_) => label(
             locale,
@@ -1266,6 +1281,16 @@ fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
             locale,
             "Set Delimiter to a comma. This version reads no other delimiter.",
             "Đặt Delimiter là dấu phẩy. Phiên bản này chưa đọc dấu phân cách khác.",
+        ),
+        Failure::UnsupportedOption("sheet") => label(
+            locale,
+            "Type the sheet name in the step. This version does not take it from a variable.",
+            "Nhập tên trang trực tiếp trong bước. Phiên bản này chưa lấy tên trang từ biến.",
+        ),
+        Failure::UnsupportedOption("range") => label(
+            locale,
+            "Type Range as cells, such as A1:D20, or whole columns, such as A:D, or clear it. This version does not take it from a variable.",
+            "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ biến.",
         ),
         _ => return None,
     })

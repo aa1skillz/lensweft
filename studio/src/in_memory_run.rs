@@ -4196,7 +4196,7 @@ mod tests {
                             .is_some()
                     );
                 });
-                test.simulate_keystrokes("ctrl-f5");
+                open_run_setup(&studio, test);
                 draw(test);
                 assert!(test.debug_bounds("run-session-history").is_some());
                 assert!(test.debug_bounds("run-history-attempt-1").is_some());
@@ -4617,7 +4617,7 @@ mod tests {
             );
             assert!(test.debug_bounds("run-results-reading").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
-            test.simulate_keystrokes("ctrl-f5");
+            open_run_setup(&studio, test);
             draw(test);
             assert!(test.debug_bounds("run-session-history").is_some());
             // TestApp debug selectors are &'static. Resolve only actual
@@ -4748,7 +4748,7 @@ mod tests {
                 assert!(s.in_memory_history.is_none());
             });
             draw(test);
-            test.simulate_keystrokes("ctrl-f5");
+            open_run_setup(&studio, test);
             draw(test);
             assert!(test.debug_bounds("run-session-history").is_none());
             assert!(

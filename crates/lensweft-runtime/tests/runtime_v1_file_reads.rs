@@ -7,6 +7,9 @@ mod folder;
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/workbook.rs"]
+mod workbook;
 
 use folder::*;
 use lensweft_editor::{
@@ -33,8 +36,11 @@ fn one(action: &str, path: &str) -> Vec<u8> {
     let (kind, input) = if action == "file.list" {
         ("List", literal("FolderPath", json!(path)))
     } else {
-        let step = FILE_STEPS.iter().find(|(id, _)| *id == action).unwrap();
-        (step.1, literal("FilePath", json!(path)))
+        let kind = match action {
+            "excel.read_file" => "DataTable",
+            _ => FILE_STEPS.iter().find(|(id, _)| *id == action).unwrap().1,
+        };
+        (kind, literal("FilePath", json!(path)))
     };
     wire(
         &[("out", kind, "output")],
@@ -611,13 +617,19 @@ fn at_every_check(
 fn stop_at_any_point_of_any_read_ends_the_run_without_output() {
     let folder = Folder::new();
     let path = folder.file("a.txt", &[b'x'; 700]);
+    let book = folder.file("a.xlsx", &book(&[&["Item"], &["Tea"]]));
     let root = plain(&folder.root);
     let stopped = |report: &RunReport| {
         assert_eq!(report.terminal, Terminal::Stopped);
         assert!(report.outputs.is_empty());
     };
-    for action in ["file.read_text", "file.info", "file.exists", "file.list"] {
-        let asked = if action == "file.list" { &root } else { &path };
+    for (action, asked) in [
+        ("file.read_text", &path),
+        ("excel.read_file", &book),
+        ("file.info", &path),
+        ("file.exists", &path),
+        ("file.list", &root),
+    ] {
         let wire = one(action, asked);
         let count = at_every_check(
             &wire,
@@ -689,4 +701,113 @@ fn a_folder_input_is_a_request_that_still_needs_the_grant() {
         Terminal::Rejected(Failure::File(ReadError::Denied))
     );
     assert_eq!(names(&with(&accept(&wire, "file.list", &root))), ["a.txt"]);
+}
+
+fn book(rows: &[&[&str]]) -> Vec<u8> {
+    workbook::xlsx(&[("Data", &workbook::rows(rows))], &[])
+}
+
+#[test]
+fn a_granted_workbook_becomes_the_table_of_later_steps() {
+    let folder = Folder::new();
+    let rows: &[&[&str]] = &[
+        &["Region", "Item"],
+        &["North", "Tea"],
+        &["South", "Ink"],
+        &["North", "Pen"],
+    ];
+    let old = workbook::xls(
+        &[(
+            "Data",
+            (0..8)
+                .flat_map(|n| workbook::shared(n / 2, n % 2, u32::from(n)))
+                .collect(),
+        )],
+        &rows.concat(),
+    );
+    for (name, bytes) in [("orders.xlsx", book(rows)), ("orders.xls", old)] {
+        let path = folder.file(name, &bytes);
+        let steps = vec![
+            read_from(
+                "read",
+                "excel.read_file",
+                literal("FilePath", json!(path)),
+                "orders",
+            ),
+            filter("keep", "orders", &[("Region", "eq", "North")], "out"),
+        ];
+        let wire = wire(
+            &[
+                ("orders", "DataTable", "local"),
+                ("out", "DataTable", "output"),
+            ],
+            steps,
+        );
+        let report = Run {
+            wire: &wire,
+            columns: &["Region", "Item"].map(|name| (column("orders", name), name)),
+            files: &accept(&wire, "excel.read_file", &path),
+            stop: &StopSignal::default(),
+            inputs: HashMap::new(),
+        }
+        .report();
+        assert_eq!(
+            output(&report, "out"),
+            ["Region|Item", "North|Tea", "North|Pen"]
+        );
+        let report = run(&wire, &NoFiles, &StopSignal::default());
+        assert_eq!(
+            report.terminal,
+            Terminal::Rejected(Failure::File(ReadError::Denied))
+        );
+        assert_eq!(report.refused_file.as_deref(), Some(path.as_str()));
+        assert!(report.events.is_empty());
+    }
+}
+
+#[test]
+fn a_workbook_is_refused_by_name_and_never_by_its_content() {
+    let folder = Folder::new();
+    let limit = lensweft_runtime::workbook::MAX_WORKBOOK_BYTES;
+    for (bytes, error) in [
+        (b"Region,Item\n".to_vec(), ReadError::InvalidWorkbook),
+        (book(&[&["Region", "Region"]]), ReadError::InvalidHeader),
+        (
+            workbook::xlsx(&[("Other", "")], &[]),
+            ReadError::MissingSheet,
+        ),
+        (vec![b'P'; limit + 1], ReadError::TooLarge),
+    ] {
+        let path = folder.file("private.xlsx", &bytes);
+        failed(&accepted("excel.read_file", &path), error, &path);
+    }
+    // Sheet and Range are read from the step only, and a bad one stops the run early.
+    let path = folder.file("good.xlsx", &book(&[&["Region"], &["North"]]));
+    for (key, value) in [
+        ("range", literal("Text", json!("Sheet1!A1:B2"))),
+        ("range", from("typed")),
+        ("sheet", from("typed")),
+    ] {
+        let mut read = read_from(
+            "read",
+            "excel.read_file",
+            literal("FilePath", json!(path)),
+            "out",
+        );
+        read["inputs"][key] = value;
+        let wire = wire(
+            &[("typed", "Text", "input"), ("out", "DataTable", "output")],
+            vec![read],
+        );
+        let report = run(
+            &wire,
+            &accept(&wire, "excel.read_file", &path),
+            &StopSignal::default(),
+        );
+        assert_eq!(
+            report.terminal,
+            Terminal::Rejected(Failure::UnsupportedOption(key))
+        );
+        assert_eq!(report.rejected_node, Some(id("read")));
+    }
 }

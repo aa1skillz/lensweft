@@ -75,6 +75,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("data.deduplicate", 1, Table),
     ("data.join", 1, Table),
     ("csv.read", 1, Read),
+    ("excel.read_file", 1, Read),
     ("file.read_text", 1, Read),
     ("file.info", 1, Read),
     ("file.exists", 1, Read),

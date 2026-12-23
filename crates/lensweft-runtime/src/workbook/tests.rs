@@ -1,0 +1,327 @@
+use super::*;
+use lensweft_wait::WaitError;
+
+#[path = "../../tests/support/workbook.rs"]
+mod sample;
+use sample::*;
+
+fn read(bytes: &[u8], name: &str, range: &str) -> Result<DataTable, ReadError> {
+    let area = (!range.is_empty()).then(|| Area::parse(range).unwrap());
+    sheet(bytes, name, area, &|| Ok(()))
+}
+
+fn shown(table: &DataTable) -> Vec<Vec<&str>> {
+    let mut all = vec![table.columns.iter().map(String::as_str).collect()];
+    all.extend(
+        table
+            .rows
+            .iter()
+            .map(|row| row.cells.iter().map(String::as_str).collect()),
+    );
+    all
+}
+
+fn refused(bytes: &[u8], name: &str, range: &str) -> ReadError {
+    read(bytes, name, range).unwrap_err()
+}
+
+#[test]
+fn a_range_is_cells_or_whole_columns_and_nothing_else() {
+    let area = |columns, rows| Some(Area { columns, rows });
+    for (text, expected) in [
+        ("A1:C10", area((0, 2), Some((0, 9)))),
+        ("$b$2:$d$40", area((1, 3), Some((1, 39)))),
+        ("C10:A1", area((0, 2), Some((0, 9)))),
+        ("B2", area((1, 1), Some((1, 1)))),
+        ("A:C", area((0, 2), None)),
+        (
+            "XFD1048576",
+            area((16_383, 16_383), Some((1_048_575, 1_048_575))),
+        ),
+        ("XFE1", None),
+        ("A1048577", None),
+        ("A0", None),
+        ("A01", None),
+        ("A", None),
+        ("A:C5", None),
+        ("1:5", None),
+        ("", None),
+        (" A1", None),
+        ("A1:B2:C3", None),
+        ("Sheet1!A1:B2", None),
+        ("Orders", None),
+        ("A1,B2", None),
+        ("$$A1", None),
+        ("A$", None),
+        ("A$:B$", None),
+        ("Á1", None),
+    ] {
+        assert_eq!(Area::parse(text), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn both_formats_give_the_same_values_as_text() {
+    let xlsx = xlsx(
+        &[(
+            "Đơn hàng",
+            r#"<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>
+            <row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>0.30000000000000004</v></c></row>
+            <row r="3"><c r="A3" t="b"><v>1</v></c><c r="B3" s="1"><v>46014</v></c></row>
+            <row r="4"><c r="A4" t="e"><v>#DIV/0!</v></c><c r="B4" s="2"><v>46014.5</v></c></row>
+            <row r="5"><c r="B5" s="3"><v>0.25</v></c></row>
+            <row r="6"><c r="A6"><f>1+1</f><v>2</v></c><c r="B6" s="4"><v>1.5</v></c></row>
+            <row r="7"><c r="A7" t="str"><f>""</f><v></v></c></row>"#,
+        )],
+        &["Tên", "Giá trị", "Trà &amp; bánh"],
+    );
+    let cells = [
+        shared(0, 0, 0),
+        shared(0, 1, 1),
+        shared(1, 0, 2),
+        number(1, 1, 0, 0.1 + 0.2),
+        record(0x0205, &[at(2, 0, 0), vec![1, 0]].concat()),
+        number(2, 1, 1, 46014.0),
+        record(0x0205, &[at(3, 0, 0), vec![7, 1]].concat()),
+        number(3, 1, 2, 46014.5),
+        number(4, 1, 3, 0.25),
+        // A formula with its saved value and one token.
+        record(
+            0x0006,
+            &[
+                at(5, 0, 0),
+                2f64.to_le_bytes().to_vec(),
+                vec![0; 6],
+                vec![3, 0, 0x1E, 2, 0],
+            ]
+            .concat(),
+        ),
+        number(5, 1, 4, 1.5),
+    ]
+    .concat();
+    let xls = xls(&[("Orders", cells)], &["Tên", "Giá trị", "Trà & bánh"]);
+    for (bytes, name) in [(xlsx, "Đơn hàng"), (xls, "Orders")] {
+        let table = read(&bytes, name, "").unwrap();
+        assert_eq!(
+            shown(&table),
+            [
+                ["Tên", "Giá trị"],
+                ["Trà & bánh", "0.3"],
+                ["TRUE", "2025-12-23"],
+                ["#DIV/0!", "2025-12-23 12:00:00"],
+                ["", "06:00:00"],
+                ["2", "36:00:00"],
+            ]
+        );
+        assert_eq!(table.rows[0].line, 2);
+        assert_eq!(table.kinds, [Scalar::Text; 2]);
+    }
+}
+
+#[test]
+fn numbers_keep_the_digits_excel_keeps() {
+    for (number, expected) in [
+        (0.1 + 0.2, "0.3"),
+        (-0.0, "0"),
+        (1234567890.0, "1234567890"),
+        (-12.5, "-12.5"),
+        (1e21, "1000000000000000000000"),
+        (0.000001, "0.000001"),
+        (f64::NAN, "#NUM!"),
+        (f64::INFINITY, "#NUM!"),
+    ] {
+        assert_eq!(decimal(number), expected);
+    }
+}
+
+#[test]
+fn a_range_selects_the_table_and_its_first_row_is_the_header() {
+    let data = r#"<row r="2"><c r="B2" t="inlineStr"><is><t>Title</t></is></c></row>
+        <row r="4"><c r="B4" t="inlineStr"><is><t>Item</t></is></c>
+            <c r="C4" t="inlineStr"><is><t>Count</t></is></c></row>
+        <row r="5"><c r="B5" t="inlineStr"><is><t>Tea</t></is></c><c r="C5"><v>2</v></c></row>
+        <row r="7"><c r="C7"><v>9</v></c></row>"#;
+    let book = xlsx(&[("Data", data)], &[]);
+    let expected = [["Item", "Count"], ["Tea", "2"], ["", ""], ["", "9"]];
+    assert_eq!(shown(&read(&book, "Data", "B4:C99").unwrap()), expected);
+    assert_eq!(shown(&read(&book, "Data", "$C$7:$B$4").unwrap()), expected);
+    assert_eq!(read(&book, "Data", "B4:C5").unwrap().rows.len(), 1);
+    // Row 2 has one name for two columns; row 3 is blank; D has no name.
+    for range in ["", "B:C", "B3:C7", "B4:D7", "F1:G9"] {
+        assert_eq!(refused(&book, "Data", range), ReadError::InvalidHeader);
+    }
+    assert_eq!(shown(&read(&book, "Data", "B4:C4").unwrap()).len(), 1);
+    let twice = xlsx(&[("Data", &rows(&[&["A", "A"], &["1", "2"]]))], &[]);
+    assert_eq!(refused(&twice, "Data", ""), ReadError::InvalidHeader);
+}
+
+#[test]
+fn the_sheet_name_is_exact() {
+    let book = xlsx(&[("Data", &rows(&[&["A"]])), ("Empty", "")], &[]);
+    assert_eq!(refused(&book, "data", ""), ReadError::MissingSheet);
+    assert_eq!(refused(&book, "Empty", ""), ReadError::InvalidHeader);
+    let book = xls(&[("Data", number(0, 0, 0, 1.0)), ("Empty", vec![])], &[]);
+    assert_eq!(shown(&read(&book, "Data", "").unwrap()), [["1"]]);
+    assert_eq!(refused(&book, "data", ""), ReadError::MissingSheet);
+    assert_eq!(refused(&book, "Empty", ""), ReadError::InvalidHeader);
+}
+
+#[test]
+fn a_sheet_over_the_limits_is_refused_but_a_smaller_range_is_read() {
+    let wide = |rows: usize| {
+        let mut all = String::from("<row>");
+        for column in 0..64 {
+            all += &format!(r#"<c t="inlineStr"><is><t>c{column}</t></is></c>"#);
+        }
+        all += "</row>";
+        all + &format!("<row>{}</row>", "<c><v>1</v></c>".repeat(64)).repeat(rows - 1)
+    };
+    let full = xlsx(&[("Data", &wide(64))], &[]);
+    assert_eq!(read(&full, "Data", "").unwrap().rows.len(), 63);
+    let over = xlsx(&[("Data", &wide(65))], &[]);
+    assert_eq!(refused(&over, "Data", ""), ReadError::TooLarge);
+    assert_eq!(read(&over, "Data", "A1:B65").unwrap().rows.len(), 64);
+    // Two cells at opposite corners describe a sheet of 17 billion cells.
+    let corners = r#"<row r="1"><c r="A1"><v>1</v></c></row>
+        <row r="1048576"><c r="XFD1048576"><v>1</v></c></row>"#;
+    let sparse = xlsx(&[("Data", corners)], &[]);
+    assert_eq!(refused(&sparse, "Data", ""), ReadError::TooLarge);
+    assert_eq!(shown(&read(&sparse, "Data", "A1").unwrap()), [["1"]]);
+    let text = "x".repeat(MAX_SHEET_TEXT);
+    let long = xlsx(&[("Data", &rows(&[&[&text]]))], &[]);
+    assert!(read(&long, "Data", "").is_ok());
+    let long = xlsx(&[("Data", &rows(&[&[&text], &["y"]]))], &[]);
+    assert_eq!(refused(&long, "Data", ""), ReadError::TooLarge);
+    assert_eq!(
+        refused(&vec![b'P'; MAX_WORKBOOK_BYTES + 1], "Data", ""),
+        ReadError::TooLarge
+    );
+}
+
+#[test]
+fn an_archive_that_unpacks_into_too_much_is_refused() {
+    let zeros = vec![b' '; MAX_UNPACKED + 1];
+    let bomb = archive(&[("xl/media/image.bin", &zeros)]);
+    assert!(bomb.len() < 64 * 1024);
+    assert_eq!(refused(&bomb, "Data", ""), ReadError::TooLarge);
+    let bomb = archive(&[("XL/Styles.xml", &zeros[..=MAX_STYLES])]);
+    assert_eq!(refused(&bomb, "Data", ""), ReadError::TooLarge);
+    let names: Vec<_> = (0..=MAX_PARTS).map(|n| n.to_string()).collect();
+    let parts: Vec<_> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+    assert_eq!(refused(&archive(&parts), "Data", ""), ReadError::TooLarge);
+}
+
+#[test]
+fn an_old_workbook_cannot_describe_more_than_is_read() {
+    // Two far cells, on one sheet or spread over several.
+    let far = [number(0, 0, 0, 1.0), number(65_535, 255, 0, 1.0)].concat();
+    let book = xls(&[("Data", number(0, 0, 0, 1.0)), ("Far", far)], &[]);
+    assert_eq!(refused(&book, "Data", ""), ReadError::TooLarge);
+    // One long shared string that many cells use, continued over records.
+    let long = "é".repeat(30_000);
+    let uses = |count: u16| (0..count).flat_map(|row| shared(row, 0, 0)).collect();
+    let book = xls(&[("Data", uses(400))], &[&long]);
+    assert_eq!(refused(&book, "Data", ""), ReadError::TooLarge);
+    let book = xls(
+        &[
+            ("Data", [shared(0, 0, 1), shared(1, 0, 2)].concat()),
+            ("Long", uses(2)),
+        ],
+        &[&long, "Name", "Value"],
+    );
+    assert_eq!(
+        shown(&read(&book, "Data", "").unwrap()),
+        [["Name"], ["Value"]]
+    );
+}
+
+#[test]
+fn a_sheet_that_does_not_start_at_its_own_beginning_is_refused() {
+    let book = |starts: [u32; 2]| {
+        let mut stream = record(0x0809, &[0, 6, 5, 0]);
+        for (name, start) in [b'A', b'B'].iter().zip(starts) {
+            let mut content = start.to_le_bytes().to_vec();
+            content.extend([0, 0, 1, 0, *name]);
+            stream.extend(record(0x0085, &content));
+        }
+        stream.extend(record(0x000A, &[]));
+        assert_eq!(stream.len(), 38);
+        for value in [1.0, 2.0] {
+            stream.extend(record(0x0809, &[0, 6, 0x10, 0]));
+            stream.extend(number(0, 0, 0, value));
+            stream.extend(record(0x000A, &[]));
+        }
+        compound("Workbook", &stream)
+    };
+    let good = book([38, 68]);
+    assert_eq!(shown(&read(&good, "B", "").unwrap()), [["2"]]);
+    for starts in [[38, 38], [38, 46], [38, 9_999]] {
+        assert_eq!(refused(&book(starts), "A", ""), ReadError::InvalidWorkbook);
+    }
+}
+
+#[test]
+fn a_damaged_file_never_ends_the_application() {
+    let good = [
+        xlsx(&[("Data", &rows(&[&["A", "B"], &["1", "2"]]))], &["x"]),
+        xls(
+            &[("Data", [shared(0, 0, 0), number(1, 0, 0, 1.0)].concat())],
+            &["x"],
+        ),
+    ];
+    for book in good {
+        assert!(read(&book, "Data", "").is_ok());
+        for cut in (0..book.len()).step_by(97) {
+            let _ = read(&book[..cut], "Data", "");
+        }
+        let mut seed = 7_u32;
+        for _ in 0..300 {
+            let mut bad = book.clone();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let at = seed as usize % bad.len();
+                bad[at] = (seed >> 24) as u8;
+            }
+            let _ = read(&bad, "Data", "");
+        }
+    }
+    for bytes in [&b""[..], b"Name,Count\n", b"PK\x03\x04", &[0; 600]] {
+        assert_eq!(refused(bytes, "Data", ""), ReadError::InvalidWorkbook);
+    }
+    // A workbook with a password is another container without this stream.
+    let locked = compound("EncryptedPackage", b"synthetic");
+    assert_eq!(refused(&locked, "Data", ""), ReadError::InvalidWorkbook);
+}
+
+#[test]
+fn stop_at_any_point_ends_the_read() {
+    for book in [
+        xlsx(&[("Data", &rows(&[&["A"], &["1"]]))], &["x"]),
+        xls(&[("Data", number(0, 0, 0, 1.0))], &["x"]),
+    ] {
+        let polls = Cell::new(0_usize);
+        let count = || {
+            polls.set(polls.get() + 1);
+            Ok(())
+        };
+        assert!(sheet(&book, "Data", None, &count).is_ok());
+        let all = polls.get();
+        assert!(all > 20, "{all}");
+        for last in 0..all {
+            polls.set(0);
+            let stop = || {
+                polls.set(polls.get() + 1);
+                if polls.get() > last {
+                    return Err(ReadError::Wait(WaitError::Cancelled));
+                }
+                Ok(())
+            };
+            assert_eq!(
+                sheet(&book, "Data", None, &stop).unwrap_err(),
+                ReadError::Wait(WaitError::Cancelled),
+                "after {last} checks"
+            );
+            assert!(polls.get() <= last + 2, "worked on after Stop");
+        }
+    }
+}

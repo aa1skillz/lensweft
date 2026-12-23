@@ -21,6 +21,7 @@ pub mod simulation;
 pub mod terminal_history;
 #[allow(dead_code, reason = "quarantined lab host, no production caller")]
 pub(crate) mod text_run_session;
+pub mod workbook;
 pub use text_run_session::studio_evidence;
 
 use lensweft_catalog::{resolve, Effect, FieldType, Kind, Role};
@@ -52,6 +53,12 @@ pub enum ReadError {
     Unsupported,
     InvalidUtf8,
     InvalidCsv,
+    /// Not an .xlsx or .xls workbook that can be read, or one with a password.
+    InvalidWorkbook,
+    /// The workbook has no sheet with this name.
+    MissingSheet,
+    /// The first row of the range does not name every column once.
+    InvalidHeader,
     Occupied,
     /// The path is not inside the folder that was granted.
     OutsideFolder,

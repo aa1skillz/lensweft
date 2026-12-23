@@ -2,7 +2,11 @@
 //! permission: every read goes through the host, which must have granted this
 //! step for this very run before the first step starts.
 use super::{table, Budget, Failure, Value};
-use crate::{csv, ReadError, MAX_BYTES};
+use crate::{
+    csv,
+    workbook::{self, Area, MAX_WORKBOOK_BYTES},
+    ReadError, MAX_BYTES,
+};
 use lensweft_editor::{
     list_text::{MAX_LIST_TEXT_BYTES, MAX_LIST_TEXT_PARTS},
     Action, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument,
@@ -140,6 +144,7 @@ impl From<ReadError> for Failure {
 
 enum Reader<'a> {
     Csv,
+    Sheet { name: &'a str, area: Option<Area> },
     Text,
     Info,
     Exists,
@@ -249,6 +254,19 @@ impl<'a> ReadOperation<'a> {
                 only(input("encoding"), "utf-8", "encoding")?;
                 (Reader::Text, "text")
             }
+            ("excel.read_file", 1) => {
+                let Some(Input::Text(name)) = input("sheet") else {
+                    return Err(Failure::UnsupportedOption("sheet"));
+                };
+                let area = match input("range") {
+                    None => None,
+                    Some(Input::Text(text)) => {
+                        Some(Area::parse(text).ok_or(Failure::UnsupportedOption("range"))?)
+                    }
+                    Some(_) => return Err(Failure::UnsupportedOption("range")),
+                };
+                (Reader::Sheet { name, area }, "table")
+            }
             ("file.info", 1) => (Reader::Info, "info"),
             ("file.exists", 1) => (Reader::Exists, "exists"),
             ("file.list", 1) => {
@@ -296,6 +314,9 @@ impl<'a> ReadOperation<'a> {
     fn access(&self) -> Access {
         match self.reader {
             Reader::Csv | Reader::Text => Access::Content { limit: MAX_BYTES },
+            Reader::Sheet { .. } => Access::Content {
+                limit: MAX_WORKBOOK_BYTES,
+            },
             Reader::Info => Access::Facts,
             Reader::Exists => Access::Presence,
             Reader::List(_) => Access::Names,
@@ -312,7 +333,7 @@ impl<'a> ReadOperation<'a> {
 
     pub(super) fn output(&self) -> (&'a Id, Scalar) {
         let kind = match self.reader {
-            Reader::Csv => Scalar::DataTable,
+            Reader::Csv | Reader::Sheet { .. } => Scalar::DataTable,
             Reader::Text => Scalar::Text,
             Reader::Info => Scalar::Record,
             Reader::Exists => Scalar::Boolean,
@@ -374,6 +395,11 @@ impl<'a> ReadOperation<'a> {
                 let parsed = csv::parse(&content(MAX_BYTES)?, &check);
                 check()?;
                 let table = parsed?;
+                let size = table::table_bytes(&table);
+                Ok((Value::Table(table), size))
+            }
+            Reader::Sheet { name, area } => {
+                let table = workbook::sheet(&content(MAX_WORKBOOK_BYTES)?, name, area, &check)?;
                 let size = table::table_bytes(&table);
                 Ok((Value::Table(table), size))
             }

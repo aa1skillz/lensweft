@@ -49,6 +49,7 @@ pub fn read(node: &str, path: &str, to: &str) -> Json {
 pub fn read_from(node: &str, action: &str, input: Json, to: &str) -> Json {
     let (key, output) = match action {
         "csv.read" => return with_path(read(node, "", to), input),
+        "excel.read_file" => ("path", "table"),
         "file.read_text" => ("path", "text"),
         "file.info" => ("path", "info"),
         "file.exists" => ("path", "exists"),
@@ -59,6 +60,9 @@ pub fn read_from(node: &str, action: &str, input: Json, to: &str) -> Json {
     inputs[key] = input;
     if action == "file.read_text" {
         inputs["encoding"] = literal("Text", json!("utf-8"));
+    }
+    if action == "excel.read_file" {
+        inputs["sheet"] = literal("Text", json!("Data"));
     }
     let mut outputs = json!({});
     outputs[output] = json!(to);

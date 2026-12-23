@@ -580,9 +580,11 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
         // A computed path is Text. The run refuses it outside a granted folder.
-        ("csv.read" | "file.read_text" | "file.exists" | "file.info", 1, "path") => {
-            Some(Scalar::Text)
-        }
+        (
+            "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",
+            1,
+            "path",
+        ) => Some(Scalar::Text),
         (
             "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate",
             1,
