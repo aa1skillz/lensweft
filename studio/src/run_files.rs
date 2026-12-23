@@ -1,0 +1,659 @@
+//! The files and folders one run would read, each confirmed by the user in Run setup.
+//! A path in the workflow only asks. The exact file that was open when the
+//! user chose it is the one that the run may read, for this run alone.
+use super::*;
+use lensweft_runtime::{
+    ReadError, SelectedFile,
+    file_grants::FileGrants,
+    folder::SelectedFolder,
+    runtime_v1::{Access, NeededPath, RunKey, file_needs},
+};
+use lensweft_wait::StopSignal;
+use std::sync::Arc;
+
+const NOT_CHOSEN: Msg = Msg::Source(
+    "Choose this file before running.",
+    "Hãy chọn tệp này trước khi chạy.",
+);
+const FOLDER_NOT_CHOSEN: Msg = Msg::Source(
+    "Choose this folder before running.",
+    "Hãy chọn thư mục này trước khi chạy.",
+);
+const DIALOG_FAILED: Msg = Msg::Source(
+    "The system dialog could not open. Try again.",
+    "Không mở được hộp thoại hệ thống. Hãy thử lại.",
+);
+const NOT_TEXT: Msg = Msg::Source(
+    "That path cannot be used. Choose another one.",
+    "Không dùng được đường dẫn đó. Hãy chọn đường dẫn khác.",
+);
+
+enum Choice {
+    Empty,
+    /// The system dialog is open, or the chosen file is being opened.
+    Opening(Rc<()>),
+    Ready(Box<Selection>),
+    Refused(ReadError),
+    Failed(Msg),
+}
+
+/// What the user's choice has to give to every step of one row.
+#[derive(Clone, Copy, Default)]
+struct Want {
+    /// The file itself, up to the size that every reader takes.
+    file: Option<u64>,
+    /// An answer to whether the file is there.
+    presence: bool,
+    /// A folder: its names, or any file inside it.
+    folder: bool,
+}
+
+impl Want {
+    fn add(&mut self, access: Access, computed: bool) {
+        match access {
+            _ if computed => self.folder = true,
+            Access::Names => self.folder = true,
+            Access::Presence => self.presence = true,
+            Access::Facts => self.file = Some(self.file.unwrap_or(u64::MAX)),
+            Access::Content { limit } => {
+                self.file = Some(self.file.unwrap_or(u64::MAX).min(limit as u64));
+            }
+        }
+    }
+
+    fn hold(self, path: String) -> Result<Selection, ReadError> {
+        let control = StopSignal::default().control();
+        let deadline = Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
+        let parent = if self.presence {
+            let (folder, name) = SelectedFolder::hold_parent(&path, &control, deadline)?;
+            Some((folder, name.to_owned()))
+        } else {
+            None
+        };
+        let folder = if self.folder {
+            Some(SelectedFolder::hold(path.clone(), &control, deadline)?)
+        } else {
+            None
+        };
+        let file = match self.file {
+            Some(limit) => Some(SelectedFile::hold_up_to(
+                path.clone(),
+                limit,
+                Arc::new(control),
+                deadline,
+            )?),
+            None => None,
+        };
+        Ok(Selection {
+            path,
+            file,
+            parent,
+            folder,
+        })
+    }
+}
+
+/// What the user chose, held open until the run starts.
+struct Selection {
+    path: String,
+    file: Option<SelectedFile>,
+    parent: Option<(SelectedFolder, String)>,
+    folder: Option<SelectedFolder>,
+}
+
+impl Selection {
+    /// Give one step exactly what it asks for. `requested` is None for a step
+    /// that computes its paths.
+    fn grant(
+        &self,
+        grants: &mut FileGrants,
+        node: Id,
+        access: Access,
+        requested: Option<String>,
+    ) -> Result<(), ReadError> {
+        match (access, requested) {
+            (_, None) => {
+                let folder = self.folder.as_ref().ok_or(ReadError::Denied)?;
+                grants.grant_inside(node, folder.share());
+            }
+            (Access::Names, Some(requested)) => {
+                let folder = self.folder.as_ref().ok_or(ReadError::Denied)?;
+                grants.grant_listing(node, requested, folder.share());
+            }
+            (Access::Presence, Some(requested)) => {
+                let (folder, name) = self.parent.as_ref().ok_or(ReadError::Denied)?;
+                grants.grant_presence(node, requested, folder.share(), name.clone());
+            }
+            (Access::Content { .. } | Access::Facts, Some(requested)) => {
+                let file = self.file.as_ref().ok_or(ReadError::Denied)?;
+                grants.grant(node, requested, file.share()?);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One step that asks for the path of its row.
+struct Reading {
+    node: Id,
+    title: String,
+    access: Access,
+}
+
+/// One path, with every step that asks for it.
+struct Row {
+    path: NeededPath,
+    want: Want,
+    caption: String,
+    steps: Vec<Reading>,
+    choice: Choice,
+    confirm: FocusHandle,
+    browse: FocusHandle,
+}
+
+impl Row {
+    fn literal(&self) -> Option<&str> {
+        match &self.path {
+            NeededPath::Literal(path) => Some(path),
+            NeededPath::Input(_) | NeededPath::Computed(_) => None,
+        }
+    }
+
+    /// A check for a file can be allowed while there is no file to choose.
+    fn browses(&self) -> bool {
+        self.literal().is_none() || self.want.file.is_some() || self.want.folder
+    }
+
+    fn first_focus(&self) -> &FocusHandle {
+        if self.literal().is_some() {
+            &self.confirm
+        } else {
+            &self.browse
+        }
+    }
+
+    fn controls(&self) -> impl Iterator<Item = &FocusHandle> {
+        self.literal()
+            .is_some()
+            .then_some(&self.confirm)
+            .into_iter()
+            .chain(self.browses().then_some(&self.browse))
+    }
+}
+
+/// An Input that gets its value from the user's choice.
+pub(super) struct ChosenInput {
+    pub(super) id: Id,
+    pub(super) name: String,
+    pub(super) path: String,
+    pub(super) folder: bool,
+}
+
+type Granted = (FileGrants, Vec<ChosenInput>);
+
+#[derive(Default)]
+pub(super) struct Files {
+    rows: Vec<Row>,
+    validate: bool,
+}
+
+impl Files {
+    pub(super) fn of(draft: &Draft, locale: Locale, c: &App) -> Self {
+        let document = draft.document();
+        let names = file_form::name_counts(document.variables());
+        let mut rows: Vec<Row> = Vec::new();
+        for need in file_needs(document) {
+            let title = draft
+                .node(&need.node)
+                .map_or(need.action, |node| draft.localized_title(node, locale))
+                .to_owned();
+            let computed = matches!(need.path, NeededPath::Computed(_));
+            let folder = computed || need.access == Access::Names;
+            let reading = Reading {
+                node: need.node,
+                title,
+                access: need.access,
+            };
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|row| row.path == need.path && row.want.folder == folder)
+            {
+                row.want.add(need.access, computed);
+                row.steps.push(reading);
+                continue;
+            }
+            let variable = |id: &Id| {
+                document
+                    .variables()
+                    .iter()
+                    .find(|variable| &variable.id == id)
+                    .map_or_else(
+                        || id.as_str().to_owned(),
+                        |variable| file_form::variable_label(variable, &names),
+                    )
+            };
+            let caption = match &need.path {
+                NeededPath::Literal(path) => run_results::readable(path),
+                NeededPath::Input(id) => variable(id),
+                NeededPath::Computed(id) => format!(
+                    "{} {}",
+                    locale.label(Msg::Source(
+                        "Folder (with its subfolders) for the paths in",
+                        "Thư mục (gồm cả thư mục con) chứa các đường dẫn trong",
+                    )),
+                    variable(id)
+                ),
+            };
+            let mut want = Want::default();
+            want.add(need.access, computed);
+            rows.push(Row {
+                path: need.path,
+                want,
+                caption,
+                steps: vec![reading],
+                choice: Choice::Empty,
+                confirm: c.focus_handle().tab_stop(true),
+                browse: c.focus_handle().tab_stop(true),
+            });
+        }
+        Self {
+            rows,
+            validate: false,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether choosing a file here also gives this Input its value.
+    pub(super) fn covers(&self, input: &Id) -> bool {
+        self.rows
+            .iter()
+            .any(|row| matches!(&row.path, NeededPath::Input(id) if id == input))
+    }
+
+    pub(super) fn first_focus(&self) -> Option<FocusHandle> {
+        Some(self.rows.first()?.first_focus().clone())
+    }
+
+    /// Every control with the index of its row.
+    pub(super) fn controls(&self) -> impl Iterator<Item = (usize, FocusHandle)> {
+        self.rows
+            .iter()
+            .enumerate()
+            .flat_map(|(index, row)| row.controls().map(move |focus| (index, focus.clone())))
+    }
+
+    /// The first row without a file, marked for the user.
+    pub(super) fn missing(&mut self) -> Option<(usize, FocusHandle)> {
+        let index = self
+            .rows
+            .iter()
+            .position(|row| !matches!(row.choice, Choice::Ready(_)))?;
+        self.validate = true;
+        Some((index, self.rows[index].first_focus().clone()))
+    }
+
+    /// Turn the choices into the grants of this very run and the values of the
+    /// Inputs they stand for. The choices are used up, or none of them is.
+    pub(super) fn grant(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {
+        let mut grants = FileGrants::for_run(run);
+        let mut inputs = Vec::new();
+        for row in &mut self.rows {
+            let Choice::Ready(chosen) = &row.choice else {
+                return Err(row.first_focus().clone());
+            };
+            let requested = match &row.path {
+                NeededPath::Literal(path) => Some(path.clone()),
+                NeededPath::Input(id) => {
+                    inputs.push(ChosenInput {
+                        id: id.clone(),
+                        name: row.caption.clone(),
+                        path: chosen.path.clone(),
+                        folder: row.want.folder,
+                    });
+                    Some(chosen.path.clone())
+                }
+                NeededPath::Computed(_) => None,
+            };
+            let granted = row.steps.iter().try_for_each(|step| {
+                chosen.grant(
+                    &mut grants,
+                    step.node.clone(),
+                    step.access,
+                    requested.clone(),
+                )
+            });
+            if let Err(error) = granted {
+                row.choice = Choice::Refused(error);
+                return Err(row.first_focus().clone());
+            }
+        }
+        self.rows.clear();
+        Ok((grants, inputs))
+    }
+
+    /// The row a painted control belongs to, and whether it confirms.
+    fn target(&self, painted: &FocusHandle) -> Option<(usize, bool)> {
+        self.rows.iter().enumerate().find_map(|(index, row)| {
+            row.controls()
+                .any(|focus| focus == painted)
+                .then_some((index, painted == &row.confirm))
+        })
+    }
+}
+
+impl Studio {
+    fn choosable_files(&mut self) -> Option<&mut Files> {
+        let panel = self.in_memory.as_ref()?;
+        if panel.active.is_some() || panel.authored_check.is_some() || !panel.current(self) {
+            return None;
+        }
+        Some(&mut self.in_memory.as_mut()?.files)
+    }
+
+    fn choose_run_file(&mut self, painted: &FocusHandle, w: &mut Window, c: &mut Context<Self>) {
+        if !w.is_window_active() || !painted.is_rendered(w) {
+            return;
+        }
+        let locale = self.locale;
+        let Some(files) = self.choosable_files() else {
+            return;
+        };
+        let Some((index, confirms)) = files.target(painted) else {
+            return;
+        };
+        let row = &mut files.rows[index];
+        if matches!(row.choice, Choice::Opening(_)) {
+            return;
+        }
+        let ticket = Rc::new(());
+        let want = row.want;
+        let path = row.literal().filter(|_| confirms).map(str::to_owned);
+        let before = std::mem::replace(&mut row.choice, Choice::Opening(ticket.clone()));
+        let prompt = path.is_none().then(|| {
+            c.stop_active_drag(w);
+            c.prompt_for_paths(PathPromptOptions {
+                files: !want.folder,
+                directories: want.folder,
+                multiple: false,
+                prompt: Some(
+                    locale
+                        .label(if want.folder {
+                            Msg::Source("Choose the folder to read", "Chọn thư mục cần đọc")
+                        } else {
+                            Msg::Source("Choose the file to read", "Chọn tệp cần đọc")
+                        })
+                        .into(),
+                ),
+            })
+        });
+        c.notify();
+        let executor = c.background_executor().clone();
+        c.spawn_in(w, async move |this, cx| {
+            let picked = match (path, prompt) {
+                (Some(path), _) => Ok(path),
+                (None, Some(prompt)) => match prompt.await {
+                    // Cancelling the dialog keeps whatever was chosen before.
+                    Ok(Ok(None)) => Err(before),
+                    Ok(Ok(Some(paths))) => match paths.first() {
+                        Some(path) => path
+                            .to_str()
+                            .map(str::to_owned)
+                            .ok_or(Choice::Failed(NOT_TEXT)),
+                        None => Err(before),
+                    },
+                    _ => Err(Choice::Failed(DIALOG_FAILED)),
+                },
+                (None, None) => return,
+            };
+            let choice = match picked {
+                Err(choice) => choice,
+                Ok(path) => match executor.spawn(async move { want.hold(path) }).await {
+                    Ok(chosen) => Choice::Ready(Box::new(chosen)),
+                    Err(error) => Choice::Refused(error),
+                },
+            };
+            let _ = this.update_in(cx, |s, w, c| s.settle_run_file(&ticket, choice, w, c));
+        })
+        .detach();
+    }
+
+    /// Only the setup that asked can take the answer.
+    fn settle_run_file(
+        &mut self,
+        ticket: &Rc<()>,
+        choice: Choice,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let Some(files) = self.choosable_files() else {
+            return;
+        };
+        let Some(index) = files.rows.iter().position(
+            |row| matches!(&row.choice, Choice::Opening(open) if Rc::ptr_eq(open, ticket)),
+        ) else {
+            return;
+        };
+        let ready = matches!(choice, Choice::Ready(_));
+        files.rows[index].choice = choice;
+        // Carry the keyboard on: the next file to choose, then Run.
+        let held = files.rows[index]
+            .controls()
+            .any(|focus| focus.is_focused(w));
+        let next = files
+            .rows
+            .iter()
+            .enumerate()
+            .find(|(_, row)| !matches!(row.choice, Choice::Ready(_)))
+            .map(|(index, row)| (index, row.first_focus().clone()));
+        if ready && held {
+            let panel = self.in_memory.as_ref().expect("current run setup");
+            if let Some((row, focus)) = next {
+                // In a short window the next row can be below the fold.
+                panel
+                    .setup_scroll
+                    .scroll_to_item(panel.inputs.len() + 1 + row);
+                w.focus(&focus, c);
+            } else {
+                // An Input field that comes first may still need its value.
+                w.focus(&panel.launch.clone(), c);
+            }
+        }
+        c.notify();
+    }
+
+    pub(super) fn run_file_heading(&self, files: &Files, theme: Theme) -> Stateful<Div> {
+        let (title, note) = if files.rows.iter().any(|row| row.want.folder) {
+            (
+                Msg::Source(
+                    "Files and folders this run will read",
+                    "Các tệp và thư mục lượt chạy này sẽ đọc",
+                ),
+                Msg::Source(
+                    "The workflow only asks. Nothing is read until you choose and press Run. A path outside the chosen folder is refused.",
+                    "Quy trình chỉ yêu cầu. Chưa đọc gì cho tới khi bạn chọn và nhấn Chạy. Đường dẫn nằm ngoài thư mục đã chọn sẽ bị từ chối.",
+                ),
+            )
+        } else {
+            (
+                Msg::Source("Files this run will read", "Các tệp lượt chạy này sẽ đọc"),
+                Msg::Source(
+                    "The workflow only asks. Nothing is read until you choose the file and press Run.",
+                    "Quy trình chỉ yêu cầu. Chưa đọc gì cho tới khi bạn chọn tệp và nhấn Chạy.",
+                ),
+            )
+        };
+        let (title, note) = (self.locale.label(title), self.locale.label(note));
+        div()
+            .id("run-files-heading")
+            .debug_selector(|| "run-files-heading".into())
+            .role(Role::Group)
+            .aria_label(title)
+            .aria_description(note)
+            .flex_none()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(run_rows::note(theme, note))
+    }
+
+    pub(super) fn run_file_rows(
+        &self,
+        files: &Files,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        files
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                self.run_file_row(index, row, files.validate, theme, c)
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn run_file_row(
+        &self,
+        index: usize,
+        row: &Row,
+        validate: bool,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Stateful<Div> {
+        let l = self.locale;
+        let steps = row
+            .steps
+            .iter()
+            .map(|step| step.title.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let readers = format!(
+            "{} {steps}",
+            l.label(Msg::Source("Read by", "Được đọc bởi"))
+        );
+        let (state, tone, role) = match &row.choice {
+            Choice::Ready(chosen) => (
+                format!(
+                    "{} {}",
+                    l.label(Msg::Source("Ready:", "Sẵn sàng:")),
+                    run_results::readable(&chosen.path)
+                ),
+                theme.success,
+                Role::Status,
+            ),
+            Choice::Opening(_) => (
+                l.label(Msg::Source("Opening…", "Đang mở…")).to_owned(),
+                theme.muted,
+                Role::Status,
+            ),
+            Choice::Refused(error) => (
+                run_results::file_message(*error, l).to_owned(),
+                theme.danger,
+                Role::Alert,
+            ),
+            Choice::Failed(reason) => (l.label(*reason).to_owned(), theme.danger, Role::Alert),
+            Choice::Empty if validate => (
+                l.label(if row.want.folder {
+                    FOLDER_NOT_CHOSEN
+                } else {
+                    NOT_CHOSEN
+                })
+                .to_owned(),
+                theme.danger,
+                Role::Alert,
+            ),
+            Choice::Empty => (
+                l.label(Msg::Source("Not chosen yet", "Chưa chọn"))
+                    .to_owned(),
+                theme.muted,
+                Role::Status,
+            ),
+        };
+        let control = |focus: &FocusHandle, name: &'static str, text: &'static str| {
+            let click = focus.clone();
+            let key = focus.clone();
+            button(theme, (ElementId::from(focus), name))
+                .debug_selector(move || format!("{name}-{index}"))
+                .track_focus(focus)
+                .key_context("ActivateChoice")
+                .aria_label(format!("{text} · {} · {steps}", row.caption))
+                .px_2()
+                .border_color(rgb(theme.control_outline))
+                .child(text)
+                .on_action(
+                    c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_file(&key, w, c)),
+                )
+                .on_click(c.listener(move |s, _, w, c| s.choose_run_file(&click, w, c)))
+        };
+        div()
+            .id(("run-file", index))
+            .debug_selector(move || format!("run-file-{index}"))
+            .role(Role::Group)
+            .aria_label(format!("{} · {readers}", row.caption))
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(220.))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(row.caption.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(readers),
+                    )
+                    .child(
+                        div()
+                            .id("run-file-state")
+                            .debug_selector(move || format!("run-file-state-{index}"))
+                            .role(role)
+                            .aria_label(state.clone())
+                            .whitespace_normal()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(tone))
+                            .child(state),
+                    ),
+            )
+            .when(row.literal().is_some(), |line| {
+                line.child(control(
+                    &row.confirm,
+                    "run-file-confirm",
+                    l.label(if row.want.folder {
+                        Msg::Source("Use this folder", "Dùng thư mục này")
+                    } else if row.want.file.is_some() {
+                        Msg::Source("Use this file", "Dùng tệp này")
+                    } else {
+                        Msg::Source("Allow this check", "Cho phép kiểm tra")
+                    }),
+                ))
+            })
+            .when(row.browses(), |line| {
+                line.child(control(
+                    &row.browse,
+                    "run-file-browse",
+                    l.label(if row.want.folder {
+                        Msg::Source("Choose folder…", "Chọn thư mục…")
+                    } else {
+                        Msg::Source("Choose file…", "Chọn tệp…")
+                    }),
+                ))
+            })
+    }
+}

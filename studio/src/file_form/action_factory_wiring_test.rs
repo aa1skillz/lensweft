@@ -1,3 +1,4 @@
+use super::tests::full_form;
 use super::{factory_rows::factory_fields, *};
 use crate::catalog::action_factory::{ActionIdentity, FieldIdentity};
 use gpui::{TestAppContext, VisualTestContext};
@@ -149,6 +150,8 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
         .unwrap_or_else(|| panic!("missing {id}"));
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
+    // These tests cover the full form, which takes over a field from its row.
+    full_form(cx);
 }
 
 fn binding_form(studio: &Studio) -> &BindingForm {
@@ -2527,6 +2530,7 @@ fn complete_saved_date_input_enter(cx: &mut VisualTestContext) {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     cx.run_until_parked();
+    full_form(cx);
 }
 
 #[cfg(debug_assertions)]
@@ -7363,8 +7367,9 @@ fn saved_format_template_home_end_edit_the_current_opaque_line(cx: &mut TestAppC
         });
     };
     click(cx, trigger);
-    stage(cx, &raw); // Real initial focus; no test-only focus or caret call.
-    cx.simulate_keystrokes("down down down end");
+    // Real initial focus: the row opens with the caret after the text.
+    stage(cx, &raw);
+    cx.simulate_keystrokes("ctrl-home down down down end");
     cx.simulate_input("]");
     cx.run_until_parked();
     let end_local = raw.replacen("three target\r\n", "three target]\r\n", 1);
@@ -15670,6 +15675,7 @@ fn date_parse_saved_input_release(cx: &mut TestAppContext, source: bool) {
             key_down(cx, &key, held);
         }
         key_up(cx, &key);
+        full_form(cx);
         assert!(cx.debug_bounds("ea-text-mode-0").is_some());
         assert_form(cx, None);
         stage_second(cx);
@@ -27947,8 +27953,9 @@ fn saved_trim_source_home_end_preserves_staged_modes_and_exact_reopen_in_memory(
         });
     };
     click(cx, trigger);
-    stage(cx, &raw); // Real initial focus; no test-only focus or caret call.
-    cx.simulate_keystrokes("down down down end");
+    // Real initial focus: the row opens with the caret after the text.
+    stage(cx, &raw);
+    cx.simulate_keystrokes("ctrl-home down down down end");
     cx.simulate_input("]");
     cx.run_until_parked();
     let end_local = raw.replacen("three target\r\n", "three target]\r\n", 1);
@@ -28690,10 +28697,6 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
         let authored = snapshot(&studio, cx);
         cx.simulate_keystrokes("ctrl-f5");
         frame(cx);
-        let run = cx
-            .debug_bounds("runtime-v1-submit")
-            .expect("actual Run dialog");
-        cx.simulate_click(run.center(), Default::default());
         for _ in 0..10 {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));
@@ -29152,7 +29155,6 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
             cx.simulate_keystrokes("ctrl-f5");
             frame(cx);
         }
-        click(cx, "runtime-v1-submit");
         for _ in 0..16 {
             cx.executor().advance_clock(Duration::from_millis(20));
             frame(cx);
@@ -29497,7 +29499,7 @@ fn r4_prior_text_source_discloses_destination_conflict_before_apply_and_recovers
             cx.update(|w, _| {
                 let tree = w.debug_a11y_tree_json().unwrap();
                 let step = locale.format(crate::catalog::Pattern::StepPosition { row: 2 });
-                assert!(tree.contains(&format!("{step} ·")));
+                assert!(tree.contains(&format!("· {step}")));
                 assert!(tree.contains("Same · trimmed} · Text · Output"));
             });
         }
@@ -31666,7 +31668,6 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
         });
         cx.simulate_keystrokes("ctrl-f5");
         frame(cx);
-        click(cx, "runtime-v1-submit");
         for _ in 0..16 {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));

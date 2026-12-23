@@ -1,10 +1,9 @@
-//! Effect-free, revision-bound workflow coordination. Nothing in this module
-//! opens a file, resolves a host capability, dispatches a plugin, or persists
-//! progress. The caller owns the immutable wire capture and its run generation.
+//! Revision-bound workflow coordination. Nothing in this module opens a file,
+//! dispatches a plugin, or persists progress. The caller owns the immutable wire capture and its run generation.
 use crate::portable_date::Error as DateError;
 use crate::portable_text::{Error as TextError, MAX_TEXT_BYTES};
 mod operation;
-use operation::PureOperation;
+use operation::Operation;
 mod date_derived;
 mod extract_json;
 mod join_text;
@@ -17,21 +16,31 @@ pub use regex_sample::{
     preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
     MAX_REGEX_SAMPLE_TEXT_BYTES,
 };
+mod reads;
 mod registry;
+mod table;
 mod text_compare;
 mod text_index;
 mod text_transform;
+use crate::{csv::DataTable, ReadError};
 use lensweft_editor::{
-    workflow::{decode, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    workflow::{
+        column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
+    },
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
-pub use registry::is_supported;
+pub use reads::{
+    file_needs, Access, FileClaim, FileHost, FileInfo, FileNeed, FileRead, NeededPath, NoFiles,
+    ReadCheck, RunKey,
+};
+pub use registry::{is_supported, is_supported_control, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 use structured::{MemoryStructured, StructuredOutput};
+pub use table::Columns;
 
 const MAX_NODES: usize = 256;
 pub const MAX_LOOP_ITEMS: usize = 1_000;
@@ -43,6 +52,10 @@ const MAX_RUN_BYTES: usize = 64 * 1024;
 
 pub enum Value {
     Text(String),
+    /// Text that names a file. Never permission to open it.
+    FilePath(String),
+    /// Text that names a folder. Never permission to look into it.
+    FolderPath(String),
     Boolean(bool),
     Integer(i64),
     Date(Date),
@@ -50,28 +63,36 @@ pub enum Value {
     Json(JsonValue),
     /// Ordered Text parts produced by the admitted Split action.
     ListText(Vec<String>),
+    /// A whole table read or produced by a step.
+    Table(DataTable),
+    /// Named facts about a file, in a fixed order.
+    Record(Vec<(&'static str, Value)>),
 }
 
 impl Value {
     fn kind(&self) -> Scalar {
         match self {
             Self::Text(_) => Scalar::Text,
+            Self::FilePath(_) => Scalar::FilePath,
+            Self::FolderPath(_) => Scalar::FolderPath,
             Self::Boolean(_) => Scalar::Boolean,
             Self::Integer(_) => Scalar::Integer,
             Self::Date(_) => Scalar::Date,
             Self::Json(_) => Scalar::Json,
             Self::ListText(_) => Scalar::List,
+            Self::Table(_) => Scalar::DataTable,
+            Self::Record(_) => Scalar::Record,
         }
     }
 
     /// Structured values are produced, never admitted by the host as inputs.
     fn host_bytes(&self) -> Option<usize> {
         match self {
-            Self::Text(text) => Some(text.len()),
+            Self::Text(text) | Self::FilePath(text) | Self::FolderPath(text) => Some(text.len()),
             Self::Boolean(_) => Some(1),
             Self::Integer(_) => Some(8),
             Self::Date(_) => Some(Date::WIRE_LEN),
-            Self::Json(_) | Self::ListText(_) => None,
+            Self::Json(_) | Self::ListText(_) | Self::Table(_) | Self::Record(_) => None,
         }
     }
 }
@@ -90,6 +111,25 @@ pub struct Request<'a> {
     pub deadline: Deadline,
 }
 
+/// What a workflow file cannot carry and a step still needs. The default gives
+/// nothing, so a step that needs it is refused before any step runs.
+#[derive(Clone, Copy)]
+pub struct Host<'a> {
+    /// Names of the columns that this workflow's table steps saved by identity.
+    pub columns: &'a Columns,
+    /// The files the user confirmed for this very run.
+    pub files: &'a dyn FileHost,
+}
+
+impl Default for Host<'_> {
+    fn default() -> Self {
+        Self {
+            columns: &[],
+            files: &NoFiles,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     StaleRevision,
@@ -104,6 +144,16 @@ pub enum Failure {
     LoopItemLimit,
     ExecutedStepLimit,
     EmptyPattern,
+    /// The host has no name for a column identity that this step saved.
+    UnknownColumn,
+    /// The table has no Text column with the name this step uses.
+    MissingColumn,
+    /// The result would have two columns with one name.
+    ColumnCollision,
+    /// This file could not be read. `ReadError::Denied` means nobody granted it.
+    File(ReadError),
+    /// A one-to-one Join found a key twice on one side.
+    DuplicateKey,
     Wait(WaitError),
 }
 
@@ -174,8 +224,13 @@ pub struct RunReport {
     pub revision: u64,
     pub generation: u64,
     pub terminal: Terminal,
-    /// Stable node identity for a rejected step or a loop that hit a run limit.
+    /// Stable node identity for a rejected step, a loop that hit a run limit, or
+    /// a table step that could not use the data it was given.
     pub rejected_node: Option<Id>,
+    /// The path that `rejected_node` asked for, when a file is the reason.
+    /// None when the step computed it and it names nothing inside the granted
+    /// folder: such text can be the content of another file.
+    pub refused_file: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
     /// Declaration order. Only assigned Output IDs, and only on success.
@@ -220,9 +275,9 @@ impl Budget<'_> {
 }
 
 enum Step<'a> {
-    Pure {
+    Action {
         id: &'a Id,
-        operation: PureOperation<'a>,
+        operation: Operation<'a>,
     },
     ForEach {
         id: &'a Id,
@@ -238,12 +293,29 @@ enum Step<'a> {
     },
 }
 
+/// The field whose saved value makes every run refuse this step, whatever its
+/// inputs, files and columns are.
+pub fn refused_option(
+    document: &WorkflowDocument,
+    action: &lensweft_editor::Action,
+) -> Option<&'static str> {
+    if !registry::has_limited_options(action.id(), action.version()) {
+        return None;
+    }
+    let variables = document.variables().iter().map(|v| (&v.id, v)).collect();
+    match Operation::admit(action, &variables, &[]) {
+        Err(Failure::UnsupportedOption(field)) => Some(field),
+        _ => None,
+    }
+}
+
 struct Planner<'a, 'b> {
     variables: HashMap<&'a Id, &'a Variable>,
     host_refs: HashSet<Id>,
     count: usize,
     last_node: Option<&'a Id>,
     budget: &'b Budget<'b>,
+    columns: &'b Columns,
 }
 
 impl<'a> Planner<'a, '_> {
@@ -258,7 +330,10 @@ impl<'a> Planner<'a, '_> {
             return Err(Failure::InvalidBinding);
         }
         if variable.scope == Scope::Input {
-            if matches!(kind, Scalar::Json | Scalar::List) {
+            if matches!(
+                kind,
+                Scalar::Json | Scalar::List | Scalar::DataTable | Scalar::Record
+            ) {
                 return Err(Failure::InvalidBinding);
             }
             self.host_refs.insert(source.clone());
@@ -288,7 +363,7 @@ impl<'a> Planner<'a, '_> {
             }
             match node {
                 Node::Action { id, action } => {
-                    let operation = PureOperation::admit(action, &self.variables)?;
+                    let operation = Operation::admit(action, &self.variables, self.columns)?;
                     let outputs = operation.outputs();
                     for &(destination, kind) in &outputs {
                         let variable = self
@@ -308,7 +383,7 @@ impl<'a> Planner<'a, '_> {
                         self.require_source(source, kind, known)?;
                     }
                     known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
-                    plan.push(Step::Pure { id, operation });
+                    plan.push(Step::Action { id, operation });
                 }
                 Node::ForEach {
                     id,
@@ -385,6 +460,9 @@ struct Trace<'a> {
     last_loop: Option<Id>,
     /// The loop whose rounds used up the size budget of the run.
     size_loop: Option<Id>,
+    /// The step that could not use its data.
+    failed_step: Option<Id>,
+    refused_file: Option<String>,
 }
 
 impl Trace<'_> {
@@ -422,6 +500,7 @@ impl Trace<'_> {
 fn execute(
     steps: &[Step<'_>],
     host: &HashMap<Id, Value>,
+    files: &dyn FileHost,
     values: &mut HashMap<Id, Value>,
     trace: &mut Trace<'_>,
     budget: &mut Budget<'_>,
@@ -431,10 +510,23 @@ fn execute(
         budget.check()?;
         trace.step(active_loop)?;
         match step {
-            Step::Pure { id, operation } => {
+            Step::Action { id, operation } => {
                 trace.emit(id, Phase::Started);
                 budget.check()?;
-                let (batch, bytes) = operation.evaluate(host, values, budget)?;
+                if operation.names_failure() {
+                    trace.failed_step = Some((*id).clone());
+                }
+                let (batch, bytes) = operation
+                    .evaluate(id, host, values, files, budget)
+                    .inspect_err(|error| {
+                        if let Failure::File(error) = error {
+                            trace.refused_file = operation
+                                .read()
+                                .filter(|read| read.may_show_path(*error))
+                                .and_then(|read| read.path(host, values).ok())
+                                .map(str::to_owned);
+                        }
+                    })?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
                     || batch
@@ -449,6 +541,7 @@ fn execute(
                     .charge(bytes)
                     .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
+                trace.failed_step = None;
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     values.insert(destination.clone(), value);
                 }
@@ -486,7 +579,7 @@ fn execute(
                         .charge(text.len())
                         .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
                     values.insert((*item).clone(), Value::Text(text));
-                    let result = execute(body, host, values, trace, budget, Some(id));
+                    let result = execute(body, host, files, values, trace, budget, Some(id));
                     values.remove(*item);
                     result?;
                 }
@@ -515,13 +608,48 @@ fn execute(
                     (Branch::Else, else_steps)
                 };
                 trace.emit(id, Phase::Selected(branch));
-                execute(selected, host, values, trace, budget, active_loop)?;
+                execute(selected, host, files, values, trace, budget, active_loop)?;
                 budget.check()?;
                 trace.emit(id, Phase::Completed);
             }
         }
     }
     Ok(())
+}
+
+/// The first read step, in either branch of an If, that the host does not
+/// grant for this run. Nothing has run and no file has been opened yet.
+fn ungranted<'a>(
+    steps: &'a [Step<'a>],
+    run: &RunKey,
+    inputs: &'a HashMap<Id, Value>,
+    files: &dyn FileHost,
+) -> Result<Option<FileClaim<'a>>, Failure> {
+    for step in steps {
+        let bodies: [&[Step<'_>]; 2] = match step {
+            Step::Action { id, operation } => {
+                if let Some(read) = operation.read() {
+                    let claim = read.claim(id, inputs)?;
+                    if !files.grants(run, claim) {
+                        return Ok(Some(claim));
+                    }
+                }
+                [&[], &[]]
+            }
+            Step::ForEach { body, .. } => [body, &[]],
+            Step::If {
+                then_steps,
+                else_steps,
+                ..
+            } => [then_steps, else_steps],
+        };
+        for body in bodies {
+            if let Some(refused) = ungranted(body, run, inputs, files)? {
+                return Ok(Some(refused));
+            }
+        }
+    }
+    Ok(None)
 }
 
 fn decode_pinned(
@@ -541,7 +669,7 @@ fn decode_pinned(
     if <[u8; 32]>::from(hash.finalize()) != request.revision_hash {
         return Err(Failure::StaleRevision);
     }
-    let decoded = decode(request.workflow);
+    let decoded = decode_for_run(request.workflow);
     budget.check()?;
     let Ok(OpenedWorkflow::Editable(draft)) = decoded else {
         return Err(Failure::InvalidWorkflow);
@@ -556,6 +684,7 @@ fn decode_pinned(
 fn preflight<'a>(
     document: &'a WorkflowDocument,
     inputs: &HashMap<Id, Value>,
+    host: &Host<'_>,
     budget: &mut Budget<'_>,
     rejected_node: &mut Option<Id>,
 ) -> Result<Vec<Step<'a>>, Failure> {
@@ -587,6 +716,7 @@ fn preflight<'a>(
         count: 0,
         last_node: None,
         budget,
+        columns: host.columns,
     };
     let plan = match planner.body(document.body(), &mut known, 0) {
         Ok(plan) => plan,
@@ -607,7 +737,7 @@ fn preflight<'a>(
 /// Execute one pinned revision with no mutable editor borrow. The caller must
 /// reject reports from retired/replaced generations before updating its UI.
 pub fn run(request: Request<'_>) -> RunReport {
-    run_inner(request, None)
+    run_inner(request, Host::default(), None)
 }
 
 /// Observe the run through a bounded host-owned inbox. No Text is sent on it.
@@ -622,16 +752,22 @@ pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunR
 /// Like `run_observed`, with the host's own delivery. The callback runs on the
 /// worker between fences: it delays the run for as long as it takes.
 pub fn run_reporting(request: Request<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, Some(deliver))
+    run_inner(request, Host::default(), Some(deliver))
 }
 
-fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
+/// Like `run_reporting`, with what only this host can give to the steps.
+pub fn run_with(request: Request<'_>, host: Host<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
+    run_inner(request, host, Some(deliver))
+}
+
+fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
         generation: request.generation,
         terminal: Terminal::Succeeded,
         rejected_node: None,
+        refused_file: None,
         events: Vec::new(),
         outputs: Vec::new(),
     };
@@ -652,9 +788,21 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
         let plan = preflight(
             document,
             request.inputs,
+            &host,
             &mut budget,
             &mut report.rejected_node,
         )?;
+        let run = RunKey {
+            workflow_id: request.workflow_id.clone(),
+            revision: request.revision,
+            revision_hash: request.revision_hash,
+            generation: request.generation,
+        };
+        if let Some(claim) = ungranted(&plan, &run, request.inputs, host.files)? {
+            report.rejected_node = Some(claim.node.clone());
+            report.refused_file = claim.path.map(str::to_owned);
+            return Err(Failure::File(ReadError::Denied));
+        }
         let mut values = HashMap::new();
         let mut trace = Trace {
             workflow_id: request.workflow_id,
@@ -665,19 +813,25 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
             executed: 0,
             last_loop: None,
             size_loop: None,
+            failed_step: None,
+            refused_file: None,
         };
         if let Err(err) = execute(
             &plan,
             request.inputs,
+            host.files,
             &mut values,
             &mut trace,
             &mut budget,
             None,
         ) {
+            report.refused_file = trace.refused_file;
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
             } else if err == Failure::Limit {
-                report.rejected_node = trace.size_loop;
+                report.rejected_node = trace.size_loop.or(trace.failed_step);
+            } else if !matches!(err, Failure::Wait(_)) {
+                report.rejected_node = trace.failed_step;
             }
             return Err(err);
         }
@@ -805,6 +959,7 @@ mod tests {
             count: 0,
             last_node: None,
             budget: &budget,
+            columns: &[],
         };
         let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
         let mut values = HashMap::new();
@@ -819,10 +974,13 @@ mod tests {
             executed: 0,
             last_loop: None,
             size_loop: None,
+            failed_step: None,
+            refused_file: None,
         };
         execute(
             &plan,
             &HashMap::new(),
+            &NoFiles,
             &mut values,
             &mut trace,
             &mut budget,
@@ -851,6 +1009,7 @@ mod tests {
             count: 0,
             last_node: None,
             budget: &budget,
+            columns: &[],
         };
         let reversed = [body[1].clone(), body[0].clone()];
         assert!(matches!(
@@ -904,6 +1063,7 @@ mod tests {
             count: 0,
             last_node: None,
             budget: &budget,
+            columns: &[],
         };
         assert!(matches!(
             planner.body(&nodes, &mut HashSet::new(), 0),

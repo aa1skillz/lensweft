@@ -7,6 +7,10 @@ use gpui::{Bounds, Modifiers, canvas};
 use lensweft_editor::Id;
 use std::{cell::Cell, ops::Range};
 
+#[path = "run_table.rs"]
+pub(super) mod table;
+use table::TablePage;
+
 /// Longer structured values, or values with more lines, open in the reader.
 const INLINE_LINES: usize = 8;
 const PAGE_CHARACTERS: usize = 1_200;
@@ -58,10 +62,27 @@ impl Placed {
     }
 }
 
+enum Shown {
+    Text {
+        text: String,
+        pages: Vec<Range<usize>>,
+    },
+    /// The cells stay in the report.
+    Table(Vec<TablePage>),
+}
+
+impl Shown {
+    fn pages(&self) -> usize {
+        match self {
+            Self::Text { pages, .. } => pages.len(),
+            Self::Table(pages) => pages.len(),
+        }
+    }
+}
+
 struct Open {
     output: usize,
-    text: String,
-    pages: Vec<Range<usize>>,
+    shown: Shown,
     page: usize,
 }
 
@@ -99,6 +120,20 @@ pub(super) fn structured(value: &Value) -> Option<String> {
     let text = match value {
         Value::Json(json) => serde_json::to_string_pretty(json.as_value()).expect("JSON value"),
         Value::ListText(parts) => serde_json::to_string_pretty(parts).expect("Text list"),
+        Value::Record(facts) => {
+            let facts: serde_json::Map<_, _> = facts
+                .iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        Value::Integer(number) => (*number).into(),
+                        Value::Text(text) | Value::FilePath(text) => text.as_str().into(),
+                        _ => serde_json::Value::Null,
+                    };
+                    ((*name).to_owned(), value)
+                })
+                .collect();
+            serde_json::to_string_pretty(&facts).expect("file facts")
+        }
         _ => return None,
     };
     Some(text)
@@ -108,6 +143,7 @@ fn needs_reader(value: &Value) -> bool {
     let long = |text: &str| text.chars().nth(TEXT_CHARACTER_LIMIT).is_some();
     match value {
         Value::Text(text) => long(text) || text.contains(['\n', '\r']),
+        Value::Table(_) => true,
         value => {
             structured(value).is_some_and(|text| long(&text) || text.lines().count() > INLINE_LINES)
         }
@@ -183,7 +219,7 @@ impl Controls {
     #[cfg(test)]
     pub(in crate::studio) fn reader_position(&self) -> Option<(usize, usize)> {
         let open = self.reader.open.as_ref()?;
-        Some((open.page, open.pages.len()))
+        Some((open.page, open.shown.pages()))
     }
 
     pub(super) fn close_reader(&mut self) {
@@ -205,14 +241,20 @@ impl Controls {
                 if &offer.focus != painted {
                     return None;
                 }
-                let text = match &report.outputs.get(output)?.1 {
-                    Value::Text(text) => readable(text, false),
-                    value => readable(&structured(value)?, true),
+                let text = |text: String| Shown::Text {
+                    pages: paginate(&text),
+                    text,
+                };
+                let shown = match &report.outputs.get(output)?.1 {
+                    Value::Text(value) => text(readable(value, false)),
+                    Value::Table(table) => {
+                        Shown::Table(table::pages(table.rows().len(), table.columns().len()))
+                    }
+                    value => text(readable(&structured(value)?, true)),
                 };
                 self.reader.open = Some(Open {
                     output,
-                    pages: paginate(&text),
-                    text,
+                    shown,
                     page: 0,
                 });
                 self.reader.scroll.set_offset(point(px(0.), px(0.)));
@@ -227,7 +269,7 @@ impl Controls {
             }
             PageStep::Read { from, to } => {
                 let open = self.reader.open.as_mut()?;
-                if open.page != from || to >= open.pages.len() {
+                if open.page != from || to >= open.shown.pages() {
                     return None;
                 }
                 open.page = to;
@@ -235,7 +277,7 @@ impl Controls {
                 let more = if to < from {
                     to > 0
                 } else {
-                    to + 1 < open.pages.len()
+                    to + 1 < open.shown.pages()
                 };
                 keep(more, &self.reading)
             }
@@ -291,7 +333,7 @@ impl Controls {
     /// The step that Left or Right takes while the reading area has focus.
     pub(super) fn arrow_steps(&self, report: &RunReport) -> [Option<PageStep>; 2] {
         if let Some(open) = &self.reader.open {
-            let (from, count) = (open.page, open.pages.len());
+            let (from, count) = (open.page, open.shown.pages());
             turns(from, count, |to| PageStep::Read { from, to })
         } else if self.section == NativeTab::Debugger {
             let from = self.reader.trace_page;
@@ -371,20 +413,26 @@ pub(super) fn offer_row(
     name: &str,
     place: &Placed,
     on_page: &OnPage,
-    locale: Locale,
-    theme: Theme,
+    table: bool,
+    (locale, theme): (Locale, Theme),
 ) -> Div {
-    let title = label(locale, "Read full value", "Đọc toàn bộ giá trị");
+    let title = if table {
+        label(locale, "Open table", "Mở bảng")
+    } else {
+        label(locale, "Read full value", "Đọc toàn bộ giá trị")
+    };
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap_2()
         .px_2()
-        .child(run_rows::note(
-            theme,
-            label(locale, "Shortened here", "Đã rút gọn ở đây"),
-        ))
+        .when(!table, |row| {
+            row.child(run_rows::note(
+                theme,
+                label(locale, "Shortened here", "Đã rút gọn ở đây"),
+            ))
+        })
         .child(
             placed_button(
                 "run-results-read-output",
@@ -485,13 +533,35 @@ pub(super) fn view(
     let (id, value) = native.report.outputs.get(open.output)?;
     let title = format!("{} · {}", native.output_name(id), output_type(value));
     let [previous, next] = controls.arrow_steps(native.report);
-    let page = &open.text[open.pages.get(open.page)?.clone()];
-    let place = format!(
-        "{} {} / {}",
-        label(locale, "Page", "Trang"),
-        locale.quantity(open.page + 1),
-        locale.quantity(open.pages.len())
-    );
+    let (place, body) = match (&open.shown, value) {
+        (Shown::Table(pages), Value::Table(table)) => {
+            let page = pages.get(open.page)?;
+            (
+                table::place(table, page, locale),
+                table::grid(table, page, title.clone(), locale, theme),
+            )
+        }
+        (Shown::Text { text, pages }, _) => {
+            let page = text[pages.get(open.page)?.clone()].to_owned();
+            (
+                format!(
+                    "{} {} / {}",
+                    label(locale, "Page", "Trang"),
+                    locale.quantity(open.page + 1),
+                    locale.quantity(pages.len())
+                ),
+                div()
+                    .id("run-reader-page")
+                    .debug_selector(|| "run-reader-page".into())
+                    .role(Role::Label)
+                    .aria_label(page.clone())
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(page),
+            )
+        }
+        _ => return None,
+    };
     let reader = &controls.reader;
     let bar = div()
         .id("run-reader-bar")
@@ -536,14 +606,6 @@ pub(super) fn view(
             &native.on_page,
             theme,
         ));
-    let body = div()
-        .id("run-reader-page")
-        .debug_selector(|| "run-reader-page".into())
-        .role(Role::Label)
-        .aria_label(page.to_owned())
-        .min_w_0()
-        .whitespace_normal()
-        .child(page.to_owned());
     Some((bar, body))
 }
 

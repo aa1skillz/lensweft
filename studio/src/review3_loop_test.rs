@@ -272,8 +272,11 @@ fn in_view(cx: &mut VisualTestContext, selector: &'static str) -> bool {
         origin: point(px(0.), px(0.)),
         size: size(px(SIZES[2].0), px(SIZES[2].1)),
     };
+    let field = cx.debug_bounds("field-inline-0").expect("field-inline-0");
     let at = cx.debug_bounds(selector).expect(selector);
-    window.contains(&at.center())
+    window.contains(&at.origin)
+        && window.contains(&at.bottom_right())
+        && field.contains(&at.center())
 }
 
 fn list_focus(row: usize) -> impl Fn(&Studio, &App) -> Option<FocusHandle> {
@@ -289,9 +292,9 @@ fn review3_opening_the_list_choice_shows_the_focused_current_list(app: &mut Test
     let focused = cx
         .update(|w, c| list_focus(19)(studio.read(c), c).is_some_and(|focus| focus.is_focused(w)));
     assert!(focused, "the current list has focus");
-    let at = cx.debug_bounds("loop-list-19");
+    let at = cx.debug_bounds("field-inline-choice-0-19");
     assert!(
-        in_view(cx, "loop-list-19"),
+        in_view(cx, "field-inline-choice-0-19"),
         "the current list has focus but is scrolled out of view: {at:?}"
     );
 }
@@ -305,13 +308,10 @@ fn review3_a_long_list_choice_is_usable_by_keyboard_in_a_small_window(app: &mut 
             .filter(|name| name.starts_with("Parts"))
             .collect();
         assert!(options.is_empty(), "same accessible name: {options:?}");
-        tab_to(&studio, cx, "first list", list_focus(0));
-        assert!(in_view(cx, "loop-list-0"));
-        keys(cx, "space");
-        tab_to(&studio, cx, "Apply", |s, _| {
-            s.picker.as_ref().map(|picker| picker.submit.clone())
-        });
-        assert!(in_view(cx, "commit-insert"));
+        keys(cx, "up");
+        assert!(in_view(cx, "field-inline-choice-0-18"));
+        keys(cx, "home");
+        assert!(in_view(cx, "field-inline-choice-0-0"));
         keys(cx, "enter");
         assert_eq!(body(&studio, cx)[20]["items"], "list_00");
         assert_eq!(undo_depth(&studio, cx), 1);

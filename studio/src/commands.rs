@@ -662,7 +662,7 @@ impl Studio {
             .child(trigger(
                 Menu::View,
                 self.locale.label(Msg::View),
-                Icon::Layout,
+                Icon::ViewMenu,
                 &self.view_trigger,
                 "ViewTrigger",
                 "view-trigger",
@@ -750,7 +750,7 @@ impl Studio {
                     .justify_center()
                     .when(focused, |d| d.bg(rgb(theme.selection)))
                     .child(
-                        if focused { Icon::Close } else { Icon::Layout }.glyph(if focused {
+                        if focused { Icon::Close } else { Icon::Focus }.glyph(if focused {
                             theme.accent
                         } else {
                             theme.muted
@@ -765,7 +765,8 @@ impl Studio {
                                 .child(visible_focus),
                         )
                     })
-                    .when(!self.blocked(cx), |d| {
+                    // A press here first saves an open field, then acts.
+                    .when(!self.blocked(cx) || self.editing_inline(), |d| {
                         d.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c)))
                     })
@@ -1084,6 +1085,16 @@ impl Studio {
                 .justify_center()
                 .child(Icon::Start.glyph(PRIMARY_TEXT))
                 .child(caption);
+            let run_button = self.follow_inline_press(
+                run_button,
+                |s, w, c| {
+                    if w.is_window_active() && s.runtime_run_trigger.is_rendered(w) {
+                        w.focus(&s.runtime_run_trigger, c);
+                        s.run_in_memory(None, w, c);
+                    }
+                },
+                cx,
+            );
             if let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) {
                 let click = pin.clone();
                 run_button
@@ -1094,11 +1105,11 @@ impl Studio {
                             && s.runtime_run_trigger.is_rendered(w)
                         {
                             w.focus(&s.runtime_run_trigger, c);
-                            s.open_in_memory(Some(&click), w, c);
+                            s.run_in_memory(Some(&click), w, c);
                         }
                     }))
                     .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                        s.open_in_memory(Some(&pin), w, c);
+                        s.run_in_memory(Some(&pin), w, c);
                     }))
             } else {
                 run_button.tab_stop(false).cursor_default()
@@ -1532,12 +1543,13 @@ mod tests {
                 w.refresh();
                 w.draw(c).clear(c);
             });
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            assert!(test.debug_bounds("runtime-v1-submit").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.in_memory.is_some() && s.test_panel.is_none());
                 assert_eq!(
-                    s.in_memory_generation, generation,
-                    "Run setup is not execution"
+                    s.in_memory_generation,
+                    generation + 1,
+                    "nothing to ask, so Run starts"
                 );
             });
             test.simulate_keystrokes("escape");
@@ -1987,8 +1999,8 @@ mod tests {
                             .name(),
                     );
                     format!(
-                        "{} {} › {} · {}",
-                        locale.label(Msg::Source("Scope", "Phạm vi")),
+                        "{}: {} › {} · {}",
+                        locale.label(Msg::Source("Location", "Vị trí")),
                         locale.label(d.root().name()),
                         title,
                         branch_label

@@ -175,7 +175,11 @@ fn authored_trim_then_replace_runs_one_pinned_wire_without_changing_draft() {
                 | Value::Integer(_)
                 | Value::Date(_)
                 | Value::Json(_)
-                | Value::ListText(_) => {
+                | Value::ListText(_)
+                | Value::FilePath(_)
+                | Value::FolderPath(_)
+                | Value::Record(_)
+                | Value::Table(_) => {
                     panic!("expected only the two declared Text outputs")
                 }
             })

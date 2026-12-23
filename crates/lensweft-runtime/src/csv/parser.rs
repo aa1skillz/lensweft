@@ -1,7 +1,10 @@
 //! UTF-8 CSV with optional leading BOM and comma separators. No schema or I/O.
 //! Stop on a syntax error because subsequent record boundaries are uncertain.
 
+use lensweft_editor::Scalar;
+
 #[cfg_attr(test, derive(Debug))]
+#[derive(Clone)]
 pub struct Row {
     pub(crate) line: usize,
     pub(crate) cells: Vec<String>,
@@ -10,6 +13,8 @@ pub struct Row {
 #[cfg_attr(test, derive(Debug))]
 pub struct DataTable {
     pub(crate) columns: Vec<String>,
+    /// One type per column. A cell keeps the text form of its type.
+    pub(crate) kinds: Vec<Scalar>,
     pub(crate) rows: Vec<Row>,
 }
 

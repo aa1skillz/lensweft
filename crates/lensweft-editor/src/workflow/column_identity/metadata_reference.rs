@@ -3,9 +3,9 @@
 //! as a workflow-v1 extension, nor can it restore a provider's authority.
 use serde_json::json;
 
-use super::{declared_table, valid_token, AuthenticatedSchema};
+use super::{readable_table, valid_token, AuthenticatedSchema};
 use crate::workflow::JsonLiteral;
-use crate::{Id, Scope, WorkflowDocument};
+use crate::{Id, WorkflowDocument};
 
 const KIND: &str = "authoring_datatable_metadata_ref";
 const VERSION: u64 = 1;
@@ -132,7 +132,7 @@ impl MetadataReference {
         {
             return Err(ReferenceIssue::Drift);
         }
-        if !declared_table(document, &self.table, |scope| scope == Scope::Input) {
+        if !readable_table(document, &self.table) {
             return Err(ReferenceIssue::InvalidTable);
         }
         Ok(current)
@@ -142,7 +142,7 @@ impl MetadataReference {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Scalar, Variable};
+    use crate::{Scalar, Scope, Variable};
 
     fn document(scope: Scope) -> WorkflowDocument {
         WorkflowDocument::with_variables(

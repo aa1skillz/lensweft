@@ -35,6 +35,15 @@ pub(super) struct LoopForm {
     /// Focus for the message shown when there is no list to choose.
     note: FocusHandle,
     scroll: ScrollHandle,
+    /// What a saved loop holds now: its list, or the name of its item.
+    held: (Option<Id>, Option<String>),
+    /// Set while the Properties row, not the dialog, shows this form.
+    inline: Option<Inline>,
+}
+
+struct Inline {
+    scope: FocusHandle,
+    _watch: Vec<gpui::Subscription>,
 }
 
 /// "Item in Parts": the item a loop declares and the list it reads.
@@ -95,6 +104,7 @@ impl LoopForm {
                 Some((id.clone(), label, cx.focus_handle().tab_stop(true)))
             })
             .collect();
+        let held = (current.clone(), name.clone());
         let selected = match lists.as_slice() {
             [(only, ..)] => Some(only.clone()),
             _ => current,
@@ -113,7 +123,38 @@ impl LoopForm {
             name,
             note: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            held,
+            inline: None,
         })
+    }
+
+    pub(super) fn inline_field(&self) -> Option<(&FocusHandle, Option<&Entity<TextInput>>)> {
+        Some((&self.inline.as_ref()?.scope, self.name.as_ref()))
+    }
+
+    pub(super) fn unchanged(&self, cx: &App) -> bool {
+        let name = self.name.as_ref().map(|input| input.read(cx));
+        self.selected == self.held.0
+            && name.map(TextInput::value) == self.held.1.as_deref()
+            && !self.is_composing(cx)
+    }
+
+    pub(super) fn choose_at(&mut self, at: usize) -> Option<FocusHandle> {
+        let (id, _, focus) = self.lists.get(at)?;
+        self.scroll.scroll_to_item(at);
+        self.selected = Some(id.clone());
+        Some(focus.clone())
+    }
+
+    pub(super) fn continue_in_dialog(&mut self, window: &mut Window, cx: &mut Context<Studio>) {
+        if self.inline.take().is_none() {
+            return;
+        }
+        if let Some(input) = &self.name {
+            input.update(cx, |input, cx| input.fit_field_row(false, cx));
+        }
+        window.focus(&self.first_focus(cx), cx);
+        cx.notify();
     }
 
     pub(super) fn editing(&self) -> bool {
@@ -243,7 +284,7 @@ impl Studio {
                 picker.error = None;
                 window.focus(&form.first_focus(cx), cx);
                 form.reveal_focus(window);
-                picker.phase = Phase::Loop(form);
+                picker.phase = Phase::Loop(Box::new(form));
             }
             None => picker.error = Some(locale.label(Msg::FormStale)),
         }
@@ -270,6 +311,59 @@ impl Studio {
         if self.picker.is_some() {
             self.show_loop_form(mode, window, cx);
         }
+        // Both fields fit in their own row, like any other Properties value.
+        if let Some(Picker {
+            phase: Phase::Loop(form),
+            ..
+        }) = &mut self.picker
+            && form.ready()
+        {
+            let watch = Self::watch_inline(restore, form.name.as_ref(), window, cx);
+            form.inline = Some(Inline {
+                scope: restore.clone(),
+                _watch: watch,
+            });
+            window.focus(&form.first_focus(cx), cx);
+        }
+    }
+
+    /// The open editor of one loop field, in the place of its control.
+    fn loop_inline_editor(
+        &self,
+        slot: usize,
+        name: &'static str,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let Phase::Loop(form) = &self.picker.as_ref()?.phase else {
+            return None;
+        };
+        if form.inline.as_ref()?.scope != self.loop_focus[slot] {
+            return None;
+        }
+        let control = match &form.name {
+            Some(input) => div().min_w_0().child(input.clone()),
+            None => {
+                let options = form
+                    .lists
+                    .iter()
+                    .map(|(_, label, focus)| (label.clone().into(), focus.clone()))
+                    .collect();
+                let current = form
+                    .lists
+                    .iter()
+                    .position(|(id, ..)| form.selected.as_ref() == Some(id));
+                self.inline_choices(
+                    (slot, name),
+                    options,
+                    current,
+                    Some(&form.scroll),
+                    theme,
+                    cx,
+                )
+            }
+        };
+        self.inline_frame(slot, name, control, theme, cx)
     }
 
     pub(super) fn submit_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -302,6 +396,12 @@ impl Studio {
             Err(message) => {
                 let picker = self.picker.as_mut().expect("open loop form");
                 picker.error = Some(locale.label(message));
+                if let Phase::Loop(form) = &picker.phase
+                    && form.inline.is_some()
+                {
+                    window.focus(&form.first_focus(cx), cx);
+                    self.reveal_inline(window, cx);
+                }
                 cx.notify();
             }
         }
@@ -458,24 +558,35 @@ impl Studio {
                 }
             };
             let key_edit = edit.clone();
-            fields = fields
-                .child(div().text_color(rgb(theme.muted)).child(label))
-                .child(
-                    button(theme, ("loop-property", row))
-                        .debug_selector(move || ["loop-items", "loop-item-name"][row].into())
-                        .track_focus(&focus)
-                        .key_context("ActivateChoice")
-                        .aria_label(format!("{label} · {value}"))
-                        .min_h(px(34.))
-                        .min_w_0()
-                        .px_2()
-                        .child(div().flex_1().min_w_0().truncate().child(value))
-                        .child(Icon::Right.glyph(theme.accent))
-                        .on_action(
-                            cx.listener(move |s, _: &ActivateChoice, w, c| key_edit(s, w, c)),
-                        )
-                        .on_click(cx.listener(move |s, _, w, c| edit(s, w, c))),
-                );
+            // The press that saved the other field has moved the revision, so the
+            // painted pin is spent. The form checks the selected loop again.
+            let follow = {
+                let (id, focus) = (id.clone(), focus.clone());
+                move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+                    if let Some(pin) = DraftPin::current(s) {
+                        let mode = [Mode::List, Mode::Name][row](id.clone());
+                        s.edit_loop(mode, &pin, &focus, w, c);
+                    }
+                }
+            };
+            fields = fields.child(div().text_color(rgb(theme.muted)).child(label));
+            if let Some(editor) = self.loop_inline_editor(row, label, theme, cx) {
+                fields = fields.child(editor);
+                continue;
+            }
+            let control = button(theme, ("loop-property", row))
+                .debug_selector(move || ["loop-items", "loop-item-name"][row].into())
+                .track_focus(&focus)
+                .key_context("ActivateChoice")
+                .aria_label(format!("{label} · {value}"))
+                .min_h(px(34.))
+                .min_w_0()
+                .px_2()
+                .child(div().flex_1().min_w_0().truncate().child(value))
+                .child(Icon::Right.glyph(theme.accent))
+                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key_edit(s, w, c)))
+                .on_click(cx.listener(move |s, _, w, c| edit(s, w, c)));
+            fields = fields.child(self.follow_inline_press(control, follow, cx));
         }
         fields.into_any_element()
     }

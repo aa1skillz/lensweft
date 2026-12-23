@@ -2209,13 +2209,13 @@ mod tests {
         for (locale, output, local) in [
             (
                 Locale::En,
-                "File Info destination · Target: workflow output · Record · record_out",
-                "File Info destination · Target: local variable · Record · local_record",
+                "File Info destination · Saves to a workflow result · Record · record_out",
+                "File Info destination · Saves to a workflow variable · Record · local_record",
             ),
             (
                 Locale::Vi,
-                "Đích thông tin tệp · Đích: đầu ra quy trình · Record · record_out",
-                "Đích thông tin tệp · Đích: biến cục bộ · Record · local_record",
+                "Đích thông tin tệp · Lưu vào kết quả của quy trình · Record · record_out",
+                "Đích thông tin tệp · Lưu vào biến của quy trình · Record · local_record",
             ),
         ] {
             studio.update(cx, |s, c| {

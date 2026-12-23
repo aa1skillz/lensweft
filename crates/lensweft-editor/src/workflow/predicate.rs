@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use super::{
     column_identity::{
-        metadata_reference::MetadataReference, verify_distinct_writable_tables,
+        metadata_reference::MetadataReference, readable_table, verify_distinct_writable_tables,
         verify_text_columns, AuthenticatedSchema, ColumnRef,
     },
     JsonError, JsonLiteral,
@@ -291,7 +291,8 @@ fn check_draft(
     let Some(Input::Variable(table)) = bindings.inputs.get("table") else {
         return Err(issue(Issue::Table, None));
     };
-    if !declaration(table, field(Role::Input, "table")?, variables) {
+    field(Role::Input, "table")?;
+    if !readable_table(document, table) {
         return Err(issue(Issue::Table, None));
     }
     let Some(Input::Json(literal)) = bindings.inputs.get(expected[1].0) else {

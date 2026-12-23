@@ -324,7 +324,7 @@ impl Studio {
     }
 
     /// Edit All opened on the field it was asked from.
-    fn edit_all_at(
+    pub(super) fn edit_all_at(
         &mut self,
         entry: &'static Entry,
         index: usize,
@@ -357,7 +357,6 @@ impl Studio {
     pub(crate) fn saved_step_properties(
         &self,
         draft: &Draft,
-        status: &'static str,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Div> {
@@ -387,7 +386,7 @@ impl Studio {
             .gap_2()
             .p_3()
             .min_w_0()
-            .child(self.step_heading(draft, entry, status, theme, cx));
+            .child(self.step_heading(draft, entry, theme, cx));
         let mut previous = None;
         for (i, field) in entry.fields().enumerate() {
             let group = properties_sections::Kind::from_role(&field.role);
@@ -399,7 +398,8 @@ impl Studio {
             let (value, scope) = summary(entry, field, node.bindings(), vars, &names, locale);
             let bound = scope.is_some();
             let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-                this.edit_all_at(entry, i, w, c);
+                let scope = this.file_focus[i].clone();
+                this.open_property_field(entry, FormMode::All, field, scope, w, c);
             };
             let identity = ElementId::Name(
                 format!(
@@ -444,9 +444,18 @@ impl Studio {
                         identity,
                         !self.blocked(cx),
                     ))
-                    .child(properties_sections::section_keys(
-                        control, self, draft, entry, i, cx,
-                    ))
+                    .child(match self.inline_editor(i, name, theme, cx) {
+                        Some(editor) => editor,
+                        None => self
+                            .follow_inline_press(
+                                properties_sections::section_keys(
+                                    control, self, draft, entry, i, cx,
+                                ),
+                                open,
+                                cx,
+                            )
+                            .into_any_element(),
+                    })
                     .children(scope.map(|scope| {
                         div()
                             .min_w_0()
@@ -456,7 +465,11 @@ impl Studio {
                     })),
             );
         }
-        Some(panel.child(self.edit_all_button(entry, theme, cx)))
+        Some(
+            panel
+                .child(self.edit_all_button(entry, theme, cx))
+                .children(self.properties_support_disclosure(draft, theme, cx)),
+        )
     }
 }
 

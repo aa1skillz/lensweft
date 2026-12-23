@@ -47,6 +47,70 @@ pub(super) fn outputs<'a>(
     Ok(sources)
 }
 
+/// The path of a read step, which computed Text can also fill. A run then asks
+/// for a folder and refuses every path outside it.
+fn is_read_path(entry: &Entry, Field { key, role, .. }: &Field) -> bool {
+    *role == FieldRole::Input
+        && matches!(
+            (entry.id, entry.version, *key),
+            (
+                "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",
+                1,
+                "path"
+            )
+        )
+}
+
+impl Row {
+    /// Offer loop items and earlier Text outputs as the path to read. Apply
+    /// checks the choice again.
+    pub(super) fn offer_computed_paths(
+        &mut self,
+        draft: &Draft,
+        slot: &lensweft_editor::InsertionSlot,
+        entry: &Entry,
+        current: Option<&Bindings>,
+        names: &HashMap<&str, usize>,
+        locale: Locale,
+    ) {
+        if !is_read_path(entry, self.field) {
+            return;
+        }
+        let document = draft.document();
+        let target = match (current, draft.selected.as_ref()) {
+            (None, _) => PriorTextTarget::Insert(slot),
+            (Some(_), Some(node)) => PriorTextTarget::Saved {
+                workflow: document.id(),
+                revision: document.revision(),
+                node,
+            },
+            (Some(_), None) => return,
+        };
+        let earlier = draft
+            .editor()
+            .prior_produced_text_sources(target, entry.id, entry.version, self.field, None)
+            .unwrap_or_default();
+        for variable in document.variables() {
+            let item = loop_item(draft, &variable.id);
+            if earlier.contains(&&variable.id) && (item || variable.scope == Scope::Output) {
+                let origin = if item {
+                    locale.label(Msg::Source("Loop item", "Mục của vòng lặp"))
+                } else {
+                    locale.label(RESULT)
+                };
+                let caption = format!("{} · {origin}", variable_label(variable, names));
+                self.choices.push((variable.id.clone(), caption));
+            }
+        }
+        if let Some(Input::Variable(chosen)) =
+            current.and_then(|bindings| bindings.inputs.get("path"))
+            && let Some(at) = self.choices.iter().position(|(id, _)| id == chosen)
+        {
+            self.index = self.options.len() + at + 1;
+        }
+    }
+}
+
 /// Editor offers a loop's item only inside that loop's body.
 pub(super) fn loop_item(draft: &Draft, id: &Id) -> bool {
     fn declares(nodes: &[Node], id: &Id) -> bool {

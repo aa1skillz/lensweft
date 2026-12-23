@@ -439,6 +439,7 @@ pub struct Studio {
     document: Document,
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
+    known_columns: tabular_authoring::KnownColumns,
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
@@ -510,6 +511,11 @@ pub struct Studio {
     scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
+    /// Where a press closed an inline field, for the control under it.
+    inline_left: Option<Point<Pixels>>,
+    /// The press that `follow_inline_press` has already acted on.
+    inline_followed: Option<Point<Pixels>>,
+    inline_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     loop_focus: [FocusHandle; 2],
     edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
@@ -525,6 +531,8 @@ pub struct Studio {
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
+    library_runnable_only: bool,
+    library_runnable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
     library_families: library::Families,
@@ -594,7 +602,7 @@ enum Phase {
     Search(Rc<ActionSearch>),
     Bindings(Box<BindingForm>),
     Configure(&'static Entry, Entity<TextInput>),
-    Loop(loop_form::LoopForm),
+    Loop(Box<loop_form::LoopForm>),
 }
 
 impl Phase {
@@ -636,6 +644,9 @@ struct Picker {
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
     saved_table:
         Option<lensweft_editor::workflow::column_identity::authoring_provider::SavedTableTarget>,
+    /// The table a new table step reads, when the user chose another one.
+    table_choice: Option<Id>,
+    table_choice_focus: FocusHandle,
     sort: Option<sort_picker::SortPicker>,
     sort_offer_focus: FocusHandle,
     typed_if: picker_typed_if::IfOffer,
@@ -842,6 +853,7 @@ impl Studio {
             document: Document::Editable(Box::new(Draft::sample())),
             document_session: Rc::new(()),
             tabular_metadata: None,
+            known_columns: Default::default(),
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
@@ -909,6 +921,9 @@ impl Studio {
             typed_condition_opener_bounds: Rc::default(),
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            inline_left: None,
+            inline_followed: None,
+            inline_bounds: Rc::default(),
             edit_all_focus: cx.focus_handle().tab_stop(true),
             loop_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_bounds: Rc::default(),
@@ -925,6 +940,8 @@ impl Studio {
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
             library_authorable_focus: cx.focus_handle().tab_stop(true),
+            library_runnable_only: false,
+            library_runnable_focus: cx.focus_handle().tab_stop(true),
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()
                 .results("")
@@ -1031,6 +1048,8 @@ impl Studio {
         if self.file_busy {
             return false;
         }
+        // A refused value stays pending, so the question below still asks.
+        self.leave_inline(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
                 || picker.sort.is_some()
@@ -1324,6 +1343,7 @@ impl Studio {
             }
         }
         self.tabular_metadata = None;
+        self.known_columns = Default::default();
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
@@ -1596,6 +1616,8 @@ impl Studio {
             action_preview: None,
             configuration_return: None,
             saved_table: None,
+            table_choice: None,
+            table_choice_focus: cx.focus_handle().tab_stop(true),
             sort: None,
             sort_offer_focus: cx.focus_handle().tab_stop(true),
             typed_if: picker_typed_if::IfOffer::new(
@@ -1851,6 +1873,7 @@ impl Studio {
                 .as_ref()
                 .is_some_and(Picker::authorizing_tabular_insert)
             || self.configure_picker_preview(window, cx)
+            || self.close_unchanged_inline(window, cx)
         {
             return;
         }
@@ -1916,6 +1939,7 @@ impl Studio {
                 }
                 Err(error) => {
                     picker.error = Some(error);
+                    self.settle_refused_inline(window, cx);
                     cx.notify();
                 }
             }
@@ -2064,7 +2088,9 @@ impl Studio {
             }
             return;
         }
-        if self.dismiss_picker_family_menu(window, cx) {
+        if self.dismiss_picker_family_menu(window, cx)
+            || !self.leave_inline_by_tab(backward, window, cx)
+        {
             return;
         }
         if let Some(picker) = &self.picker {
@@ -2129,6 +2155,9 @@ impl Studio {
                             .filter(|f| f.is_rendered(window))
                             .cloned(),
                     );
+                    if picker.table_choice_focus.is_rendered(window) {
+                        controls.push(picker.table_choice_focus.clone());
+                    }
                     if picker.sort_offer_focus.is_rendered(window) {
                         controls.push(picker.sort_offer_focus.clone());
                     }
@@ -2228,19 +2257,24 @@ impl Studio {
             && self.show_panel(Panel::Properties, window)
             && let Some(target) = self.edit_all_bounds.get()
         {
-            let scroll = &self.binding_scroll.scroll;
-            let viewport = scroll.bounds();
-            let offset = scroll.offset();
-            let dy = if target.top() < viewport.top() {
-                viewport.top() - target.top()
-            } else {
-                (viewport.bottom() - target.bottom()).min(px(0.))
-            };
-            if dy != px(0.) {
-                let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
-                scroll.set_offset(point(offset.x, y));
-                window.refresh();
-            }
+            self.scroll_properties_to(target, window);
+        }
+    }
+
+    /// Bring a control of Properties into view, moving no more than needed.
+    fn scroll_properties_to(&self, target: Bounds<Pixels>, window: &mut Window) {
+        let scroll = &self.binding_scroll.scroll;
+        let viewport = scroll.bounds();
+        let offset = scroll.offset();
+        let dy = if target.top() < viewport.top() {
+            viewport.top() - target.top()
+        } else {
+            (viewport.bottom() - target.bottom()).min(px(0.))
+        };
+        if dy != px(0.) {
+            let y = (offset.y + dy).clamp(-scroll.max_offset().y, px(0.));
+            scroll.set_offset(point(offset.x, y));
+            window.refresh();
         }
     }
 
@@ -2591,20 +2625,33 @@ impl Studio {
                         .flex_col()
                         .justify_start()
                         .items_center()
-                        .py_2()
+                        .py_1()
                         .gap_1()
                         .overflow_hidden()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(chevron))
-                        .when(selected, |d| {
-                            d.child(
-                                div()
-                                    .id("r4-properties-selected-dot")
-                                    .debug_selector(|| "r4-properties-selected-dot".into())
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.accent)),
-                            )
-                        })
+                        // The dot sits beside the chevron, not above the name:
+                        // an open run pane leaves this strip barely 110 DIP.
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .w_full()
+                                .text_center()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(chevron)
+                                .when(selected, |d| {
+                                    d.child(
+                                        div()
+                                            .id("r4-properties-selected-dot")
+                                            .debug_selector(|| "r4-properties-selected-dot".into())
+                                            .absolute()
+                                            .top_1()
+                                            .right_1()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(rgb(theme.accent)),
+                                    )
+                                }),
+                        )
                         .child(panel_strip_label::vertical_name(
                             side,
                             name,
@@ -3167,7 +3214,15 @@ impl Studio {
                 .flex_col()
                 .gap_2()
                 .child(edit)
-                .child(value)
+                // Clicking the message itself edits it too, like other fields.
+                .child(
+                    value
+                        .id("edit-message-value")
+                        .debug_selector(|| "edit-message-value".into())
+                        .cursor_text()
+                        .hover(|style| style.border_color(rgb(theme.accent)))
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_message(window, cx))),
+                )
                 .into_any_element()
         }
     }
@@ -3279,8 +3334,7 @@ impl Studio {
             && self
                 .dedicated_step_properties(draft, action, theme, cx)
                 .is_none()
-            && let Some(panel) =
-                self.saved_step_properties(draft, execution_status(action, self.locale), theme, cx)
+            && let Some(panel) = self.saved_step_properties(draft, theme, cx)
         {
             panel
         } else if let Some(node) = draft.selected_node() {
@@ -3289,8 +3343,7 @@ impl Studio {
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
-                } => crate::catalog::registered_entry(action.id(), action.version())
-                    .map(|entry| (entry, execution_status(action, locale))),
+                } => crate::catalog::registered_entry(action.id(), action.version()),
                 _ => None,
             };
             let (label, value) = match node {
@@ -3402,18 +3455,29 @@ impl Studio {
                 .p_3()
                 .gap_2()
                 .child(match registered {
-                    Some((entry, status)) => self.step_heading(draft, entry, status, theme, cx),
+                    Some(entry) => self.step_heading(draft, entry, theme, cx),
                     None => div()
                         .flex()
-                        .items_start()
+                        .flex_col()
                         .gap_2()
-                        .child(node_icon(node).glyph(theme.accent))
+                        .min_w_0()
                         .child(
                             div()
-                                .min_w_0()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(draft.localized_title(node, locale).to_owned()),
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .child(node_icon(node).glyph(theme.accent))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(draft.localized_title(node, locale).to_owned()),
+                                ),
+                        )
+                        .child(
+                            library::RunSupport::of_node(draft.document(), node)
+                                .line(theme, locale),
                         ),
                 })
                 .child(
@@ -3469,6 +3533,7 @@ impl Studio {
                         )
                     },
                 )
+                .children(self.properties_support_disclosure(draft, theme, cx))
         } else {
             self.flow_summary(draft, theme, cx)
         };
@@ -3686,9 +3751,9 @@ impl Studio {
         };
         let loop_detail;
         let detail = match node {
-            Node::Action { action, .. } if binding_entry(action).is_some() => {
-                self.locale.label(Msg::EditingOnly)
-            }
+            Node::Action { action, .. } if binding_entry(action).is_some() => self
+                .locale
+                .label(library::RunSupport::of_node(draft.document(), node).short()),
             Node::If { condition, .. } => self.locale.label(if *condition {
                 Msg::FlowConditionTrue
             } else {
@@ -4652,6 +4717,10 @@ impl Studio {
             picker.grouping_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
+        let table_choice =
+            (sort_offer.is_some() || !predicate_offers.is_empty() || !grouping_offers.is_empty())
+                .then(|| self.table_choice_button(picker, theme, cx))
+                .flatten();
         let show_regular_results = typed_if.is_none()
             && ((sort_offer.is_none()
                 && predicate_offers.is_empty()
@@ -4812,6 +4881,7 @@ impl Studio {
                                 ),
                         )
                         .children(typed_if)
+                        .children(table_choice)
                         .children(sort_offer)
                         .children(predicate_offers)
                         .children(grouping_offers)
@@ -5045,6 +5115,7 @@ impl Render for Studio {
                 .into_any_element();
         }
         self.reconcile_right_tabs(window);
+        self.reconcile_inline(window, cx);
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
         self.reconcile_properties_support(window, cx);
@@ -5112,7 +5183,11 @@ impl Render for Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.open_in_memory(None, w, c)))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
+                if this.leave_inline(w, c) {
+                    this.run_in_memory(None, w, c)
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -5379,9 +5454,10 @@ impl Render for Studio {
             .when_some(self.palette.as_ref(), |root, palette| {
                 root.child(self.command_palette(palette, theme, cx))
             })
-            .when_some(self.picker.as_ref(), |root, picker| {
-                root.child(self.picker(picker, theme, window, cx))
-            });
+            .when_some(
+                self.picker.as_ref().filter(|_| !self.editing_inline()),
+                |root, picker| root.child(self.picker(picker, theme, window, cx)),
+            );
         self.canvas_controls
             .get_mut()
             .retain(|_, control| control.drawn);

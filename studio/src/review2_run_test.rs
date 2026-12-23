@@ -82,8 +82,10 @@ fn review2_setup(
 }
 
 fn review2_run(test: &mut VisualTestContext) {
-    let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-    test.simulate_click(submit.center(), Default::default());
+    // Without an input, Run has already started.
+    if let Some(submit) = test.debug_bounds("runtime-v1-submit") {
+        test.simulate_click(submit.center(), Default::default());
+    }
     test.run_until_parked();
     for _ in 0..16 {
         test.executor().advance_clock(Duration::from_millis(20));

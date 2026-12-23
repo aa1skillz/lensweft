@@ -1,22 +1,6 @@
 //! Read-only action identity shared by the committed Inspector and the staged form.
-//! Catalog effect class is descriptive, never a capability grant or run decision.
+//! Exact ids, versions and effects are in Action support details.
 use super::*;
-use lensweft_catalog::{Effect, Kind};
-
-fn effect_label(entry: &Entry, locale: Locale) -> Option<&'static str> {
-    let descriptor = lensweft_catalog::resolve(entry.id, Some(entry.version)).ok()?;
-    let Kind::Action(action) = &descriptor.kind else {
-        return None;
-    };
-    Some(locale.label(match action.effect {
-        Effect::Pure => Msg::Source("Pure", "Thuần túy"),
-        Effect::Read => Msg::Source("Read", "Đọc"),
-        Effect::Conditional => Msg::Source("Conditional", "Có điều kiện"),
-        Effect::Mutation => Msg::Source("Mutation", "Thay đổi"),
-        Effect::Destructive => Msg::Source("Destructive", "Phá hủy"),
-        Effect::Arbitrary => Msg::Source("Arbitrary", "Tùy ý"),
-    }))
-}
 
 pub(super) struct Header<'a> {
     pub entry: &'static Entry,
@@ -48,27 +32,10 @@ impl Header<'_> {
             .filter(|label| !label.trim().is_empty())
             .unwrap_or(catalog);
         let position = step.map(|row| locale.format(Pattern::StepPosition { row }));
-        let effect = effect_label(entry, locale);
-        let identity_copy = format!("{}@{}", entry.id, entry.version);
-        let effect_copy = effect.map(|effect| {
-            format!(
-                "{}: {effect}",
-                locale.label(Msg::Source("Catalog effect", "Hiệu ứng Catalog"))
-            )
-        });
-        let mut description = format!("{catalog} · {identity_copy}");
+        let mut description = catalog.to_owned();
         if let Some(step) = &position {
             description.push_str(&format!(" · {step}"));
         }
-        if let Some(copy) = &effect_copy {
-            description.push_str(" · ");
-            description.push_str(copy);
-        }
-        description.push_str(". ");
-        description.push_str(locale.label(Msg::Source(
-            "Catalog classification only, not permission to run.",
-            "Chỉ là phân loại Catalog, không phải quyền chạy.",
-        )));
         let tip = format!("{title} · {description}");
         div()
             .id(identity)
@@ -125,19 +92,5 @@ impl Header<'_> {
                         )
                     }),
             )
-            .when_some(effect, |head, short_effect| {
-                head.child(
-                    div()
-                        .debug_selector(move || format!("{surface}-action-effect"))
-                        .flex_none()
-                        .max_w(px(112.))
-                        .min_w_0()
-                        .child(
-                            run_rows::badge(theme, short_effect, theme.muted)
-                                .max_w(px(112.))
-                                .truncate(),
-                        ),
-                )
-            })
     }
 }

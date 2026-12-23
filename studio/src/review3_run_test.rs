@@ -12,8 +12,6 @@ fn review3_editable(raw: &serde_json::Value) -> Draft {
 
 fn review3_run(test: &mut VisualTestContext) {
     test.simulate_keystrokes("ctrl-f5");
-    loop_draw(test);
-    test.simulate_keystrokes("enter");
     loop_finish(test);
 }
 
@@ -49,7 +47,8 @@ fn review3_live_inner_loop_drops_the_number_of_the_previous_outer_item(app: &mut
         (Locale::Vi, "phần tử 2/3 › phần tử 1/1"),
     ] {
         let (studio, test) = loop_mount(app, loop_run_draft("a,b,c", "p"), locale, (1440., 900.));
-        test.simulate_keystrokes("ctrl-f5");
+        // Open setup itself: Run would start this workflow before it is held.
+        open_run_setup(&studio, test);
         loop_draw(test);
         let (reached, worker_reached) = mpsc::channel();
         let (resume, worker_resume) = mpsc::channel();

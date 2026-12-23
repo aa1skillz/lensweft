@@ -5,14 +5,16 @@ use super::{
     extract_json::ExtractJsonV2,
     join_text::JoinTextV1,
     list_text::ListTextV1,
+    reads::{FileHost, FileRead, ReadOperation},
     registry::{self, Family},
     set_scalar::SetScalarV2,
     set_text::SetTextV1,
     structured::{MemoryStructured, StructuredOutput},
+    table::TableOperation,
     text_compare::MemoryTextCompare,
     text_index::TextIndexV1,
     text_transform::TextTransform,
-    Budget, Failure, Value,
+    Budget, Columns, Failure, Value,
 };
 use crate::portable_date::{
     runtime_v1::{
@@ -216,7 +218,7 @@ fn evaluate_scalar(
     }
 }
 
-pub(super) enum PureOperation<'a> {
+pub(super) enum Operation<'a> {
     Set(SetScalarV2<'a>),
     Extract(ExtractJsonV2<'a>),
     Join(JoinTextV1<'a>),
@@ -229,12 +231,15 @@ pub(super) enum PureOperation<'a> {
     Derived(DateDerivedV1<'a>),
     Scalar(ScalarOperation, Vec<ScalarInput<'a>>, &'a Id),
     Text(TextInputs, Vec<Binding<'a>>, &'a Id),
+    Table(TableOperation<'a>),
+    Read(ReadOperation<'a>),
 }
 
-impl<'a> PureOperation<'a> {
+impl<'a> Operation<'a> {
     pub(super) fn admit(
         action: &'a Action,
         variables: &HashMap<&Id, &'a Variable>,
+        columns: &Columns,
     ) -> Result<Self, Failure> {
         let Action::Catalog(node) = action else {
             return Err(Failure::UnsupportedAction);
@@ -253,6 +258,10 @@ impl<'a> PureOperation<'a> {
             Family::DateParse => Self::ParseDate(DateParseV1::admit(action, variables)?),
             Family::DateFormat => Self::FormatDate(DateFormatV1::admit(action, variables)?),
             Family::DateDerived => Self::Derived(DateDerivedV1::admit(action)?),
+            Family::Read => Self::Read(ReadOperation::admit(action, |id| {
+                variables.get(id).copied()
+            })?),
+            Family::Table => Self::Table(TableOperation::admit(id, node, columns)?),
             Family::Date => Self::Date(
                 DateOperation::admit(action, variables)?,
                 destination("date")?,
@@ -345,9 +354,24 @@ impl<'a> PureOperation<'a> {
         Ok(Self::Text(op, inputs, destination))
     }
 
+    /// A step whose failure can depend on the data it was given, not only on
+    /// the saved workflow. The report names it.
+    pub(super) fn names_failure(&self) -> bool {
+        matches!(self, Self::Table(_) | Self::Read(_))
+    }
+
+    pub(super) fn read(&self) -> Option<&ReadOperation<'a>> {
+        match self {
+            Self::Read(read) => Some(read),
+            _ => None,
+        }
+    }
+
     pub(super) fn references(&self) -> Vec<(&'a Id, Scalar)> {
         let mut refs = Vec::new();
         match self {
+            Self::Read(a) => refs.extend(a.reference()),
+            Self::Table(a) => refs.extend(a.sources().map(|id| (id, Scalar::DataTable))),
             Self::SetText(_) => {}
             Self::Set(a) => refs.extend(a.source().map(|id| (id, a.kind()))),
             Self::Extract(a) => refs.extend(a.source_id().map(|id| (id, Scalar::Json))),
@@ -384,6 +408,8 @@ impl<'a> PureOperation<'a> {
 
     pub(super) fn outputs(&self) -> Vec<(&'a Id, Scalar)> {
         vec![match self {
+            Self::Read(a) => a.output(),
+            Self::Table(a) => return a.outputs().map(|id| (id, Scalar::DataTable)).collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
             Self::Set(a) => (a.destination(), a.kind()),
             Self::Extract(a) => (a.destination(), Scalar::Json),
@@ -408,8 +434,10 @@ impl<'a> PureOperation<'a> {
 
     pub(super) fn evaluate(
         &self,
+        node: &Id,
         host: &HashMap<Id, Value>,
         values: &HashMap<Id, Value>,
+        files: &dyn FileHost,
         budget: &Budget<'_>,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let text_check = || budget.poll().map_err(TextError::Wait);
@@ -420,6 +448,14 @@ impl<'a> PureOperation<'a> {
             _ => Err(DateError::InvalidBinding),
         };
         let value = match self {
+            Self::Read(a) => {
+                let read = FileRead {
+                    node,
+                    path: a.path(host, values)?,
+                };
+                return single(a.evaluate(read, files, budget)?);
+            }
+            Self::Table(a) => return a.evaluate(values, || budget.check()),
             Self::SetText(a) => Value::Text(a.evaluate(text_check)?),
             Self::ListText(a) => return single(a.evaluate(host, values, text_check)?),
             Self::Date(a, destination) => {

@@ -394,9 +394,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn r4_action_header_shows_authored_title_catalog_effect_and_no_run_grant(
-        cx: &mut TestAppContext,
-    ) {
+    fn r4_action_header_shows_authored_title_and_plain_run_support(cx: &mut TestAppContext) {
         cx.update(|app| {
             bind_keys(app);
             crate::input::bind_keys(app);
@@ -453,22 +451,16 @@ mod tests {
                 )
             };
             let before = studio.read_with(test, snapshot);
-            let check = |test: &mut VisualTestContext, ids: [&'static str; 5]| {
+            let check = |test: &mut VisualTestContext, ids: [&'static str; 4], notice: Msg| {
                 let header = test.debug_bounds(ids[0]).unwrap();
-                for id in &ids[1..4] {
+                for id in &ids[1..3] {
                     let child = test.debug_bounds(id).unwrap();
                     assert!(
                         header.contains(&child.center()),
                         "identity element {id} must be inside header"
                     );
                 }
-                assert!(test.debug_bounds(ids[4]).is_some());
-                let effect = locale.label(Msg::Source("Catalog effect", "Hiệu ứng Catalog"));
-                let pure = locale.label(Msg::Source("Pure", "Thuần túy"));
-                let disclaimer = locale.label(Msg::Source(
-                    "Catalog classification only, not permission to run.",
-                    "Chỉ là phân loại Catalog, không phải quyền chạy.",
-                ));
+                assert!(test.debug_bounds(ids[3]).is_some());
                 test.update(|w, _| {
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
@@ -477,17 +469,13 @@ mod tests {
                         node["aria"]["role"] == "Heading"
                             && node["aria"]["label"] == "Normalize invoice key · Mã hóa đơn"
                             && node["aria"]["description"].as_str().is_some_and(|desc| {
-                                desc.contains("text.replace@1")
-                                    && desc.contains(&format!("{effect}: {pure}"))
-                                    && desc.contains(disclaimer)
+                                desc.contains(
+                                    locale.label(Msg::Source("Replace text", "Thay thế văn bản")),
+                                ) && !desc.contains("text.replace")
                             })
                     }));
                     assert!(nodes.values().any(|node| node["aria"]["role"] == "Label"
-                        && node["aria"]["label"]
-                            == locale.label(Msg::Source(
-                                "Editing does not run this action.",
-                                "Chỉnh sửa không chạy hành động này."
-                            ))));
+                        && node["aria"]["label"] == locale.label(notice)));
                 });
             };
             check(
@@ -495,10 +483,10 @@ mod tests {
                 [
                     "r4-properties-action-header",
                     "r4-properties-action-icon",
-                    "r4-properties-action-effect",
                     "r4-properties-catalog-title",
                     "r4-properties-support-notice",
                 ],
+                Msg::Source("Runs in this version", "Chạy được ở phiên bản này"),
             );
             studio.update_in(test, |s, w, app| {
                 w.focus(&s.edit_all_focus, app);
@@ -518,10 +506,13 @@ mod tests {
                 [
                     "r4-config-action-header",
                     "r4-config-action-icon",
-                    "r4-config-action-effect",
                     "r4-config-catalog-title",
                     "r4-config-support-notice",
                 ],
+                Msg::Source(
+                    "Nothing runs while you edit.",
+                    "Không có gì chạy khi bạn chỉnh sửa.",
+                ),
             );
             test.simulate_keystrokes("escape");
             settle(test);

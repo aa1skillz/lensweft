@@ -63,15 +63,13 @@ fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
 /// steps in the same order are refused when they are written out one by one.
 #[test]
 fn a_value_whose_proof_the_loop_body_revokes_is_not_readable_in_the_next_round() {
+    // Text that no run of this version can produce proves nothing.
     let read_file = |node: &str| {
         step(
             node,
-            "file.read_text",
-            &[
-                ("path", Input::FilePath("synthetic.txt".into())),
-                ("encoding", text("utf-8")),
-            ],
-            ("text", "note"),
+            "file.checksum",
+            &[("path", Input::FilePath("synthetic.txt".into()))],
+            ("sha256", "note"),
         )
     };
     let trim = |node: &str| {

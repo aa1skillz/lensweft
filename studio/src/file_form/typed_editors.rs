@@ -839,6 +839,15 @@ impl LiteralEditor {
         }
     }
 
+    /// Plain text and whole numbers. Every other literal has a control, a unit
+    /// or a notation of its own beside it.
+    pub(super) fn fits_a_row(&self) -> bool {
+        matches!(
+            self.kind,
+            LiteralKind::Text { .. } | LiteralKind::Integer | LiteralKind::DateAddAmount
+        )
+    }
+
     pub(super) fn entity(&self) -> &Entity<TextInput> {
         &self.input
     }

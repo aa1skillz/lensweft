@@ -1,7 +1,9 @@
 //! Properties reuses the operation's native form, with a node target instead
 //! of an insertion slot. No saved column can establish a live definition.
 use crate::studio::*;
-use lensweft_editor::{Input, workflow::column_identity::authoring_provider::SavedTableTarget};
+use lensweft_editor::{
+    Input, Scope, workflow::column_identity::authoring_provider::SavedTableTarget,
+};
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
     "The schema changed. Remove unresolved keys or rules and select their columns again.",
@@ -13,20 +15,62 @@ pub(in crate::studio) const STALE: Msg = Msg::Source(
     "Bản nháp, lựa chọn hoặc lược đồ đã đổi. Chưa lưu thay đổi. Hãy đóng và mở lại biểu mẫu.",
 );
 const DEFINE: Msg = Msg::Source(
-    "Define the source columns in Variables → Inputs before editing this step.",
-    "Khai báo cột nguồn trong Biến → Đầu vào trước khi sửa bước này.",
+    "Define the source columns in Variables before editing this step.",
+    "Khai báo cột nguồn trong Biến trước khi sửa bước này.",
 );
+const TABLE_STEPS: [&str; 6] = [
+    "data.filter",
+    "data.validate",
+    "data.sort",
+    "data.group",
+    "data.deduplicate",
+    "data.join",
+];
 
 impl Picker {
-    // A saved operation is directed by its exact table binding. Insert keeps
-    // using the original Define. Sort has its own, narrower lender.
+    /// The tables with known columns that a step at this gap can read: those
+    /// that earlier steps write, the closest first, then the defined Input.
+    fn table_sources<'a>(
+        &self,
+        draft: &'a Draft,
+        attached: &tabular_authoring::AttachedTabularMetadata,
+        session: &Rc<()>,
+    ) -> Vec<&'a Id> {
+        let document = draft.document();
+        let input = document
+            .variables()
+            .iter()
+            .find(|variable| variable.id == attached.table && variable.scope == Scope::Input)
+            .map(|variable| &variable.id);
+        let mut sources = draft
+            .editor()
+            .prior_tables(&self.target.slot)
+            .unwrap_or_default();
+        sources.extend(input);
+        sources.retain(|id| {
+            attached
+                .attachment
+                .describe_schema(document, session, id)
+                .is_ok()
+        });
+        sources
+    }
+
+    // A saved operation is directed by its exact table binding. A new one
+    // reads the closest table unless the user chose another.
     pub(in crate::studio) fn table_source<'a>(
         &self,
         draft: &'a Draft,
-        original: &'a Id,
+        attached: &tabular_authoring::AttachedTabularMetadata,
+        session: &Rc<()>,
     ) -> Option<&'a Id> {
         let Some(target) = &self.saved_table else {
-            return Some(original);
+            let sources = self.table_sources(draft, attached, session);
+            return sources
+                .iter()
+                .find(|id| Some(**id) == self.table_choice.as_ref())
+                .or(sources.first())
+                .copied();
         };
         let Node::Action {
             id,
@@ -43,6 +87,75 @@ impl Picker {
 }
 
 impl Studio {
+    /// Which table the offered steps read. Shown only when there is a choice.
+    pub(in crate::studio) fn table_choice_button(
+        &self,
+        picker: &Picker,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let draft = self.document.editable()?;
+        let attached = self
+            .tabular_metadata
+            .as_ref()
+            .filter(|attached| attached.pin.matches(self))?;
+        if picker.saved_table.is_some() {
+            return None;
+        }
+        let sources = picker.table_sources(draft, attached, &self.document_session);
+        if sources.len() < 2 {
+            return None;
+        }
+        let current = picker.table_source(draft, attached, &self.document_session)?;
+        let at = sources.iter().position(|id| *id == current)?;
+        let next = sources[(at + 1) % sources.len()].clone();
+        let variables = draft.document().variables();
+        let variable = variables.iter().find(|variable| &variable.id == current)?;
+        let locale = picker.filter.locale;
+        let label = format!(
+            "{} {} · {}/{}",
+            locale.label(Msg::Source("Table to read:", "Bảng cần đọc:")),
+            file_form::variable_label(variable, &file_form::name_counts(variables)),
+            at + 1,
+            sources.len()
+        );
+        let pin = DraftPin::current(self)?;
+        let owner = picker.cancel.clone();
+        let choose = Rc::new(
+            move |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+                if !w.is_window_active() || !pin.matches(s) {
+                    return;
+                }
+                if let Some(picker) = s.picker.as_mut().filter(|picker| {
+                    picker.cancel == owner
+                        && picker.searching()
+                        && picker.table_choice_focus.is_rendered(w)
+                }) {
+                    picker.table_choice = Some(next.clone());
+                    c.notify();
+                }
+            },
+        );
+        let key = choose.clone();
+        Some(
+            button(theme, "picker-table-choice")
+                .debug_selector(|| "picker-table-choice".into())
+                .track_focus(&picker.table_choice_focus)
+                .key_context("ActivateChoice")
+                .aria_label(label.clone())
+                .aria_description(locale.label(Msg::Source(
+                    "Press to read the next table that has defined columns.",
+                    "Nhấn để đọc bảng kế tiếp đã khai báo cột.",
+                )))
+                .min_w_0()
+                .px_2()
+                .child(div().min_w_0().truncate().child(label))
+                .on_click(cx.listener(move |s, _, w, c| choose(s, w, c)))
+                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c)))
+                .into_any_element(),
+        )
+    }
+
     pub(in crate::studio) fn saved_table_properties(
         &self,
         draft: &Draft,
@@ -53,17 +166,7 @@ impl Studio {
         let Action::Catalog(node) = action else {
             return None;
         };
-        if action.version() != 1
-            || !matches!(
-                action.id(),
-                "data.filter"
-                    | "data.validate"
-                    | "data.sort"
-                    | "data.group"
-                    | "data.deduplicate"
-                    | "data.join"
-            )
-        {
+        if action.version() != 1 || !TABLE_STEPS.contains(&action.id()) {
             return None;
         }
         let join = action.id() == "data.join";
@@ -95,27 +198,13 @@ impl Studio {
             let var = vars.iter().find(|v| &v.id == id)?;
             panel = panel.child(file_form::variable_label(var, &names));
             active = active.filter(|a| {
-                (action.id() != "data.sort" || &a.table == id)
-                    && a.attachment
-                        .describe_schema(draft.document(), &self.document_session, id)
-                        .is_ok()
+                a.attachment
+                    .describe_schema(draft.document(), &self.document_session, id)
+                    .is_ok()
             });
         }
         let Some(active) = active else {
-            let message = if action.id() == "data.sort"
-                && self
-                    .tabular_metadata
-                    .as_ref()
-                    .is_some_and(|a| a.pin.matches(self))
-            {
-                Msg::Source(
-                    "Sort needs this input to be the first table defined in the session. Reopen the saved file and define its columns first.",
-                    "Sort cần bảng đầu vào này được khai báo đầu tiên trong phiên. Hãy mở lại tệp đã lưu và khai báo cột của bảng này trước.",
-                )
-            } else {
-                DEFINE
-            };
-            return Some(panel.child(self.locale.label(message)).into_any_element());
+            return Some(panel.child(self.locale.label(DEFINE)).into_any_element());
         };
         let receipt = active.lease.clone();
         let bounds = self.edit_all_bounds.clone();
@@ -224,6 +313,7 @@ impl Studio {
             attached.pin = pin;
             attached.lease = Rc::new(());
         }
+        self.remember_columns();
         if self
             .picker
             .as_ref()

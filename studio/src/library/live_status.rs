@@ -35,10 +35,7 @@ pub(super) fn library_matches(locale: Locale, entries: &[&Entry], listed: usize)
         "{} / {} {}",
         locale.quantity(matching),
         locale.quantity(listed),
-        locale.label(Msg::Source(
-            "Library actions match",
-            "hành động trong thư viện phù hợp",
-        )),
+        locale.label(Msg::Source("actions match", "hành động phù hợp",)),
     );
     if view_only == 0 {
         matches

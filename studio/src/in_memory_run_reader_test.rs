@@ -20,9 +20,6 @@ fn run_draft(
     test.run_until_parked();
     test.simulate_keystrokes("ctrl-f5");
     test.run_until_parked();
-    let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-    test.simulate_click(submit.center(), Default::default());
-    test.run_until_parked();
     (studio, test)
 }
 

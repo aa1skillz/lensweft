@@ -23,7 +23,7 @@ pub enum Test<'a> {
 }
 
 impl Test<'_> {
-    fn matches(self, value: &str) -> bool {
+    pub(crate) fn matches(self, value: &str) -> bool {
         match self {
             Self::Equal(text) => value == text,
             Self::NotEqual(text) => value != text,

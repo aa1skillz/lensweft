@@ -1,0 +1,106 @@
+//! Whether this version can run a step or only edit it. The runtime's own
+//! registry is the one source: Studio keeps no list of its own. This informs.
+//! It never lets a step run; every run still checks the whole workflow.
+use super::*;
+use lensweft_editor::WorkflowDocument;
+use lensweft_runtime::runtime_v1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::studio) enum RunSupport {
+    Runs,
+    EditOnly,
+    /// The action runs, but not with a value that this step holds.
+    ValueRefused,
+}
+
+impl RunSupport {
+    fn when(runs: bool) -> Self {
+        if runs { Self::Runs } else { Self::EditOnly }
+    }
+
+    pub(in crate::studio) fn of(entry: &Entry) -> Self {
+        Self::when(if entry.is_loop() {
+            runtime_v1::is_supported_control(entry.id)
+        } else {
+            runtime_v1::is_supported(entry.id, entry.version)
+        })
+    }
+
+    pub(in crate::studio) fn of_node(document: &WorkflowDocument, node: &Node) -> Self {
+        if let Node::Action { action, .. } = node
+            && runtime_v1::refused_option(document, action).is_some()
+        {
+            return Self::ValueRefused;
+        }
+        Self::when(match node {
+            Node::Action { action, .. } => runtime_v1::is_supported(action.id(), action.version()),
+            Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
+            Node::ForEach { .. } => runtime_v1::is_supported_control(crate::catalog::LOOP_ID),
+        })
+    }
+
+    pub(in crate::studio) fn runs(self) -> bool {
+        self == Self::Runs
+    }
+
+    pub(in crate::studio) const fn sentence(self) -> Msg {
+        match self {
+            Self::Runs => Msg::Source("Runs in this version", "Chạy được ở phiên bản này"),
+            Self::EditOnly => Msg::Source(
+                "This version can edit this step but not run it yet",
+                "Phiên bản này sửa được bước này nhưng chưa chạy được",
+            ),
+            Self::ValueRefused => Msg::Source(
+                "This version cannot run this step with the values it has now",
+                "Phiên bản này không chạy được bước này với các giá trị hiện tại",
+            ),
+        }
+    }
+
+    pub(in crate::studio) const fn short(self) -> Msg {
+        match self {
+            Self::Runs => self.sentence(),
+            Self::EditOnly => Msg::Source("Edit only", "Chỉ sửa"),
+            Self::ValueRefused => {
+                Msg::Source("Cannot run as set", "Chưa chạy được với giá trị này")
+            }
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Runs => Icon::Start,
+            Self::EditOnly | Self::ValueRefused => Icon::CannotRun,
+        }
+    }
+
+    /// The mark at the end of a Library row. Words here would cut most action
+    /// names; the row's description and tooltip carry the sentence.
+    pub(super) fn row_mark(self, theme: Theme) -> impl IntoElement {
+        self.icon().glyph(theme.muted).size(px(12.))
+    }
+
+    /// The line under a step's name in Properties.
+    pub(in crate::studio) fn line(self, theme: Theme, locale: Locale) -> Stateful<Div> {
+        let text = locale.label(self.sentence());
+        div()
+            .id("properties-support-notice")
+            .debug_selector(|| "r4-properties-support-notice".into())
+            .role(Role::Label)
+            .aria_label(text)
+            .flex()
+            .items_start()
+            .gap_1()
+            .min_w_0()
+            .text_size(px(metrics::CAPTION))
+            .text_color(rgb(theme.muted))
+            .child(
+                self.icon()
+                    .glyph(theme.muted)
+                    .size(px(12.))
+                    .flex_none()
+                    .mt(px(2.)),
+            )
+            .child(div().min_w_0().flex_1().child(text))
+    }
+}

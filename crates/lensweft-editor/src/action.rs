@@ -2528,7 +2528,10 @@ impl Action {
                 let prior = crate::prior_text::flow_consumer_type(node.id, node.version, field.key);
                 if let Some(expected) = prior.filter(|ty| {
                     matches!(field.role, Role::Input | Role::VariableInput)
-                        && ty.matches(&field.ty)
+                        && (ty.matches(&field.ty)
+                            // Computed Text can fill a path. Any other type
+                            // follows the ordinary FilePath rules below.
+                            || field.ty == FieldType::FilePath && variable.ty == *ty)
                         && (variable.scope != Scope::Input
                             || matches!(ty, Scalar::List | Scalar::Json))
                 }) {

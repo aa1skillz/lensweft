@@ -1,42 +1,46 @@
 use super::ReadError;
-use std::fs::File;
+use std::{fs::File, time::SystemTime};
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Stamp {
     pub identity: [u8; 24],
-    modified: std::time::SystemTime,
+    pub modified: SystemTime,
     pub change: (i64, i64),
+}
+
+/// `identity` names the folder. `modified` moves when a name in it changes.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct FolderStamp {
+    pub identity: [u8; 24],
+    modified: SystemTime,
+}
+
+/// The open handles that keep a verified folder in place.
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+pub(crate) struct Folder {
+    guards: Vec<File>,
 }
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{acquire, open_content, read, verify, verify_selection};
+pub(crate) use linux::{
+    acquire, acquire_folder, acquire_in, folder_path, open_content, ordinary, presence, read,
+    verify, verify_folder, verify_selection,
+};
 #[cfg(not(target_os = "linux"))]
 pub(crate) use verify as verify_selection;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{acquire, open_content, read, verify};
-
+pub(crate) use windows::{
+    acquire, acquire_folder, acquire_in, folder_path, open_content, ordinary, presence, read,
+    verify, verify_folder,
+};
 #[cfg(not(any(target_os = "linux", windows)))]
-pub(crate) fn verify(
-    _: &File,
-    _: &str,
-    _: usize,
-    _: &crate::Check<'_>,
-) -> Result<Stamp, ReadError> {
-    Err(ReadError::UnverifiedPath)
-}
+mod other;
 #[cfg(not(any(target_os = "linux", windows)))]
-pub(crate) fn read(_: &File, _: &mut [u8], _: u64) -> Result<usize, ReadError> {
-    Err(ReadError::UnverifiedPath)
-}
-
-#[cfg(not(any(target_os = "linux", windows)))]
-pub(crate) fn acquire(_: &str, _: &crate::Check<'_>) -> Result<File, ReadError> {
-    Err(ReadError::UnverifiedPath)
-}
+pub(crate) use other::*;
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[test]

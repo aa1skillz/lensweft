@@ -11,6 +11,7 @@ use crate::workflow::{
     absolute_destination, decode_owned, deduplicate_binding as dedup,
     group_join::{group, join},
     predicate, read_regular, sort_binding, v1, JsonLiteral, OpenedWorkflow, WorkflowError,
+    MAX_WORKFLOW_BYTES,
 };
 use crate::{Action, Bindings, CatalogAction, Id, Input, Node, WorkflowDocument};
 
@@ -20,6 +21,15 @@ pub fn open_for_authoring(path: impl AsRef<Path>) -> Result<OpenedWorkflow, Work
     let path = absolute_destination(path.as_ref())?;
     let bytes = read_regular(&path)?;
     decode_owned(bytes, Some(path), true)
+}
+
+/// The same exact v1 forms from pinned bytes, for a run of this revision. The
+/// column identities stay untrusted: the host must still resolve each one.
+pub fn decode_for_run(bytes: &[u8]) -> Result<OpenedWorkflow, WorkflowError> {
+    if bytes.len() > MAX_WORKFLOW_BYTES {
+        return Err(WorkflowError::TooLarge);
+    }
+    decode_owned(bytes.to_vec(), None, true)
 }
 
 fn literal(node: &CatalogAction, key: &str, kind: &str) -> Option<String> {

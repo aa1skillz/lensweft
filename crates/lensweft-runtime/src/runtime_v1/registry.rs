@@ -16,6 +16,8 @@ pub(super) enum Family {
     Structured,
     Compare,
     Transform,
+    Table,
+    Read,
 }
 
 use Family::*;
@@ -66,6 +68,18 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("text.repeat", 1, TextIndex),
     ("text.pad", 1, TextIndex),
     ("text.count", 1, TextIndex),
+    ("data.filter", 1, Table),
+    ("data.validate", 1, Table),
+    ("data.sort", 1, Table),
+    ("data.group", 1, Table),
+    ("data.deduplicate", 1, Table),
+    ("data.join", 1, Table),
+    ("csv.read", 1, Read),
+    ("excel.read_file", 1, Read),
+    ("file.read_text", 1, Read),
+    ("file.info", 1, Read),
+    ("file.exists", 1, Read),
+    ("file.list", 1, Read),
 ];
 
 pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
@@ -75,24 +89,59 @@ pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
         .map(|&(_, _, family)| family)
 }
 
-/// Whether this exact action profile has an in-memory adapter. Admission still
-/// requires a pinned document, valid bindings, available inputs and budget.
+/// Whether this version can run this exact action profile: the one answer for
+/// every caller. Admission of a run still requires a pinned document, valid
+/// bindings, available inputs, budget, and for a read step the user's grant.
 pub fn is_supported(id: &str, version: u32) -> bool {
     resolve(id, version).is_some()
 }
 
+/// Whether a run of this profile also needs something only the host can give:
+/// a file or folder the user confirmed, or the column names behind saved identities. `run_with` accepts them.
+pub fn needs_host(id: &str, version: u32) -> bool {
+    matches!(resolve(id, version), Some(Table | Read))
+}
+
+/// Whether some saved values of this profile are refused by name.
+pub(super) fn has_limited_options(id: &str, version: u32) -> bool {
+    matches!(resolve(id, version), Some(DateParse | DateFormat | Read))
+}
+
+/// Whether the run plan interprets this control itself. The same limits apply.
+pub fn is_supported_control(id: &str) -> bool {
+    matches!(id, "control.if" | "control.for_each")
+}
+
 #[test]
-fn support_is_exact_unique_and_only_for_pure_catalog_profiles() {
+fn supported_controls_are_exact_catalog_controls_and_never_actions() {
+    use lensweft_catalog::{Kind, ENTRIES};
+    let supported: Vec<_> = ENTRIES
+        .iter()
+        .filter(|entry| is_supported_control(entry.id))
+        .inspect(|entry| assert!(matches!(entry.kind, Kind::Control(_))))
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(supported, ["control.for_each", "control.if"]);
+    assert!(!supported.iter().any(|id| is_supported(id, 1)));
+}
+
+#[test]
+fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
     use lensweft_catalog::{Effect, Kind, ENTRIES};
     let mut profiles = std::collections::HashSet::new();
-    for &(id, version, _) in REGISTRY {
+    for &(id, version, family) in REGISTRY {
         assert!(profiles.insert((id, version)));
         let Kind::Action(action) = &lensweft_catalog::resolve(id, Some(version)).unwrap().kind
         else {
             panic!("expected action {id}");
         };
-        assert_eq!(action.effect, Effect::Pure);
-        assert!(action.capabilities.is_empty());
+        if matches!(family, Read) {
+            assert_eq!(action.effect, Effect::Read);
+            assert_eq!(action.capabilities, ["file.read"]);
+        } else {
+            assert_eq!(action.effect, Effect::Pure);
+            assert!(action.capabilities.is_empty());
+        }
         assert!(is_supported(id, version));
     }
     for entry in ENTRIES {

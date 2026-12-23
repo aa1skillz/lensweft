@@ -97,8 +97,6 @@ fn loop_run_names_nested_items_and_keeps_values_withheld(app: &mut TestAppContex
         let draft = loop_run_draft("a,b", "p,q,HIDDEN");
         let (studio, test) = loop_mount(app, draft, locale, extent);
         test.simulate_keystrokes("ctrl-f5");
-        loop_draw(test);
-        test.simulate_keystrokes("enter");
         loop_finish(test);
         studio.read_with(test, |s, _| {
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
@@ -148,8 +146,6 @@ fn loop_run_empty_list_says_no_items(app: &mut TestAppContext) {
         };
         let (studio, test) = loop_mount(app, Draft::new(workflow), locale, (1440., 900.));
         test.simulate_keystrokes("ctrl-f5");
-        loop_draw(test);
-        test.simulate_keystrokes("enter");
         loop_finish(test);
         let progress = studio.read_with(test, |s, _| s.run_loop_progress(&Id::new("outer").unwrap()));
         assert_eq!(
@@ -167,8 +163,6 @@ fn loop_run_failure_names_step_and_item(app: &mut TestAppContext) {
         let draft = loop_run_draft(&format!("a,{big}"), "p,q");
         let (studio, test) = loop_mount(app, draft, locale, extent);
         test.simulate_keystrokes("ctrl-f5");
-        loop_draw(test);
-        test.simulate_keystrokes("enter");
         loop_finish(test);
         let expected = match locale {
             Locale::En => "item 2 of 2",
@@ -203,7 +197,8 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         let draft = loop_run_draft("a,b,c", "p");
         let before = draft.workflow_bytes();
         let (studio, test) = loop_mount(app, draft, locale, extent);
-        test.simulate_keystrokes("ctrl-f5");
+        // Open setup itself: Run would start this workflow before it is held.
+        open_run_setup(&studio, test);
         loop_draw(test);
         let (reached, worker_reached) = mpsc::channel();
         let (resume, worker_resume) = mpsc::channel();
@@ -290,8 +285,6 @@ fn loop_run_limit_names_the_loop_in_plain_words(app: &mut TestAppContext) {
         let draft = loop_run_draft(&many, &many);
         let (_studio, test) = loop_mount(app, draft, locale, (1440., 900.));
         test.simulate_keystrokes("ctrl-f5");
-        loop_draw(test);
-        test.simulate_keystrokes("enter");
         loop_finish(test);
         let shown = loop_tree(test);
         let expected = match locale {

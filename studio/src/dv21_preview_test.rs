@@ -16,12 +16,11 @@ use std::{
     path::Path,
 };
 
-const AXES: [(&str, Msg); 5] = [
-    ("ea-support-catalog", Msg::EaCatalogDefined),
-    ("ea-support-authoring", Msg::EaAuthoringScoped),
-    ("ea-support-backend", Msg::EaBackendPortableOnly),
-    ("ea-support-simulation", Msg::EaSimulationNotEnabled),
-    ("ea-support-run", Msg::EaRunNeedsPreflight),
+const AXES: [&str; 4] = [
+    "ea-support-action",
+    "ea-support-step",
+    "ea-support-effect",
+    "ea-support-run",
 ];
 
 fn id(name: &str) -> Id {
@@ -209,7 +208,7 @@ fn reveal_support_toggle(cx: &mut VisualTestContext) {
 }
 
 fn open_support(cx: &mut VisualTestContext) {
-    for (axis, _) in AXES {
+    for axis in AXES {
         assert!(
             cx.debug_bounds(axis).is_none(),
             "passive details initially collapsed: {axis}"
@@ -224,7 +223,7 @@ fn close_support(cx: &mut VisualTestContext) {
     // Native keyboard activation of the same focused disclosure.
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    for (axis, _) in AXES {
+    for axis in AXES {
         assert!(
             cx.debug_bounds(axis).is_none(),
             "passive details collapse: {axis}"
@@ -233,18 +232,38 @@ fn close_support(cx: &mut VisualTestContext) {
     support_wheel(cx, px(1000.));
 }
 
-fn axes(cx: &mut VisualTestContext, locale: Locale) {
+/// These gates are about the full form behind the row's own field.
+fn full_form(cx: &mut VisualTestContext) {
+    cx.update(|w, app| {
+        let studio = w.root::<Studio>().flatten().expect("Studio window");
+        studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
+    });
+}
+
+fn axes(cx: &mut VisualTestContext, locale: Locale, action: &str) {
     assert!(cx.debug_bounds("properties-role-heading-0").is_some());
     open_support(cx);
     let viewport = bounds(cx, "properties-scroll");
-    for (axis, label) in AXES {
+    for axis in AXES {
         let row = bounds(cx, axis);
         assert!(row.size.height > px(0.), "{axis} laid out");
         assert!(row.left() >= viewport.left() && row.left() < viewport.right());
-        let rendered_copy = locale.label(label);
-        assert!(!rendered_copy.is_empty());
-        eprintln!("DV21 axis {axis}: {rendered_copy} bounds={row:?}");
+        eprintln!("DV21 axis {axis} bounds={row:?}");
     }
+    // Exact identity stays reachable behind the plain words.
+    assert!(a11y_has(
+        cx,
+        locale.label(Msg::Source("Workflow revision", "Bản sửa quy trình"))
+    ));
+    assert!(a11y_has(cx, action));
+    // The mark is information, not permission.
+    assert!(a11y_has(
+        cx,
+        locale.label(Msg::Source(
+            "Runs in this version. Each run first checks the whole workflow.",
+            "Chạy được ở phiên bản này. Mỗi lần chạy đều kiểm tra toàn bộ quy trình trước.",
+        ))
+    ));
     close_support(cx);
     // Context is only authoring: no execution detail, command, or forced floating host.
     for unavailable in [
@@ -322,9 +341,10 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
     select(cx, "outline-trim", 0);
     cx.simulate_keystrokes("alt-3");
     ensure_properties(cx);
-    axes(cx, Locale::En);
+    axes(cx, Locale::En, "text.trim");
 
     click(cx, "file-edit-0");
+    full_form(cx);
     assert!(a11y_has(cx, Locale::En.label(Msg::EaModeValue)));
     click(cx, "ea-text-mode-0");
     assert!(a11y_has(cx, Locale::En.label(Msg::EaModeVariable)));
@@ -336,6 +356,7 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
     click(cx, "cancel-insert");
 
     click(cx, "file-edit-0");
+    full_form(cx);
     click(cx, "ea-text-mode-0");
     click(cx, "ea-text-variable-0");
     click(cx, "ea-text-variable-0");
@@ -350,15 +371,16 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
 
     select(cx, "outline-replace", 1);
     ensure_properties(cx);
-    axes(cx, Locale::En);
+    axes(cx, Locale::En, "text.replace");
     assert!(
         cx.debug_bounds("file-edit-3").is_some(),
         "Replace's distinct output row"
     );
     select(cx, "outline-month", 2);
     ensure_properties(cx);
-    axes(cx, Locale::En);
+    axes(cx, Locale::En, "date.boundary");
     click(cx, "file-edit-1");
+    full_form(cx);
     assert!(cx.debug_bounds("date-boundary-choice").is_some());
     click(cx, "cancel-insert");
 
@@ -445,8 +467,9 @@ fn preview_properties_support_matrix_is_localized_and_read_only(cx: &mut TestApp
                 cx.run_until_parked();
                 select(cx, "outline-trim", 0);
                 ensure_properties(cx);
-                axes(cx, locale);
+                axes(cx, locale, "text.trim");
                 click(cx, "file-edit-0");
+                full_form(cx);
                 assert!(a11y_has(cx, locale.label(Msg::EaModeValue)));
                 click(cx, "ea-text-mode-0");
                 assert!(a11y_has(cx, locale.label(Msg::EaModeVariable)));
@@ -511,7 +534,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
         });
         cx.run_until_parked();
     };
-    for (selector, message) in AXES {
+    for selector in AXES {
         let before = bounds(cx, selector);
         if before.top() < viewport.top() {
             wheel(cx, viewport.top() - before.top() + px(2.));
@@ -528,8 +551,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
             "{selector} {row:?} outside Properties viewport {viewport:?}"
         );
         eprintln!(
-            "DV21-COMPACT {selector} locale=vi theme=dark size=352x320 bounds={row:?} viewport={viewport:?} ({})",
-            Locale::Vi.label(message)
+            "DV21-COMPACT {selector} locale=vi theme=dark size=352x320 bounds={row:?} viewport={viewport:?}"
         );
     }
     close_support(cx);
@@ -541,6 +563,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
     let edit = bounds(cx, "file-edit-0");
     assert!(viewport.contains(&edit.center()));
     click(cx, "file-edit-0");
+    full_form(cx);
     assert!(a11y_has(cx, Locale::Vi.label(Msg::EaModeValue)));
     click(cx, "ea-text-mode-0");
     assert!(a11y_has(cx, Locale::Vi.label(Msg::EaModeVariable)));

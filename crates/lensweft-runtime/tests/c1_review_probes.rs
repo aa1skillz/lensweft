@@ -9,7 +9,7 @@ use lensweft_editor::{
     Variable, WorkflowDocument,
 };
 use lensweft_runtime::runtime_v1::{
-    is_supported, run, Failure, Phase, Request, RunReport, Terminal, Value,
+    is_supported, needs_host, run, Failure, Phase, Request, RunReport, Terminal, Value,
 };
 use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
@@ -779,7 +779,9 @@ fn every_registered_profile_is_covered_by_the_generator() {
         for version in 1..=3 {
             assert_eq!(
                 is_supported(entry.id, version),
-                ROWS.iter().any(|row| (row.0, row.1) == (entry.id, version)),
+                ROWS.iter().any(|row| (row.0, row.1) == (entry.id, version))
+                    // Table and read steps have their own tests with a host.
+                    || needs_host(entry.id, version),
                 "{} {version}",
                 entry.id
             );

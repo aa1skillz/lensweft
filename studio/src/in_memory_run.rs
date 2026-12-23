@@ -5,7 +5,7 @@ use gpui::Modifiers;
 use lensweft_editor::{Scalar, Scope};
 use lensweft_runtime::{
     run_control::{RunIdentity, StopProgress},
-    runtime_v1::{self, Phase, Request, RunReport, StepUpdate, Value},
+    runtime_v1::{self, Host, Phase, Request, RunKey, RunReport, StepUpdate, Value},
 };
 use lensweft_wait::Deadline;
 use sha2::{Digest, Sha256};
@@ -16,6 +16,9 @@ mod run_summary;
 
 #[path = "run_dock_tools.rs"]
 mod tools;
+
+#[path = "run_files.rs"]
+mod files;
 
 #[path = "in_memory_run_observer.rs"]
 mod observer;
@@ -114,6 +117,7 @@ pub(super) struct Panel {
     forced_compact: bool,
     dock_return: Option<FocusHandle>,
     inputs: Vec<RunInput>,
+    files: files::Files,
     validate_inputs: bool,
     unsupported_inputs: bool,
     authored_check: Option<field_check::Finding>,
@@ -350,6 +354,7 @@ impl Panel {
             self.inputs
                 .first()
                 .map(|input| input.field.focus_handle(c))
+                .or_else(|| self.files.first_focus())
                 .unwrap_or_else(|| {
                     if self.unsupported_inputs {
                         self.back.clone()
@@ -373,6 +378,8 @@ struct Active {
     missed_events: bool,
     loops: loop_progress::Position,
     sent_inputs: Vec<run_results::SentInput>,
+    /// The setup asked for nothing, so Run again starts at once.
+    direct: bool,
     summary: Option<run_summary::Summary>,
     requested_stop: bool,
     disconnected: bool,
@@ -978,11 +985,14 @@ impl Studio {
             }
             pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
         }
+        let files = files::Files::of(draft, self.locale, c);
         let referenced: Vec<_> = draft
             .document()
             .variables()
             .iter()
-            .filter(|v| v.scope == Scope::Input && references.contains(&v.id))
+            .filter(|v| {
+                v.scope == Scope::Input && references.contains(&v.id) && !files.covers(&v.id)
+            })
             .collect();
         // Only submit referenced host scalars. Lists and JSON are produced inside the run.
         let unsupported_inputs = referenced.len() > 256
@@ -1041,6 +1051,7 @@ impl Studio {
             .as_ref()
             .map(|finding| finding.focus.clone())
             .or_else(|| inputs.first().map(|input| input.field.focus_handle(c)))
+            .or_else(|| files.first_focus())
             .unwrap_or_else(|| {
                 if unsupported_inputs {
                     back.clone()
@@ -1068,6 +1079,7 @@ impl Studio {
             forced_compact: !Panel::can_expand(w),
             dock_return: None,
             inputs,
+            files,
             validate_inputs: false,
             unsupported_inputs,
             authored_check,
@@ -1089,6 +1101,26 @@ impl Studio {
         };
         w.focus(&focus, c);
         c.notify();
+    }
+
+    /// The user's Run: a workflow that asks for nothing starts at once. Any
+    /// Input, file or finding keeps the setup open, so a grant is never implied.
+    pub(super) fn run_in_memory(
+        &mut self,
+        view_pin: Option<&DraftPin>,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if self.in_memory.is_some() {
+            return;
+        }
+        self.open_in_memory(view_pin, w, c);
+        if self.in_memory.as_ref().is_some_and(|panel| {
+            panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
+        }) {
+            // Refuses by itself while a finding or an unsupported Input is open.
+            self.start_in_memory(w, c);
+        }
     }
 
     fn close_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -1135,14 +1167,7 @@ impl Studio {
             return;
         }
         self.close_in_memory(w, c);
-        self.open_in_memory(None, w, c);
-        if self
-            .in_memory
-            .as_ref()
-            .is_some_and(|panel| panel.active.is_none() && panel.inputs.is_empty())
-        {
-            self.start_in_memory(w, c);
-        }
+        self.run_in_memory(None, w, c);
     }
 
     fn invoke_in_memory_action(
@@ -1312,6 +1337,15 @@ impl Studio {
             ));
             inputs.insert(input.id.clone(), value);
         }
+        if let Some((row, focus)) = panel.files.missing() {
+            panel
+                .setup_scroll
+                .scroll_to_item(panel.inputs.len() + 1 + row);
+            w.focus(&focus, c);
+            self.in_memory = Some(panel);
+            c.notify();
+            return;
+        }
         let draft = self.document.editable().expect("matching draft pin");
         let Ok(wire) = draft.portable_test_wire() else {
             self.in_memory = Some(panel);
@@ -1333,6 +1367,42 @@ impl Studio {
             self.in_memory = Some(panel);
             return;
         };
+        let direct = panel.inputs.is_empty() && panel.files.is_empty();
+        let (grants, chosen) = match panel.files.grant(RunKey {
+            workflow_id: workflow.clone(),
+            revision,
+            revision_hash: hash,
+            generation: next.get(),
+        }) {
+            Ok(granted) => granted,
+            Err(focus) => {
+                w.focus(&focus, c);
+                self.in_memory = Some(panel);
+                c.notify();
+                return;
+            }
+        };
+        for input in chosen {
+            sent_inputs.push(run_results::SentInput::capture(
+                input.id.clone(),
+                &input.name,
+                if input.folder {
+                    "FolderPath"
+                } else {
+                    "FilePath"
+                },
+                &input.path,
+            ));
+            inputs.insert(
+                input.id,
+                if input.folder {
+                    Value::FolderPath(input.path)
+                } else {
+                    Value::FilePath(input.path)
+                },
+            );
+        }
+        let columns = self.run_columns();
         panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
@@ -1351,6 +1421,7 @@ impl Studio {
             missed_events: false,
             loops: loop_progress::Position::default(),
             sent_inputs,
+            direct,
             summary: None,
             requested_stop: false,
             disconnected: false,
@@ -1377,7 +1448,7 @@ impl Studio {
         #[cfg(test)]
         let threaded = pause.is_some();
         let worker = move || {
-            let result = runtime_v1::run_reporting(
+            let result = runtime_v1::run_with(
                 Request {
                     workflow: &wire,
                     workflow_id: &workflow,
@@ -1387,6 +1458,10 @@ impl Studio {
                     inputs: &inputs,
                     control: &control,
                     deadline,
+                },
+                Host {
+                    columns: &columns,
+                    files: &grants,
                 },
                 &|update| {
                     #[cfg(test)]
@@ -1905,7 +1980,7 @@ impl Studio {
         panel: &Panel,
         content: AnyElement,
         navigation: DockNavigation,
-        setup_scroll: Option<(ScrollHandle, usize, bool)>,
+        setup_scroll: Option<(ScrollHandle, usize)>,
     ) -> AnyElement {
         let DockNavigation {
             mut order,
@@ -1987,13 +2062,7 @@ impl Studio {
             .active
             .as_ref()
             .filter(|_| terminal && !compact)
-            .map(|active| {
-                (
-                    active.identity,
-                    panel.run_again.clone(),
-                    active.sent_inputs.is_empty(),
-                )
-            });
+            .map(|active| (active.identity, panel.run_again.clone(), active.direct));
         if !compact {
             order.insert(0, toggle.clone());
             if let Some((_, focus, _)) = &again {
@@ -2352,12 +2421,11 @@ impl Studio {
                         }) % active.len()
                     });
                     let (index, focus) = active[next];
-                    if let Some((scroll, inputs, has_history)) = &setup_scroll {
-                        if index > 0 && index <= *inputs {
-                            scroll.scroll_to_item(index - 1);
-                        } else if *has_history && index == *inputs + 1 {
-                            scroll.scroll_to_item(inputs + 1);
-                        }
+                    if let Some((scroll, inputs)) = &setup_scroll
+                        && index > 0
+                        && index <= *inputs
+                    {
+                        scroll.scroll_to_item(index - 1);
                     }
                     if let Some((slot, outer, inner, steps)) = &summary_nav
                         && let Some(index) = steps.iter().position(|step| step == focus)
@@ -2667,10 +2735,28 @@ impl Studio {
                 .filter(|_| active.is_none());
         let history_focus = panel.setup_history_focus.clone();
         let history_scroll = panel.setup_scroll.clone();
+        // Child places in the scrolled setup: inputs, files heading, files,
+        // the info line, then the history.
+        let first_file = panel.inputs.len() + 1;
+        let file_count = panel.files.len();
+        let mut rows: Vec<_> = panel
+            .files
+            .controls()
+            .map(|(row, focus)| (first_file + row, focus))
+            .collect();
+        let file_focus: Vec<_> = rows.iter().map(|(_, focus)| focus.clone()).collect();
+        if setup_history.is_some() {
+            let files = if file_count == 0 { 0 } else { file_count + 1 };
+            rows.push((
+                panel.inputs.len() + files + usize::from(!info.is_empty()),
+                history_focus.clone(),
+            ));
+        }
         // A live run has no text field, so its keys may scroll the steps.
         let live_scroll = panel.setup_scroll.clone();
         let order: Vec<_> = input_focus
             .into_iter()
+            .chain(file_focus)
             .chain(setup_history.is_some().then_some(history_focus.clone()))
             .chain(enabled.then_some(action_focus.clone()))
             .chain(Some(back.clone()))
@@ -2787,6 +2873,10 @@ impl Studio {
                                 )
                             })
                     }))
+                    .when(file_count > 0, |body| {
+                        body.child(self.run_file_heading(&panel.files, theme))
+                            .children(self.run_file_rows(&panel.files, theme, c))
+                    })
                     .when(!info.is_empty(), |body| {
                         body.child(div().id("runtime-v1-status").role(Role::Status).child(info))
                     })
@@ -2912,12 +3002,11 @@ impl Studio {
             c,
             panel,
             container.into_any_element(),
-            DockNavigation::new(order),
-            Some((
-                panel.setup_scroll.clone(),
-                panel.inputs.len(),
-                setup_history.is_some(),
-            )),
+            DockNavigation {
+                rows: Some((panel.setup_scroll.clone(), rows)),
+                ..DockNavigation::new(order)
+            },
+            Some((panel.setup_scroll.clone(), panel.inputs.len())),
         )
     }
 }
@@ -2949,6 +3038,13 @@ mod tests {
     include!("review3_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("in_memory_run_observer_test.rs");
+    include!("run_files_test.rs");
+
+    /// Run setup without starting, which the user's Run skips when the
+    /// workflow asks for nothing. Tests set the hooks of a run in it.
+    fn open_run_setup(studio: &Entity<Studio>, test: &mut VisualTestContext) {
+        studio.update_in(test, |s, w, c| s.open_in_memory(None, w, c));
+    }
 
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
@@ -3039,7 +3135,7 @@ mod tests {
                 )
             };
             let before = studio.read_with(test, snapshot);
-            test.simulate_keystrokes("ctrl-f5");
+            open_run_setup(&studio, test);
             draw(test);
             let (hold, limit) = studio.read_with(test, |s, _| {
                 let p = s.in_memory.as_ref().unwrap();
@@ -3281,8 +3377,6 @@ mod tests {
             assert!(test.debug_bounds("r4-run-terminal-mark-first").is_none());
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
-            let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-            test.simulate_click(submit.center(), Default::default());
             for _ in 0..16 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
@@ -3734,12 +3828,7 @@ mod tests {
             draw(test);
             let before = studio.read_with(test, snapshot);
             assert_eq!(before.0, wire);
-            if locale == Locale::En {
-                let hit = test.debug_bounds("runtime-v1-run").unwrap();
-                test.simulate_click(hit.center(), Modifiers::default());
-            } else {
-                test.simulate_keystrokes("ctrl-f5");
-            }
+            open_run_setup(&studio, test);
             draw(test);
             let (old_launch, old_back) = studio.read_with(test, |s, _| {
                 let panel = s.in_memory.as_ref().unwrap();
@@ -3941,7 +4030,7 @@ mod tests {
                 test.simulate_keystrokes("shift-f5 escape");
                 draw(test);
                 assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
-                test.simulate_keystrokes("ctrl-f5");
+                open_run_setup(&studio, test);
                 draw(test);
                 if toolbar_stop {
                     studio.update_in(test, |s, w, c| {
@@ -4116,7 +4205,7 @@ mod tests {
                             .is_some()
                     );
                 });
-                test.simulate_keystrokes("ctrl-f5");
+                open_run_setup(&studio, test);
                 draw(test);
                 assert!(test.debug_bounds("run-session-history").is_some());
                 assert!(test.debug_bounds("run-history-attempt-1").is_some());
@@ -4537,7 +4626,7 @@ mod tests {
             );
             assert!(test.debug_bounds("run-results-reading").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
-            test.simulate_keystrokes("ctrl-f5");
+            open_run_setup(&studio, test);
             draw(test);
             assert!(test.debug_bounds("run-session-history").is_some());
             // TestApp debug selectors are &'static. Resolve only actual
@@ -4668,7 +4757,7 @@ mod tests {
                 assert!(s.in_memory_history.is_none());
             });
             draw(test);
-            test.simulate_keystrokes("ctrl-f5");
+            open_run_setup(&studio, test);
             draw(test);
             assert!(test.debug_bounds("run-session-history").is_none());
             assert!(
@@ -4988,8 +5077,6 @@ mod tests {
             let before = studio.read_with(test, snapshot);
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
-            let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-            test.simulate_click(submit.center(), Modifiers::default());
             for _ in 0..10 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
@@ -5180,7 +5267,7 @@ mod tests {
                 generation
             );
             if locale == Locale::En {
-                test.simulate_keystrokes("ctrl-f5");
+                open_run_setup(&studio, test);
             } else {
                 test.simulate_click(recheck.center(), Modifiers::default());
             }
@@ -5516,10 +5603,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            assert!(test.debug_bounds("runtime-v1-submit").is_none());
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
-                before.2
+                before.2 + 1,
+                "nothing to ask, so Run starts"
             );
         }
     }
@@ -5659,10 +5747,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
+            assert!(test.debug_bounds("runtime-v1-submit").is_none());
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
-                before.2
+                before.2 + 1,
+                "nothing to ask, so Run starts"
             );
         }
     }

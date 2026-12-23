@@ -43,8 +43,6 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
         test.run_until_parked();
         test.simulate_keystrokes("ctrl-f5");
         test.run_until_parked();
-        let point = test.debug_bounds("runtime-v1-submit").unwrap().center();
-        test.simulate_click(point, Default::default());
         for _ in 0..16 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
@@ -73,10 +71,11 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
                     "number.add v1",
                     "var.set v2",
                     "data.extract_json v2",
+                    "file.read_text v1",
                 ] {
                     assert!(ax.contains(profile), "{profile}");
                 }
-                assert!(!ax.contains("file.read_text v1"));
+                assert!(!ax.contains("file.write_text v1"));
             }
             let summary = active.summary.as_ref().unwrap();
             assert_eq!(summary.steps.len(), ordinal.min(256));
@@ -175,8 +174,6 @@ fn refused_date_option_names_the_field_to_clear(app: &mut TestAppContext) {
         test.run_until_parked();
         test.simulate_keystrokes("ctrl-f5");
         test.run_until_parked();
-        let point = test.debug_bounds("runtime-v1-submit").unwrap().center();
-        test.simulate_click(point, Default::default());
         for _ in 0..16 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
