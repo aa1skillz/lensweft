@@ -20,11 +20,13 @@ Only items present in this repository are listed. Each links to the document tha
 
 ## Runnable workflows increment (2026-12-23)
 
-Delta to the list above, recorded in the pull request that carries this section. The rest of this file still describes the earlier `main`.
+Delta to the list above: merged as [PR #212](https://github.com/aa1skillz/lensweft/pull/212), extended by the pull request that carries this text. The rest of this file still describes the earlier `main`.
 
 - **Pure Runtime**: `runtime_v1` admits and runs 45 pure action profiles over typed values (Text, Boolean, Integer, Date, JSON, List of Text), typed If and `ForEach` loops, with item, step, size, Stop and deadline limits. It reads only its typed inputs and produces only its report: no file, network or application effect.
 - **Editor**: saved loops, typed literals that would be respelled open read-only with their original bytes, and table steps can be authored and re-edited against real columns. Table steps have authoring only; they do not run.
-- **Studio**: 34 more Library rows, typed run inputs, run results and summary, workspace layout, recent workflows, table step forms. Loops can be opened, run and inspected; authoring a loop in Studio is not part of this increment.
+- **Studio**: 34 more Library rows, typed run inputs, run results and summary, workspace layout, recent workflows, table step forms. Loops can be added, edited, moved, copied, deleted, run and followed by item number. Long results open in a paged reader, a run can be watched step by step, and the condition of a saved typed If can be changed in Properties.
+- **JSON preview core** ([PR #211](https://github.com/aa1skillz/lensweft/pull/211)): selection, projection and disclosure rules; no Studio view yet.
+- **UI direction** (Owner, 2026-12-23): the R3 and R4 visual references no longer bind Studio. Layout, components and libraries are the Integrator's choice. Shared model, typed commands, one undo per change, non-mutating previews, accessibility and EN/VI still hold.
 - **Refused by design**: a non-empty `timezone` or `locale` on Date parse and Date format, because the Catalog defines no vocabulary for them.
 - **NOT TESTED**: interactive Windows 11, screen readers, IME, DPI and Office. G2 and D100 are unchanged.
 
