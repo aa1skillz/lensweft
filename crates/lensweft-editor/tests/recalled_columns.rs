@@ -110,7 +110,7 @@ fn open(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
 /// The same, with the list and the item of a loop.
 fn open_with_loop(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
     let texts = vec![
-        json!({"id":"parts","name":"parts","type":"List<Text>","scope":"local"}),
+        json!({"id":"parts","name":"parts","type":"List","scope":"local"}),
         json!({"id":"part","name":"part","type":"Text","scope":"local"}),
     ];
     open_with(tables, body, texts)

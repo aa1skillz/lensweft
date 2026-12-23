@@ -42,7 +42,8 @@ pub(super) struct RecalledNames {
 }
 
 impl RecalledNames {
-    /// The names of the step being edited go first, so that they always fit.
+    /// In the order of the steps. If not all names fit, those of the step
+    /// being edited go first.
     pub(super) fn of(document: &WorkflowDocument, edited: Option<&Id>) -> Self {
         let mut found = Vec::new();
         steps(document.body().iter().collect(), &mut found);
@@ -69,17 +70,24 @@ impl RecalledNames {
             .filter(|(result, _)| writers.get(result) == Some(&1))
             .collect();
         let same_name = same_name_counts(&columns);
-        let mut names = Self::default();
-        for columns in [&edited, &columns] {
-            for column in columns {
-                if let Some(name) = column.saved_name() {
-                    let count = same_name.get(&(&column.table_id, name)).copied();
-                    names.at_least(&column.table_id, name, count.unwrap_or(1));
+        let collect = |order: &[&[ColumnRef]]| {
+            let mut names = Self::default();
+            for columns in order {
+                for column in *columns {
+                    if let Some(name) = column.saved_name() {
+                        let count = same_name.get(&(&column.table_id, name)).copied();
+                        names.at_least(&column.table_id, name, count.unwrap_or(1));
+                    }
+                }
+                for (result, source) in &passed {
+                    names.pass_on(result, source);
                 }
             }
-            for (result, source) in &passed {
-                names.pass_on(result, source);
-            }
+            names
+        };
+        let names = collect(&[&columns]);
+        if names.cut && !edited.is_empty() {
+            return collect(&[&edited, &columns]);
         }
         names
     }
