@@ -3200,9 +3200,7 @@ impl Studio {
                         .debug_selector(|| "edit-message-value".into())
                         .cursor_text()
                         .hover(|style| style.border_color(rgb(theme.accent)))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(EditMessage), cx)
-                        }),
+                        .on_click(cx.listener(|this, _, window, cx| this.edit_message(window, cx))),
                 )
                 .into_any_element()
         }
