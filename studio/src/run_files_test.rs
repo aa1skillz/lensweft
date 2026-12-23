@@ -648,4 +648,5 @@ mod run_files_journey {
     }
 
     include!("saved_columns_test.rs");
+    include!("edit_saved_tables_test.rs");
 }

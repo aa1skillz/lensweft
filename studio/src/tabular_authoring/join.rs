@@ -487,12 +487,15 @@ impl Studio {
             let caption = |side: usize, key: &ColumnRef| {
                 column_label(&c.columns[side], &state.ambiguous, key, locale)
             };
-            body = body.child(div().flex_none().child(format!(
-                "{}. {} ↔ {}",
-                i + 1,
-                caption(0, a),
-                caption(1, b)
-            )));
+            let pair = format!("{}. {} ↔ {}", i + 1, caption(0, a), caption(1, b));
+            body = body.child(
+                div()
+                    .id(("join-pair", i))
+                    .role(Role::Label)
+                    .aria_label(pair.clone())
+                    .flex_none()
+                    .child(pair),
+            );
         }
         body
     }
