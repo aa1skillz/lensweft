@@ -25,8 +25,8 @@ const NOT_TEXT: Msg = Msg::Source(
     "Không dùng được đường dẫn đó. Hãy chọn đường dẫn khác.",
 );
 const UNUSABLE_NAMES: Msg = Msg::Source(
-    "The header has a name that is too long or has a line break, or there are too many columns. Correct the file, or type the columns.",
-    "Dòng tiêu đề có tên quá dài hoặc có ngắt dòng, hoặc có quá nhiều cột. Hãy sửa tệp hoặc nhập tên cột.",
+    "The header has a name that is too long or has a line break, a Tab or another control character, or there are too many columns. Correct the file, or type the columns.",
+    "Dòng tiêu đề có tên quá dài hoặc có ngắt dòng, Tab hay ký tự điều khiển khác, hoặc có quá nhiều cột. Hãy sửa tệp hoặc nhập tên cột.",
 );
 
 /// What became of the last choice of a file in this dialog.
@@ -36,6 +36,9 @@ pub(super) enum FromFile {
     Idle,
     /// The system dialog is open, or the chosen file is being read.
     Opening(Rc<()>),
+    /// The same, but an edit has won. Its answer only ends the wait: until
+    /// then no second system dialog opens.
+    Dropped(Rc<()>),
     Listed {
         file: String,
         columns: usize,
@@ -43,6 +46,16 @@ pub(super) enum FromFile {
     },
     Refused(ReadError),
     Failed(Msg),
+}
+
+impl FromFile {
+    /// The user went on editing, so an open question gets no answer.
+    pub(super) fn edited(&mut self) {
+        *self = match std::mem::take(self) {
+            Self::Opening(ticket) | Self::Dropped(ticket) => Self::Dropped(ticket),
+            _ => Self::Idle,
+        };
+    }
 }
 
 impl SchemaColumns {
@@ -110,7 +123,10 @@ impl Studio {
         };
         if !window.is_window_active()
             || !editor.from_file_focus.is_rendered(window)
-            || matches!(editor.from_file, FromFile::Opening(_))
+            || matches!(
+                editor.from_file,
+                FromFile::Opening(_) | FromFile::Dropped(_)
+            )
             || !self.define_columns_request_is_current(&editor.request)
         {
             return;
@@ -180,23 +196,25 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let (theme, locale) = (self.theme(), self.locale);
-        let current = self
-            .variables
-            .as_ref()
-            .and_then(|form| form.schema_columns.as_ref())
-            .is_some_and(|editor| self.define_columns_request_is_current(&editor.request));
         let Some(editor) = self
             .variables
             .as_mut()
             .and_then(|form| form.schema_columns.as_mut())
             .filter(|editor| {
-                matches!(&editor.from_file, FromFile::Opening(open) if Rc::ptr_eq(open, ticket))
+                matches!(&editor.from_file, FromFile::Opening(open) | FromFile::Dropped(open)
+                    if Rc::ptr_eq(open, ticket))
             })
         else {
             return;
         };
+        // Text that an input method still marks is typing too.
+        let composing = editor
+            .rows
+            .iter()
+            .any(|row| row.caption.read(cx).is_composing());
+        let typed = composing || matches!(editor.from_file, FromFile::Dropped(_));
         match outcome {
-            _ if !current => editor.from_file = FromFile::Idle,
+            _ if typed => editor.from_file = FromFile::Idle,
             Err(state) => editor.from_file = state,
             Ok((names, path)) => {
                 let file = path
@@ -204,9 +222,14 @@ impl Studio {
                     .map(|name| run_results::readable(&name.to_string_lossy()))
                     .unwrap_or_default();
                 editor.take_names(names, file, theme, locale, cx);
-                // The keyboard goes on to the choice that is left to make.
+                // The keyboard goes on to the choice that is left to make,
+                // also when the control it was on went with the old rows.
                 if matches!(editor.from_file, FromFile::Listed { .. })
-                    && editor.from_file_focus.is_focused(window)
+                    && (editor.from_file_focus.is_focused(window)
+                        || !editor
+                            .tab_order(cx)
+                            .iter()
+                            .any(|focus| focus.is_focused(window)))
                 {
                     window.focus(&editor.apply.clone(), cx);
                 }
@@ -223,7 +246,7 @@ impl Studio {
     ) -> Option<Stateful<Div>> {
         let locale = self.locale;
         let (text, tone, role) = match &editor.from_file {
-            FromFile::Idle => return None,
+            FromFile::Idle | FromFile::Dropped(_) => return None,
             FromFile::Opening(_) => (
                 locale.label(Msg::Source("Opening…", "Đang mở…")).to_owned(),
                 theme.muted,

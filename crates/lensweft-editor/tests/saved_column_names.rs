@@ -3,8 +3,12 @@
 use lensweft_editor::workflow::{
     column_identity::{
         authoring_provider::{ColumnChange, ColumnSpec, NativeSortSchemaAttachment, SchemaChange},
+        metadata_reference::MetadataReference,
         saved, SortDirection, SortKey, MAX_SAVED_NAME_BYTES,
     },
+    deduplicate_binding::{build_deduplicate_literals, deduplicate_v1_fields, DeduplicateTables},
+    group_join::group::{build_group_literals, group_v1_fields},
+    predicate::{stage_predicate_from_proof, PredicateColumnClause, PredicateOperator},
     sort_binding::{build_sort_literal, saved_sort_keys, sort_authoring_fields, SortInsertion},
     OpenedWorkflow, WorkflowDraft,
 };
@@ -189,4 +193,100 @@ fn eight_keys_with_long_names_still_fit_one_step() {
     let mut columns = define(&mut draft, &session, &captions);
     sort(&mut draft, &session, &mut columns, "one", "first");
     assert_eq!(names(&draft.to_bytes().unwrap())[0].len(), 8);
+}
+
+/// The configuration of a step on the first `count` columns, if it fits.
+fn configured(step: &str, count: usize, name: impl Fn(usize) -> String) -> Option<String> {
+    let (mut draft, session) = (draft(), Rc::new(()));
+    let captions: Vec<_> = (0..count).map(name).collect();
+    let captions: Vec<_> = captions.iter().map(String::as_str).collect();
+    let mut columns = define(&mut draft, &session, &captions);
+    let (source, first, second) = (id("orders"), id("first"), id("second"));
+    let document = draft.editor().document();
+    let visit = columns.begin_sort_visit(document, &session).unwrap();
+    let lease = columns
+        .sort_lease(document, &session, &visit, &source)
+        .unwrap();
+    let proof = columns
+        .authenticated_schema(document, &session, &visit, &source, &lease)
+        .unwrap();
+    let choices = proof.text_column_choices().unwrap();
+    let keys: Vec<_> = choices.iter().map(|c| c.reference().clone()).collect();
+    match step {
+        "sort" => {
+            let keys: Vec<_> = keys
+                .into_iter()
+                .map(|column| SortKey {
+                    column,
+                    direction: SortDirection::Asc,
+                })
+                .collect();
+            build_sort_literal(document, &source, &proof, &keys).ok()
+        }
+        "filter" => {
+            let rules: Vec<_> = keys
+                .iter()
+                .map(|column| PredicateColumnClause {
+                    column,
+                    operator: PredicateOperator::Eq,
+                    text: "paid",
+                })
+                .collect();
+            let live = MetadataReference::from_live(&proof).unwrap();
+            stage_predicate_from_proof(document, &source, &live, Some(&proof), &rules).ok()
+        }
+        "group" => build_group_literals(
+            document,
+            group_v1_fields().unwrap(),
+            &source,
+            &second,
+            &proof,
+            &choices.iter().collect::<Vec<_>>(),
+            "count",
+        )
+        .ok()
+        .map(|literals| literals.keys().to_owned()),
+        _ => build_deduplicate_literals(
+            deduplicate_v1_fields().unwrap(),
+            document,
+            DeduplicateTables {
+                source: &source,
+                retained: &first,
+                duplicates: &second,
+            },
+            &keys,
+            "keep_first",
+            &proof,
+        )
+        .ok()
+        .map(|literals| literals.keys().to_string()),
+    }
+}
+
+/// A name of 81 bytes is never saved, so it shows what fits without names.
+/// Saved names must not lower that number, and a step has all names or none.
+#[test]
+fn names_never_lower_how_many_columns_a_step_can_use() {
+    for step in ["sort", "filter", "group", "deduplicate"] {
+        let mut most = [0; 3];
+        let mut dropped = false;
+        for count in 1..=16 {
+            let plain = configured(step, count, |n| format!("{n:02}{}", "x".repeat(79)));
+            let long = configured(step, count, |n| format!("{n:02}{}", "x".repeat(78)));
+            let quoted = configured(step, count, |n| format!("{n:02}{}", "\"".repeat(78)));
+            for (most, literal) in most.iter_mut().zip([&plain, &long, &quoted]) {
+                if literal.is_some() {
+                    *most = count;
+                }
+            }
+            if let Some(literal) = long {
+                let named = literal.matches(&"x".repeat(78)).count();
+                assert!(named == count || named == 0, "{step} {count}: {named}");
+                assert!(named == 0 || !dropped, "{step} {count}");
+                dropped |= named == 0;
+            }
+        }
+        assert!(dropped && most[0] > 7 && most[0] < 16, "{step} {most:?}");
+        assert_eq!(most, [most[0]; 3], "{step}");
+    }
 }

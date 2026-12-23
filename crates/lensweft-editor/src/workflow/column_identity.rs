@@ -29,6 +29,38 @@ fn saved_column_token(issued: &str, name: &str) -> String {
     format!("{issued}:{name}")
 }
 
+/// The issued identity and the name in a column token. Only the exact form of
+/// an issued identity can carry a name. A colon in any other token is part of
+/// that token.
+fn issued_and_name<'a>(provider_id: &str, token: &'a str) -> Option<(&'a str, &'a str)> {
+    let (issued, name) = token.split_once(':')?;
+    let serial = issued
+        .strip_prefix("column_")?
+        .strip_prefix(provider_id)?
+        .strip_prefix('_')?;
+    let exact = serial.len() == 16
+        && serial
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && !name.trim().is_empty()
+        && name.len() <= MAX_SAVED_NAME_BYTES;
+    exact.then_some((issued, name))
+}
+
+/// Encode the columns of one step with their names or, when the step has no
+/// room for all of them, without any. A step that lacks one name cannot run
+/// after reopening, so a part of the names would be of no use. A name never
+/// makes a step impossible.
+pub(super) fn encode_with_names<T, E>(
+    columns: &[ColumnRef],
+    encode: impl Fn(&[ColumnRef]) -> Result<T, E>,
+) -> Result<T, E> {
+    encode(columns).or_else(|_| {
+        let bare: Vec<_> = columns.iter().map(ColumnRef::without_name).collect();
+        encode(&bare)
+    })
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct ColumnRef {
     table_id: Id,
@@ -103,34 +135,41 @@ impl ColumnRef {
 
     /// Use this only within the already verified schema; it grants nothing.
     pub fn matches_column_id(&self, issued_column_id: &str) -> bool {
-        self.column_id == issued_column_id
-            || self
-                .issued_and_name()
-                .is_some_and(|(issued, _)| issued == issued_column_id)
+        self.column_id == issued_column_id || self.issued() == issued_column_id
+    }
+
+    /// The same column of the same schema revision, whatever name is saved.
+    pub fn same_identity(&self, other: &Self) -> bool {
+        self.same_snapshot(other) && self.issued() == other.issued()
+    }
+
+    /// The same identity, and not saved with two different names. A step that
+    /// had no room for its names still refers to its columns.
+    pub fn same_column(&self, other: &Self) -> bool {
+        self.same_identity(other)
+            && self
+                .saved_name()
+                .zip(other.saved_name())
+                .is_none_or(|(a, b)| a == b)
     }
 
     /// The column name this reference was saved with. It tells a run which
     /// header to look for and is no proof of any schema. A reference saved
     /// before names were kept, or with a longer name, has none.
     pub fn saved_name(&self) -> Option<&str> {
-        self.issued_and_name().map(|(_, name)| name)
+        issued_and_name(&self.provider_id, &self.column_id).map(|(_, name)| name)
     }
 
-    // Only the exact form of an issued identity can carry a name. A colon in
-    // any other token is part of that token.
-    fn issued_and_name(&self) -> Option<(&str, &str)> {
-        let (issued, name) = self.column_id.split_once(':')?;
-        let serial = issued
-            .strip_prefix("column_")?
-            .strip_prefix(self.provider_id.as_str())?
-            .strip_prefix('_')?;
-        let exact = serial.len() == 16
-            && serial
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            && !name.trim().is_empty()
-            && name.len() <= MAX_SAVED_NAME_BYTES;
-        exact.then_some((issued, name))
+    fn issued(&self) -> &str {
+        issued_and_name(&self.provider_id, &self.column_id)
+            .map_or(self.column_id.as_str(), |(issued, _)| issued)
+    }
+
+    fn without_name(&self) -> Self {
+        Self {
+            column_id: self.issued().into(),
+            ..self.clone()
+        }
     }
 }
 
@@ -247,8 +286,37 @@ impl AuthenticatedSchema<'_> {
         }
         self.columns
             .iter()
-            .find(|column| column.available && column.id == reference.column_id)?
+            .find(|column| column.available && self.is_column(column, reference))?
             .caption
+    }
+
+    /// Whether a reference of this very schema means this column. A name saved
+    /// with it must be the present one.
+    fn is_column(&self, column: &ColumnEvidence<'_>, reference: &ColumnRef) -> bool {
+        column.id == reference.column_id
+            || issued_and_name(self.provider_id, &column.id)
+                .is_some_and(|(issued, _)| issued == reference.column_id)
+    }
+
+    /// The same references with the present names. A step that was saved
+    /// without names gets them back as soon as they fit.
+    pub(super) fn with_names<'k>(
+        &self,
+        keys: impl IntoIterator<Item = &'k ColumnRef>,
+    ) -> Vec<ColumnRef> {
+        keys.into_iter()
+            .map(|key| {
+                let mut key = key.clone();
+                if let Some(column) = self
+                    .columns
+                    .iter()
+                    .find(|column| self.is_column(column, &key))
+                {
+                    key.column_id = column.id.to_string();
+                }
+                key
+            })
+            .collect()
     }
 }
 
@@ -356,13 +424,13 @@ fn verify_columns<'a>(
     current.verify_column_ids()?;
     let mut seen = HashSet::new();
     for requested in columns {
-        if unique_keys && !seen.insert(requested.column_id.as_str()) {
+        if unique_keys && !seen.insert(requested.issued()) {
             return Err(ColumnIdentityError::DuplicateKey);
         }
         let verified = current
             .columns
             .iter()
-            .find(|column| column.id == requested.column_id && column.available)
+            .find(|column| column.available && current.is_column(column, requested))
             .ok_or(ColumnIdentityError::ColumnUnavailable)?;
         if verified.kind != Scalar::Text || verified.nullable {
             return Err(ColumnIdentityError::UnsupportedColumn);

@@ -79,7 +79,9 @@ impl AuthoringMetadataProvider {
                 schema
                     .columns()
                     .iter()
-                    .find(|c| reference(self, table, schema, c).as_ref() == Some(key))
+                    .find(|c| {
+                        reference(self, table, schema, c).is_some_and(|live| live.same_column(key))
+                    })
                     .map(|c| c.spec().clone())
             })
             .collect()

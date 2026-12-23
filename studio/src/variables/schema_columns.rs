@@ -70,7 +70,7 @@ impl ColumnDraft {
                 .as_mut()
                 .and_then(|form| form.schema_columns.as_mut())
             {
-                editor.from_file = FromFile::Idle;
+                editor.from_file.edited();
             }
             cx.notify();
         });
@@ -214,6 +214,39 @@ impl SchemaColumns {
         self.rows
             .iter()
             .any(|row| row.caption.read(cx).is_composing())
+    }
+
+    /// Every control that is shown, in the order of Tab.
+    fn tab_order(&self, cx: &gpui::App) -> Vec<FocusHandle> {
+        let mut controls: Vec<_> = self.rows.iter().map(|row| row.row_focus.clone()).collect();
+        if let Some(i) = self.active {
+            controls.push(self.rows[i].caption.focus_handle(cx));
+            controls.extend(self.kinds.iter().cloned());
+            controls.push(self.nullable.clone());
+            if i > 0 {
+                controls.push(self.up.clone());
+            }
+            if i + 1 < self.rows.len() {
+                controls.push(self.down.clone());
+            }
+            if self.may_remove_column() {
+                controls.push(self.remove.clone());
+            }
+            if self.field_reset(cx).is_some() {
+                controls.push(self.reset_fields.clone());
+            }
+        }
+        if self.rows.len() < MAX_SESSION_SCHEMA_COLUMNS {
+            controls.push(self.add.clone());
+        }
+        if self.header.is_some() {
+            controls.push(self.from_file_focus.clone());
+        }
+        if self.can_undo && !self.dirty(cx) {
+            controls.push(self.undo.clone());
+        }
+        controls.extend([self.cancel.clone(), self.apply.clone()]);
+        controls
     }
 
     fn dirty(&self, cx: &gpui::App) -> bool {
@@ -456,7 +489,7 @@ impl Studio {
             .expect("checked schema draft");
         editor.error = None;
         // An edit also drops the answer of a file dialog that is still open.
-        editor.from_file = FromFile::Idle;
+        editor.from_file.edited();
         match action {
             SchemaAction::Select(token) => {
                 let Some(i) = editor
@@ -628,34 +661,7 @@ impl Studio {
         } else if key.key == "tab"
             && (key.modifiers == Modifiers::default() || key.modifiers == Modifiers::shift())
         {
-            let mut controls: Vec<_> = form.rows.iter().map(|row| row.row_focus.clone()).collect();
-            if let Some(i) = form.active {
-                controls.push(form.rows[i].caption.focus_handle(cx));
-                controls.extend(form.kinds.iter().cloned());
-                controls.push(form.nullable.clone());
-                if i > 0 {
-                    controls.push(form.up.clone());
-                }
-                if i + 1 < form.rows.len() {
-                    controls.push(form.down.clone());
-                }
-                if form.may_remove_column() {
-                    controls.push(form.remove.clone());
-                }
-                if form.field_reset(cx).is_some() {
-                    controls.push(form.reset_fields.clone());
-                }
-            }
-            if form.rows.len() < MAX_SESSION_SCHEMA_COLUMNS {
-                controls.push(form.add.clone());
-            }
-            if form.header.is_some() {
-                controls.push(form.from_file_focus.clone());
-            }
-            if form.can_undo && !form.dirty(cx) {
-                controls.push(form.undo.clone());
-            }
-            controls.extend([form.cancel.clone(), form.apply.clone()]);
+            let controls = form.tab_order(cx);
             let index = controls.iter().position(|focus| focus.is_focused(window));
             let next = match (index, key.modifiers.shift) {
                 (Some(i), false) => (i + 1) % controls.len(),

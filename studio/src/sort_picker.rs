@@ -8,10 +8,14 @@ use lensweft_editor::{
         column_identity::{
             ColumnRef, SortDirection, SortKey,
             authoring_provider::{
-                SortConsumerVisit, SortSavedStage, SortSchemaLease, StagedSavedSort,
+                SortConsumerVisit, SortControlIssue, SortSavedStage, SortSchemaLease,
+                StagedSavedSort,
             },
         },
-        sort_binding::{build_sort_literal, sort_authoring_fields, stage_sort_authoring},
+        sort_binding::{
+            SortBindingIssue, SortInsertIssue, build_sort_literal, sort_authoring_fields,
+            stage_sort_authoring,
+        },
     },
 };
 
@@ -24,6 +28,10 @@ const INCOMPLETE: Msg = Msg::Source(
 const REFUSED: Msg = Msg::Source(
     "The existing Sort contract refused this configuration. No change was saved.",
     "Cấu hình không đáp ứng điều kiện của Sắp xếp. Không có thay đổi được lưu.",
+);
+const TOO_LARGE: Msg = Msg::Source(
+    "These sort keys do not fit in one step. Remove a key.",
+    "Các khóa sắp xếp này không vừa một bước. Hãy bỏ bớt một khóa.",
 );
 const MAX_KEYS: usize = 32;
 
@@ -120,7 +128,7 @@ impl SortPicker {
                     && !self
                         .keys
                         .iter()
-                        .any(|key| key.column == self.columns[self.column].0)
+                        .any(|key| key.column.same_identity(&self.columns[self.column].0))
             }
             Adjust::RemoveKey => !self.keys.is_empty(),
             _ => true,
@@ -151,6 +159,14 @@ fn destinations(draft: &Draft, table: &Id) -> Option<Vec<(Id, String)>> {
             })
             .collect(),
     )
+}
+
+fn refusal(issue: SortBindingIssue) -> Msg {
+    match issue {
+        SortBindingIssue::WireTooLarge => TOO_LARGE,
+        SortBindingIssue::Provider(_) => STALE,
+        _ => REFUSED,
+    }
 }
 
 fn source_caption(draft: &Draft, table: &Id) -> Option<String> {
@@ -292,10 +308,12 @@ impl Studio {
             .destinations
             .iter()
             .position(|(id, _)| Some(id) == node.bindings().outputs.get("table"));
-        if keys
-            .iter()
-            .any(|k| !state.columns.iter().any(|(key, _)| key == &k.column))
-        {
+        if keys.iter().any(|k| {
+            !state
+                .columns
+                .iter()
+                .any(|(key, _)| key.same_column(&k.column))
+        }) {
             picker.error = Some(offer.locale.label(RESELECT));
         }
         state.keys = keys;
@@ -464,11 +482,12 @@ impl Studio {
         cx.notify();
     }
 
-    fn stage_native_sort(&self, state: &SortPicker, destination: &Id) -> Option<Staged> {
-        let draft = self.document.editable()?;
+    fn stage_native_sort(&self, state: &SortPicker, destination: &Id) -> Result<Staged, Msg> {
+        let draft = self.document.editable().ok_or(STALE)?;
         let document = draft.document();
-        let attachment = &self.tabular_metadata.as_ref()?.attachment;
-        if let Some(target) = self.picker.as_ref()?.saved_table.as_ref() {
+        let attachment = &self.tabular_metadata.as_ref().ok_or(STALE)?.attachment;
+        let picker = self.picker.as_ref().ok_or(STALE)?;
+        if let Some(target) = picker.saved_table.as_ref() {
             return attachment
                 .stage_saved_sort_controls(
                     draft.workflow_draft(),
@@ -481,8 +500,13 @@ impl Studio {
                         ordered_keys: &state.keys,
                     },
                 )
-                .ok()
-                .map(Staged::Saved);
+                .map(Staged::Saved)
+                .map_err(|error| match error {
+                    SortControlIssue::Insert(SortInsertIssue::Binding(issue)) => refusal(issue),
+                    SortControlIssue::Insert(SortInsertIssue::Authority(_))
+                    | SortControlIssue::TargetChanged => STALE,
+                    SortControlIssue::Insert(SortInsertIssue::Edit(_)) => REFUSED,
+                });
         }
         // Only this synchronous borrow crosses Stage. The form holds
         // proposed bytes, the visit and the lease; it never stores proof.
@@ -494,18 +518,19 @@ impl Studio {
                 &state.table,
                 &state.lease,
             )
-            .ok()?;
-        let literal = build_sort_literal(document, &state.table, &proof, &state.keys).ok()?;
+            .map_err(|_| STALE)?;
+        let literal =
+            build_sort_literal(document, &state.table, &proof, &state.keys).map_err(refusal)?;
         stage_sort_authoring(
-            sort_authoring_fields()?,
+            sort_authoring_fields().ok_or(REFUSED)?,
             &literal,
             document,
             &state.table,
             destination,
             Some(&proof),
         )
-        .ok()?;
-        Some(Staged::Insert(literal))
+        .map_err(refusal)?;
+        Ok(Staged::Insert(literal))
     }
 
     fn submit_native_sort(
@@ -584,16 +609,19 @@ impl Studio {
                     }
                     Err(_) => Some(REFUSED),
                 }
-            } else if let Some(literal) = self.stage_native_sort(state, destination) {
-                let picker = self.picker.as_mut().unwrap();
-                let state = picker.sort.as_mut().unwrap();
-                state.paint = state.paint.wrapping_add(1);
-                state.staged = Some(literal);
-                window.focus(&state.focus[0], cx);
-                state.reveal_focus(window);
-                None
             } else {
-                Some(REFUSED)
+                match self.stage_native_sort(state, destination) {
+                    Ok(staged) => {
+                        let picker = self.picker.as_mut().unwrap();
+                        let state = picker.sort.as_mut().unwrap();
+                        state.paint = state.paint.wrapping_add(1);
+                        state.staged = Some(staged);
+                        window.focus(&state.focus[0], cx);
+                        state.reveal_focus(window);
+                        None
+                    }
+                    Err(reason) => Some(reason),
+                }
             }
         } else {
             Some(INCOMPLETE)
@@ -740,7 +768,7 @@ impl Studio {
                 let caption = state
                     .columns
                     .iter()
-                    .find(|(column, _)| column == &key.column)
+                    .find(|(column, _)| column.same_column(&key.column))
                     .map_or(locale.label(MISSING), |(_, label)| label.as_str());
 
                 div()

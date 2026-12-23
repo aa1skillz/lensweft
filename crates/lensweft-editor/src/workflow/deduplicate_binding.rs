@@ -5,8 +5,8 @@ use lensweft_catalog::{self as catalog, Choices, Effect, Field, FieldType, Kind,
 use serde_json::{json, Map, Value};
 
 use super::column_identity::{
-    verify_deduplicate_authoring, verify_distinct_writable_tables, AuthenticatedSchema,
-    ColumnIdentityError, ColumnRef,
+    encode_with_names, verify_deduplicate_authoring, verify_distinct_writable_tables,
+    AuthenticatedSchema, ColumnIdentityError, ColumnRef,
 };
 use super::{JsonError, JsonLiteral};
 use crate::{Id, WorkflowDocument};
@@ -185,7 +185,7 @@ fn closed_literals(
         {
             return Err(E::MixedSnapshot);
         }
-        if ordered.contains(&column) {
+        if ordered.iter().any(|key| key.same_identity(&column)) {
             return Err(E::DuplicateKey);
         }
         ordered.push(column);
@@ -354,7 +354,9 @@ pub fn build_deduplicate_literals(
     retain_policy: &str,
     current: &AuthenticatedSchema<'_>,
 ) -> Result<DeduplicateLiterals, DeduplicateBindingIssue> {
-    let literals = encode_literals(ordered_keys, retain_policy)?;
+    let literals = encode_with_names(&current.with_names(ordered_keys), |keys| {
+        encode_literals(keys, retain_policy)
+    })?;
     stage_deduplicate_authoring(supplied, document, tables, &literals, Some(current))?;
     Ok(literals)
 }

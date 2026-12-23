@@ -67,7 +67,10 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
         }
         answer(cx, &orders);
         assert!(says(cx, "đơn hàng.csv"));
-        assert!(defined(&studio, cx).is_empty(), "nothing is defined before Apply");
+        assert!(
+            defined(&studio, cx).is_empty(),
+            "nothing is defined before Apply"
+        );
         if index == 0 {
             click(cx, "schema-apply");
         } else {
@@ -112,7 +115,11 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                     let [(_, Value::Table(table))] = outputs.as_slice() else {
                         panic!("one table");
                     };
-                    let rows: Vec<_> = table.rows().iter().map(|row| row.cells().join(",")).collect();
+                    let rows: Vec<_> = table
+                        .rows()
+                        .iter()
+                        .map(|row| row.cells().join(","))
+                        .collect();
                     assert_eq!(rows, ["East,Cup", "North,Tea", "North,Pen"]);
                 });
                 reach_table(&studio, cx);
@@ -126,8 +133,14 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                     runtime_v1::Terminal::Failed(runtime_v1::Failure::MissingColumn)
                 );
                 assert!(cx.debug_bounds("run-results-refused-column").is_some());
-                assert!(says(cx, locale.label(Msg::Source("Column: Region", "Cột: Region"))));
-                assert!(!says(cx, "Zone") && !says(cx, "East"), "no content of the file");
+                assert!(says(
+                    cx,
+                    locale.label(Msg::Source("Column: Region", "Cột: Region"))
+                ));
+                assert!(
+                    !says(cx, "Zone") && !says(cx, "East"),
+                    "no content of the file"
+                );
             }
             studio.update_in(cx, |s, w, c| {
                 s.in_memory = None;
@@ -193,7 +206,9 @@ fn names_from_a_file_are_staged_and_keep_a_column_of_the_same_name(app: &mut Tes
         click(cx, "define-columns-raw");
         click(cx, "schema-from-file");
         click(cx, "schema-column-1");
+        click(cx, "schema-from-file");
         answer(cx, &orders);
+        assert!(!cx.did_prompt_for_paths(), "one system dialog at a time");
         assert!(cx.debug_bounds("schema-from-file-state").is_none());
         click(cx, "schema-from-file");
         // The name field is right above the first type.
@@ -238,6 +253,7 @@ fn a_file_without_usable_names_is_refused_without_its_content(app: &mut TestAppC
             (&b"Secret,Secret\n1,2\n"[..], Some(ReadError::InvalidCsv)),
             (b"Secret,\xff\n1,2\n", Some(ReadError::InvalidUtf8)),
             (b"\"Secret\nname\",b\n1,2\n", None),
+            (b"\"Secret\tname\",b\n1,2\n", None),
         ] {
             std::fs::write(&path, content).unwrap();
             click(cx, "schema-from-file");
@@ -245,6 +261,8 @@ fn a_file_without_usable_names_is_refused_without_its_content(app: &mut TestAppC
             assert!(cx.debug_bounds("schema-from-file-state").is_some());
             if let Some(error) = error {
                 assert!(says(cx, run_results::file_message(error, locale)));
+            } else {
+                assert!(says(cx, "Tab"), "the reason names control characters");
             }
             assert!(!says(cx, "Secret") && says(cx, "Mine"));
         }
@@ -277,5 +295,53 @@ fn a_sheet_offers_its_names_and_a_table_without_a_file_offers_none(app: &mut Tes
         keys(cx, "alt-i");
         click(cx, "define-columns-plain");
         assert!(cx.debug_bounds("schema-from-file").is_none());
+    }
+}
+
+/// Long names that do not fit one step are left out, and the step says so. The
+/// session that defined them still knows its columns.
+#[gpui::test]
+fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppContext) {
+    for (locale, dark, _) in SIZES {
+        for (long, count) in [(false, 2), (true, 8)] {
+            let read = read_step("read", literal(std::path::Path::new("/a.csv")), "raw");
+            let variables = json!([table("raw", "local"), table("sorted", "output")]);
+            let (studio, cx) = mount(app, &flow(variables, json!([read])), locale, dark);
+            open_columns(&studio, cx, "define-columns-raw");
+            for index in 0..count {
+                click(cx, "schema-add");
+                let name = format!("{index}{}", "x".repeat(if long { 79 } else { 5 }));
+                cx.simulate_input(&name);
+                settle(cx);
+            }
+            click(cx, "schema-apply");
+            keys(cx, "escape");
+            keys(cx, "a");
+            cx.simulate_input("data.sort");
+            settle(cx);
+            click(cx, "picker-sort-authorized");
+            for _ in 0..count {
+                click(cx, "sort-picker-add-key");
+                click(cx, "sort-picker-column");
+            }
+            click(cx, "sort-picker-destination");
+            click(cx, "sort-picker-submit");
+            click(cx, "sort-picker-submit");
+            studio.read_with(cx, |s, _| {
+                assert!(s.picker.is_none(), "Sort is added");
+                assert_eq!(s.document.editable().unwrap().document().body().len(), 2);
+            });
+            assert_eq!(cx.debug_bounds("saved-table-without-names").is_some(), long);
+            assert_eq!(
+                says(
+                    cx,
+                    locale.label(Msg::Source("without its column names", "không có tên cột"))
+                ),
+                long
+            );
+            click(cx, "saved-table-edit");
+            assert!(cx.debug_bounds("sort-picker-form").is_some());
+            assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
+        }
     }
 }

@@ -18,6 +18,10 @@ const DEFINE: Msg = Msg::Source(
     "Define the source columns in Variables before editing this step.",
     "Khai báo cột nguồn trong Biến trước khi sửa bước này.",
 );
+const WITHOUT_NAMES: Msg = Msg::Source(
+    "This step is saved without its column names. They are too long or there was no room for them. Define the columns again after reopening.",
+    "Bước này được lưu mà không có tên cột vì tên quá dài hoặc không đủ chỗ. Sau khi mở lại, hãy khai báo lại cột.",
+);
 const TABLE_STEPS: [&str; 6] = [
     "data.filter",
     "data.validate",
@@ -185,6 +189,16 @@ impl Studio {
             "Chỉ soạn thảo. Không chạy dữ liệu.",
         ));
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
+        if lensweft_editor::workflow::column_identity::saved::keeps_names(node) == Some(false) {
+            panel = panel.child(
+                div()
+                    .id("saved-table-without-names")
+                    .debug_selector(|| "saved-table-without-names".into())
+                    .role(Role::Note)
+                    .whitespace_normal()
+                    .child(self.locale.label(WITHOUT_NAMES)),
+            );
+        }
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut active = self
