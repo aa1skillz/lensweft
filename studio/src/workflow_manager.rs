@@ -693,11 +693,11 @@ impl Studio {
     }
 
     pub(super) fn remember_opened(&mut self, relocated_from: Option<&Path>) {
-        let Some(path) = self.document.path() else {
+        let Some(path) = self.document.path().map(PathBuf::from) else {
             return;
         };
         self.change_recents(RecentEdit::Visit(
-            &path.to_owned(),
+            &path,
             RecentHistory::now(),
             relocated_from,
         ));

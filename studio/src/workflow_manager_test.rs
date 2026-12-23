@@ -6543,7 +6543,7 @@ fn manager_locate_missing_cancel_then_open_replacement(app: &mut TestAppContext)
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.settings.as_ref().unwrap().controls[2].is_focused(w));
-            assert_eq!(s.recent_workflows, [missing.clone()]);
+            assert_eq!(s.recent_workflows, std::slice::from_ref(&missing));
         });
         let locate = cx.debug_bounds("manager-locate-2").unwrap();
         cx.simulate_click(locate.center(), Default::default());
@@ -6553,7 +6553,7 @@ fn manager_locate_missing_cancel_then_open_replacement(app: &mut TestAppContext)
         repaint_workspace_visit(cx);
         studio.read_with(cx, |s, _| {
             assert_eq!(s.document.path(), Some(moved.as_path()));
-            assert_eq!(s.recent_workflows, [moved.clone()]);
+            assert_eq!(s.recent_workflows, std::slice::from_ref(&moved));
             assert!(s.settings.is_none());
         });
         assert_eq!(fs::read(&moved).unwrap(), bytes);
