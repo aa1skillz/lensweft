@@ -88,7 +88,7 @@ fn path_fold_projection(draft: &Draft, selected: &Id) -> Option<HashSet<Id>> {
     Some(
         rows.into_iter()
             .filter_map(|row| match row.node() {
-                Some(node) if node.if_branches().is_some() && !ancestors.contains(node.id()) => {
+                Some(node) if is_container(node) && !ancestors.contains(node.id()) => {
                     Some(node.id().clone())
                 }
                 _ => None,
@@ -113,23 +113,15 @@ enum Row<'a> {
 }
 
 fn hidden_steps(node: &Node) -> usize {
-    match node {
-        Node::If {
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::IfV2 {
-            then_body,
-            else_body,
-            ..
-        } => then_body
-            .iter()
-            .chain(else_body.iter())
-            .map(|child| 1 + hidden_steps(child))
-            .sum(),
-        _ => 0,
-    }
+    node.arms()
+        .flat_map(|(_, nodes)| nodes)
+        .map(|child| 1 + hidden_steps(child))
+        .sum()
+}
+
+/// An If or a loop: a step that holds other steps.
+fn is_container(node: &Node) -> bool {
+    !matches!(node, Node::Action { .. })
 }
 
 fn collect<'a>(
@@ -144,21 +136,9 @@ fn collect<'a>(
             depth,
             scope: sequence.name(),
         });
-        if let Node::If {
-            id,
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::IfV2 {
-            id,
-            then_body,
-            else_body,
-            ..
-        } = node
-            && !folded.contains(id)
-        {
-            for (branch, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {
+        let id = node.id();
+        if !folded.contains(id) {
+            for (branch, nodes) in node.arms() {
                 let path = sequence.branch(id, branch, nodes);
                 result.push(Row::Heading {
                     depth,
@@ -185,14 +165,13 @@ impl Row<'_> {
 fn outline_branch_start(sequence: Sequence<'_>, condition: &Id, arm: Branch) -> Option<Target> {
     sequence.nodes.iter().find_map(|node| {
         let id = node.id();
-        let (then_body, else_body) = node.if_branches()?;
         if id == condition {
             let body = node.branch(arm)?;
             return Some(sequence.branch(id, arm, body).target(0));
         }
-        outline_branch_start(sequence.branch(id, Branch::Then, then_body), condition, arm).or_else(
-            || outline_branch_start(sequence.branch(id, Branch::Else, else_body), condition, arm),
-        )
+        node.arms().find_map(|(branch, nodes)| {
+            outline_branch_start(sequence.branch(id, branch, nodes), condition, arm)
+        })
     })
 }
 
@@ -946,7 +925,7 @@ impl Studio {
         collect(draft.root(), 0, &self.outline_nav.folded, &mut rows);
         if !rows.iter().any(|row| {
             row.node()
-                .is_some_and(|node| node.id() == &target.node && node.if_branches().is_some())
+                .is_some_and(|node| node.id() == &target.node && is_container(node))
         }) {
             return;
         }
@@ -1085,6 +1064,12 @@ impl Studio {
             if let Some(arm) = enter_arm {
                 if !e.is_held
                     && let Some(node) = current.and_then(|index| rows[index].node())
+                    // A loop has one body, entered with the same key as Then.
+                    && let arm = if arm == Branch::Then && matches!(node, Node::ForEach { .. }) {
+                        Branch::Body
+                    } else {
+                        arm
+                    }
                     && let Some(body) = node.branch(arm)
                 {
                     let id = node.id();
@@ -1103,7 +1088,7 @@ impl Studio {
             }
             if matches!(key, "left" | "right")
                 && let Some(node) = current.and_then(|index| rows[index].node())
-                && node.if_branches().is_some()
+                && is_container(node)
             {
                 let id = node.id();
                 if !e.is_held {
@@ -1230,7 +1215,7 @@ impl Studio {
                     && cursor
                         .and_then(|index| rows.get(index))
                         .and_then(Row::node)
-                        .is_some_and(|node| node.if_branches().is_some())
+                        .is_some_and(is_container)
             })
             .cloned();
         let empty = rows.is_empty();
@@ -1281,8 +1266,7 @@ impl Studio {
                     .tab_stop(false)
                     .aria_label(format!("{prefix} · {label}"))
                     .aria_keyshortcuts(match arm {
-                        Branch::Body => "Enter",
-                        Branch::Then => "Control+ArrowRight",
+                        Branch::Body | Branch::Then => "Control+ArrowRight",
                         Branch::Else => "Control+Shift+ArrowRight",
                     })
                     .flex_none()
@@ -1359,7 +1343,7 @@ impl Studio {
                         },
                     )
                     .on_click(cx.listener(move |s, _, w, c| s.visit_outline(&target, false, w, c)));
-                if node.if_branches().is_none() {
+                if !is_container(node) {
                     return row.into_any_element();
                 }
                 let row = row.when(folded, |row| {
@@ -1437,8 +1421,8 @@ impl Studio {
             .role(Role::ListBox)
             .aria_label(locale.label(Msg::Outline))
             .aria_description(locale.label(Msg::Source(
-                "Up and Down move; Left collapses and Right expands branches. Page Up and Page Down browse a page. Ctrl+Up and Ctrl+Down stay in the same branch. Alt+Up finds the enclosing If. Alt+Down compares its other branch or opens Add first action if it is empty. From an If, Ctrl+Right browses Then; Ctrl+Shift+Right browses Else. On an empty arm this opens Add first action. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
-                "Lên và Xuống để di chuyển; Trái thu gọn và Phải mở rộng các nhánh. Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Alt+Lên tìm khối Nếu chứa bước. Alt+Xuống đối chiếu nhánh còn lại hoặc mở Thêm hành động đầu tiên nếu nhánh đó trống. Từ khối Nếu, Ctrl+Right duyệt nhánh Thì; Ctrl+Shift+Right duyệt nhánh Nếu không. Với nhánh trống, phím tắt mở Thêm hành động đầu tiên. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
+                "Up and Down move; Left collapses and Right expands branches. Page Up and Page Down browse a page. Ctrl+Up and Ctrl+Down stay in the same branch. Alt+Up finds the enclosing If or loop. Alt+Down compares its other branch or opens Add first action if it is empty. From an If, Ctrl+Right browses Then; Ctrl+Shift+Right browses Else. From a loop, Ctrl+Right browses its body. On an empty arm this opens Add first action. Ctrl+Home finds the selected step. Enter reveals it; A inserts after it.",
+                "Lên và Xuống để di chuyển; Trái thu gọn và Phải mở rộng các nhánh. Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Alt+Lên tìm khối Nếu hoặc vòng lặp chứa bước. Alt+Xuống đối chiếu nhánh còn lại hoặc mở Thêm hành động đầu tiên nếu nhánh đó trống. Từ khối Nếu, Ctrl+Right duyệt nhánh Thì; Ctrl+Shift+Right duyệt nhánh Nếu không. Từ vòng lặp, Ctrl+Right duyệt thân vòng lặp. Với nhánh trống, phím tắt mở Thêm hành động đầu tiên. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
             )))
             .key_context("WorkflowOutline")
             .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown Alt+ArrowUp Alt+ArrowDown Control+ArrowRight Control+Shift+ArrowRight ArrowLeft ArrowRight PageUp PageDown")
@@ -1497,10 +1481,20 @@ impl Studio {
                 )
             })
             .when_some(self.outline_branch_child_target(), |bar, target| {
-                let label = locale.label(Msg::Source(
-                    "Browse controlling If (Alt+Up)",
-                    "Duyệt điều kiện If điều khiển (Alt+Lên)",
-                ));
+                let in_loop = self
+                    .outline_branch_parent(draft, &target.node)
+                    .is_some_and(|parent| draft.is_loop(&parent));
+                let label = locale.label(if in_loop {
+                    Msg::Source(
+                        "Browse enclosing loop (Alt+Up)",
+                        "Duyệt vòng lặp chứa bước này (Alt+Lên)",
+                    )
+                } else {
+                    Msg::Source(
+                        "Browse controlling If (Alt+Up)",
+                        "Duyệt điều kiện If điều khiển (Alt+Lên)",
+                    )
+                });
                 let keyboard = target.clone();
                 bar.child(
                     button(theme, target.painted_id("outline-browse-parent"))

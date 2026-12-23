@@ -277,22 +277,9 @@ fn steps(draft: &Draft, locale: Locale, direct_review: bool) -> Steps {
             selected_for_location = None;
             ancestors.clear();
         }
-        if let Node::If {
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::IfV2 {
-            then_body,
-            else_body,
-            ..
-        } = node
-        {
-            if !else_body.is_empty() {
-                pending.push((else_body, Some((node, Branch::Else)), depth + 1));
-            }
-            if !then_body.is_empty() {
-                pending.push((then_body, Some((node, Branch::Then)), depth + 1));
+        for (arm, nodes) in node.arms().rev() {
+            if !nodes.is_empty() {
+                pending.push((nodes, Some((node, arm)), depth + 1));
             }
         }
     }
@@ -997,7 +984,9 @@ impl Panel {
         (self.list.is_focused(w) && self.visible_steps().next().is_none())
             || ((self.show.is_focused(w) || self.location_button.is_focused(w)) && row.is_none())
             || (self.show_condition.is_focused(w) && self.controlling_if().is_none())
-            || (self.then_child.is_focused(w) && self.arm_child(Branch::Then).is_none())
+            || (self.then_child.is_focused(w)
+                && self.arm_child(Branch::Then).is_none()
+                && self.arm_child(Branch::Body).is_none())
             || (self.else_child.is_focused(w) && self.arm_child(Branch::Else).is_none())
             || (self.parent_in_list.is_focused(w) && self.visible_controlling_if().is_none())
             || (self.mark.is_focused(w) && row.is_none_or(|row| !row.action))
@@ -1025,7 +1014,7 @@ impl Panel {
             if self.controlling_if().is_some() {
                 choices.push(Pick::ShowCondition);
             }
-            for arm in [Branch::Then, Branch::Else] {
+            for arm in [Branch::Body, Branch::Then, Branch::Else] {
                 if self.arm_child(arm).is_some() {
                     choices.push(Pick::Arm(arm));
                 }

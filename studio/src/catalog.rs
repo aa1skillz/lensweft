@@ -153,6 +153,19 @@ pub const LOG: Entry = Entry {
     path: "Files & system system",
 };
 
+pub(crate) const LOOP_ID: &str = "control.for_each";
+pub(crate) const LOOP_TITLE: Msg = Msg::Source("For each item", "Lặp từng phần tử");
+/// A loop is a control, not an action: it has no fields and its own form.
+pub(crate) const LOOP: Entry = Entry {
+    id: LOOP_ID,
+    version: 1,
+    binding_form: false,
+    title: LOOP_TITLE,
+    group: Group::Data,
+    terms: &["for_each foreach loop repeat iterate list vòng lặp lặp lại danh sách"],
+    path: "Logic & data flow Data",
+};
+
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
 const NAVIGATION: Entry = Entry {
     id: "browser.navigate",
@@ -329,7 +342,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 89]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 90]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -460,6 +473,7 @@ static ENTRIES: std::sync::LazyLock<[Entry; 89]> = std::sync::LazyLock::new(|| {
         form_entry("list.contains", Group::Data, true),
         form_entry("list.slice", Group::Data, true),
         form_entry("list.reverse", Group::Data, true),
+        LOOP,
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
@@ -2308,8 +2322,14 @@ impl Entry {
         ) && fields.next().is_none()
     }
 
+    /// The For each row, which opens the loop form.
+    pub(crate) fn is_loop(&self) -> bool {
+        (self.id, self.version) == (LOOP_ID, 1)
+    }
+
     pub fn can_insert(&self) -> bool {
         self.uses_binding_form()
+            || self.is_loop()
             || ((self.id, self.version) == (LOG_ID, LOG_VERSION) && Self::log_fields(self.fields()))
     }
 
@@ -2814,6 +2834,7 @@ mod tests {
             "list.contains",
             "list.slice",
             "list.reverse",
+            LOOP_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",

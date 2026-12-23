@@ -926,28 +926,15 @@ impl Studio {
                         }
                     }
                 }
-                Node::If {
-                    then_body,
-                    else_body,
-                    ..
-                }
-                | Node::IfV2 {
-                    then_body,
-                    else_body,
+                Node::IfV2 {
+                    condition: lensweft_editor::IfV2Condition::Variable(id),
                     ..
                 } => {
-                    if let Node::IfV2 {
-                        condition: lensweft_editor::IfV2Condition::Variable(id),
-                        ..
-                    } = node
-                    {
-                        references.insert(id.clone());
-                    }
-                    pending.extend(then_body);
-                    pending.extend(else_body);
+                    references.insert(id.clone());
                 }
                 _ => {}
             }
+            pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
         }
         let referenced: Vec<_> = draft
             .document()

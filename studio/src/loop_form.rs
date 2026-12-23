@@ -1,0 +1,481 @@
+//! The For each form: which list to repeat over and what to call its item.
+//! A new loop asks for both. A saved loop changes one of them per edit, so
+//! each Apply is one undo step. Editor decides which lists are offered.
+use super::*;
+use lensweft_editor::{Command, EditError, Scalar};
+
+const LIST: Msg = Msg::Source("List", "Danh sách");
+const ITEM_NAME: Msg = Msg::Source("Item name", "Tên phần tử");
+const DEFAULT_ITEM: Msg = Msg::Source("Item", "Phần tử");
+const CHOOSE: Msg = Msg::Source(
+    "Choose a list to repeat over.",
+    "Hãy chọn danh sách cần lặp.",
+);
+const NAME_TAKEN: Msg = Msg::Source(
+    "Enter an item name that no other variable uses.",
+    "Hãy nhập tên phần tử chưa có biến nào dùng.",
+);
+const NO_LIST: Msg = Msg::Source(
+    "No list is ready at this point. Add a step before it that makes a list, such as Split text, then add the loop.",
+    "Chưa có danh sách nào sẵn sàng tại vị trí này. Hãy thêm phía trước một bước tạo danh sách, như Tách văn bản, rồi thêm vòng lặp.",
+);
+
+enum Mode {
+    Insert,
+    List(Id),
+    Name(Id),
+}
+
+pub(super) struct LoopForm {
+    pin: DraftPin,
+    mode: Mode,
+    lists: Vec<(Id, String, FocusHandle)>,
+    selected: Option<Id>,
+    name: Option<Entity<TextInput>>,
+    /// Focus for the message shown when there is no list to choose.
+    note: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+/// "Item in Parts": the item a loop declares and the list it reads.
+pub(super) fn caption(draft: &Draft, items: &Id, item: &Id, locale: Locale) -> String {
+    let name = |id: &Id| draft.variable_name(id).unwrap_or(id.as_str()).to_owned();
+    let (items, item) = (name(items), name(item));
+    match locale {
+        Locale::En => format!("{item} in {items}"),
+        Locale::Vi => format!("{item} trong {items}"),
+    }
+}
+
+impl LoopForm {
+    fn new(
+        draft: &Draft,
+        pin: DraftPin,
+        mode: Mode,
+        slot: &lensweft_editor::InsertionSlot,
+        (theme, locale): (Theme, Locale),
+        cx: &mut App,
+    ) -> Option<Self> {
+        let saved = |id: &Id| match draft.selected_node() {
+            Some(Node::ForEach {
+                id: found,
+                items,
+                item,
+                ..
+            }) if found == id => Some((items.clone(), item.clone())),
+            _ => None,
+        };
+        let editor = draft.editor();
+        let (sources, current, name) = match &mode {
+            Mode::Insert => (
+                editor.for_each_sources(slot).ok()?,
+                None,
+                Some(draft.free_name(locale.label(DEFAULT_ITEM), &[])),
+            ),
+            Mode::List(id) => (
+                editor
+                    .saved_for_each_sources(draft.document().id(), draft.document().revision(), id)
+                    .ok()?,
+                Some(saved(id)?.0),
+                None,
+            ),
+            Mode::Name(id) => (
+                Vec::new(),
+                None,
+                Some(draft.variable_name(&saved(id)?.1)?.to_owned()),
+            ),
+        };
+        let variables = draft.document().variables();
+        let counts = file_form::name_counts(variables);
+        let lists: Vec<_> = sources
+            .into_iter()
+            .filter_map(|id| {
+                let variable = variables.iter().find(|v| &v.id == id)?;
+                let label = file_form::variable_label(variable, &counts);
+                Some((id.clone(), label, cx.focus_handle().tab_stop(true)))
+            })
+            .collect();
+        let selected = match lists.as_slice() {
+            [(only, ..)] => Some(only.clone()),
+            _ => current,
+        };
+        // Without a list there is nothing to name yet.
+        let name = name
+            .filter(|_| !lists.is_empty() || matches!(mode, Mode::Name(_)))
+            .map(|value| {
+                cx.new(|cx| TextInput::single_line(theme, &value, locale.label(ITEM_NAME), cx))
+            });
+        Some(Self {
+            pin,
+            mode,
+            lists,
+            selected,
+            name,
+            note: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+        })
+    }
+
+    pub(super) fn editing(&self) -> bool {
+        !matches!(self.mode, Mode::Insert)
+    }
+
+    /// False when there is no list, so nothing can be added.
+    pub(super) fn ready(&self) -> bool {
+        self.name.is_some() || !self.lists.is_empty()
+    }
+
+    pub(super) fn is_composing(&self, cx: &App) -> bool {
+        self.name
+            .as_ref()
+            .is_some_and(|input| input.read(cx).is_composing())
+    }
+
+    pub(super) fn controls(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut controls: Vec<_> = self.lists.iter().map(|(.., focus)| focus.clone()).collect();
+        controls.extend(self.name.iter().map(|input| input.focus_handle(cx)));
+        if controls.is_empty() {
+            controls.push(self.note.clone());
+        }
+        controls
+    }
+
+    /// The field still to fill in: an unanswered list choice, then the name.
+    pub(super) fn first_focus(&self, cx: &App) -> FocusHandle {
+        let list = self
+            .lists
+            .iter()
+            .find(|(id, ..)| self.selected.as_ref().is_none_or(|chosen| chosen == id));
+        match (list, &self.name) {
+            (Some((.., focus)), _) if self.lists.len() > 1 || self.name.is_none() => focus.clone(),
+            (_, Some(input)) => input.focus_handle(cx),
+            _ => self.note.clone(),
+        }
+    }
+
+    pub(super) fn reveal_focus(&self, window: &Window) {
+        if let Some(row) = self
+            .lists
+            .iter()
+            .position(|(.., focus)| focus.is_focused(window))
+        {
+            self.scroll.scroll_to_item(row);
+        }
+    }
+
+    fn apply(&self, draft: &mut Draft, target: &Target, cx: &App) -> Result<bool, Msg> {
+        let name = self
+            .name
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_owned());
+        let chosen = || self.selected.clone().ok_or(CHOOSE);
+        let before = draft.document().revision();
+        let workflow = draft.document().id().clone();
+        let revision = before;
+        let mut inserted = None;
+        let command = match (&self.mode, name) {
+            (Mode::Insert, Some(name)) => {
+                let items = chosen()?;
+                let node_id = draft.fresh_authored_id("loop", revision);
+                inserted = Some(node_id.clone());
+                Command::InsertForEach {
+                    slot: target.slot.clone(),
+                    node_id,
+                    items,
+                    item: draft.local_variable(revision, &name, Scalar::Text),
+                }
+            }
+            (Mode::List(node_id), _) => Command::SetForEachItems {
+                workflow,
+                revision,
+                node_id: node_id.clone(),
+                items: chosen()?,
+            },
+            (Mode::Name(node_id), Some(name)) => Command::RenameForEachItem {
+                workflow,
+                revision,
+                node_id: node_id.clone(),
+                name,
+            },
+            _ => return Err(NO_LIST),
+        };
+        draft
+            .workflow_draft_mut()
+            .dispatch(command)
+            .map_err(|error| match error {
+                EditError::InvalidVariableName => NAME_TAKEN,
+                _ => Msg::FormStale,
+            })?;
+        if let Some(id) = inserted {
+            draft.selected = Some(id);
+            draft.additional_steps.clear();
+        }
+        Ok(draft.document().revision() != before)
+    }
+}
+
+impl Studio {
+    /// Turn the open Search picker into the form for a new loop.
+    pub(super) fn configure_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let returning = self.configuration_search_return(&crate::catalog::LOOP, window, cx);
+        self.show_loop_form(Mode::Insert, window, cx);
+        if let Some(picker) = self.picker.as_mut()
+            && matches!(picker.phase, Phase::Loop(_))
+        {
+            picker.configuration_return = returning;
+        }
+    }
+
+    fn show_loop_form(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = self.theme();
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
+        let (Some(draft), Some(picker)) = (self.document.editable(), self.picker.as_mut()) else {
+            return;
+        };
+        if !picker.searching() || picker.is_composing(cx) {
+            return;
+        }
+        let locale = picker.filter.locale;
+        match LoopForm::new(draft, pin, mode, &picker.target.slot, (theme, locale), cx) {
+            Some(form) => {
+                picker.error = None;
+                window.focus(&form.first_focus(cx), cx);
+                picker.phase = Phase::Loop(form);
+            }
+            None => picker.error = Some(locale.label(Msg::FormStale)),
+        }
+        cx.notify();
+    }
+
+    fn edit_loop(
+        &mut self,
+        mode: Mode,
+        painted: &DraftPin,
+        restore: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx) || !painted.matches(self) || !restore.is_rendered(window) {
+            return;
+        }
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let target = draft.target_after_selection();
+        let position = window.mouse_position();
+        self.open_picker(target, position, Some(restore.clone()), true, window, cx);
+        if self.picker.is_some() {
+            self.show_loop_form(mode, window, cx);
+        }
+    }
+
+    pub(super) fn submit_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(picker) = &self.picker else { return };
+        let Phase::Loop(form) = &picker.phase else {
+            return;
+        };
+        if form.is_composing(cx) {
+            return;
+        }
+        let edit_point = (!form.editing())
+            .then(|| self.capture_insert_edit_point(&picker.target, window))
+            .flatten();
+        let live = form.pin.matches(self);
+        let locale = picker.filter.locale;
+        let result = match self.document.editable_mut() {
+            Some(draft) if live => form.apply(draft, &picker.target, cx),
+            _ => Err(Msg::FormStale),
+        };
+        match result {
+            Ok(changed) => {
+                if changed {
+                    self.set_notice(Msg::ActionUpdated, false);
+                }
+                self.close_picker(window, cx);
+                if let Some(anchor) = edit_point {
+                    self.finish_insert_edit_point(anchor, window, cx);
+                }
+            }
+            Err(message) => {
+                let picker = self.picker.as_mut().expect("open loop form");
+                picker.error = Some(locale.label(message));
+                cx.notify();
+            }
+        }
+    }
+
+    fn choose_loop_list(
+        &mut self,
+        id: &Id,
+        painted: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picker) = &mut self.picker else {
+            return;
+        };
+        let Phase::Loop(form) = &mut picker.phase else {
+            return;
+        };
+        if !painted.is_rendered(window) || !form.lists.iter().any(|(.., focus)| focus == painted) {
+            return;
+        }
+        form.selected = Some(id.clone());
+        picker.error = None;
+        window.focus(painted, cx);
+        cx.notify();
+    }
+
+    pub(super) fn loop_fields(
+        &self,
+        picker: &Picker,
+        form: &LoopForm,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = picker.filter.locale;
+        let heading = |label: Msg| {
+            div()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(format!(
+                    "{} · {}",
+                    locale.label(label),
+                    locale.label(Msg::Required)
+                ))
+        };
+        let mut body = div().flex().flex_col().min_h_0().gap_2().p_3().child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .child(library::library_icon(&crate::catalog::LOOP).glyph(theme.accent))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(locale.label(crate::catalog::LOOP_TITLE)),
+                ),
+        );
+        if !form.ready() {
+            let message = locale.label(NO_LIST);
+            return body.child(
+                div()
+                    .id("loop-no-list")
+                    .debug_selector(|| "loop-no-list".into())
+                    .track_focus(&form.note)
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .child(message),
+            );
+        }
+        if !form.lists.is_empty() {
+            let mut rows = div()
+                .id("loop-lists")
+                .role(Role::ListBox)
+                .aria_label(locale.label(LIST))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .min_h(px(32.))
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .track_scroll(&form.scroll);
+            for (row, (id, label, focus)) in form.lists.iter().enumerate() {
+                let selected = form.selected.as_ref() == Some(id);
+                let (key_id, key_focus) = (id.clone(), focus.clone());
+                let (click_id, click_focus) = (id.clone(), focus.clone());
+                rows = rows.child(
+                    button(theme, ("loop-list", row))
+                        .debug_selector(move || format!("loop-list-{row}"))
+                        .key_context("ActivateChoice")
+                        .track_focus(focus)
+                        .role(Role::ListBoxOption)
+                        .aria_label(label.clone())
+                        .aria_selected(selected)
+                        .flex_none()
+                        .h(px(32.))
+                        .px_2()
+                        .when(selected, |row| {
+                            row.bg(rgb(theme.selection)).border_color(rgb(theme.accent))
+                        })
+                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                        .when(selected, |row| row.child(Icon::Check.glyph(theme.accent)))
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.choose_loop_list(&key_id, &key_focus, w, c)
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| {
+                            s.choose_loop_list(&click_id, &click_focus, w, c)
+                        })),
+                );
+            }
+            body = body.child(heading(LIST)).child(rows);
+        }
+        if let Some(input) = &form.name {
+            body = body
+                .child(heading(ITEM_NAME))
+                .child(div().flex_none().child(input.clone()));
+        }
+        body
+    }
+
+    /// The list and the item name of the selected loop, each with its own edit.
+    pub(super) fn loop_properties(
+        &self,
+        draft: &Draft,
+        node: &Node,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Node::ForEach {
+            id, items, item, ..
+        } = node
+        else {
+            return gpui::Empty.into_any_element();
+        };
+        let locale = self.locale;
+        let pin = DraftPin::for_draft(&self.document_session, draft);
+        let mut fields = div().flex().flex_col().gap_2().min_w_0();
+        for (row, (label, variable)) in [(LIST, items), (ITEM_NAME, item)].into_iter().enumerate() {
+            let label = locale.label(label);
+            let value = draft
+                .variable_name(variable)
+                .unwrap_or(variable.as_str())
+                .to_owned();
+            let focus = self.loop_focus[row].clone();
+            let edit = {
+                let (id, pin, focus) = (id.clone(), pin.clone(), focus.clone());
+                move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+                    let mode = if row == 0 {
+                        Mode::List(id.clone())
+                    } else {
+                        Mode::Name(id.clone())
+                    };
+                    s.edit_loop(mode, &pin, &focus, w, c);
+                }
+            };
+            let key_edit = edit.clone();
+            fields = fields
+                .child(div().text_color(rgb(theme.muted)).child(label))
+                .child(
+                    button(theme, ("loop-property", row))
+                        .debug_selector(move || ["loop-items", "loop-item-name"][row].into())
+                        .track_focus(&focus)
+                        .key_context("ActivateChoice")
+                        .aria_label(format!("{label} · {value}"))
+                        .min_h(px(34.))
+                        .min_w_0()
+                        .px_2()
+                        .child(div().flex_1().min_w_0().truncate().child(value))
+                        .child(Icon::Right.glyph(theme.accent))
+                        .on_action(
+                            cx.listener(move |s, _: &ActivateChoice, w, c| key_edit(s, w, c)),
+                        )
+                        .on_click(cx.listener(move |s, _, w, c| edit(s, w, c))),
+                );
+        }
+        fields.into_any_element()
+    }
+}

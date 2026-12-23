@@ -175,12 +175,16 @@ impl Node {
         }
     }
 
+    /// Every child sequence in authored order: Then and Else of an If, or the
+    /// body of a loop. An action has none.
+    pub fn arms(&self) -> impl DoubleEndedIterator<Item = (Branch, &[Node])> {
+        [Branch::Body, Branch::Then, Branch::Else]
+            .into_iter()
+            .filter_map(|branch| Some((branch, self.branch(branch)?)))
+    }
+
     fn children(&self) -> impl Iterator<Item = &Node> {
-        let (first, second): (&[Node], &[Node]) = match self {
-            Self::ForEach { body, .. } => (body, &[]),
-            _ => self.if_branches().unwrap_or((&[], &[])),
-        };
-        first.iter().chain(second)
+        self.arms().flat_map(|(_, nodes)| nodes)
     }
 }
 

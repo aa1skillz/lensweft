@@ -23,6 +23,9 @@ pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
+    if entry.is_loop() {
+        return Icon::Refresh;
+    }
     lensweft_catalog::resolve(entry.id, Some(entry.version))
         .ok()
         .and_then(|item| semantic_icon(item.icon))
@@ -838,13 +841,15 @@ impl Studio {
             target,
             position,
             window.focused(cx),
-            entry.uses_binding_form(),
+            entry.uses_binding_form() || entry.is_loop(),
             window,
             cx,
         );
         if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
             self.retain_refused_library_action(entry, cx);
+        } else if entry.is_loop() {
+            self.configure_loop(window, cx);
         }
     }
 
