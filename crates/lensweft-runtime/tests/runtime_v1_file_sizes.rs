@@ -493,11 +493,12 @@ fn stop_ends_every_long_step_soon() {
         for wait in [0, 5, 40] {
             let stop = StopSignal::default();
             let (started, begins) = std::sync::mpsc::channel();
+            let signal = &stop;
             let (report, took) = std::thread::scope(|threads| {
-                let stopper = threads.spawn(|| {
+                let stopper = threads.spawn(move || {
                     begins.recv().unwrap();
                     std::thread::sleep(Duration::from_millis(wait));
-                    stop.stop();
+                    signal.stop();
                     Instant::now()
                 });
                 let report = run_it(&wire, &columns, &Memory(files.clone()), &stop, &|update| {
