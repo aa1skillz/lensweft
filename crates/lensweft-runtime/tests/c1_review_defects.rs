@@ -139,47 +139,6 @@ fn a_json_value_the_run_accepted_can_be_extracted_at_its_root() {
 }
 
 #[test]
-fn optional_date_fields_the_editor_saves_do_not_make_a_supported_step_unrunnable() {
-    let vars = || {
-        vec![
-            var("day", Scalar::Date, Scope::Output),
-            var("label", Scalar::Text, Scope::Output),
-        ]
-    };
-    let plain = [("text", text("2024-02-29")), ("format", text("yyyy-MM-dd"))];
-    let parse = |inputs: &[(&str, Input)]| {
-        execute(
-            vec![node("a", "date.parse", 1, inputs, ("date", "day"))],
-            vars(),
-            HashMap::new(),
-        )
-        .terminal
-    };
-    assert_eq!(parse(&plain), Terminal::Succeeded);
-    let mut zoned = plain.to_vec();
-    zoned.push(("timezone", text("")));
-    let format = |inputs: &[(&str, Input)]| {
-        execute(
-            vec![node("a", "date.format", 1, inputs, ("text", "label"))],
-            vars(),
-            HashMap::new(),
-        )
-        .terminal
-    };
-    let plain = [
-        ("value", Input::Date(Date::from_wire("2024-02-29").unwrap())),
-        ("format", text("yyyy-MM-dd")),
-    ];
-    assert_eq!(format(&plain), Terminal::Succeeded);
-    let mut local = plain.to_vec();
-    local.push(("locale", text("vi-VN")));
-    assert_eq!(
-        (parse(&zoned), format(&local)),
-        (Terminal::Succeeded, Terminal::Succeeded)
-    );
-}
-
-#[test]
 fn a_set_text_literal_over_the_run_limit_is_refused_while_authoring() {
     // Compare, Case, Length, Join, List and Text-index literals are refused there.
     let long = "x".repeat(8193);

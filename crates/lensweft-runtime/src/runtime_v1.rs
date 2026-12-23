@@ -91,6 +91,9 @@ pub enum Failure {
     StaleRevision,
     InvalidWorkflow,
     UnsupportedAction,
+    /// The step is supported, but not with a value in this optional field.
+    /// `RunReport::rejected_node` names the step.
+    UnsupportedOption(&'static str),
     InvalidBinding,
     MissingValue,
     Limit,
@@ -114,6 +117,7 @@ impl From<DateError> for Failure {
     fn from(err: DateError) -> Self {
         match err {
             DateError::Unsupported => Self::UnsupportedAction,
+            DateError::UnsupportedOption(key) => Self::UnsupportedOption(key),
             DateError::TooLarge => Self::Limit,
             DateError::Wait(reason) => Self::Wait(reason),
             _ => Self::InvalidBinding,

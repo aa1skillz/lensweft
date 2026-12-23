@@ -3,7 +3,7 @@
 //! the live host, the wait/deadline policy, accounting and publication.
 use super::{writable_date_destination, Error};
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, Role};
-use lensweft_editor::{Action, Date, Id, Input, Scalar, Scope, Variable};
+use lensweft_editor::{Action, Bindings, Date, Id, Input, Scalar, Scope, Variable};
 use std::collections::HashMap;
 
 const ISO: &str = "yyyy-MM-dd";
@@ -173,6 +173,16 @@ fn verify_descriptor(
     Ok(())
 }
 
+/// The Catalog documents no vocabulary for these optional fields. Blank Text is
+/// the same as absent; any other value is refused, never ignored or guessed.
+fn blank_option(bindings: &Bindings, key: &'static str) -> Result<usize, Error> {
+    match bindings.inputs.get(key) {
+        None => Ok(0),
+        Some(Input::Text(value)) if value.is_empty() => Ok(1),
+        Some(_) => Err(Error::UnsupportedOption(key)),
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct DateParseV1<'a> {
     text: TextBinding<'a>,
@@ -199,7 +209,8 @@ impl<'a> DateParseV1<'a> {
             return Err(Error::Unsupported);
         };
         let bindings = action.bindings();
-        if bindings.inputs.len() != 2 || bindings.outputs.len() != 1 {
+        let blank = blank_option(bindings, "timezone")?;
+        if bindings.inputs.len() != 2 + blank || bindings.outputs.len() != 1 {
             return Err(Error::InvalidBinding);
         }
         Ok(Self {
@@ -261,7 +272,8 @@ impl<'a> DateFormatV1<'a> {
             return Err(Error::Unsupported);
         };
         let bindings = action.bindings();
-        if bindings.inputs.len() != 2 || bindings.outputs.len() != 1 {
+        let blank = blank_option(bindings, "locale")?;
+        if bindings.inputs.len() != 2 + blank || bindings.outputs.len() != 1 {
             return Err(Error::InvalidBinding);
         }
         // Existing Date Format v1 authoring exposes only a Date literal for Any.
@@ -541,8 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_opaque_authoring_and_present_empty_optional_fields_remain_editable_not_runnable()
-    {
+    fn blank_optional_fields_are_absent_and_every_other_value_is_named_and_refused() {
         for (name, source, optional) in [
             (
                 "date.parse",
@@ -555,10 +566,20 @@ mod tests {
                 "locale",
             ),
         ] {
-            for (pattern, extra) in [
-                ("yyyy-MM-dd", Some(literal("Text", ""))),
-                ("yyyy-MM-dd", Some(reference("unused"))),
-                ("opaque-v1-pattern", None),
+            let refused = || Err(Error::UnsupportedOption(optional));
+            for (pattern, extra, expected) in [
+                ("yyyy-MM-dd", None, Ok(())),
+                ("yyyy-MM-dd", Some(literal("Text", "")), Ok(())),
+                ("yyyy-MM-dd", Some(literal("Text", " ")), refused()),
+                ("yyyy-MM-dd", Some(literal("Text", "vi-VN")), refused()),
+                ("yyyy-MM-dd", Some(literal("Text", "UTC")), refused()),
+                ("yyyy-MM-dd", Some(reference("unused")), refused()),
+                ("opaque-v1-pattern", None, Err(Error::InvalidBinding)),
+                (
+                    "opaque-v1-pattern",
+                    Some(literal("Text", "")),
+                    Err(Error::InvalidBinding),
+                ),
             ] {
                 let mut inputs =
                     json!({(source.0): source.1.clone(), "format":literal("Text",pattern)});
@@ -570,12 +591,12 @@ mod tests {
                 }
                 let draft = reopen(wire(name, inputs));
                 let (action, vars) = parts(&draft);
-                let error = if name == "date.parse" {
-                    DateParseV1::admit(action, &vars).unwrap_err()
+                let admitted = if name == "date.parse" {
+                    DateParseV1::admit(action, &vars).map(|_| ())
                 } else {
-                    DateFormatV1::admit(action, &vars).unwrap_err()
+                    DateFormatV1::admit(action, &vars).map(|_| ())
                 };
-                assert_eq!(error, Error::InvalidBinding);
+                assert_eq!(admitted, expected);
                 assert_eq!(draft.editor().undo_depth(), 0);
             }
         }

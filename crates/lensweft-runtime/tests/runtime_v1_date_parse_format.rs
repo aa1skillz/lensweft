@@ -1,9 +1,9 @@
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, WorkflowDraft},
-    Action, Bindings, Command, Date, EditorSession, Id, Input, InsertionSlot, Scalar, Scope,
+    Action, Bindings, Command, Date, EditorSession, Id, Input, InsertionSlot, Node, Scalar, Scope,
     Variable, WorkflowDocument,
 };
-use lensweft_runtime::runtime_v1::{run, Request, Terminal, Value};
+use lensweft_runtime::runtime_v1::{run, Failure, Request, RunReport, Terminal, Value};
 use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
@@ -126,5 +126,121 @@ fn unsupported_format_or_present_locale_does_not_publish_partial_result() {
         let r = actual(&d, pattern);
         assert_ne!(r.terminal, Terminal::Succeeded);
         assert!(r.outputs.is_empty());
+    }
+}
+
+/// One supported step followed by the step under test, from saved bytes.
+fn with_option(action: &str, option: Option<(&str, Input)>) -> RunReport {
+    let (source, output, target) = match action {
+        "date.parse" => (("text", Input::Text("2024-02-29".into())), "date", "day"),
+        _ => (
+            ("value", Input::Date(Date::from_wire("2024-02-29").unwrap())),
+            "text",
+            "label",
+        ),
+    };
+    let mut inputs = vec![source, ("format", Input::Text("yyyy-MM-dd".into()))];
+    inputs.extend(option);
+    let step =
+        |name: &str, action: &str, version, inputs: Vec<(&str, Input)>, out: (&str, &str)| {
+            Node::Action {
+                id: id(name),
+                action: Action::catalog(
+                    action,
+                    version,
+                    Bindings {
+                        inputs: inputs.into_iter().map(|(k, v)| (k.into(), v)).collect(),
+                        outputs: [(out.0.into(), id(out.1))].into(),
+                    },
+                )
+                .unwrap(),
+            }
+        };
+    let body = vec![
+        step(
+            "before",
+            "var.set",
+            1,
+            vec![("value", Input::Text("x".into()))],
+            ("value", "first"),
+        ),
+        step("dated", action, 1, inputs, (output, target)),
+    ];
+    let doc = WorkflowDocument::with_variables(
+        id("date-flow"),
+        1,
+        body,
+        vec![
+            var("first", Scalar::Text, Scope::Output),
+            var("day", Scalar::Date, Scope::Output),
+            var("label", Scalar::Text, Scope::Output),
+            var("pattern", Scalar::Text, Scope::Input),
+        ],
+    )
+    .unwrap();
+    let wire = WorkflowDraft::new("Dates", EditorSession::new(doc))
+        .to_bytes()
+        .unwrap();
+    // Whatever the run says, the file opens and saves unchanged.
+    let OpenedWorkflow::Editable(reopened) = decode(&wire).unwrap() else {
+        panic!("a stored option must stay editable")
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), wire);
+    run(Request {
+        workflow: &wire,
+        workflow_id: &id("date-flow"),
+        revision: 1,
+        revision_hash: Sha256::digest(&wire).into(),
+        generation: 1,
+        inputs: &HashMap::from([(id("pattern"), Value::Text("x".into()))]),
+        control: &StopSignal::default().control(),
+        deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+    })
+}
+
+fn shown(report: &RunReport) -> Vec<(String, String)> {
+    let text = |value: &Value| match value {
+        Value::Text(text) => text.clone(),
+        Value::Date(date) => date.to_string(),
+        _ => panic!("only Text and Date outputs here"),
+    };
+    report
+        .outputs
+        .iter()
+        .map(|(id, value)| (id.as_str().to_owned(), text(value)))
+        .collect()
+}
+
+#[test]
+fn a_blank_optional_date_field_runs_like_an_absent_one() {
+    for (action, key) in [("date.parse", "timezone"), ("date.format", "locale")] {
+        let absent = with_option(action, None);
+        let blank = with_option(action, Some((key, Input::Text(String::new()))));
+        assert_eq!(absent.terminal, Terminal::Succeeded, "{action}");
+        assert_eq!(blank.terminal, Terminal::Succeeded, "{action}");
+        assert_eq!(shown(&blank), shown(&absent), "{action}");
+        assert_eq!(shown(&blank)[1].1, "2024-02-29", "{action}");
+    }
+}
+
+#[test]
+fn an_optional_date_value_the_run_cannot_honour_names_the_step_and_field() {
+    for (action, key, value) in [
+        ("date.parse", "timezone", Input::Text("UTC".into())),
+        ("date.parse", "timezone", Input::Text(" ".into())),
+        ("date.parse", "timezone", Input::Variable(id("pattern"))),
+        ("date.format", "locale", Input::Text("vi-VN".into())),
+        ("date.format", "locale", Input::Text("en-US".into())),
+        ("date.format", "locale", Input::Variable(id("pattern"))),
+    ] {
+        let report = with_option(action, Some((key, value)));
+        assert_eq!(
+            report.terminal,
+            Terminal::Rejected(Failure::UnsupportedOption(key)),
+            "{action}"
+        );
+        assert_eq!(report.rejected_node, Some(id("dated")), "{action}");
+        // Refused while planning: the supported first step did not run either.
+        assert!(report.events.is_empty() && report.outputs.is_empty());
     }
 }

@@ -17,6 +17,8 @@ use std::collections::HashMap;
 pub enum Error {
     InvalidBinding,
     Unsupported,
+    /// The named optional field holds a value this adapter cannot honour.
+    UnsupportedOption(&'static str),
     TooLarge,
     StaleRevision,
     Occupied,
