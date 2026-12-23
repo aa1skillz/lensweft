@@ -1027,6 +1027,7 @@ impl Studio {
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
+                || picker.sort.is_some()
                 || picker.predicate.is_some()
                 || picker.grouping.is_some()
                 || picker.join.is_some()

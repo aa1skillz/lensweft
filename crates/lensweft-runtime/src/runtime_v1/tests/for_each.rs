@@ -258,6 +258,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             sink: None,
             executed: 0,
             last_loop: None,
+            size_loop: None,
         };
         let result = execute(
             &steps,

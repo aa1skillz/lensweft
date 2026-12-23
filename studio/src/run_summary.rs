@@ -214,18 +214,22 @@ impl Summary {
                     }
                     let facts = self.facts.get(node.id()).copied().unwrap_or_default();
                     let state = if rejected {
-                        // A loop that hit a run limit had already started.
-                        match self.report.terminal {
-                            lensweft_runtime::runtime_v1::Terminal::Failed(_) => State::Failed,
-                            _ => State::Rejected,
+                        // A loop that reached a limit had already run some rounds.
+                        if matches!(
+                            self.report.terminal,
+                            lensweft_runtime::runtime_v1::Terminal::Rejected(_)
+                        ) {
+                            State::Rejected
+                        } else {
+                            State::Failed
                         }
-                    } else if facts.completed {
-                        State::Completed
                     } else if facts.started
                         && matches!(node, Node::Action { .. })
                         && self.failed_action == Some(node.id())
                     {
                         State::Failed
+                    } else if facts.completed {
+                        State::Completed
                     } else if facts.started {
                         State::Started
                     } else if facts.selected.is_some() {

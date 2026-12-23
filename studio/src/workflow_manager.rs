@@ -5,7 +5,7 @@ use super::{
     Tab, button_base,
     commands::tip,
     onboarding::Example,
-    preferences::{Access, RecentEdit, RecentStore, Recents},
+    preferences::{self, Access, RecentEdit, RecentStore, Recents},
     settings::{Settings, TEMPLATE_DETAILS_KEY_CONTEXT, WorkspaceBackTarget, dialog_shell},
 };
 use crate::{
@@ -69,13 +69,6 @@ pub(super) struct RecentHistory {
 }
 
 impl RecentHistory {
-    fn now() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64
-    }
-
     fn elapsed_label(locale: Locale, stamp: u64, now: u64) -> String {
         let minutes = now.saturating_sub(stamp) / 60_000_000;
         match minutes {
@@ -104,7 +97,7 @@ impl RecentHistory {
             None => label(Msg::Source("Saved this session", "Đã lưu trong phiên này")).to_owned(),
             Some(stamp) => format!(
                 "{opened} · {}",
-                Self::elapsed_label(locale, *stamp, Self::now())
+                Self::elapsed_label(locale, *stamp, preferences::now())
             ),
         };
         if self.missing.contains(path) {
@@ -705,11 +698,7 @@ impl Studio {
         let Some(path) = self.document.path().map(PathBuf::from) else {
             return;
         };
-        self.change_recents(RecentEdit::Visit(
-            &path,
-            RecentHistory::now(),
-            relocated_from,
-        ));
+        self.change_recents(RecentEdit::Visit(&path, preferences::now(), relocated_from));
     }
 
     pub(super) fn attach_recents(&mut self, store: RecentStore) {
@@ -730,6 +719,10 @@ impl Studio {
         if let Some(store) = &mut self.recent_history.store {
             if let Err(reason) = store.edit(&edit) {
                 self.recent_history.warning = Some(reason);
+                // Visits warn once a session; each removal the user asked for is reported.
+                if matches!(edit, RecentEdit::Forget(_)) {
+                    self.recent_history.warned = false;
+                }
             }
             let entries = store.entries.clone();
             self.install_recents(entries);
@@ -1414,8 +1407,14 @@ impl Studio {
         };
         self.change_recents(RecentEdit::Forget(&forget));
         if searching {
+            // Browse reports an unsaved removal in check_recents; search stays here.
+            let unsaved = self.recent_history.warning.take();
             if let Some(view) = self.settings.as_mut().and_then(Settings::manager_view_mut) {
                 view.recent = self.recent_workflows.clone();
+                if unsaved.is_some() {
+                    view.history_warning = unsaved;
+                    self.recent_history.warned = true;
+                }
             }
             self.filter_workflows(None, cx);
         } else {
@@ -1439,10 +1438,15 @@ impl Studio {
     ) -> impl IntoElement {
         let (message, shortcut, name) = action.label();
         let title = self.locale.label(message);
+        let row = self.settings.as_ref().and_then(|s| s.rows.get(index));
+        let accessible = match row.map(|row| &row.intent) {
+            Some(Intent::Recent(path)) => format!("{title} · {}", path.display()),
+            _ => title.to_owned(),
+        };
         button_base(theme, ElementId::from((ElementId::from(&paint), name)))
             .debug_selector(move || format!("manager-{name}-{index}"))
             .tab_stop(false)
-            .aria_label(title)
+            .aria_label(accessible)
             .aria_keyshortcuts(shortcut)
             .tooltip(tip(theme, &format!("{title} · {shortcut}")))
             .px_2()

@@ -866,5 +866,7 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
     }
 }
 
+#[path = "review2_tabular_test.rs"]
+mod review2_tabular;
 #[path = "tabular_authoring/saved_test.rs"]
 mod saved_table;

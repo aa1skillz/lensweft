@@ -285,6 +285,7 @@ fn loop_run_limit_names_the_loop_in_plain_words(app: &mut TestAppContext) {
         for (failure, words) in [
             (runtime_v1::Failure::LoopItemLimit, ["more than 1,000 items", "hơn 1.000 phần tử"]),
             (runtime_v1::Failure::ExecutedStepLimit, ["10,000 steps", "10.000 bước"]),
+            (runtime_v1::Failure::Limit, ["data grew too large", "dữ liệu quá lớn"]),
         ] {
             let text = loop_progress::limit(failure, "Files", locale).unwrap();
             assert!(text.contains("“Files”") && text.contains(words[usize::from(locale == Locale::Vi)]));

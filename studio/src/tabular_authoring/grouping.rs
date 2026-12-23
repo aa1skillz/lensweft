@@ -408,6 +408,8 @@ impl Studio {
             picker.error = Some(offer.locale.label(tabular_authoring::saved::RESELECT));
         }
         state.keys = keys;
+        // The restored keys can disable the control that start_grouping focused.
+        w.focus(&state.focus_controls(cx)[0], cx);
     }
 
     fn start_grouping(

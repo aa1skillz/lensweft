@@ -383,6 +383,8 @@ struct Trace<'a> {
     sink: Option<&'a dyn Fn(StepUpdate)>,
     executed: usize,
     last_loop: Option<Id>,
+    /// The loop whose rounds used up the size budget of the run.
+    size_loop: Option<Id>,
 }
 
 impl Trace<'_> {
@@ -443,7 +445,9 @@ fn execute(
                     return Err(Failure::InvalidBinding);
                 }
                 // One charge and one cooperative fence before the whole batch.
-                budget.charge(bytes)?;
+                budget
+                    .charge(bytes)
+                    .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     values.insert(destination.clone(), value);
@@ -478,7 +482,9 @@ fn execute(
                         },
                     );
                     budget.check()?;
-                    budget.charge(text.len())?;
+                    budget
+                        .charge(text.len())
+                        .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
                     values.insert((*item).clone(), Value::Text(text));
                     let result = execute(body, host, values, trace, budget, Some(id));
                     values.remove(*item);
@@ -655,6 +661,7 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
             sink,
             executed: 0,
             last_loop: None,
+            size_loop: None,
         };
         if let Err(err) = execute(
             &plan,
@@ -666,6 +673,8 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
         ) {
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
+            } else if err == Failure::Limit {
+                report.rejected_node = trace.size_loop;
             }
             return Err(err);
         }
@@ -806,6 +815,7 @@ mod tests {
             sink: None,
             executed: 0,
             last_loop: None,
+            size_loop: None,
         };
         execute(
             &plan,
