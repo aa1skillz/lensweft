@@ -12,6 +12,8 @@ use crate::{Id, Scalar, WorkflowDocument};
 use super::{readable_table, saved_column_token, AuthenticatedSchema, ColumnEvidence};
 mod derived;
 pub(super) use derived::is_table_step;
+mod recalled;
+pub use recalled::{recalls_columns, SavedColumn};
 mod schema_change;
 pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,
@@ -593,6 +595,8 @@ impl NativeSortSchemaAttachment {
         let change = issuer.stage_schema_change(document, session, table, change)?;
         let outcome = issuer.apply_schema_change(document, session, change)?;
         if !matches!(outcome, SchemaChangeOutcome::Unchanged { .. }) {
+            // From now on the user says which columns this table has.
+            self.partial.remove(table);
             self.derive_step_schemas(document);
             self.invalidate_sort_visits();
         }

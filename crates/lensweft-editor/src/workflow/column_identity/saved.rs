@@ -41,8 +41,8 @@ fn literal(node: &CatalogAction, key: &str, kind: &str) -> Option<String> {
     Some(serde_json::json!({"kind":"literal","value":{"type":kind,"value":value}}).to_string())
 }
 
-/// Checked configuration only. Keys must be compared with live choices by
-/// `ColumnRef::same_column`, including provider and schema revision.
+/// Checked configuration only. Keys must be found among the live columns with
+/// `find_saved_columns` before they can be used.
 pub fn grouping_options(node: &CatalogAction) -> Option<(Vec<ColumnRef>, Option<String>)> {
     let keys = literal(node, "keys", "List")?;
     match node.id {
@@ -82,7 +82,7 @@ pub fn keeps_names(node: &CatalogAction) -> Option<bool> {
     )
 }
 
-fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
+pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
     let variable = |key: &str| match node.bindings.inputs.get(key)? {
         Input::Variable(id) => Some(id),
         _ => None,

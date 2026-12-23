@@ -8,8 +8,8 @@ use std::{
 };
 
 use super::{
-    AuthenticatedSchema, AuthoringMetadataProvider, MetadataError, SortSchemaAuthority,
-    SortSchemaLease,
+    recalled::RecalledNames, AuthenticatedSchema, AuthoringMetadataProvider, MetadataError,
+    SortSchemaAuthority, SortSchemaLease,
 };
 use crate::workflow::{
     column_identity::produced_table,
@@ -27,6 +27,12 @@ pub struct NativeSortSchemaAttachment {
     pub(super) table: Id,
     /// Result tables whose columns follow from a saved table step.
     pub(super) derived: HashSet<Id>,
+    /// Tables whose columns were taken from the names in saved steps.
+    pub(super) recalled: HashSet<Id>,
+    /// Tables that can have more columns than the ones known here, because a
+    /// recalled definition is all there is.
+    pub(super) partial: HashSet<Id>,
+    pub(super) recalled_names: RecalledNames,
     pub(super) installation: Arc<()>,
     live_visit: Weak<()>,
     pub(super) predicate_visit: Weak<()>,
@@ -57,6 +63,9 @@ impl NativeSortSchemaAttachment {
             },
             table,
             derived: HashSet::new(),
+            recalled: HashSet::new(),
+            partial: HashSet::new(),
+            recalled_names: RecalledNames::default(),
             installation,
             live_visit: Weak::new(),
             predicate_visit: Weak::new(),
@@ -105,9 +114,13 @@ impl NativeSortSchemaAttachment {
     }
 
     // Among the workflow Inputs only the original definition lends a Sort
-    // proof. A table that a step writes has no such original to protect.
+    // proof. A table that a step writes has no such original to protect, and
+    // neither has an Input whose columns were taken from its own saved steps.
     fn require_table(&self, document: &WorkflowDocument, table: &Id) -> Result<(), MetadataError> {
-        if table == &self.table || produced_table(document, table) {
+        if table == &self.table
+            || self.recalled.contains(table)
+            || produced_table(document, table)
+        {
             Ok(())
         } else {
             Err(MetadataError::InvalidTable)

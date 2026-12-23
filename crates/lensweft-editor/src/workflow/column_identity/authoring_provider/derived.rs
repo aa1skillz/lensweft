@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 
 use super::{
-    AuthoringMetadataProvider, ColumnMetadata, ColumnSpec, NativeSortSchemaAttachment,
-    TableMetadata,
+    recalled::SavedColumn, AuthoringMetadataProvider, ColumnMetadata, ColumnSpec,
+    NativeSortSchemaAttachment, TableMetadata,
 };
 use crate::workflow::{
     column_identity::{
@@ -40,7 +40,7 @@ pub(in crate::workflow::column_identity) fn is_table_step(node: &CatalogAction) 
     )
 }
 
-fn text(caption: &str) -> ColumnSpec {
+pub(super) fn text(caption: &str) -> ColumnSpec {
     ColumnSpec {
         caption: caption.into(),
         kind: Scalar::Text,
@@ -49,7 +49,7 @@ fn text(caption: &str) -> ColumnSpec {
     }
 }
 
-fn reference(
+pub(super) fn reference(
     provider: &AuthoringMetadataProvider,
     table: &Id,
     schema: &TableMetadata,
@@ -65,34 +65,38 @@ fn reference(
     .ok()
 }
 
+pub(super) fn variable<'a>(node: &'a CatalogAction, key: &str) -> Option<&'a Id> {
+    match node.bindings.inputs.get(key)? {
+        Input::Variable(id) => Some(id),
+        _ => None,
+    }
+}
+
 impl AuthoringMetadataProvider {
     fn specs(&self, table: &Id) -> Option<Vec<ColumnSpec>> {
         let schema = self.tables.get(table)?;
         Some(schema.columns().iter().map(|c| c.spec().clone()).collect())
     }
 
-    /// Exact live identity only. A key saved on an older schema derives nothing.
-    fn key_specs(&self, table: &Id, keys: &[ColumnRef]) -> Option<Vec<ColumnSpec>> {
+    /// The present columns behind the keys of one step, if each one is found.
+    fn key_columns(&self, table: &Id, keys: &[ColumnRef]) -> Option<Vec<&ColumnMetadata>> {
         let schema = self.tables.get(table)?;
-        keys.iter()
+        self.find_saved(keys)
+            .into_iter()
             .map(|key| {
-                schema
-                    .columns()
-                    .iter()
-                    .find(|c| {
-                        reference(self, table, schema, c).is_some_and(|live| live.same_column(key))
-                    })
-                    .map(|c| c.spec().clone())
+                let SavedColumn::Found(key) = key else {
+                    return None;
+                };
+                schema.columns().iter().find(|c| {
+                    reference(self, table, schema, c).is_some_and(|live| live.same_column(&key))
+                })
             })
             .collect()
     }
 
     /// The columns of each table that one saved table step writes.
     fn step_columns(&self, node: &CatalogAction) -> Vec<(Id, Option<Vec<ColumnSpec>>)> {
-        let source = |key: &str| match node.bindings().inputs.get(key) {
-            Some(Input::Variable(id)) => Some(id),
-            _ => None,
-        };
+        let source = |key: &str| variable(node, key);
         let same = || self.specs(source("table")?);
         let columns: Vec<(&str, Option<Vec<ColumnSpec>>)> = match (node.id, node.version) {
             (predicate::FILTER_ID | sort_binding::SORT_ID, 1) => vec![("table", same())],
@@ -119,7 +123,11 @@ impl AuthoringMetadataProvider {
 
     fn group_columns(&self, node: &CatalogAction, source: Option<&Id>) -> Option<Vec<ColumnSpec>> {
         let (keys, alias) = grouping_options(node)?;
-        let mut specs = self.key_specs(source?, &keys)?;
+        let mut specs: Vec<_> = self
+            .key_columns(source?, &keys)?
+            .into_iter()
+            .map(|c| c.spec().clone())
+            .collect();
         specs.push(ColumnSpec {
             kind: Scalar::Integer,
             ..text(&alias?)
@@ -134,24 +142,17 @@ impl AuthoringMetadataProvider {
         right: Option<&Id>,
     ) -> Option<Vec<ColumnSpec>> {
         let options = join_options(node)?;
-        let (_, right_keys): (Vec<_>, Vec<_>) = options
-            .paired_keys()
-            .map(|(a, b)| (a.clone(), b.clone()))
-            .unzip();
+        let right_keys: Vec<_> = options.paired_keys().map(|(_, b)| b.clone()).collect();
         let right = right?;
         // The keys must resolve on this schema before any column is left out.
-        self.key_specs(right, &right_keys)?;
+        let right_keys = self.key_columns(right, &right_keys)?;
         let mut specs = self.specs(left?)?;
         specs.extend(
             self.tables
                 .get(right)?
                 .columns()
                 .iter()
-                .filter(|c| {
-                    !right_keys
-                        .iter()
-                        .any(|k| k.matches_column_id(c.id().as_str()))
-                })
+                .filter(|c| !right_keys.iter().any(|key| key.id() == c.id()))
                 .map(|c| c.spec().clone()),
         );
         Some(specs)
@@ -159,7 +160,7 @@ impl AuthoringMetadataProvider {
 }
 
 // Document order, so a result is derived before the step that reads it.
-fn steps<'a>(nodes: Vec<&'a Node>, found: &mut Vec<&'a CatalogAction>) {
+pub(super) fn steps<'a>(nodes: Vec<&'a Node>, found: &mut Vec<&'a CatalogAction>) {
     for node in nodes {
         if let Node::Action {
             action: Action::Catalog(action),
@@ -182,7 +183,32 @@ impl NativeSortSchemaAttachment {
         let mut written = HashSet::new();
         let mut conflicting = HashSet::new();
         for node in nodes {
-            for (table, specs) in self.authority.issuer.step_columns(node) {
+            let open_ended = ["table", "left", "right"]
+                .iter()
+                .filter_map(|key| variable(node, key))
+                .any(|source| self.partial.contains(source));
+            for (table, mut specs) in self.authority.issuer.step_columns(node) {
+                // The step that joins two tables does not name the columns it
+                // only passes on. A later step that uses one does.
+                let joined =
+                    node.id == join::ID && node.bindings.outputs.get("table") == Some(&table);
+                let open_ended = open_ended && (joined || !matches!(node.id, group::ID | join::ID));
+                if joined && open_ended {
+                    if let Some(specs) = &mut specs {
+                        for name in self.recalled_names.get(&table) {
+                            if !specs.iter().any(|known| &known.caption == name) {
+                                specs.push(text(name));
+                            }
+                        }
+                    }
+                }
+                if specs.is_some() {
+                    if open_ended {
+                        self.partial.insert(table.clone());
+                    } else {
+                        self.partial.remove(&table);
+                    }
+                }
                 let issuer = &mut self.authority.issuer;
                 let current = issuer.specs(&table);
                 let first = written.insert(table.clone());
