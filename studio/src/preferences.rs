@@ -267,7 +267,7 @@ impl Store {
         Ok(store)
     }
 
-    fn load(dir: PathBuf) -> Result<Self, ()> {
+    pub(super) fn load(dir: PathBuf) -> Result<Self, ()> {
         match dir.symlink_metadata() {
             Ok(meta) if meta.is_dir() => (),
             Err(e) if e.kind() == ErrorKind::NotFound => (),
