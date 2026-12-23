@@ -2,10 +2,13 @@
 //! opens a file, resolves a host capability, dispatches a plugin, or persists
 //! progress. The caller owns the immutable wire capture and its run generation.
 use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
+mod registry;
+pub use registry::is_supported;
 mod set_text;
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, MAX_WORKFLOW_BYTES},
-    Action, Branch, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument, SET_VARIABLE_ID,
+    workflow::{decode, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES},
+    Action, Branch, Date, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument,
+    SET_VARIABLE_ID,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 use set_text::SetTextV1;
@@ -21,6 +24,12 @@ const MAX_RUN_BYTES: usize = 64 * 1024;
 pub enum Value {
     Text(String),
     Boolean(bool),
+    Integer(i64),
+    Date(Date),
+    /// Bounded, output-only structured data produced by the admitted Parse JSON action.
+    Json(JsonValue),
+    /// Ordered Text parts produced by the admitted Split action.
+    ListText(Vec<String>),
 }
 
 impl Value {
@@ -28,13 +37,21 @@ impl Value {
         match self {
             Self::Text(_) => Scalar::Text,
             Self::Boolean(_) => Scalar::Boolean,
+            Self::Integer(_) => Scalar::Integer,
+            Self::Date(_) => Scalar::Date,
+            Self::Json(_) => Scalar::Json,
+            Self::ListText(_) => Scalar::List,
         }
     }
 
-    fn bytes(&self) -> usize {
+    /// Structured values are produced, never admitted by the host as inputs.
+    fn host_bytes(&self) -> Option<usize> {
         match self {
-            Self::Text(text) => text.len(),
-            Self::Boolean(_) => 1,
+            Self::Text(text) => Some(text.len()),
+            Self::Boolean(_) => Some(1),
+            Self::Integer(_) => Some(8),
+            Self::Date(_) => Some(Date::WIRE_LEN),
+            Self::Json(_) | Self::ListText(_) => None,
         }
     }
 }
@@ -453,10 +470,11 @@ fn preflight<'a>(
         if variable.scope != Scope::Input || variable.ty != value.kind() {
             return Err(Failure::InvalidBinding);
         }
-        if value.bytes() > MAX_TEXT_BYTES {
+        let bytes = value.host_bytes().ok_or(Failure::InvalidBinding)?;
+        if bytes > MAX_TEXT_BYTES {
             return Err(Failure::Limit);
         }
-        budget.charge(value.bytes())?;
+        budget.charge(bytes)?;
         known.insert(id.clone());
     }
     let mut planner = Planner {
