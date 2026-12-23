@@ -447,6 +447,11 @@ fn preview_properties_support_matrix_is_localized_and_read_only(cx: &mut TestApp
                 ensure_properties(cx);
                 axes(cx, locale);
                 click(cx, "file-edit-0");
+                // The matrix is about the full form behind the row's own field.
+                cx.update(|w, app| {
+                    let studio = w.root::<Studio>().flatten().expect("Studio window");
+                    studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
+                });
                 assert!(a11y_has(cx, locale.label(Msg::EaModeValue)));
                 click(cx, "ea-text-mode-0");
                 assert!(a11y_has(cx, locale.label(Msg::EaModeVariable)));

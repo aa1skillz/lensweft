@@ -195,6 +195,7 @@ fn structured_hint(field: &lensweft_catalog::Field) -> Option<&'static str> {
 fn branch_location_label(locale: Locale, location: BranchLocation) -> String {
     let arm = |arm| {
         locale.label(match arm {
+            BranchArm::Body => Msg::Source("Loop body", "Thân vòng lặp"),
             BranchArm::Then => Msg::Source("Then", "Thì"),
             BranchArm::Else => Msg::Source("Else", "Nếu không"),
         })
@@ -207,6 +208,8 @@ fn branch_location_label(locale: Locale, location: BranchLocation) -> String {
             arm(enclosing),
             location.depth
         )
+    } else if location.nearest == BranchArm::Body {
+        nearest.to_owned()
     } else {
         let branch = locale.label(Msg::Source("Branch", "Nhánh"));
         format!("{branch} · {nearest}")
@@ -3152,9 +3155,33 @@ impl Studio {
                         .child(label),
                 )
             })
+            .when(current && lens.loops > 0, |dialog| {
+                let caption = self.locale.label(if lens.variable.ty == Scalar::List {
+                    Msg::Source("Loops over this list", "Số vòng lặp qua danh sách này")
+                } else {
+                    Msg::Source(
+                        "Each item of a loop, inside that loop only",
+                        "Từng phần tử của vòng lặp, chỉ dùng bên trong vòng lặp đó",
+                    )
+                });
+                let label = if lens.variable.ty == Scalar::List {
+                    format!("{caption}: {}", lens.loops)
+                } else {
+                    caption.to_owned()
+                };
+                dialog.child(
+                    div()
+                        .id("binding-lens-loops")
+                        .debug_selector(|| "binding-lens-loops".into())
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .text_color(rgb(theme.muted))
+                        .child(label),
+                )
+            })
             .when(
                 current && lens.uses.is_empty() && !declared_json && !declared_extract
-                    && lens.typed_if_conditions == 0,
+                    && lens.typed_if_conditions == 0 && lens.loops == 0,
                 |dialog| {
                     let guidance = match lens.variable.scope {
                         Scope::Input => Msg::VariableLensEmptyInput,

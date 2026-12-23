@@ -16,6 +16,7 @@ mod json;
 pub mod json_pointer;
 mod pdf_pages;
 pub mod predicate;
+pub mod selection;
 pub mod sort_binding;
 mod v1;
 mod wait_milliseconds;
@@ -309,10 +310,16 @@ impl WorkflowDraft {
                 revision,
                 scope,
                 node_id,
+            }
+            | Command::DeleteForEach {
+                workflow,
+                revision,
+                scope,
+                node_id,
             } => {
                 let ids = self
                     .editor
-                    .if_v2_deletion_ids(workflow, *revision, scope, node_id)
+                    .container_deletion_ids(workflow, *revision, scope, node_id)
                     .map_err(DraftEditError::Edit)?;
                 // Check the exact eventual wire, not stale layout references
                 // to the subtree. History and the live metadata stay untouched.

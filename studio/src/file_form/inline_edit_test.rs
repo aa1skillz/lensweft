@@ -123,6 +123,14 @@ fn reach(studio: &Entity<Studio>, cx: &mut VisualTestContext, slot: usize) {
         s.binding_scroll.fields[slot].scroll_to(w, c);
         c.notify();
     });
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|w, app| {
+            w.simulate_next_frame(app);
+            w.refresh();
+            w.draw(app).clear(app);
+        });
+    }
     cx.run_until_parked();
 }
 

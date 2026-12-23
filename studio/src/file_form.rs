@@ -2674,6 +2674,29 @@ pub(super) struct BindingForm {
     inline: Option<Box<inline_edit::Visit>>,
 }
 
+#[cfg(test)]
+impl BindingForm {
+    pub(super) fn test_row_focus(&self, row: usize, variable: bool) -> Option<FocusHandle> {
+        let row = self.rows.get(row)?;
+        if variable {
+            row.variable_focus().cloned()
+        } else {
+            Some(row.focus.clone())
+        }
+    }
+
+    pub(super) fn test_choice(&self, row: usize) -> Option<String> {
+        Some(self.rows.get(row)?.selected()?.1.clone())
+    }
+
+    pub(super) fn test_choices(&self, row: usize) -> Vec<String> {
+        let row = self.rows.get(row);
+        row.into_iter()
+            .flat_map(|row| row.choices.iter().map(|(_, label)| label.clone()))
+            .collect()
+    }
+}
+
 impl BindingForm {
     fn exact_control_reveal(&self, focus: &FocusHandle) -> Option<AnyElement> {
         let pending = self.reveal_control.clone();
@@ -6474,6 +6497,16 @@ impl Studio {
                         let caption=variable_label(declared,&names);
                         Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
                     }));
+                }
+                if f.role == FieldRole::Output {
+                    // A loop writes its own item, so no step may write there.
+                    let chosen = row.selected().map(|(id, _)| id.clone());
+                    row.choices.retain(|(id, _)| !prior_text_picker::loop_item(draft, id));
+                    if let Some(at) =
+                        chosen.and_then(|id| row.choices.iter().position(|(c, _)| c == &id))
+                    {
+                        row.index = row.options.len() + at + 1;
+                    }
                 }
                 row.collision = collision;
                 if matches!(

@@ -282,7 +282,7 @@ impl Panel {
             Stopping
         } else if active
             .latest()
-            .is_some_and(|u| u.event.phase == Phase::Started)
+            .is_some_and(|u| matches!(u.event.phase, Phase::Started | Phase::Iteration { .. }))
         {
             Running
         } else if active.latest().is_some() {
@@ -293,6 +293,18 @@ impl Panel {
     }
     pub(super) fn current(&self, studio: &Studio) -> bool {
         self.pin.matches(studio)
+    }
+
+    pub(super) fn loop_progress(&self, studio: &Studio, node: &Id) -> Option<String> {
+        let active = self.active.as_ref().filter(|_| self.current(studio))?;
+        if let Some(summary) = active.report.as_ref().and(active.summary.as_ref()) {
+            return summary.progress(node);
+        }
+        if active.disconnected {
+            return None;
+        }
+        let loops = loop_progress::loops_around(studio.document.editable()?, node);
+        loop_progress::text(&active.loops.of(&loops), studio.locale)
     }
 
     fn compact(&self, window: &Window) -> bool {
@@ -351,6 +363,7 @@ struct Active {
     observed: VecDeque<StepUpdate>,
     /// The bounded channel dropped at least one event before a received one.
     missed_events: bool,
+    loops: loop_progress::Position,
     sent_inputs: Vec<run_results::SentInput>,
     summary: Option<run_summary::Summary>,
     requested_stop: bool,
@@ -944,32 +957,18 @@ impl Studio {
                         }
                     }
                 }
-                Node::If {
-                    then_body,
-                    else_body,
-                    ..
-                }
-                | Node::IfV2 {
-                    then_body,
-                    else_body,
+                Node::IfV2 {
+                    condition: lensweft_editor::IfV2Condition::Variable(id),
                     ..
                 } => {
-                    if let Node::IfV2 {
-                        condition: lensweft_editor::IfV2Condition::Variable(id),
-                        ..
-                    } = node
-                    {
-                        references.insert(id.clone());
-                    }
-                    pending.extend(then_body);
-                    pending.extend(else_body);
+                    references.insert(id.clone());
                 }
-                Node::ForEach { items, body, .. } => {
+                Node::ForEach { items, .. } => {
                     references.insert(items.clone());
-                    pending.extend(body);
                 }
                 _ => {}
             }
+            pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
         }
         let referenced: Vec<_> = draft
             .document()
@@ -1342,6 +1341,7 @@ impl Studio {
             },
             observed: VecDeque::new(),
             missed_events: false,
+            loops: loop_progress::Position::default(),
             sent_inputs,
             summary: None,
             requested_stop: false,
@@ -2559,6 +2559,10 @@ impl Studio {
                         .as_ref()
                         .map(run_summary::Summary::titles)
                         .unwrap_or_default(),
+                    loop_failure: active
+                        .summary
+                        .as_ref()
+                        .and_then(|summary| summary.loop_failure(report, l)),
                     inline_back: f32::from(window.viewport_size().width) >= 620.,
                     on_page: Rc::new(move |step, painted, w, c| {
                         let _ = page_owner.update(c, |s, c| {
@@ -2823,11 +2827,18 @@ impl Studio {
                                 Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
                                 Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
                             };
+                            let mut text = format!("{phase} · {stable}");
+                            if let Some(progress) = panel.loop_progress(self, &update.event.node) {
+                                text.push_str(" · ");
+                                text.push_str(&progress);
+                            }
                             body.child(
                                 div()
                                     .id("runtime-v1-current-step")
+                                    .debug_selector(|| "runtime-v1-current-step".into())
                                     .role(Role::Status)
-                                    .child(format!("{phase} · {stable}")),
+                                    .aria_label(text.clone())
+                                    .child(text),
                             )
                         },
                     ),
@@ -2925,6 +2936,7 @@ mod tests {
 
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
+    include!("loop_run_test.rs");
     include!("review2_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("in_memory_run_observer_test.rs");

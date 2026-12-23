@@ -789,6 +789,8 @@ fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestA
         let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
         cx.update(|w, app| w.focus(&focus, app));
         cx.simulate_keystrokes("enter");
+        #[cfg(debug_assertions)]
+        inline_edit_test::full_form(cx);
         studio.read_with(cx, |s, _| {
             let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
                 panic!("expected an encoding field");
@@ -1789,7 +1791,10 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
             node.bindings().inputs["text"].clone()
         })
     };
-    let open = |cx: &mut VisualTestContext| click(cx, "file-edit-0");
+    let open = |cx: &mut VisualTestContext| {
+        click(cx, "file-edit-0");
+        inline_edit_test::full_form(cx);
+    };
     let mode = |cx: &mut VisualTestContext| click(cx, "ea-text-mode-0");
     let select = |cx: &mut VisualTestContext| click(cx, "ea-text-variable-0");
     let before = snapshot(&studio, cx);
@@ -1966,6 +1971,7 @@ fn dv21_click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
     // These tests cover the full form, which takes over a field from its row.
+    #[cfg(debug_assertions)]
     inline_edit_test::full_form(cx);
 }
 

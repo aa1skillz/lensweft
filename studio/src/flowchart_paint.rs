@@ -63,6 +63,30 @@ pub(super) fn branch_caption(
     }
 }
 
+/// What a loop does with its body, between the card and the first gap.
+pub(super) fn loop_caption(
+    orientation: lensweft_editor::Orientation,
+    label: &'static str,
+    zoom: f32,
+) -> gpui::Div {
+    use gpui::{InteractiveElement, ParentElement, Styled, div, px};
+    use lensweft_editor::Orientation::*;
+    const GAP: f32 = 6.;
+    let text = caption_size(11., zoom);
+    let place = div()
+        .absolute()
+        .bottom(px(GAP))
+        .text_size(px(text))
+        .line_height(px((text * 1.3).ceil()))
+        .whitespace_nowrap()
+        .debug_selector(|| "flowchart-loop-body".into())
+        .child(label);
+    match orientation {
+        Vertical => place.left(px(GAP)),
+        Horizontal => place.right(px(GAP)),
+    }
+}
+
 pub(super) fn show_detail(zoom: f32) -> bool {
     zoom >= 0.75
 }

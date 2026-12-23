@@ -24,19 +24,8 @@ fn selected(draft: &Draft) -> Vec<(usize, &Node)> {
             if draft.step_selected(node.id()) {
                 out.push((*ordinal, node));
             }
-            if let Node::If {
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                visit(draft, then_body, ordinal, out);
-                visit(draft, else_body, ordinal, out);
+            for (_, nodes) in node.arms() {
+                visit(draft, nodes, ordinal, out);
             }
         }
     }

@@ -21,7 +21,11 @@ impl ConfigurationReturn {
             && picker.cancel == self.picker
             && picker.target.slot == self.target.slot
             && picker.action_preview.is_none()
-            && matches!(&picker.phase, Phase::Bindings(form) if !form.editing())
+            && match &picker.phase {
+                Phase::Bindings(form) => !form.editing(),
+                Phase::Loop(form) => !form.editing(),
+                _ => false,
+            }
             && !picker.is_composing(cx)
     }
 }

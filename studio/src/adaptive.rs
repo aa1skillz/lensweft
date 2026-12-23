@@ -869,6 +869,7 @@ mod tests {
             ("data.parse_json", 1),
             ("data.lookup", 1),
             ("data.map_columns", 1),
+            (crate::catalog::LOOP_ID, 1),
             ("list.reverse", 1),
             ("list.slice", 1),
             ("list.contains", 1),
@@ -1132,6 +1133,7 @@ mod tests {
         cx.simulate_keystrokes("up");
         check(cx, "data.map_columns", "library-data.map_columns");
         for (id, selector) in [
+            (crate::catalog::LOOP_ID, "library-control.for_each"),
             ("list.reverse", "library-list.reverse"),
             ("list.slice", "library-list.slice"),
             ("list.contains", "library-list.contains"),

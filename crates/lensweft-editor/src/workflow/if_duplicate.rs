@@ -131,7 +131,7 @@ impl WorkflowDraft {
                         UndoEntry::Insertion {
                             scope: slot.scope,
                             index,
-                            added_local: false,
+                            added_locals: 0,
                         },
                     );
                     Ok(())

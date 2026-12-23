@@ -2532,6 +2532,7 @@ fn complete_saved_date_input_enter(cx: &mut VisualTestContext) {
         keystroke: gpui::Keystroke::parse("enter").unwrap(),
     });
     cx.run_until_parked();
+    full_form(cx);
 }
 
 #[cfg(debug_assertions)]
@@ -7368,8 +7369,9 @@ fn saved_format_template_home_end_edit_the_current_opaque_line(cx: &mut TestAppC
         });
     };
     click(cx, trigger);
-    stage(cx, &raw); // Real initial focus; no test-only focus or caret call.
-    cx.simulate_keystrokes("down down down end");
+    // Real initial focus: the row opens with the caret after the text.
+    stage(cx, &raw);
+    cx.simulate_keystrokes("ctrl-home down down down end");
     cx.simulate_input("]");
     cx.run_until_parked();
     let end_local = raw.replacen("three target\r\n", "three target]\r\n", 1);
@@ -15675,6 +15677,7 @@ fn date_parse_saved_input_release(cx: &mut TestAppContext, source: bool) {
             key_down(cx, &key, held);
         }
         key_up(cx, &key);
+        full_form(cx);
         assert!(cx.debug_bounds("ea-text-mode-0").is_some());
         assert_form(cx, None);
         stage_second(cx);
@@ -27952,8 +27955,9 @@ fn saved_trim_source_home_end_preserves_staged_modes_and_exact_reopen_in_memory(
         });
     };
     click(cx, trigger);
-    stage(cx, &raw); // Real initial focus; no test-only focus or caret call.
-    cx.simulate_keystrokes("down down down end");
+    // Real initial focus: the row opens with the caret after the text.
+    stage(cx, &raw);
+    cx.simulate_keystrokes("ctrl-home down down down end");
     cx.simulate_input("]");
     cx.run_until_parked();
     let end_local = raw.replacen("three target\r\n", "three target]\r\n", 1);

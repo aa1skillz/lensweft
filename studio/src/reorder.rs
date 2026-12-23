@@ -27,21 +27,8 @@ impl StepsHold {
         // siblings has nowhere to move, so it never arms edge scrolling.
         let old = source.earlier.as_ref().or(source.later.as_ref())?;
         let rows = old.scope.iter().try_fold(draft.root(), |rows, step| {
-            let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = rows.nodes.iter().find(|node| node.id() == &step.parent)?
-            else {
-                return None;
-            };
-            let nodes = match step.branch {
-                Branch::Body => return None,
-                Branch::Then => then_body,
-                Branch::Else => else_body,
-            };
-            Some(rows.branch(id, step.branch, nodes))
+            let parent = rows.nodes.iter().find(|node| node.id() == &step.parent)?;
+            Some(rows.branch(&step.parent, step.branch, parent.branch(step.branch)?))
         })?;
         let gaps: Vec<_> = (0..=rows.nodes.len())
             .map(|gap| rows.target(gap))
@@ -117,7 +104,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        if self.blocked(cx) || !matches!(node, Node::Action { .. }) {
+        if self.blocked(cx) || !matches!(node, Node::Action { .. } | Node::ForEach { .. }) {
             return element;
         }
         let id = node.id().clone();
