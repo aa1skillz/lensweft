@@ -299,22 +299,29 @@ fn accepting_the_recalled_names_makes_them_known(app: &mut TestAppContext) {
     let folder = folder();
     let file = folder.path().join("flow.lwflow");
     save_flow(&file, &saved_flow("data.sort"));
-    let (studio, cx) = reopen(app, &file, (Locale::En, false));
-    resize(cx, (1440., 900.));
-    open_columns(&studio, cx, "define-columns-raw");
-    assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
-    click(cx, "schema-apply");
-    keys(cx, "escape");
-    studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
-    settle(cx);
-    keys(cx, "a");
-    cx.simulate_input("data.sort");
-    settle(cx);
-    assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
-    assert!(
-        cx.debug_bounds("picker-sort-authorized").is_some(),
-        "Apply was pressed, but the columns are unknown again"
-    );
+    for add in [true, false] {
+        let (studio, cx) = reopen(app, &file, (Locale::En, false));
+        resize(cx, (1440., 900.));
+        open_columns(&studio, cx, "define-columns-raw");
+        assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
+        if add {
+            click(cx, "schema-add");
+            cx.simulate_input("Price");
+            settle(cx);
+        }
+        click(cx, "schema-apply");
+        keys(cx, "escape");
+        studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
+        settle(cx);
+        keys(cx, "a");
+        cx.simulate_input("data.sort");
+        settle(cx);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+        assert!(
+            cx.debug_bounds("picker-sort-authorized").is_some(),
+            "Apply was pressed, but the columns are unknown; one was added: {add}"
+        );
+    }
 }
 
 /// Two branches write the table, and only its reader names Item. Dropping the
