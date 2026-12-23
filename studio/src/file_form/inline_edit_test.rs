@@ -68,7 +68,7 @@ fn mount(
         panic!("synthetic workflow")
     };
     let mut draft = Draft::new(workflow);
-    draft.selected = Some(serde_json::from_value(json!(selected)).unwrap());
+    draft.selected = Some(Id::new(selected).unwrap());
     studio.update_in(cx, |s, w, c| {
         s.picker = None;
         s.locale = locale;
@@ -199,7 +199,9 @@ fn u1_text_edits_in_its_row_by_mouse_and_keyboard(cx: &mut TestAppContext) {
                 assert!(closed(&studio, cx));
                 assert_eq!(depth(&studio, cx), start.1 + 1, "unchanged: {label}");
 
-                studio.update_in(cx, |s, w, c| s.execute(Cmd::Undo, w, c));
+                studio.update_in(cx, |s, w, c| {
+                    s.execute(crate::studio::palette::Command::Undo, w, c)
+                });
                 cx.run_until_parked();
                 assert_eq!(depth(&studio, cx), start.1);
                 assert_ne!(value(&studio, cx, at, "text"), json!("Nguyễn Ánh"));
@@ -466,7 +468,9 @@ fn u1_commands_save_the_open_field_first_and_undo_stays_inside_it(cx: &mut TestA
     let start = snapshot(&studio, cx);
     click_row(&studio, cx, 0);
     replace(cx, "typed");
-    studio.update_in(cx, |s, w, c| s.execute(Cmd::Undo, w, c));
+    studio.update_in(cx, |s, w, c| {
+        s.execute(crate::studio::palette::Command::Undo, w, c)
+    });
     cx.run_until_parked();
     assert_eq!(snapshot(&studio, cx), start);
     assert!(open_at(cx, 0));
