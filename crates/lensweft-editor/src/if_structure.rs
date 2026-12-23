@@ -89,7 +89,7 @@ impl Variables {
         removed
     }
 
-    fn restore_loop_locals(&mut self, removed: &[(usize, Variable)]) {
+    pub(super) fn restore_loop_locals(&mut self, removed: &[(usize, Variable)]) {
         let mut rest = std::mem::take(&mut self.ordered).into_iter();
         for (index, var) in removed {
             self.ordered

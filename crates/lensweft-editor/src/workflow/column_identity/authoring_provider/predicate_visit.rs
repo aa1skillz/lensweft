@@ -15,7 +15,7 @@ use crate::workflow::{
     },
     v1, DraftEditError, WorkflowDraft, WorkflowError,
 };
-use crate::{Action, Bindings, CatalogAction, EditError, Id, InsertionSlot, Node};
+use crate::{Action, Bindings, CatalogAction, EditError, Id, InsertionSlot};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePredicateOperation {
