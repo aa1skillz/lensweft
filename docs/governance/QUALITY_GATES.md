@@ -18,7 +18,7 @@ Report each applicable evidence level separately. These labels organize evidence
 | L2 | Producer PASS | The author ran the named tests at the exact revision and recorded command, environment and result. | Independent confirmation. The producer cannot certify its own work. |
 | L3 | Independent QA PASS | A different qualified party reproduced the result from exact pinned inputs and recorded their own command, environment and result. | Mounted UI, hosted CI or native behavior. |
 | L4 | Mounted GPUI PASS | The real Studio code path was exercised in a GPUI test (headless or interactive) at the exact revision. | Windows 11 interaction. |
-| L5 | Hosted CI PASS | The tested merge commit and tree passed every applicable job including `Required CI Gate`. | Interactive Windows 11, Office or any gate. |
+| L5 | Hosted CI PASS | The tested merge commit and tree passed every applicable job including `CI V2 Qualification Evidence`. | Interactive Windows 11, Office or any gate. |
 | L6 | Interactive Windows 11 | An approved isolated session on the reviewed build recorded keyboard, pointer, accessibility, IME and DPI behavior. | Office behavior. |
 | L7 | Office / licensed application | Real application behavior in an approved session. | Release approval. |
 

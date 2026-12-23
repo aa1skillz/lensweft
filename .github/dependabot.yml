@@ -18,6 +18,14 @@ updates:
     groups:
       cargo-root:
         patterns: ["*"]
+    # windows-sys and rusqlite sit under G2 reliability code (journal, queue, runtime file
+    # identity). Upgrade them deliberately with their own review; a grouped 0.61 -> 0.101
+    # windows-sys bump changed FILE_STANDARD_INFO field types and broke the build (#207).
+    ignore:
+      - dependency-name: windows-sys
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: rusqlite
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: cargo
     directory: /studio
     schedule:

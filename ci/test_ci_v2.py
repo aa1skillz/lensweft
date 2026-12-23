@@ -174,6 +174,14 @@ class Planner(unittest.TestCase):
         self.assertEqual(affected["required"], docs["required"])
         self.assertTrue({"baseline"} | set(policy.QUEUE_SHARDS) <= set(docs["required"]))
 
+    def test_dependabot_config_only_needs_the_fast_tier(self):
+        plan = self.plan([".github/dependabot.yml"], profile="selective")
+        self.assertEqual((plan["tier"], set(plan["required"])), ("fast", policy.FAST))
+        self.assertEqual(self.plan([".github/dependabot.yml", ".github/workflows/ci.yml"],
+                                   profile="selective")["tier"], "full")
+        self.assertTrue({"baseline"} | set(policy.QUEUE_SHARDS)
+                        <= set(self.plan([".github/dependabot.yml"])["required"]))
+
     def test_conservative_full_profiles_and_fallbacks(self):
         for paths in (
             None, ["new-shared-input"], ["crates/lensweft-editor/Cargo.toml"],
