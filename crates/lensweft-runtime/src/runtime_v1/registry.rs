@@ -1,0 +1,107 @@
+//! Exact runtime profiles. Catalog membership alone never admits an action.
+#[derive(Clone, Copy)]
+pub(super) enum Family {
+    SetText,
+    SetScalar,
+    Scalar,
+    Date,
+    DateDerived,
+    DateParse,
+    DateFormat,
+    Extract,
+    List,
+    Join,
+    TextIndex,
+    Text,
+    Structured,
+    Compare,
+    Transform,
+}
+
+use Family::*;
+
+const REGISTRY: &[(&str, u32, Family)] = &[
+    ("var.set", 1, SetText),
+    ("var.set", 2, SetScalar),
+    ("boolean.and", 1, Scalar),
+    ("boolean.or", 1, Scalar),
+    ("boolean.not", 1, Scalar),
+    ("number.add", 1, Scalar),
+    ("number.subtract", 1, Scalar),
+    ("number.multiply", 1, Scalar),
+    ("number.divide", 1, Scalar),
+    ("number.remainder", 1, Scalar),
+    ("number.abs", 1, Scalar),
+    ("number.min", 1, Scalar),
+    ("number.max", 1, Scalar),
+    ("number.negate", 1, Scalar),
+    ("number.clamp", 1, Scalar),
+    ("number.compare", 1, Scalar),
+    ("date.add", 1, Date),
+    ("date.boundary", 1, Date),
+    ("date.parse", 1, DateParse),
+    ("date.format", 1, DateFormat),
+    ("date.compare", 1, DateDerived),
+    ("date.difference", 1, DateDerived),
+    ("date.components", 1, DateDerived),
+    ("date.weekday", 1, DateDerived),
+    ("data.parse_json", 1, Structured),
+    ("data.extract_json", 2, Extract),
+    ("list.length", 1, List),
+    ("list.get", 1, List),
+    ("list.contains", 1, List),
+    ("list.slice", 1, List),
+    ("list.reverse", 1, List),
+    ("text.join", 1, Join),
+    ("text.trim", 1, Text),
+    ("text.replace", 1, Text),
+    ("text.sanitize_filename", 1, Text),
+    ("text.split", 1, Structured),
+    ("text.regex", 1, Structured),
+    ("text.compare", 1, Compare),
+    ("text.case", 1, Transform),
+    ("text.length", 1, Transform),
+    ("text.substring", 1, TextIndex),
+    ("text.index_of", 1, TextIndex),
+    ("text.repeat", 1, TextIndex),
+    ("text.pad", 1, TextIndex),
+    ("text.count", 1, TextIndex),
+];
+
+pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
+    REGISTRY
+        .iter()
+        .find(|&&(key, v, _)| (key, v) == (id, version))
+        .map(|&(_, _, family)| family)
+}
+
+/// Whether this exact action profile has an in-memory adapter. Admission still
+/// requires a pinned document, valid bindings, available inputs and budget.
+pub fn is_supported(id: &str, version: u32) -> bool {
+    resolve(id, version).is_some()
+}
+
+#[test]
+fn support_is_exact_unique_and_only_for_pure_catalog_profiles() {
+    use lensweft_catalog::{Effect, Kind, ENTRIES};
+    let mut profiles = std::collections::HashSet::new();
+    for &(id, version, _) in REGISTRY {
+        assert!(profiles.insert((id, version)));
+        let Kind::Action(action) = &lensweft_catalog::resolve(id, Some(version)).unwrap().kind
+        else {
+            panic!("expected action {id}");
+        };
+        assert_eq!(action.effect, Effect::Pure);
+        assert!(action.capabilities.is_empty());
+        assert!(is_supported(id, version));
+    }
+    for entry in ENTRIES {
+        for version in [0, 1, 2, 3, u32::MAX] {
+            assert_eq!(
+                is_supported(entry.id, version),
+                profiles.contains(&(entry.id, version))
+            );
+        }
+    }
+    assert!(!is_supported("Text.trim", 1));
+}

@@ -54,6 +54,15 @@ fn bound_variables(body: &[Node]) -> HashMap<&Id, Bound<'_>> {
                 else_body,
                 ..
             } => pending.extend(then_body.iter().chain(else_body).rev()),
+            Node::ForEach {
+                items, item, body, ..
+            } => {
+                bound.entry(items).or_default().readers += 1;
+                let entry = bound.entry(item).or_default();
+                entry.writers += 1;
+                entry.first_writer.get_or_insert(node);
+                pending.extend(body.iter().rev());
+            }
             Node::IfV2 {
                 condition,
                 then_body,

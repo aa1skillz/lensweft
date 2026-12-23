@@ -545,7 +545,7 @@ fn canonical_legacy_if_structure_resolves_exact_consumer_but_never_another_visit
 }
 
 #[test]
-fn valid_format_and_regex_remain_unenrolled_in_runtime_v1() {
+fn runtime_v1_admits_regex_but_keeps_record_format_unavailable() {
     use lensweft_runtime::runtime_v1::run_observed;
     use std::sync::mpsc::{sync_channel, TryRecvError};
 
@@ -576,9 +576,8 @@ fn valid_format_and_regex_remain_unenrolled_in_runtime_v1() {
         ];
         vars.extend(input);
         let document =
-            WorkflowDocument::with_variables(id("pure_unenrolled"), 7, vec![], vars).unwrap();
-        let mut draft =
-            WorkflowDraft::new("Pure modules stay unenrolled", EditorSession::new(document));
+            WorkflowDocument::with_variables(id("pure_profiles"), 7, vec![], vars).unwrap();
+        let mut draft = WorkflowDraft::new("Pure profiles", EditorSession::new(document));
         let earlier = Action::catalog(
             "text.trim",
             1,
@@ -590,7 +589,7 @@ fn valid_format_and_regex_remain_unenrolled_in_runtime_v1() {
         .unwrap();
         for (node, left, action) in [
             ("earlier", None, earlier),
-            ("unenrolled", Some("earlier"), action),
+            ("candidate", Some("earlier"), action),
         ] {
             let document = draft.editor().document();
             draft
@@ -631,14 +630,24 @@ fn valid_format_and_regex_remain_unenrolled_in_runtime_v1() {
             &tx,
         );
 
-        assert_eq!(
-            report.terminal,
-            Terminal::Rejected(Failure::UnsupportedAction)
-        );
-        assert_eq!(report.rejected_node, Some(id("unenrolled")));
-        assert!(report.events.is_empty());
-        assert!(report.outputs.is_empty());
-        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        if output_type == Scalar::List {
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            assert_eq!(report.rejected_node, None);
+            assert_eq!(report.events.len(), 4);
+            assert_eq!(rx.try_iter().count(), 4);
+            assert!(
+                matches!(report.outputs.as_slice(),[(warm,Value::Text(t)),(result,Value::ListText(parts))] if warm==&id("warm") && t=="earlier" && result==&id("result") && parts==&["abc"])
+            );
+        } else {
+            assert_eq!(
+                report.terminal,
+                Terminal::Rejected(Failure::UnsupportedAction)
+            );
+            assert_eq!(report.rejected_node, Some(id("candidate")));
+            assert!(report.events.is_empty());
+            assert!(report.outputs.is_empty());
+            assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        }
         assert_eq!(draft.to_bytes().unwrap(), wire);
         assert_eq!(draft.editor().undo_depth(), undo);
     }

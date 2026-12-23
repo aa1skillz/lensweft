@@ -255,13 +255,19 @@ pub(crate) struct MemoryText(Operation);
 impl MemoryText {
     pub(crate) fn resolve(id: &str, version: u32) -> Result<Self, Error> {
         match validate_descriptor(id, version)? {
-            operation @ (Operation::Trim | Operation::Replace) => Ok(Self(operation)),
+            operation @ (Operation::Trim | Operation::Replace | Operation::SanitizeFilename) => {
+                Ok(Self(operation))
+            }
             _ => Err(Error::Unsupported),
         }
     }
 
     pub(crate) fn input_keys(self) -> &'static [&'static str] {
         self.0.keys().0
+    }
+
+    pub(crate) fn output_key(self) -> &'static str {
+        self.0.keys().1
     }
 
     pub(crate) fn execute(
@@ -276,6 +282,7 @@ impl MemoryText {
         let pending = match (self.0, inputs) {
             (Operation::Trim, [text]) => Ok(text.trim().to_owned()),
             (Operation::Replace, [text, from, to]) => replace(text, from, to, &check),
+            (Operation::SanitizeFilename, [text]) => sanitize_filename(text),
             _ => Err(Error::InvalidBinding),
         };
         if matches!(pending, Err(Error::Wait(_))) {
@@ -303,7 +310,9 @@ pub fn execute(request: Request<'_>, slot: &mut Option<Bound<String>>) -> Result
         Operation::Trim => Ok(get("text")?.trim().to_owned()),
         Operation::Replace => replace(get("text")?, get("from")?, get("to")?, || request.check()),
         Operation::SanitizeFilename => sanitize_filename(get("text")?),
-        Operation::ParseJson | Operation::Split => return Err(Error::Unsupported),
+        Operation::ParseJson | Operation::Split | Operation::Regex => {
+            return Err(Error::Unsupported)
+        }
     };
     let pending = value.map(|value| Bound {
         node_id: step.id.clone(),
@@ -430,7 +439,7 @@ fn with_split<Parts, Output>(
     Ok(finish(&step, parts?))
 }
 
-fn split_parts(
+pub(crate) fn split_parts(
     text: &str,
     delimiter: &str,
     check: impl FnMut() -> Result<(), Error>,
@@ -558,38 +567,41 @@ fn split_rechecks_stop_after_walking_before_finalizing_the_result() {
 // Adding a supported wire operation requires an explicit schema and execution
 // arm. An unknown ID or version is never treated as another transformation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Operation {
+pub(crate) enum Operation {
     Trim,
     Replace,
     SanitizeFilename,
     ParseJson,
     Split,
+    Regex,
 }
 
 impl Operation {
-    fn output_type(self) -> FieldType {
+    pub(crate) fn output_type(self) -> FieldType {
         match self {
             Self::Trim | Self::Replace | Self::SanitizeFilename => FieldType::Text,
             Self::ParseJson => FieldType::JSON,
-            Self::Split => FieldType::List,
+            Self::Split | Self::Regex => FieldType::List,
         }
     }
 
-    fn keys(self) -> (&'static [&'static str], &'static str) {
+    pub(crate) fn keys(self) -> (&'static [&'static str], &'static str) {
         match self {
             Self::Trim => (&["text"], "text"),
             Self::Replace => (&["text", "from", "to"], "text"),
             Self::SanitizeFilename => (&["text"], "name"),
             Self::ParseJson => (&["text"], "value"),
             Self::Split => (&["text", "delimiter"], "parts"),
+            Self::Regex => (&["text", "pattern"], "matches"),
         }
     }
 }
 
-fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
+pub(crate) fn validate_descriptor(id: &str, version: u32) -> Result<Operation, Error> {
     let operation = match (id, version) {
         ("data.parse_json", 1) => Operation::ParseJson,
         ("text.split", 1) => Operation::Split,
+        ("text.regex", 1) => Operation::Regex,
         ("text.trim", 1) => Operation::Trim,
         ("text.replace", 1) => Operation::Replace,
         ("text.sanitize_filename", 1) => Operation::SanitizeFilename,
@@ -733,6 +745,7 @@ fn only_exact_wire_operations_select_an_adapter() {
     for (id, operation) in [
         ("data.parse_json", Operation::ParseJson),
         ("text.split", Operation::Split),
+        ("text.regex", Operation::Regex),
         ("text.trim", Operation::Trim),
         ("text.replace", Operation::Replace),
         ("text.sanitize_filename", Operation::SanitizeFilename),
@@ -745,7 +758,7 @@ fn only_exact_wire_operations_select_an_adapter() {
     for id in [
         "data.extract_json",
         "data.parse_JSON",
-        "text.regex",
+        "text.format",
         "text.Split",
         "queue.raise_business",
         "system.environment",

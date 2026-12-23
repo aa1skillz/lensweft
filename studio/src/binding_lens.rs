@@ -1705,10 +1705,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .when(table.show_source, |footer| footer.flex_wrap())
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .when(usable, |footer| {
                         footer.child(
                             button(theme, &table.source_toggle)
@@ -2639,10 +2636,7 @@ impl Studio {
                 dialog.child(self.locale.label(Msg::Dv21ProvenanceUnavailable))
             })
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
+                crate::ui::dialog::footer()
                     .child(
                         button(theme, back)
                             .debug_selector(|| "binding-lens-declaration-back".into())
@@ -3187,11 +3181,8 @@ impl Studio {
                     .children(rows),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .when(short, |footer| footer.gap_1().text_size(px(metrics::CAPTION)))
+                crate::ui::dialog::footer()
+                    .when(short, |footer| footer.text_size(px(metrics::CAPTION)))
                     .when(self.binding_lens_table_ready(panel, cx), |footer| {
                         let label = self.locale.label(Msg::Source(
                             "View binding-use table",

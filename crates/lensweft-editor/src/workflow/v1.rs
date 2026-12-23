@@ -160,7 +160,7 @@ impl Metadata {
     }
 }
 
-pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
+pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSession, Metadata)> {
     let root = object(value)?;
     let workflow_id = id(required(root, "workflow_id")?)?;
     let name = text(required(root, "name")?)?;
@@ -197,12 +197,13 @@ pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
         .map(project_variable)
         .collect::<Projection<Vec<_>>>()?;
     let mut metadata = Metadata::new(name.to_owned());
-    let body = project_body(body, &mut metadata.nodes)?;
-    let document = WorkflowDocument::with_variables(workflow_id, revision, body, variables)
-        .map_err(|error| match error {
-            crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
-            _ => ProjectionError::Unsupported("variable type or scope"),
-        })?;
+    let body = project_body(body, &mut metadata.nodes, table_forms)?;
+    let document =
+        WorkflowDocument::from_projected(workflow_id, revision, body, variables, table_forms)
+            .map_err(|error| match error {
+                crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
+                _ => ProjectionError::Unsupported("variable type or scope"),
+            })?;
     let orientation = validate_layout(layout, document.body())?;
     metadata.layout = layout.clone();
     let mut editor = EditorSession::new(document);
@@ -210,13 +211,21 @@ pub(super) fn project(value: &Value) -> Projection<(EditorSession, Metadata)> {
     Ok((editor, metadata))
 }
 
-fn project_body(body: &[Value], metadata: &mut HashMap<Id, Object>) -> Projection<Vec<Node>> {
+fn project_body(
+    body: &[Value],
+    metadata: &mut HashMap<Id, Object>,
+    table_forms: bool,
+) -> Projection<Vec<Node>> {
     body.iter()
-        .map(|wire| project_node(wire, metadata))
+        .map(|wire| project_node(wire, metadata, table_forms))
         .collect()
 }
 
-fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection<Node> {
+fn project_node(
+    value: &Value,
+    metadata: &mut HashMap<Id, Object>,
+    table_forms: bool,
+) -> Projection<Node> {
     let node = object(value)?;
     let id = id(required(node, "id")?)?;
     let mut extra = Object::new();
@@ -263,6 +272,15 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 .ok_or(ProjectionError::Unsupported("action version"))?;
             lensweft_catalog::resolve(action, Some(version))
                 .map_err(|_| ProjectionError::Unsupported("action ID or version"))?;
+            if table_forms
+                && version == 1
+                && (action == super::sort_binding::SORT_ID
+                    || super::tabular_successor_requires_active_route(action, version))
+            {
+                let action = super::column_identity::saved::project(action, inputs, outputs)
+                    .ok_or(ProjectionError::Unsupported("table configuration"))?;
+                return Ok(Node::Action { id, action });
+            }
             if action == super::sort_binding::SORT_ID {
                 return Err(ProjectionError::Unsupported("Sort requires live provider"));
             }
@@ -324,11 +342,27 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                             let folder = text(literal(value, "FolderPath")?)?;
                             return Ok((key.clone(), Input::FolderPath(folder.to_owned())));
                         }
-                        let allow_json =
-                            (action == "data.extract_json" && version == 1 && key == "value")
-                                || (request_input_v2 && key == "schema");
-                        let allow_date_add_amount =
-                            (action, version, key.as_str()) == ("date.add", 1, "amount");
+                        let allow_json = (action == "data.extract_json"
+                            && matches!(version, 1 | 2)
+                            && key == "value")
+                            || (request_input_v2 && key == "schema");
+                        let allow_integer = (action, version, key.as_str())
+                            == ("date.add", 1, "amount")
+                            || crate::text_index::Operation::resolve(action, version).is_some_and(
+                                |op| op.input_type(key) == Some(crate::Scalar::Integer),
+                            )
+                            || crate::scalar_ops::ScalarOperation::from_identity(action, version)
+                                .is_some_and(|operation| operation.integer_input(key))
+                            || crate::list_text::ListTextOperation::from_identity(action, version)
+                                .is_some_and(|operation| {
+                                    operation.input_type(key) == Some(Scalar::Integer)
+                                })
+                            || (action, version, key.as_str())
+                                == (
+                                    "var.set",
+                                    lensweft_catalog::SET_VARIABLE_SCALAR_VERSION,
+                                    "value",
+                                );
                         let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
                             && key == "duration")
                             .then_some(version);
@@ -345,7 +379,7 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                                 allow_json,
                                 wait_duration_version,
                                 confirm_timeout,
-                                allow_date_add_amount,
+                                allow_integer,
                             )?,
                         ))
                     })
@@ -355,9 +389,21 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                     .map(|(key, value)| Ok((key.clone(), self::id(value)?)))
                     .collect::<Projection<_>>()?,
             };
-            let action = Action::catalog(action, version, bindings)
+            let action = Action::from_saved(action, version, bindings)
                 .map_err(|_| ProjectionError::Unsupported("action fields"))?;
             Ok(Node::Action { id, action })
+        }
+        "for_each" => {
+            only(
+                node,
+                &["kind", "id", "label", "disabled", "items", "item", "body"],
+            )?;
+            Ok(Node::ForEach {
+                id,
+                items: self::id(required(node, "items")?)?,
+                item: self::id(required(node, "item")?)?,
+                body: project_body(array(required(node, "body")?)?, metadata, table_forms)?,
+            })
         }
         "if" => {
             only(
@@ -380,8 +426,8 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 return Ok(Node::If {
                     id,
                     condition: boolean_literal(condition)?,
-                    then_body: project_body(then_body, metadata)?,
-                    else_body: project_body(else_body, metadata)?,
+                    then_body: project_body(then_body, metadata, table_forms)?,
+                    else_body: project_body(else_body, metadata, table_forms)?,
                 });
             };
             if unsigned_integer(version)?.as_str() != "2" {
@@ -390,8 +436,8 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
             Ok(Node::IfV2 {
                 id,
                 condition: project_if_v2_condition(condition)?,
-                then_body: project_body(then_body, metadata)?,
-                else_body: project_body(else_body, metadata)?,
+                then_body: project_body(then_body, metadata, table_forms)?,
+                else_body: project_body(else_body, metadata, table_forms)?,
             })
         }
         _ => Err(ProjectionError::Unsupported("node kind")),
@@ -424,9 +470,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
-    if (matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local)
-        || (ty == Scalar::Integer && scope != Scope::Input)
-    {
+    if matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local {
         return Err(unsupported);
     }
     Ok(Variable {
@@ -442,7 +486,7 @@ fn project_action_input(
     allow_json: bool,
     wait_duration_version: Option<u32>,
     confirm_timeout: bool,
-    allow_date_add_amount: bool,
+    allow_integer: bool,
 ) -> Projection<Input> {
     let binding = object(value)?;
     match text(required(binding, "kind")?)? {
@@ -466,16 +510,22 @@ fn project_action_input(
                     .map(Input::Date)
                     .ok_or(ProjectionError::Unsupported("date literal")),
                 "Boolean" => boolean_literal(value).map(Input::Boolean),
-                "Integer" if allow_date_add_amount => literal(value, "Integer")?
-                    .as_i64()
+                // Saving writes the i64, so any other spelling (`-0`) stays read-only.
+                "Integer" if allow_integer => literal(value, "Integer")
+                    .ok()
+                    .and_then(Value::as_number)
+                    .and_then(|number| {
+                        number
+                            .as_i64()
+                            .filter(|amount| amount.to_string() == number.as_str())
+                    })
                     .map(Input::Integer)
-                    .ok_or(ProjectionError::Invalid(
-                        "expected a signed Integer literal",
-                    )),
+                    .ok_or(ProjectionError::Unsupported("Integer literal")),
                 "Duration" if wait_duration_version == Some(1) => {
                     unsigned_integer(literal(value, "Duration")?)
                         .map(super::DurationLiteral::from_validated_unsigned)
                         .map(Input::Duration)
+                        .map_err(|_| ProjectionError::Unsupported("Wait duration literal"))
                 }
                 "Duration"
                     if wait_duration_version
@@ -724,6 +774,9 @@ fn encode_body(
                     }
                     (levels, bytes)
                 }
+                Node::ForEach { items, item, .. } => {
+                    (1, items.as_str().len() + item.as_str().len())
+                }
                 Node::If { .. }
                 | Node::IfV2 {
                     condition: IfV2Condition::Literal(_),
@@ -759,6 +812,17 @@ fn encode_body(
                     wire.insert("inputs".into(), inputs);
                     wire.insert("outputs".into(), outputs);
                 }
+                Node::ForEach {
+                    items, item, body, ..
+                } => {
+                    wire.insert("kind".into(), json!("for_each"));
+                    wire.insert("items".into(), json!(items.as_str()));
+                    wire.insert("item".into(), json!(item.as_str()));
+                    wire.insert(
+                        "body".into(),
+                        Value::Array(encode_body(body, metadata, depth + 2, budget, depth_check)?),
+                    );
+                }
                 Node::If { condition, .. } => {
                     wire.insert("kind".into(), json!("if"));
                     wire.insert("condition".into(), typed_literal("Boolean", condition));
@@ -786,7 +850,7 @@ fn encode_body(
         .collect()
 }
 
-fn encode_bindings(action: &Action) -> (Value, Value) {
+pub(super) fn encode_bindings(action: &Action) -> (Value, Value) {
     match action {
         Action::Log { message } => (json!({"message":typed_literal("Text",message)}), json!({})),
         Action::Catalog(node) => {
@@ -805,11 +869,15 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::Duration(duration) => {
                             typed_literal("Duration", duration.as_number())
                         }
-                        // The closed Join transaction validates keys as the catalog's List.
-                        // Cold decode still retains the unsupported Join wire read-only.
+                        // Closed table transactions validate keys as a catalog List.
+                        // No key list grants live schema authority.
                         Input::Json(literal)
-                            if node.id == super::group_join::join::ID
-                                && node.version == 1
+                            if matches!(
+                                node.id,
+                                super::group_join::join::ID
+                                    | super::group_join::group::ID
+                                    | super::deduplicate_binding::ID
+                            ) && node.version == 1
                                 && key == "keys" =>
                         {
                             typed_literal("List", literal.as_value())

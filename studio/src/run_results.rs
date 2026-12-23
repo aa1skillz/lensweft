@@ -532,21 +532,28 @@ fn utf8_caption(locale: Locale, bytes: usize) -> String {
     )
 }
 
-/// Bounded Studio-owned display receipt of the actual Text passed to the
+/// Bounded Studio-owned display receipt of the actual input passed to the
 /// coordinator. This is not a Runtime output, grant, raw-value store or
 /// clipboard source. Payloads are discarded with the exact run visit.
 pub(super) struct SentInput {
     id: lensweft_editor::Id,
     name: String,
+    kind: &'static str,
     preview: crate::value_preview::Preview,
 }
 
 impl SentInput {
-    pub(super) fn capture(id: lensweft_editor::Id, name: &str, value: &str) -> Self {
+    pub(super) fn capture(
+        id: lensweft_editor::Id,
+        name: &str,
+        kind: &'static str,
+        value: &str,
+    ) -> Self {
         let (name, _) = bounded_text(name);
         Self {
             id,
             name,
+            kind,
             preview: crate::value_preview::preview_text(value, TEXT_CHARACTER_LIMIT),
         }
     }
@@ -615,7 +622,7 @@ pub(super) fn render_sent_inputs(
                     selector: selector.clone(),
                     caption: input.name.clone(),
                     id: id.to_owned(),
-                    kind: "Text",
+                    kind: input.kind,
                     value: value_text(
                         format!("run-results-input-preview-{id}"),
                         &input.preview,
@@ -1099,6 +1106,40 @@ fn unavailable_debugger_controls(locale: Locale, theme: Theme) -> Stateful<Div> 
             "Runtime V1 chạy đến hết hoặc khi bị dừng. Chưa hỗ trợ tạm dừng và chạy từng bước.")))
 }
 
+/// List exact adapter profiles, never infer availability from Studio authoring.
+fn supported_actions(locale: Locale) -> String {
+    let profiles = lensweft_catalog::ENTRIES
+        .iter()
+        .flat_map(|entry| {
+            // The catalog currently carries v1 and v2 profiles for the same ID.
+            [1, 2]
+                .into_iter()
+                .filter(move |&version| {
+                    lensweft_runtime::runtime_v1::is_supported(entry.id, version)
+                })
+                .map(move |version| format!("{} v{version}", entry.id))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let heading = label(
+        locale,
+        "Check both If branches. Supported in-memory actions",
+        "Kiểm tra cả hai nhánh If. Các thao tác hỗ trợ chạy trong bộ nhớ",
+    );
+    format!("{heading}: {profiles}")
+}
+
+fn output_type(value: &Value) -> &'static str {
+    match value {
+        Value::Text(_) => "Text",
+        Value::Boolean(_) => "Boolean",
+        Value::Integer(_) => "Integer",
+        Value::Date(_) => "Date",
+        Value::Json(_) => "JSON",
+        Value::ListText(_) => "List<Text>",
+    }
+}
+
 fn native_report_details(
     native: NativeReport<'_>,
     locale: Locale,
@@ -1122,15 +1163,10 @@ fn native_report_details(
         );
     }
     let remediation = match report.terminal {
-        NativeTerminal::Rejected(Failure::UnsupportedAction) => Some(label(
-            locale,
-            "Use only supported in-memory Trim, Replace, or literal If steps; review both branches.",
-            "Chỉ dùng bước Trim, Replace hoặc If với điều kiện cố định đã hỗ trợ; kiểm tra cả hai nhánh.",
-        )),
         NativeTerminal::Rejected(Failure::InvalidBinding | Failure::MissingValue) => Some(label(
             locale,
-            "Check typed inputs and make sure each Text source is available before this step.",
-            "Kiểm tra kiểu đầu vào và bảo đảm nguồn Văn bản có trước bước này.",
+            "Check typed inputs and make sure each source is available before this step.",
+            "Kiểm tra kiểu đầu vào và bảo đảm từng nguồn có trước bước này.",
         )),
         NativeTerminal::Rejected(Failure::EmptyPattern)
         | NativeTerminal::Failed(Failure::EmptyPattern) => Some(label(
@@ -1138,20 +1174,42 @@ fn native_report_details(
             "Set a non-empty Find value in Replace.",
             "Nhập giá trị Tìm không trống cho Replace.",
         )),
+        NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
+            locale,
+            "Clear Timezone in the rejected step. This run cannot apply a timezone.",
+            "Xoá Timezone ở bước bị từ chối. Lượt chạy này chưa áp dụng được múi giờ.",
+        )),
+        NativeTerminal::Rejected(Failure::UnsupportedOption("locale")) => Some(label(
+            locale,
+            "Clear Locale in the rejected step. This run cannot apply a locale.",
+            "Xoá Locale ở bước bị từ chối. Lượt chạy này chưa áp dụng được locale.",
+        )),
         NativeTerminal::Rejected(Failure::Limit) | NativeTerminal::Failed(Failure::Limit) => {
             Some(label(
                 locale,
-                "Reduce the workflow size or the amount of Text supplied to this run.",
-                "Giảm kích thước quy trình hoặc lượng Văn bản đưa vào lượt chạy này.",
+                "Reduce the workflow size or the amount of data supplied to this run.",
+                "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này.",
             ))
         }
         _ => None,
     };
-    if let Some(remediation) = remediation {
+    if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
+        let message = supported_actions(locale);
+        details = details.child(
+            div()
+                .id("run-results-remediation")
+                .debug_selector(|| "run-results-supported-actions".into())
+                .role(Role::Status)
+                .aria_label(message.clone())
+                .whitespace_normal()
+                .child(message),
+        );
+    } else if let Some(remediation) = remediation {
         details = details.child(
             div()
                 .id("run-results-remediation")
                 .role(Role::Status)
+                .aria_label(remediation)
                 .child(remediation),
         );
     }
@@ -1159,7 +1217,11 @@ fn native_report_details(
     if let Some(node) = &report.rejected_node {
         details = details.child(format!(
             "{}: {}",
-            label(locale, "Rejected step", "Bước bị từ chối"),
+            if matches!(report.terminal, NativeTerminal::Rejected(_)) {
+                label(locale, "Rejected step", "Bước bị từ chối")
+            } else {
+                label(locale, "Stopped at step", "Dừng ở bước")
+            },
             node.as_str()
         ));
     }
@@ -1179,11 +1241,7 @@ fn native_report_details(
     if report.terminal == NativeTerminal::Succeeded && !report.outputs.is_empty() {
         let reveal = native.outputs_visible && native.stop == StopProgress::Unrequested;
         for (index, (id, value)) in report.outputs.iter().enumerate() {
-            let kind = match value {
-                // Type names stay identical to the catalog and Properties.
-                Value::Text(_) => "Text",
-                Value::Boolean(_) => "Boolean",
-            };
+            let kind = output_type(value);
             let state = if reveal {
                 (label(locale, "Published", "Đã công bố"), theme.success)
             } else {
@@ -1212,17 +1270,42 @@ fn native_report_details(
                     });
                     value_text(value_id, &preview, locale)
                 }
-                Value::Boolean(flag) => {
-                    let text = if *flag {
-                        label(locale, "True", "Đúng")
-                    } else {
-                        label(locale, "False", "Sai")
+                value => {
+                    let text = match value {
+                        Value::Boolean(flag) => if *flag {
+                            label(locale, "True", "Đúng")
+                        } else {
+                            label(locale, "False", "Sai")
+                        }
+                        .to_owned(),
+                        Value::Integer(n) => n.to_string(),
+                        Value::Date(date) => date.to_string(),
+                        Value::Json(json) => {
+                            serde_json::to_string_pretty(json.as_value()).expect("JSON value")
+                        }
+                        Value::ListText(parts) => {
+                            serde_json::to_string_pretty(parts).expect("Text list")
+                        }
+                        Value::Text(_) => unreachable!(),
                     };
+                    // Keep the real newlines of the pretty printer and escape
+                    // formatting controls inside strings. The reading scroll
+                    // owns the entire value, including keyboard paging.
+                    let mut visible = String::with_capacity(text.len());
+                    for ch in text.chars() {
+                        if ch != '\n' && crate::value_preview::unsafe_format(ch) {
+                            use std::fmt::Write as _;
+                            let _ = write!(visible, "\\u{:04x}", u32::from(ch));
+                        } else {
+                            visible.push(ch);
+                        }
+                    }
                     div()
                         .id(value_id)
                         .role(Role::Label)
-                        .aria_label(text)
-                        .child(text)
+                        .aria_label(visible.clone())
+                        .whitespace_normal()
+                        .child(visible)
                         .into_any_element()
                 }
             };
@@ -1305,6 +1388,9 @@ fn native_report_details(
         let phase = match event.phase {
             Phase::Started => label(locale, "Started", "Đã bắt đầu"),
             Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
+            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+                label(locale, "Loop iteration", "Lượt lặp")
+            }
             Phase::Selected(lensweft_editor::Branch::Then) => {
                 label(locale, "Then selected", "Đã chọn nhánh Thì")
             }
@@ -1707,10 +1793,7 @@ fn render_impl(
         (
             None,
             Some(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
+                crate::ui::dialog::footer()
                     .when(dock, |footer| footer.px_2())
                     .when(!dock, |footer| footer.p_3())
                     .child(back_button),

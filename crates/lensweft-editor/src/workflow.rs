@@ -13,6 +13,7 @@ mod file_path_list;
 pub mod group_join;
 mod if_duplicate;
 mod json;
+pub mod json_pointer;
 mod pdf_pages;
 pub mod predicate;
 pub mod selection;
@@ -220,6 +221,20 @@ impl ReadOnlyWorkflow {
         &self.reason
     }
 
+    /// Preserve unsupported content verbatim without adopting a new source.
+    pub fn save_copy(&self, path: &Path) -> Result<(), WorkflowError> {
+        let path = absolute_destination(path)?;
+        let staged = stage(&path, self.original_bytes())?;
+        record_publication(publish(staged, &path, Mode::CreateNew), || {}).map_err(|error| {
+            match error {
+                WorkflowError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    WorkflowError::DestinationExists
+                }
+                other => other,
+            }
+        })
+    }
+
     pub fn original_bytes(&self) -> &[u8] {
         &self.bytes
     }
@@ -313,7 +328,10 @@ impl WorkflowDraft {
         // Inserts; still count the full wire when size and depth both overflow.
         let capacity_only = matches!(
             &command,
-            Command::InsertAction { action, .. } if crate::text_insert_preflights_capacity_only(action)
+            Command::InsertAction { action, slot, .. }
+                if crate::text_insert_preflights_capacity_only(action)
+                    // Loops have no such older contract: refuse what Save would refuse.
+                    && slot.scope.iter().all(|step| step.branch != crate::Branch::Body)
         );
         let mut wire_too_large = false;
         self.editor
@@ -362,6 +380,11 @@ impl WorkflowDraft {
 
     pub fn path(&self) -> Option<&Path> {
         self.source.as_ref().map(|source| source.path.as_path())
+    }
+
+    /// Exact comparison baseline from Open or the last visible publication.
+    pub fn source_bytes(&self) -> Option<&[u8]> {
+        self.source.as_ref().map(|source| source.bytes.as_slice())
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, WorkflowError> {
@@ -505,7 +528,7 @@ impl From<serde_json::Error> for WorkflowError {
 pub fn open(path: impl AsRef<Path>) -> Result<OpenedWorkflow, WorkflowError> {
     let path = absolute_destination(path.as_ref())?;
     let bytes = read_regular(&path)?;
-    decode_owned(bytes, Some(path))
+    decode_owned(bytes, Some(path), false)
 }
 
 /// Import workflow bytes without a save path. Call Save As to create a draft file.
@@ -513,11 +536,19 @@ pub fn decode(bytes: &[u8]) -> Result<OpenedWorkflow, WorkflowError> {
     if bytes.len() > MAX_WORKFLOW_BYTES {
         return Err(WorkflowError::TooLarge);
     }
-    decode_owned(bytes.to_vec(), None)
+    decode_owned(bytes.to_vec(), None, false)
 }
 
-fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow, WorkflowError> {
-    let document = json::parse_workflow(&bytes)?;
+fn decode_owned(
+    bytes: Vec<u8>,
+    path: Option<PathBuf>,
+    table_forms: bool,
+) -> Result<OpenedWorkflow, WorkflowError> {
+    let (document, respelled) = match json::parse_workflow(&bytes) {
+        // A sound file with a typed number that Save would respell (`1E3`).
+        Err(json::ParseError::InexactNumberSpelling) => (json::parse(&bytes)?, true),
+        parsed => (parsed.map_err(json::ParseError::into_workflow)?, false),
+    };
     let version = document
         .get("schema_version")
         .and_then(Value::as_number)
@@ -527,7 +558,8 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
         .ok_or(WorkflowError::Invalid("expected a positive schema_version"))?;
 
     let reason = if version.as_u64() == Some(SCHEMA_VERSION) {
-        match v1::project(&document) {
+        match v1::project(&document, table_forms) {
+            Ok(_) if respelled => ReadOnlyReason::UnsupportedV1("number literal spelling"),
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {
                     editor,
@@ -555,7 +587,8 @@ fn absolute_destination(path: &Path) -> Result<PathBuf, WorkflowError> {
     Ok(fs::canonicalize(parent.unwrap_or(Path::new(".")))?.join(name))
 }
 
-fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
+/// Read bounded workflow bytes without interpreting or rewriting them.
+pub fn read_regular(path: &Path) -> Result<Vec<u8>, WorkflowError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(WorkflowError::NotRegularFile);
     }

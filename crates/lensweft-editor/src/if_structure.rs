@@ -1,20 +1,16 @@
 //! Same-scope structural removal of an exact typed If subtree.
 use super::{
-    all_nodes, body_at, if_v2_index, Branch, BranchStep, EditError, EditorSession, Id, Node,
-    UndoEntry,
+    all_nodes, body_at, if_v2_index, BranchStep, EditError, EditorSession, Id, Node, UndoEntry,
+    Variable, Variables,
 };
 
 fn sequence_at<'a>(mut nodes: &'a [Node], scope: &[BranchStep]) -> Result<&'a [Node], EditError> {
     for step in scope {
-        let (then_body, else_body) = nodes
+        nodes = nodes
             .iter()
             .find(|node| node.id() == &step.parent)
-            .and_then(Node::if_branches)
+            .and_then(|node| node.branch(step.branch))
             .ok_or(EditError::InvalidScope)?;
-        nodes = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
-        };
     }
     Ok(nodes)
 }
@@ -54,7 +50,62 @@ impl EditorSession {
         let revision = next_revision?;
         let state = self.last_issued.next()?;
         let node = body.remove(index);
-        self.record_edit(revision, state, UndoEntry::Deletion { scope, index, node });
+        let locals = self.document.variables.take_loop_locals(&node);
+        self.record_edit(
+            revision,
+            state,
+            UndoEntry::Deletion {
+                scope,
+                index,
+                node,
+                locals,
+            },
+        );
         Ok(())
+    }
+}
+
+// A deleted If may own nested loops. Retire their declarations with the
+// subtree and restore the exact declaration order on Undo.
+impl Variables {
+    fn take_loop_locals(&mut self, root: &Node) -> Vec<(usize, Variable)> {
+        let items: std::collections::HashSet<_> = all_nodes(std::slice::from_ref(root))
+            .filter_map(|n| match n {
+                Node::ForEach { item, .. } => Some(item),
+                _ => None,
+            })
+            .collect();
+        let mut removed = Vec::new();
+        if !items.is_empty() {
+            for (index, var) in std::mem::take(&mut self.ordered).into_iter().enumerate() {
+                if items.contains(&var.id) {
+                    removed.push((index, var));
+                } else {
+                    self.ordered.push(var);
+                }
+            }
+            self.reindex();
+        }
+        removed
+    }
+
+    pub(super) fn restore_loop_locals(&mut self, removed: &[(usize, Variable)]) {
+        let mut rest = std::mem::take(&mut self.ordered).into_iter();
+        for (index, var) in removed {
+            self.ordered
+                .extend(rest.by_ref().take(*index - self.ordered.len()));
+            self.ordered.push(var.clone());
+        }
+        self.ordered.extend(rest);
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
+        self.by_id = self
+            .ordered
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.id.clone(), i))
+            .collect();
     }
 }

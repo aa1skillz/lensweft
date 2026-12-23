@@ -140,12 +140,13 @@ pub(super) fn form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static 
     // This is a consumer migration gate, not a second catalog. It cannot
     // add a field, binding mode, insertable action, or execution authority.
     let exact_single = match entry.id {
+        _ if entry.typed_pure_form() => true,
         "text.trim" | "text.replace" | "date.boundary" => false,
         "text.split" | "text.sanitize_filename" | "data.lookup" => true,
         "file.checksum" | "file.read_text" | "file.exists" | "csv.read" => true,
         _ => return None,
     };
-    if entry.version != 1 {
+    if entry.version != 1 && !entry.typed_pure_form() {
         return None;
     }
     let action = ActionIdentity {
@@ -520,11 +521,45 @@ mod tests {
             ("date.format", 1),
             ("text.format", 1),
             ("text.regex", 1),
+            ("text.case", 1),
+            ("text.length", 1),
+            ("text.compare", 1),
+            ("text.join", 1),
+            ("text.substring", 1),
+            ("text.index_of", 1),
+            ("text.repeat", 1),
+            ("text.pad", 1),
+            ("text.count", 1),
+            ("date.difference", 1),
+            ("date.compare", 1),
+            ("date.weekday", 1),
+            ("date.components", 1),
             (crate::catalog::SET_VARIABLE_ID, 1),
+            (crate::catalog::SET_VARIABLE_ID, 2),
+            ("boolean.and", 1),
+            ("boolean.not", 1),
+            ("boolean.or", 1),
+            ("number.add", 1),
+            ("number.compare", 1),
+            ("number.divide", 1),
+            ("number.multiply", 1),
+            ("number.subtract", 1),
+            ("number.remainder", 1),
+            ("number.abs", 1),
+            ("number.min", 1),
+            ("number.max", 1),
+            ("number.negate", 1),
+            ("number.clamp", 1),
+            ("list.length", 1),
+            ("list.get", 1),
+            ("list.contains", 1),
+            ("list.slice", 1),
+            ("list.reverse", 1),
             ("data.map_columns", 1),
             ("data.lookup", 1),
             ("data.parse_json", 1),
             ("data.extract_json", 1),
+            ("data.extract_json", 2),
             (crate::catalog::CLIPBOARD_READ_ID, 1),
             (crate::catalog::CLIPBOARD_WRITE_ID, 1),
         ];

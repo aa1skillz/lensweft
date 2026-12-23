@@ -1,10 +1,10 @@
 //! Exact V31 authored Text literal Set→Trim→Replace; no external effects.
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, WorkflowDraft},
-    Action, Bindings, Command, EditorSession, Id, Input, InsertionSlot, Scalar, Scope, Variable,
-    WorkflowDocument, SET_VARIABLE_ID,
+    Action, Bindings, Command, EditorSession, Id, Input, InsertionSlot, Node, Scalar, Scope,
+    Variable, WorkflowDocument, SET_VARIABLE_ID, SET_VARIABLE_TEXT_MAX_BYTES,
 };
-use lensweft_runtime::runtime_v1::{run_observed, Failure, Phase, Request, Terminal, Value};
+use lensweft_runtime::runtime_v1::{run, run_observed, Failure, Phase, Request, Terminal, Value};
 use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::mpsc::sync_channel, time::Duration};
@@ -221,4 +221,60 @@ fn literal_set_exports_even_empty_and_preflight_failure_in_untaken_arm_exports_n
     );
     assert!(refused.events.is_empty() && refused.outputs.is_empty());
     assert_eq!(d.to_bytes().unwrap(), before);
+}
+
+#[test]
+fn the_authoring_limit_of_set_v2_is_the_run_limit() {
+    let saved = |length: usize| {
+        let action = Action::catalog(
+            SET_VARIABLE_ID,
+            2,
+            Bindings {
+                inputs: [("value".into(), Input::Text("@text@".into()))].into(),
+                outputs: [("value".into(), id("final"))].into(),
+            },
+        )
+        .unwrap();
+        let body = vec![Node::Action {
+            id: id("set"),
+            action,
+        }];
+        let doc = WorkflowDocument::with_variables(
+            id("flow"),
+            1,
+            body,
+            vec![var("final", Scope::Output)],
+        )
+        .unwrap();
+        let wire = WorkflowDraft::new("Flow", EditorSession::new(doc))
+            .to_bytes()
+            .unwrap();
+        // A file from before the authoring limit, not something the Editor now makes.
+        String::from_utf8(wire)
+            .unwrap()
+            .replace("@text@", &"x".repeat(length))
+            .into_bytes()
+    };
+    let execute = |wire: &[u8]| {
+        let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
+            panic!("a stored long text must stay editable")
+        };
+        assert_eq!(draft.to_bytes().unwrap(), wire);
+        run(Request {
+            workflow: wire,
+            workflow_id: &id("flow"),
+            revision: 1,
+            revision_hash: Sha256::digest(wire).into(),
+            generation: 1,
+            inputs: &HashMap::new(),
+            control: &StopSignal::default().control(),
+            deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+        })
+    };
+    let fits = execute(&saved(SET_VARIABLE_TEXT_MAX_BYTES));
+    assert_eq!(fits.terminal, Terminal::Succeeded);
+    let over = execute(&saved(SET_VARIABLE_TEXT_MAX_BYTES + 1));
+    assert_eq!(over.terminal, Terminal::Rejected(Failure::Limit));
+    assert_eq!(over.rejected_node, Some(id("set")));
+    assert!(over.events.is_empty() && over.outputs.is_empty());
 }

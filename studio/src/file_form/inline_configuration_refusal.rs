@@ -26,6 +26,16 @@ impl InlineRefusal {
         cx: &mut Context<Studio>,
     ) -> Option<Box<Self>> {
         let (literals, edit) = match (mode, entry.id, entry.version) {
+            _ if entry.typed_pure_form() => (
+                rows.iter()
+                    .filter_map(|r| r.input.as_ref().map(LiteralEditor::entity))
+                    .collect(),
+                if matches!(mode, FormMode::Insert) {
+                    None
+                } else {
+                    Some(draft.binding_target()?)
+                },
+            ),
             (FormMode::Insert, "file.exists", 1) => {
                 let [path, output] = rows else {
                     return None;
@@ -183,7 +193,9 @@ impl InlineRefusal {
         locale: Locale,
         cx: &App,
     ) -> Option<&'static str> {
-        if (form.entry.id, form.entry.version) == ("text.replace", 1) {
+        if form.entry.typed_pure_form() {
+            form.pure_refusal(row, draft?, locale, cx)
+        } else if (form.entry.id, form.entry.version) == ("text.replace", 1) {
             text_literal_refusal(form.entry, row, locale, cx)
         } else if let Some(kind) = ExcelSessionRow::for_field(form.entry, row.field) {
             let value = row.literal()?.read(cx).value();

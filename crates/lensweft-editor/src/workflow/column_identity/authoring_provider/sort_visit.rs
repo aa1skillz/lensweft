@@ -15,6 +15,8 @@ use crate::workflow::{
     WorkflowDraft,
 };
 use crate::{Id, WorkflowDocument};
+mod saved;
+pub use saved::{SortControlIssue, SortSavedStage, StagedSavedSort};
 
 /// The opaque owner of an installed issuer. Only the trusted publisher in the
 /// parent module may construct it. Metadata projections are not a constructor.
@@ -134,8 +136,8 @@ impl NativeSortSchemaAttachment {
 
     /// Recheck the live visit at the actual Editor insertion boundary. The
     /// Editor reborrows proof and checks the whole wire before mutating. A
-    /// refusal leaves the visit usable; a commit retires this visit and never
-    /// refreshes the issuer against a different draft revision.
+    /// refusal leaves the visit usable; a commit retires this visit and keeps
+    /// the unchanged input schemas available for a fresh Properties visit.
     pub fn apply_sort(
         &mut self,
         draft: &mut WorkflowDraft,
@@ -158,7 +160,7 @@ impl NativeSortSchemaAttachment {
             &self.authority.visit,
             lease,
         )?;
-        self.invalidate_sort_visits();
+        self.finish_tabular_edit(draft);
         Ok(())
     }
 

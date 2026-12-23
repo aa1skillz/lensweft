@@ -1,6 +1,7 @@
 //! Host-invoked, effect-free date.boundary@1 over exactly one pinned draft.
 //! The calendar and cooperative budget are inherited from 890502cd.
 //! No clock, timezone, grant, workflow scheduler, file access or F5 admission.
+pub(crate) mod runtime_v1;
 use crate::Bound;
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, MonthBoundary, Role};
 use lensweft_editor::{
@@ -8,6 +9,7 @@ use lensweft_editor::{
     Action, Date, Id, Input, Node,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
+pub use runtime_v1::parse_format::{supports_v1_date_pattern, V1_DATE_PATTERNS};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -15,6 +17,8 @@ use std::collections::HashMap;
 pub enum Error {
     InvalidBinding,
     Unsupported,
+    /// The named optional field holds a value this adapter cannot honour.
+    UnsupportedOption(&'static str),
     TooLarge,
     StaleRevision,
     Occupied,
@@ -77,6 +81,14 @@ fn verify_descriptor(id: &str, version: u32) -> Result<(), Error> {
     Ok(())
 }
 
+// Share the exact civil operation with isolated preparation leaves. No clock.
+fn month_boundary(date: Date, which: MonthBoundary) -> Date {
+    match which {
+        MonthBoundary::Start => date.first_of_month(),
+        MonthBoundary::End => date.last_of_month(),
+    }
+}
+
 /// Keep the literal-only host entry. A reference must use the typed entry below.
 pub fn execute(request: Request<'_>, slot: &mut Option<Bound<Date>>) -> Result<(), Error> {
     execute_with_inputs(request, &HashMap::new(), slot)
@@ -137,11 +149,8 @@ pub fn execute_with_inputs(
     let Some(destination) = bindings.outputs.get("date") else {
         return Err(Error::InvalidBinding);
     };
-    let value = match MonthBoundary::from_wire(which) {
-        Some(MonthBoundary::Start) => date.first_of_month(),
-        Some(MonthBoundary::End) => date.last_of_month(),
-        None => return Err(Error::InvalidBinding),
-    };
+    let which = MonthBoundary::from_wire(which).ok_or(Error::InvalidBinding)?;
+    let value = month_boundary(*date, which);
     let output = Bound {
         node_id: id.clone(),
         destination: destination.clone(),
