@@ -29,9 +29,11 @@ pub use join_visit::{
 };
 mod predicate_visit;
 pub use predicate_visit::{
+    GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
+    GroupingSchemaLease, GroupingStage, GroupingTargets, NativeGroupingOperation,
     NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSavedStage,
-    PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget, StagedPredicate,
-    StagedSavedPredicate,
+    PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget, StagedGrouping,
+    StagedPredicate, StagedSavedPredicate,
 };
 mod sort_visit;
 pub use sort_visit::{

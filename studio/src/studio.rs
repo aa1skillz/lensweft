@@ -88,6 +88,8 @@ mod flowchart_paint;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "flowchart_paint_test.rs"]
 mod flowchart_paint_test;
+#[path = "tabular_authoring/grouping.rs"]
+mod grouping_picker;
 #[cfg(test)]
 #[path = "lab_stop.rs"]
 mod lab_stop;
@@ -617,6 +619,9 @@ struct Picker {
     sort: Option<sort_picker::SortPicker>,
     sort_offer_focus: FocusHandle,
     predicate: Option<predicate_picker::PredicatePicker>,
+    grouping: Option<grouping_picker::GroupingPicker>,
+    grouping_offer_focus: [FocusHandle; 2],
+    grouping_offer_epoch: std::cell::RefCell<[Option<Rc<grouping_picker::Offer>>; 2]>,
     predicate_offer_focus: [FocusHandle; 2],
     predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 2]>,
     preview_edit_search: FocusHandle,
@@ -645,7 +650,7 @@ impl Picker {
     }
 
     fn authorizing_tabular_insert(&self) -> bool {
-        self.sort.is_some() || self.predicate.is_some()
+        self.sort.is_some() || self.predicate.is_some() || self.grouping.is_some()
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {
@@ -657,6 +662,9 @@ impl Picker {
     }
 
     fn is_composing(&self, cx: &App) -> bool {
+        if let Some(grouping) = &self.grouping {
+            return grouping.is_composing(cx);
+        }
         if let Some(predicate) = &self.predicate {
             return predicate.is_composing(cx);
         }
@@ -977,6 +985,7 @@ impl Studio {
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_))
                 || picker.predicate.is_some()
+                || picker.grouping.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         if self.property.is_none()
@@ -1247,6 +1256,9 @@ impl Studio {
             }
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
+            }
+            if let Some(grouping) = &picker.grouping {
+                self.retire_native_grouping(grouping);
             }
         }
         self.tabular_metadata = None;
@@ -1522,6 +1534,9 @@ impl Studio {
             sort: None,
             sort_offer_focus: cx.focus_handle().tab_stop(true),
             predicate: None,
+            grouping: None,
+            grouping_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
             preview_edit_search: cx.focus_handle().tab_stop(true),
@@ -1557,6 +1572,9 @@ impl Studio {
             }
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
+            }
+            if let Some(grouping) = &picker.grouping {
+                self.retire_native_grouping(grouping);
             }
             if explicitly_cancelled
                 && picker.cancel.is_rendered(window)
@@ -1972,6 +1990,15 @@ impl Studio {
                 cx.notify();
                 return;
             }
+            if let Some(grouping) = &picker.grouping {
+                let mut owned = grouping.focus_controls(cx);
+                owned.extend([picker.cancel.clone(), picker.submit.clone()]);
+                let controls: Vec<_> = owned.iter().collect();
+                cycle(&controls, window, cx);
+                grouping.reveal_focus(window, cx);
+                cx.notify();
+                return;
+            }
             if let Some(predicate) = &picker.predicate {
                 let mut owned = predicate.focus_controls(cx);
                 owned.extend([picker.cancel.clone(), picker.submit.clone()]);
@@ -2007,6 +2034,7 @@ impl Studio {
                         picker
                             .predicate_offer_focus
                             .iter()
+                            .chain(&picker.grouping_offer_focus)
                             .filter(|focus| focus.is_rendered(window))
                             .cloned(),
                     );
@@ -4525,8 +4553,16 @@ impl Studio {
             picker.predicate_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
-        let show_regular_results = (sort_offer.is_none() && predicate_offers.is_empty())
-            || !picker.search_results(cx).is_empty();
+        let grouping = picker.grouping.as_ref();
+        let grouping_offers = if searching {
+            self.native_grouping_offers(picker, theme, cx)
+        } else {
+            picker.grouping_offer_epoch.borrow_mut().fill(None);
+            Vec::new()
+        };
+        let show_regular_results =
+            (sort_offer.is_none() && predicate_offers.is_empty() && grouping_offers.is_empty())
+                || !picker.search_results(cx).is_empty();
         let edit = match &picker.phase {
             _ if picker.saved_table.is_some() => Some(
                 locale
@@ -4678,6 +4714,7 @@ impl Studio {
                         )
                         .children(sort_offer)
                         .children(predicate_offers)
+                        .children(grouping_offers)
                         .when(show_regular_results, |search| {
                             search.child(self.search_results(picker, theme, cx))
                         }),
@@ -4691,6 +4728,9 @@ impl Studio {
             })
             .when_some(predicate, |form, predicate| {
                 form.child(self.native_predicate_fields(predicate, locale, theme, cx))
+            })
+            .when_some(grouping, |form, grouping| {
+                form.child(self.native_grouping_fields(grouping, theme, cx))
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
@@ -4793,8 +4833,11 @@ impl Studio {
                             self.native_predicate_submit_button(picker, predicate, theme, cx),
                         )
                     })
+                    .when_some(grouping, |footer, grouping| {
+                        footer.child(self.native_grouping_submit(picker, grouping, theme, cx))
+                    })
                     .when(
-                        !searching && sort.is_none() && predicate.is_none(),
+                        !searching && sort.is_none() && predicate.is_none() && grouping.is_none(),
                         |footer| {
                             footer.child(
                                 button_base(theme, "commit-insert")

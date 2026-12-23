@@ -805,11 +805,15 @@ fn encode_bindings(action: &Action) -> (Value, Value) {
                         Input::Duration(duration) => {
                             typed_literal("Duration", duration.as_number())
                         }
-                        // The closed Join transaction validates keys as the catalog's List.
-                        // Cold decode still retains the unsupported Join wire read-only.
+                        // Closed table transactions validate keys as a catalog List.
+                        // No key list grants live schema authority.
                         Input::Json(literal)
-                            if node.id == super::group_join::join::ID
-                                && node.version == 1
+                            if matches!(
+                                node.id,
+                                super::group_join::join::ID
+                                    | super::group_join::group::ID
+                                    | super::deduplicate_binding::ID
+                            ) && node.version == 1
                                 && key == "keys" =>
                         {
                             typed_literal("List", literal.as_value())

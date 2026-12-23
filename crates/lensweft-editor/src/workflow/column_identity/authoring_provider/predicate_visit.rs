@@ -18,6 +18,12 @@ use crate::workflow::{
 use crate::{
     Action, Bindings, Branch, CatalogAction, EditError, Id, InsertionSlot, Node, UndoEntry,
 };
+mod grouping;
+pub use grouping::{
+    GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
+    GroupingSchemaLease, GroupingStage, GroupingTargets, NativeGroupingOperation, StagedGrouping,
+};
+
 mod saved;
 pub use saved::{PredicateSavedStage, SavedTableTarget, StagedSavedPredicate};
 
@@ -69,9 +75,13 @@ impl From<EditError> for PredicateApplyIssue {
 /// The only strong owner of this form visit. A lease and a staged draft
 /// cannot keep it alive after the view has been replaced or closed.
 pub struct PredicateConsumerVisit {
+    active: ActiveOperationVisit,
+    operation: NativePredicateOperation,
+}
+
+struct ActiveOperationVisit {
     live: Rc<()>,
     installation: InstallationWeak<()>,
-    operation: NativePredicateOperation,
     source: Id,
 }
 
@@ -108,6 +118,16 @@ impl NativeSortSchemaAttachment {
         operation: NativePredicateOperation,
         source: &Id,
     ) -> Result<PredicateConsumerVisit, MetadataError> {
+        let active = self.open_operation_visit(draft, session, source)?;
+        Ok(PredicateConsumerVisit { active, operation })
+    }
+
+    fn open_operation_visit(
+        &mut self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        source: &Id,
+    ) -> Result<ActiveOperationVisit, MetadataError> {
         if !draft.has_native_sort_attachment(self) {
             return Err(MetadataError::ForeignDocument);
         }
@@ -117,15 +137,14 @@ impl NativeSortSchemaAttachment {
         self.invalidate_sort_visits();
         let live = Rc::new(());
         self.predicate_visit = Rc::downgrade(&live);
-        Ok(PredicateConsumerVisit {
+        Ok(ActiveOperationVisit {
             live,
             installation: Arc::downgrade(&self.installation),
-            operation,
             source: source.clone(),
         })
     }
 
-    fn require_predicate_visit(&self, visit: &PredicateConsumerVisit) -> Result<(), MetadataError> {
+    fn require_operation_visit(&self, visit: &ActiveOperationVisit) -> Result<(), MetadataError> {
         if !visit
             .installation
             .ptr_eq(&Arc::downgrade(&self.installation))
@@ -142,7 +161,16 @@ impl NativeSortSchemaAttachment {
         session: &Rc<()>,
         visit: &PredicateConsumerVisit,
     ) -> Result<PredicateSchemaLease, MetadataError> {
-        self.require_predicate_visit(visit)?;
+        self.operation_lease(draft, session, &visit.active)
+    }
+
+    fn operation_lease(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &ActiveOperationVisit,
+    ) -> Result<PredicateSchemaLease, MetadataError> {
+        self.require_operation_visit(visit)?;
         if !draft.has_native_sort_attachment(self) {
             return Err(MetadataError::ForeignDocument);
         }
@@ -169,7 +197,17 @@ impl NativeSortSchemaAttachment {
         visit: &'a PredicateConsumerVisit,
         lease: &'a PredicateSchemaLease,
     ) -> Result<AuthenticatedSchema<'a>, MetadataError> {
-        self.require_predicate_visit(visit)?;
+        self.operation_schema(draft, session, &visit.active, lease)
+    }
+
+    fn operation_schema<'a>(
+        &'a self,
+        draft: &'a WorkflowDraft,
+        session: &Rc<()>,
+        visit: &'a ActiveOperationVisit,
+        lease: &'a PredicateSchemaLease,
+    ) -> Result<AuthenticatedSchema<'a>, MetadataError> {
+        self.require_operation_visit(visit)?;
         if !draft.has_native_sort_attachment(self) {
             return Err(MetadataError::ForeignDocument);
         }
@@ -199,7 +237,7 @@ impl NativeSortSchemaAttachment {
         check_gap(draft, &request.slot, &request.node_id)?;
         let prepared = prepare_predicate(draft, visit, &proof, request.targets, request.clauses)?;
         Ok(StagedPredicate {
-            visit: Rc::downgrade(&visit.live),
+            visit: Rc::downgrade(&visit.active.live),
             lease: Rc::downgrade(&lease.identity),
             slot: request.slot,
             node_id: request.node_id,
@@ -218,7 +256,7 @@ impl NativeSortSchemaAttachment {
         expected_slot: &InsertionSlot,
         staged: StagedPredicate,
     ) -> Result<(), PredicateApplyIssue> {
-        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.live))
+        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.active.live))
             || !staged.lease.ptr_eq(&Rc::downgrade(&lease.identity))
         {
             return Err(MetadataError::ForeignSession.into());
@@ -240,7 +278,7 @@ impl NativeSortSchemaAttachment {
     }
 
     pub fn revoke_predicate_visit(&mut self, visit: &PredicateConsumerVisit) -> bool {
-        if self.require_predicate_visit(visit).is_err() {
+        if self.require_operation_visit(&visit.active).is_err() {
             return false;
         }
         self.invalidate_sort_visits();
@@ -338,7 +376,7 @@ fn prepare_predicate(
             prepare_filter_form(
                 fields,
                 document,
-                &visit.source,
+                &visit.active.source,
                 destination,
                 &reference,
                 Some(proof),
@@ -356,7 +394,7 @@ fn prepare_predicate(
             prepare_validate_form(
                 fields,
                 document,
-                &visit.source,
+                &visit.active.source,
                 destinations,
                 &reference,
                 Some(proof),

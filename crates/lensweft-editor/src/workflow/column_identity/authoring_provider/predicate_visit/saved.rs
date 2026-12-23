@@ -50,7 +50,8 @@ fn current_saved<'a>(
     if (action.id(), action.version()) != (expected, 1) {
         return Err(E::OperationMismatch);
     }
-    if catalog.bindings().inputs.get("table") != Some(&Input::Variable(visit.source.clone())) {
+    if catalog.bindings().inputs.get("table") != Some(&Input::Variable(visit.active.source.clone()))
+    {
         return Err(E::TargetChanged);
     }
     Ok(action)
@@ -72,7 +73,7 @@ impl NativeSortSchemaAttachment {
         let targets = request.targets;
         let prepared = prepare_predicate(draft, visit, &proof, targets, request.clauses)?;
         Ok(StagedSavedPredicate {
-            visit: Rc::downgrade(&visit.live),
+            visit: Rc::downgrade(&visit.active.live),
             lease: Rc::downgrade(&lease.identity),
             target: request.target,
             incumbent,
@@ -91,7 +92,7 @@ impl NativeSortSchemaAttachment {
         staged: StagedSavedPredicate,
     ) -> Result<(), PredicateApplyIssue> {
         use PredicateApplyIssue as E;
-        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.live))
+        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.active.live))
             || !staged.lease.ptr_eq(&Rc::downgrade(&lease.identity))
         {
             return Err(MetadataError::ForeignSession.into());
