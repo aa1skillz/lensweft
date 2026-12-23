@@ -1,18 +1,12 @@
-//! What a run holds when its budget is full, for each step that makes rows of
-//! its own. One test in this file, because the memory of the whole process is
+//! What a run holds when its budget is full, for steps that make rows of their
+//! own. That cells of a workbook keep no spare memory is a test in the crate. One test in this file, because the memory of the whole process is
 //! measured.
 #![cfg(target_os = "linux")]
-#[allow(dead_code, reason = "shared by several test files")]
-#[path = "support/old_workbook.rs"]
-mod old_workbook;
 #[path = "support/review9.rs"]
 mod review9;
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
-#[allow(dead_code, reason = "shared by several test files")]
-#[path = "support/workbook.rs"]
-mod workbook;
 
 use lensweft_runtime::{limits::*, runtime_v1::*};
 use lensweft_wait::{Deadline, StopSignal};
@@ -21,10 +15,10 @@ use std::{cell::Cell, collections::HashMap, time::Duration};
 use tables::*;
 
 /// Rows of a long text, a short one and a number.
-const ROWS: u16 = 60_000;
+const ROWS: u16 = 20_000;
 
 fn cells(row: u16) -> [String; 3] {
-    [format!("{row:0>129}"), format!("s{row}"), row.to_string()]
+    [format!("{row:0>600}"), format!("s{row}"), row.to_string()]
 }
 
 fn csv() -> String {
@@ -32,72 +26,32 @@ fn csv() -> String {
     "key,short,number\n".to_owned() + &rows.collect::<String>()
 }
 
-fn xlsx() -> Vec<u8> {
-    let rows = (0..ROWS).map(|row| {
-        let [long, short, number] = cells(row);
-        format!(
-            r#"<row><c t="inlineStr"><is><t>{long}</t></is></c><c t="str"><v>{short}</v></c><c><v>{number}</v></c></row>"#
-        )
-    });
-    let names = workbook::rows(&[&["key", "short", "number"]]);
-    workbook::xlsx(&[("Data", &(names + &rows.collect::<String>()))], &[])
-}
-
-fn xls() -> Vec<u8> {
-    let texts = (0..ROWS).flat_map(|row| {
-        let [long, short, _] = cells(row);
-        [long, short]
-    });
-    let texts: Vec<_> = texts.collect();
-    let mut strings = vec!["key", "short", "number"];
-    strings.extend(texts.iter().map(String::as_str));
-    let mut all: Vec<_> = (0..3)
-        .flat_map(|n| old_workbook::shared(0, n, n.into()))
-        .collect();
-    for row in 0..ROWS {
-        let text = 3 + 2 * u32::from(row);
-        all.extend(old_workbook::shared(row + 1, 0, text));
-        all.extend(old_workbook::shared(row + 1, 1, text + 1));
-        all.extend(old_workbook::number(row + 1, 2, 0, row.into()));
-    }
-    old_workbook::xls(&[("Data", all)], &strings)
-}
-
 fn join(node: &str, to: &str) -> Json {
     step(
         node,
         "data.join",
         json!({"left":from("a"),"right":from("b"),"keys":pairs("a", "b", &[("key", "other")]),
-            "kind":literal("Text", json!("inner"))}),
+            "mode":literal("Text", json!("inner")),
+            "cardinality":literal("Text", json!("one_to_one"))}),
         json!({"table":to,"unmatched":"rest"}),
     )
 }
 
 #[test]
 fn a_full_budget_holds_what_it_says_whatever_made_the_rows() {
-    let (csv, xlsx, xls) = (csv(), xlsx(), xls());
+    let csv = csv();
     let other = "other\n".to_owned()
         + &(0..ROWS)
             .map(|row| cells(row)[0].clone() + "\n")
             .collect::<String>();
-    let files = [
-        ("a.csv", csv.as_bytes()),
-        ("b.csv", other.as_bytes()),
-        ("a.xlsx", &xlsx),
-        ("a.xls", &xls),
-    ];
+    let files = [("a.csv", csv.as_bytes()), ("b.csv", other.as_bytes())];
     let names: Vec<_> = (0..40).map(|n| format!("t{n}")).collect();
     let columns: Vec<_> = [("a", "key"), ("a", "short"), ("b", "other")]
         .map(|(table, name)| (column(table, name), name.to_owned()))
         .into();
-    let book = |path: &str, to: &str| {
-        read_from(to, "excel.read_file", literal("FilePath", json!(path)), to)
-    };
     type Make<'a> = &'a dyn Fn(&str) -> Json;
-    let makers: [(&str, Make<'_>); 5] = [
+    let makers: [(&str, Make<'_>); 3] = [
         ("csv", &|to| read(to, "a.csv", to)),
-        ("xlsx", &|to| book("a.xlsx", to)),
-        ("xls", &|to| book("a.xls", to)),
         ("group", &|to| {
             group(to, "a", &["key", "short"], "count", to)
         }),

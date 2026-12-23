@@ -229,7 +229,7 @@ fn an_archive_that_unpacks_into_too_much_is_refused() {
 }
 
 /// The archive check alone, on parts with these names and sizes.
-fn unpacks(parts: &[(&str, &[u8])]) -> Result<(), ReadError> {
+fn unpacks(parts: &[(&str, &[u8])]) -> Result<LongTexts, ReadError> {
     let refused = Cell::new(None);
     let archive = archive(parts);
     unpacks_within_limits(Checked {
@@ -545,6 +545,35 @@ fn stop_at_any_point_ends_the_read() {
                 "after {last} checks"
             );
             assert!(polls.get() <= last + 2, "worked on after Stop");
+        }
+    }
+}
+
+#[test]
+fn a_cell_keeps_no_more_memory_than_its_text() {
+    let row = r#"<row><c t="s"><v>1</v></c><c><v>1.5</v></c><c t="b"><v>1</v></c><c s="2"><v>46014.5</v></c></row>"#;
+    let names = r#"<row><c t="s"><v>0</v></c><c><v>1</v></c><c><v>2</v></c><c><v>3</v></c></row>"#;
+    let new = xlsx(
+        &[("Data", &(names.to_owned() + &row.repeat(9)))],
+        &["Name", "a &lt; b"],
+    );
+    let mut cells = vec![shared(0, 0, 0)];
+    cells.extend((1..4).map(|n| number(0, n, 0, n.into())));
+    for row in 1..10 {
+        cells.extend([shared(row, 0, 1), number(row, 1, 0, 1.5)]);
+        cells.push(record(0x0205, &[at(row, 2, 0), vec![1, 0]].concat()));
+        cells.push(number(row, 3, 2, 46014.5));
+    }
+    let old = xls(&[("Data", cells.concat())], &["Name", "a < b"]);
+    for book in [new, old] {
+        let table = read(&book, "Data", "").unwrap();
+        assert_eq!(
+            shown(&table)[9],
+            ["a < b", "1.5", "TRUE", "2025-12-23 12:00:00"]
+        );
+        assert_eq!(table.rows.capacity(), 9);
+        for cell in table.rows.iter().flat_map(|row| row.cells.iter()) {
+            assert_eq!(cell.capacity(), cell.len(), "{cell}");
         }
     }
 }

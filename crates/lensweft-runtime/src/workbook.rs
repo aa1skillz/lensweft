@@ -1,6 +1,7 @@
 //! One sheet of an .xlsx or .xls workbook as a table, without Excel. Only
 //! calamine interprets the content. The bounds here come first, because a
 //! small workbook can unpack into, or describe, any amount of data.
+mod long_text;
 mod xls;
 
 use crate::{
@@ -15,6 +16,7 @@ use std::{
     cell::Cell,
     collections::HashSet,
     io::{self, Cursor, Read, Seek, SeekFrom},
+    ops::Range,
     panic::{catch_unwind, AssertUnwindSafe},
 };
 use zip::ZipArchive;
@@ -32,6 +34,7 @@ const MAX_STYLES: usize = 1024 * 1024;
 const MAX_ROW: u32 = 1_048_576;
 const MAX_COLUMN: u32 = 16_384;
 
+type LongTexts = Vec<(usize, Vec<Range<usize>>)>;
 type Check<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
 
 fn invalid<E>(_: E) -> ReadError {
@@ -138,8 +141,19 @@ pub(crate) fn sheet(
     let read = catch_unwind(AssertUnwindSafe(|| {
         let mut grid = Grid::new(area);
         if bytes.starts_with(b"PK\x03\x04") {
-            unpacks_within_limits(checked())?;
-            read_xlsx(checked(), name, &mut grid, check)?;
+            let long = unpacks_within_limits(checked())?;
+            if long.is_empty() {
+                read_xlsx(checked(), name, &mut grid, check)?;
+            } else {
+                let marked = long_text::marked(checked(), &long)?;
+                let reader = Checked {
+                    bytes: Cursor::new(&marked[..]),
+                    check,
+                    refused: &refused,
+                };
+                grid.marked = true;
+                read_xlsx(reader, name, &mut grid, check)?;
+            }
         } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
             xls::read(checked(), name, &mut grid, check)?;
         } else {
@@ -156,8 +170,9 @@ pub(crate) fn sheet(
 }
 
 /// Unpack every part once and count what comes out. Sizes that the archive
-/// states about itself prove nothing.
-fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
+/// states about itself prove nothing. Gives the texts that are too long for any
+/// table, by part.
+fn unpacks_within_limits(reader: Checked<'_>) -> Result<LongTexts, ReadError> {
     let mut archive = ZipArchive::new(reader).map_err(invalid)?;
     if archive.len() > MAX_PARTS {
         return Err(ReadError::TooLarge);
@@ -165,6 +180,7 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
     let large = !hides_a_workbook(&mut archive)?;
     let (mut left, mut left_cells) = (MAX_UNPACKED, MAX_UNPACKED_CELLS);
     let mut tags = 0;
+    let mut long = Vec::new();
     let mut buffer = [0; 4096];
     for index in 0..archive.len() {
         let mut part = archive.by_index(index).map_err(invalid)?;
@@ -177,6 +193,7 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
             PartKind::Styles => MAX_STYLES.min(*left),
             _ => *left,
         };
+        let mut texts = long_text::Finder::default();
         loop {
             let read = part.read(&mut buffer).map_err(invalid)?;
             if read == 0 {
@@ -184,6 +201,9 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
             }
             most = most.checked_sub(read).ok_or(ReadError::TooLarge)?;
             *left -= read;
+            if kind.has_texts() {
+                texts.feed(&buffer[..read]);
+            }
             if kind == PartKind::Strings {
                 tags += buffer[..read].iter().filter(|byte| **byte == b'<').count();
                 if tags > MAX_STRING_TAGS {
@@ -191,8 +211,11 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
                 }
             }
         }
+        if !texts.found.is_empty() {
+            long.push((index, texts.found));
+        }
     }
-    Ok(())
+    Ok(long)
 }
 
 /// What calamine takes a part for, by the name it looks for.
@@ -283,6 +306,8 @@ fn read_xlsx(
 
 struct Grid {
     area: Option<Area>,
+    /// Whether a text can stand for a longer one that was left out.
+    marked: bool,
     /// Only while the sheet is within the limits.
     cells: Vec<((u32, u32), String)>,
     count: usize,
@@ -296,6 +321,7 @@ impl Grid {
     fn new(area: Option<Area>) -> Self {
         Self {
             area,
+            marked: false,
             cells: Vec::new(),
             count: 0,
             text: 0,
@@ -318,7 +344,12 @@ impl Grid {
         };
         self.rows = widen(self.rows, at.0);
         self.columns = widen(self.columns, at.1);
-        self.text = self.text.saturating_add(text.len());
+        let left_out = if self.marked {
+            long_text::left_out(&text)
+        } else {
+            0
+        };
+        self.text = self.text.saturating_add(text.len().max(left_out));
         self.count += 1;
         if self.text > MAX_TABLE_TEXT || self.count > MAX_TABLE_CELLS {
             // Only count from here on, to say how large the sheet is.
