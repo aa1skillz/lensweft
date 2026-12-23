@@ -174,8 +174,8 @@ fn review5_releasing_enter_does_not_reopen_the_field(cx: &mut TestAppContext) {
 /// Each control answers one click from a closed field, and the same click must
 /// also work from an open one.
 fn one_click(cx: &mut TestAppContext, selector: &'static str, done: fn(&Studio) -> bool) {
-    let (studio, cx) = setup(cx);
     for open in [false, true] {
+        let (studio, cx) = setup(cx);
         mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
         if open {
             click_row(&studio, cx, 0);
@@ -208,47 +208,53 @@ fn review5_one_click_on_the_file_menu_from_an_open_field(cx: &mut TestAppContext
     one_click(cx, "file-trigger", |s| s.menu.is_some());
 }
 
-#[gpui::test]
-fn review5_one_click_on_a_gap_or_library_row_adds_after_the_saved_step(cx: &mut TestAppContext) {
-    let (studio, cx) = setup(cx);
-    for library in [true, false] {
-        for open in [false, true] {
-            mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+fn one_click_adds(cx: &mut TestAppContext, library: bool) {
+    for open in [false, true] {
+        let (studio, cx) = setup(cx);
+        mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
+        if library {
+            studio.update_in(cx, |s, w, c| {
+                s.outline = false;
+                w.focus(&s.library_search.focus_handle(c), c);
+                c.notify();
+            });
             settle(cx);
-            if library {
-                studio.update_in(cx, |s, w, c| w.focus(&s.library_search.focus_handle(c), c));
-                cx.simulate_input("text.trim");
-                settle(cx);
-            }
-            if open {
-                click_row(&studio, cx, 0);
-                replace(cx, "typed");
-            }
-            let at = if library {
-                cx.debug_bounds("library-text.trim").unwrap().center()
-            } else {
-                studio.read_with(cx, |s, _| {
-                    let key = s
-                        .document
-                        .editable()
-                        .unwrap()
-                        .target_after_selection()
-                        .key();
-                    s.canvas_controls.borrow()[&key].bounds.get().center()
-                })
-            };
-            cx.simulate_click(at, Default::default());
-            settle(cx);
-            if open {
-                assert_eq!(typed(&studio, cx), json!("typed"));
-            }
-            assert!(
-                studio.read_with(cx, |s, _| s.picker.is_some()) && !open_at(cx, 0),
-                "library: {library}, field open: {open}"
-            );
-            keys(cx, "escape");
+            cx.simulate_input("text.trim");
         }
+        settle(cx);
+        if open {
+            click_row(&studio, cx, 0);
+            replace(cx, "typed");
+        }
+        let at = if library {
+            cx.debug_bounds("library-text.trim").unwrap().center()
+        } else {
+            studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                let key = draft.target_after_selection().key();
+                s.canvas_controls.borrow()[&key].bounds.get().center()
+            })
+        };
+        cx.simulate_click(at, Default::default());
+        settle(cx);
+        if open {
+            assert_eq!(typed(&studio, cx), json!("typed"));
+        }
+        assert!(
+            studio.read_with(cx, |s, _| s.picker.is_some()) && !open_at(cx, 0),
+            "library: {library}, field open: {open}"
+        );
     }
+}
+
+#[gpui::test]
+fn review5_one_click_on_a_library_row_from_an_open_field(cx: &mut TestAppContext) {
+    one_click_adds(cx, true);
+}
+
+#[gpui::test]
+fn review5_one_click_on_a_gap_from_an_open_field(cx: &mut TestAppContext) {
+    one_click_adds(cx, false);
 }
 
 #[gpui::test]
