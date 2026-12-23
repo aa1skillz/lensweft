@@ -71,10 +71,11 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
                     "number.add v1",
                     "var.set v2",
                     "data.extract_json v2",
+                    "file.read_text v1",
                 ] {
                     assert!(ax.contains(profile), "{profile}");
                 }
-                assert!(!ax.contains("file.read_text v1"));
+                assert!(!ax.contains("file.write_text v1"));
             }
             let summary = active.summary.as_ref().unwrap();
             assert_eq!(summary.steps.len(), ordinal.min(256));
