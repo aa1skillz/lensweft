@@ -1,10 +1,11 @@
-//! Session-local navigation. No scanning, path persistence or secondary editor:
+//! Device-local workflow navigation. No scanning or secondary editor:
 //! all replacements use the existing document, discard and Save As paths.
 use super::{
     BackTab, ChooseSetting, DraftPin, ReplacementAbort, ReplacementRecovery, SaveRequest, Studio,
     Tab, button_base,
     commands::tip,
     onboarding::Example,
+    preferences::{RecentEdit, Recents},
     settings::{Settings, TEMPLATE_DETAILS_KEY_CONTEXT, WorkspaceBackTarget, dialog_shell},
 };
 use crate::{
@@ -28,27 +29,44 @@ use std::{
 #[path = "workflow_manager_test.rs"]
 mod tests;
 
-const RECENT_LIMIT: usize = 6;
+pub(super) const RECENT_LIMIT: usize = 6;
 
 #[derive(Default)]
 pub(super) struct RecentHistory {
-    opened: std::collections::HashMap<PathBuf, std::time::Instant>,
+    opened: std::collections::HashMap<PathBuf, u64>,
     missing: std::collections::HashSet<PathBuf>,
     check: Rc<()>,
 }
 
 impl RecentHistory {
-    pub(super) fn opened_now(&mut self, path: &Path) {
-        self.opened
-            .insert(path.to_owned(), std::time::Instant::now());
+    fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64
     }
 
     fn caption(&self, path: &Path, locale: Locale) -> String {
         let label = |msg| locale.label(msg);
         let opened = label(Msg::Source("Last opened", "Lần mở gần nhất"));
-        let time = match self.opened.get(path).map(|t| t.elapsed().as_secs() / 60) {
+        let time = match self
+            .opened
+            .get(path)
+            .map(|t| Self::now().saturating_sub(*t) / 60_000_000)
+        {
             None => label(Msg::Source("Saved this session", "Đã lưu trong phiên này")).to_owned(),
             Some(0) => format!("{opened} · {}", label(Msg::Source("Just now", "Vừa xong"))),
+            Some(1440..) => {
+                let minutes = self.opened[path] / 60_000_000;
+                let date = lensweft_editor::Date::new(1970, 1, 1)
+                    .and_then(|epoch| epoch.checked_add_days((minutes / 1440) as i64))
+                    .expect("validated recent timestamp");
+                format!(
+                    "{opened} · {date} {:02}:{:02} UTC",
+                    minutes / 60 % 24,
+                    minutes % 60
+                )
+            }
             Some(minutes) => format!(
                 "{opened} · {minutes} {}",
                 label(Msg::Source("min ago", "phút trước"))
@@ -644,12 +662,41 @@ impl Studio {
         let Some(path) = self.document.path() else {
             return;
         };
-        self.recent_workflows.retain(|entry| entry != path);
-        self.recent_workflows.insert(0, path.to_owned());
-        self.recent_workflows.truncate(RECENT_LIMIT);
+        self.change_recents(RecentEdit::Visit(&path.to_owned(), RecentHistory::now()));
+    }
+
+    pub(super) fn install_recents(&mut self, entries: Recents) {
+        self.recent_workflows = entries.iter().map(|(path, _)| path.clone()).collect();
+        self.recent_history.opened = entries.into_iter().collect();
         self.recent_history
-            .opened
-            .retain(|path, _| self.recent_workflows.contains(path));
+            .missing
+            .retain(|path| self.recent_workflows.contains(path));
+    }
+
+    fn change_recents(&mut self, edit: RecentEdit<'_>) {
+        if let Some(store) = &mut self.preferences {
+            match store.edit_recents(&edit) {
+                Ok(entries) => return self.install_recents(entries),
+                Err(reason) => self.set_notice(reason.notice(), true),
+            }
+        }
+        // Session navigation remains usable without a writable device store.
+        let mut entries = self
+            .recent_workflows
+            .iter()
+            .map(|p| {
+                (
+                    p.clone(),
+                    self.recent_history
+                        .opened
+                        .get(p)
+                        .copied()
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        edit.apply(&mut entries);
+        self.install_recents(entries);
     }
 
     pub(super) fn check_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {

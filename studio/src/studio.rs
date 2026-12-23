@@ -1220,8 +1220,6 @@ impl Studio {
                 };
                 self.replace_document(document, status, window, cx);
                 self.remember_workflow();
-                self.recent_history
-                    .opened_now(self.document.path().unwrap());
                 true
             }
             Err(error) => {
@@ -1455,13 +1453,13 @@ impl Studio {
         match result {
             Ok(()) => {
                 self.disk_conflict = None;
-                self.remember_workflow();
                 self.set_status(
                     self.locale.format(Pattern::Saved {
                         title: self.document.title(),
                     }),
                     false,
                 );
+                self.remember_workflow();
             }
             Err(WorkflowError::VisibleDurabilityUncertain(_)) => {
                 // These bytes are in place, so nothing on disk is in the way.

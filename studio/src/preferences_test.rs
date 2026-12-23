@@ -875,3 +875,67 @@ fn floating_placement_remembers_only_local_view_geometry_and_preserves_other_pre
             .is_none()
     );
 }
+
+#[test]
+fn recent_store_refuses_invalid_future_oversized_and_unreadable_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE);
+    let visit = dir.path().join("visit.lwflow");
+    for (bytes, expected) in [
+        (
+            br#"{"version":1,"recents":[["relative",-1]]}"#.to_vec(),
+            Access::Corrupt,
+        ),
+        (
+            br#"{"version":2,"recents":[]}"#.to_vec(),
+            Access::Unsupported,
+        ),
+        (vec![0; LIMIT as usize + 1], Access::Unavailable),
+    ] {
+        fs::write(&file, &bytes).unwrap();
+        match Store::load(dir.path().into()) {
+            Ok(mut store) => {
+                assert_eq!(store.access, expected);
+                assert_eq!(
+                    store.edit_recents(&RecentEdit::Visit(&visit, 1)),
+                    Err(expected)
+                );
+            }
+            Err(()) => assert_eq!(expected, Access::Unavailable),
+        }
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(Store::load(dir.path().into()).is_err());
+    assert!(file.is_dir());
+}
+
+#[test]
+fn concurrent_recent_writers_merge_latest_time_and_do_not_resurrect_removed_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Store::load(dir.path().into()).unwrap();
+    let north = dir.path().join("north/same.lwflow");
+    let south = dir.path().join("south/same.lwflow");
+    let mut a = open();
+    let mut b = open();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            barrier.wait();
+            a.edit_recents(&RecentEdit::Visit(&north, 30)).unwrap();
+        });
+        barrier.wait();
+        b.edit_recents(&RecentEdit::Visit(&south, 20)).unwrap();
+    });
+    let both = vec![(north.clone(), 30), (south.clone(), 20)];
+    assert_eq!(recents(&open().data).unwrap(), both);
+    assert_eq!(
+        b.edit_recents(&RecentEdit::Visit(&north, 10)).unwrap(),
+        both
+    );
+    a.edit_recents(&RecentEdit::Forget(std::slice::from_ref(&north)))
+        .unwrap();
+    b.edit_recents(&RecentEdit::Visit(&south, 40)).unwrap();
+    assert_eq!(recents(&open().data).unwrap(), [(south, 40)]);
+}

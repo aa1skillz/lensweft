@@ -1,4 +1,4 @@
-//! Per-user presentation, outside the workflow. Only a compatible snapshot
+//! Per-user presentation and local workflow history, outside the workflow. Only a compatible snapshot
 //! may be edited. A stable sibling lock serializes cooperating Studio writers.
 use super::run_presentation::PresentationPreference;
 use super::*;
@@ -181,7 +181,51 @@ fn decode(bytes: &[u8]) -> Result<Value, Access> {
     if data.get("window").is_some() && placement::saved(&data).is_none() {
         return Err(Corrupt);
     }
+    recents(&data)?;
     Ok(data)
+}
+
+pub(super) type Recents = Vec<(PathBuf, u64)>;
+
+fn recents(data: &Value) -> Result<Recents, Access> {
+    let Some(value) = data.get("recents") else {
+        return Ok(Vec::new());
+    };
+    let entries: Recents = serde_json::from_value(value.clone()).map_err(|_| Access::Corrupt)?;
+    if entries.len() > workflow_manager::RECENT_LIMIT
+        || entries.iter().enumerate().any(|(i, (path, time))| {
+            !path.is_absolute() || path.file_name().is_none()
+                || path.to_string_lossy().contains('\0')
+                || *time >= 253_402_300_800_000_000 // year 10000 in Unix microseconds
+                || entries[..i].iter().any(|(other, stamp)| other == path || stamp < time)
+        })
+    {
+        return Err(Access::Corrupt);
+    }
+    Ok(entries)
+}
+
+pub(super) enum RecentEdit<'a> {
+    Visit(&'a Path, u64),
+    Forget(&'a [PathBuf]),
+}
+
+impl RecentEdit<'_> {
+    pub(super) fn apply(&self, entries: &mut Recents) {
+        match self {
+            Self::Visit(path, time) => {
+                let newest = entries
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map_or(*time, |(_, old)| (*old).max(*time));
+                entries.retain(|(p, _)| p != path);
+                entries.insert(0, (path.to_path_buf(), newest));
+                entries.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+                entries.truncate(workflow_manager::RECENT_LIMIT);
+            }
+            Self::Forget(paths) => entries.retain(|(p, _)| !paths.contains(p)),
+        }
+    }
 }
 
 impl Store {
@@ -256,6 +300,9 @@ impl Store {
     }
 
     fn restore(&self, studio: &mut Studio, cx: &mut App) {
+        if let Ok(entries) = recents(&self.data) {
+            studio.install_recents(entries);
+        }
         for (side, key) in DOCKS {
             let pref = &mut studio.workbench.prefs[side as usize];
             if let Some(value) = self.data["docks"][key]["open"].as_bool() {
@@ -370,11 +417,12 @@ impl Store {
         data: Value,
         write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
     ) -> Result<(), Access> {
-        use Access::{BackupFailed, Conflict, Failed};
-        let bytes = serde_json::to_vec(&data).map_err(|_| Failed)?;
-        if bytes.len() as u64 > LIMIT {
-            return Err(Failed);
-        }
+        let _lock = self.writer_lock()?;
+        self.commit_locked(data, write)
+    }
+
+    fn writer_lock(&self) -> Result<File, Access> {
+        use Access::{Conflict, Failed};
         fs::create_dir_all(&self.dir).map_err(|_| Failed)?;
         if !self.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
             return Err(Failed);
@@ -391,6 +439,56 @@ impl Store {
             .open(lock_path)
             .map_err(|_| Failed)?;
         lock.try_lock().map_err(|_| Conflict)?;
+        Ok(lock)
+    }
+
+    // Apply only the user's operation to the latest snapshot while holding
+    // the same lock as layout saves. Never replay a stale window's list.
+    pub(super) fn edit_recents(&mut self, edit: &RecentEdit<'_>) -> Result<Recents, Access> {
+        if self.access != Access::Writable {
+            return Err(self.access);
+        }
+        let _lock = {
+            let mut attempts = 0;
+            loop {
+                match self.writer_lock() {
+                    Err(Access::Conflict) if attempts < 10 => {
+                        attempts += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                    result => break result?,
+                }
+            }
+        };
+        let mut latest = Self::load(self.dir.clone()).map_err(|_| Access::Unavailable)?;
+        if latest.access != Access::Writable {
+            return Err(latest.access);
+        }
+        let mut entries = recents(&latest.data)?;
+        edit.apply(&mut entries);
+        let mut data = latest.data.clone();
+        data["recents"] = serde_json::to_value(&entries).map_err(|_| Access::Failed)?;
+        recents(&data).map_err(|_| Access::Failed)?;
+        let unchanged = self.baseline == latest.baseline;
+        latest.commit_locked(data, |stage, bytes| stage.write_all(bytes))?;
+        // Keep optimistic conflict detection for unrelated preference edits.
+        if unchanged {
+            self.baseline = latest.baseline;
+            self.data = latest.data;
+        }
+        Ok(entries)
+    }
+
+    fn commit_locked(
+        &mut self,
+        data: Value,
+        write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
+    ) -> Result<(), Access> {
+        use Access::{BackupFailed, Conflict, Failed};
+        let bytes = serde_json::to_vec(&data).map_err(|_| Failed)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(Failed);
+        }
         let path = self.dir.join(FILE);
         let check = || {
             let (current, readonly) = read(&path).map_err(|_| Failed)?;
@@ -526,6 +624,7 @@ impl Studio {
             self.set_notice(reason.notice(), true);
             return;
         }
+        self.install_recents(Vec::new());
         self.workbench.prefs = State::default().prefs;
         self.comfortable = false;
         self.locale = Locale::En;
