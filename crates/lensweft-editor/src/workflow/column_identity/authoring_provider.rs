@@ -24,16 +24,17 @@ pub use join_visit::{
     JoinFormSelection, JoinFormStage, JoinInputColumn, JoinInputDraft, JoinInputDraftError,
     JoinInputIncomplete, JoinInputRowDraft, JoinInputRowToken, JoinInputSide, JoinInsertionApply,
     JoinInsertionStage, JoinProjectionError, JoinProjectionSelectionError, JoinResultInspection,
-    JoinResultProjection, JoinResultSide, JoinRowId, JoinSourceLease, PreparedJoinForm,
-    StagedJoinInsertion, SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+    JoinResultProjection, JoinResultSide, JoinRowId, JoinSavedApply, JoinSavedFormStage,
+    JoinSavedStage, JoinSourceLease, PreparedJoinForm, StagedJoinInsertion, StagedSavedJoin,
+    SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
 };
 mod predicate_visit;
 pub use predicate_visit::{
     GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
-    GroupingSchemaLease, GroupingStage, GroupingTargets, NativeGroupingOperation,
-    NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit, PredicateSavedStage,
-    PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget, StagedGrouping,
-    StagedPredicate, StagedSavedPredicate,
+    GroupingSavedStage, GroupingSchemaLease, GroupingStage, GroupingTargets,
+    NativeGroupingOperation, NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
+    PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget,
+    StagedGrouping, StagedPredicate, StagedSavedGrouping, StagedSavedPredicate,
 };
 mod sort_visit;
 pub use sort_visit::{

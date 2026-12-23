@@ -24,7 +24,9 @@ use crate::workflow::{
     },
     DraftEditError, JsonLiteral,
 };
+mod saved;
 use crate::{Bindings, EditError, Id, Input, InsertionSlot, WorkflowDocument};
+pub use saved::{GroupingSavedStage, StagedSavedGrouping};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeGroupingOperation {
@@ -266,62 +268,12 @@ impl NativeSortSchemaAttachment {
         lease: &GroupingSchemaLease,
         request: GroupingFormStage<'_>,
     ) -> Result<StagedGrouping, GroupingApplyIssue> {
-        use GroupingApplyIssue as E;
-
         let proof = self.grouping_schema(draft, session, visit, lease)?;
         let source = &visit.active.source;
         let document = draft.editor.document();
         check_gap(draft, &request.slot, &request.node_id)?;
-        let config = match (visit.operation, request.targets) {
-            (
-                NativeGroupingOperation::Group,
-                GroupingFormTargets::Group {
-                    fields,
-                    destination,
-                    ordered_keys,
-                    count_alias,
-                },
-            ) => PreparedGrouping::from_group(
-                destination,
-                build_group_literals_from_refs(
-                    document,
-                    fields,
-                    source,
-                    destination,
-                    &proof,
-                    ordered_keys.iter(),
-                    count_alias,
-                )
-                .map_err(E::Group)?,
-            ),
-            (
-                NativeGroupingOperation::Deduplicate,
-                GroupingFormTargets::Deduplicate {
-                    fields,
-                    retained,
-                    duplicates,
-                    ordered_keys,
-                    retain_policy,
-                },
-            ) => PreparedGrouping::from_deduplicate(
-                retained,
-                duplicates,
-                build_deduplicate_literals(
-                    fields,
-                    document,
-                    DeduplicateTables {
-                        source,
-                        retained,
-                        duplicates,
-                    },
-                    ordered_keys,
-                    retain_policy,
-                    &proof,
-                )
-                .map_err(E::Deduplicate)?,
-            ),
-            _ => return Err(E::OperationMismatch),
-        };
+        let config =
+            prepare_grouping_form(visit.operation, request.targets, document, source, &proof)?;
         Ok(StagedGrouping::seal(
             visit,
             lease,
@@ -515,4 +467,65 @@ fn checked_payload(raw: &str, ty: &str) -> Result<JsonLiteral, EditError> {
     let canonical = JsonLiteral::parse(raw).map_err(|_| EditError::InvalidBinding)?;
     JsonLiteral::from_projected(payload(canonical.as_value(), ty)?.clone())
         .map_err(|_| EditError::InvalidBinding)
+}
+
+fn prepare_grouping_form(
+    operation: NativeGroupingOperation,
+    targets: GroupingFormTargets<'_>,
+    document: &WorkflowDocument,
+    source: &Id,
+    proof: &AuthenticatedSchema<'_>,
+) -> Result<PreparedGrouping, GroupingApplyIssue> {
+    use GroupingApplyIssue as E;
+    let config = match (operation, targets) {
+        (
+            NativeGroupingOperation::Group,
+            GroupingFormTargets::Group {
+                fields,
+                destination,
+                ordered_keys,
+                count_alias,
+            },
+        ) => PreparedGrouping::from_group(
+            destination,
+            build_group_literals_from_refs(
+                document,
+                fields,
+                source,
+                destination,
+                proof,
+                ordered_keys.iter(),
+                count_alias,
+            )
+            .map_err(E::Group)?,
+        ),
+        (
+            NativeGroupingOperation::Deduplicate,
+            GroupingFormTargets::Deduplicate {
+                fields,
+                retained,
+                duplicates,
+                ordered_keys,
+                retain_policy,
+            },
+        ) => PreparedGrouping::from_deduplicate(
+            retained,
+            duplicates,
+            build_deduplicate_literals(
+                fields,
+                document,
+                DeduplicateTables {
+                    source,
+                    retained,
+                    duplicates,
+                },
+                ordered_keys,
+                retain_policy,
+                proof,
+            )
+            .map_err(E::Deduplicate)?,
+        ),
+        _ => return Err(E::OperationMismatch),
+    };
+    Ok(config)
 }

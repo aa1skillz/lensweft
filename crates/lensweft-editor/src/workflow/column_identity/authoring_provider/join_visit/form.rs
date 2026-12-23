@@ -8,8 +8,8 @@ use lensweft_catalog::Field;
 
 use super::{
     JoinApplyIssue, JoinConsumerVisit, JoinDatasetError, JoinDatasetLease, JoinDatasetResultLease,
-    JoinInsertionStage, JoinSourceLease, NativeSortSchemaAttachment, StagedJoinInsertion,
-    SyntheticJoinRequest,
+    JoinInsertionStage, JoinSavedStage, JoinSourceLease, NativeSortSchemaAttachment,
+    StagedJoinInsertion, StagedSavedJoin, SyntheticJoinRequest,
 };
 use crate::{
     workflow::{
@@ -107,6 +107,14 @@ impl PreparedJoinForm {
 pub struct JoinFormStage<'a> {
     pub slot: InsertionSlot,
     pub node_id: Id,
+    pub dataset: &'a JoinDatasetLease,
+    pub prepared: &'a PreparedJoinForm,
+    pub publication: &'a JoinDatasetResultLease,
+}
+
+use super::super::SavedTableTarget;
+pub struct JoinSavedFormStage<'a> {
+    pub target: SavedTableTarget,
     pub dataset: &'a JoinDatasetLease,
     pub prepared: &'a PreparedJoinForm,
     pub publication: &'a JoinDatasetResultLease,
@@ -273,6 +281,38 @@ impl NativeSortSchemaAttachment {
                 node_id: request.node_id,
                 fields: join_v1_fields()
                     .ok_or(JoinApplyIssue::Draft(DraftIssue::DirectedFields))?,
+                action: request.prepared.request(request.dataset),
+                publication: request.publication,
+            },
+        )
+    }
+}
+
+impl NativeSortSchemaAttachment {
+    /// Reuse the same typed preparation and real publication for saved forms.
+    pub fn stage_saved_join_form(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        request: JoinSavedFormStage<'_>,
+    ) -> Result<StagedSavedJoin, JoinApplyIssue> {
+        self.require_prepared_join_form(
+            draft,
+            session,
+            visit,
+            lease,
+            request.dataset,
+            request.prepared,
+        )?;
+        self.stage_saved_join(
+            draft,
+            session,
+            visit,
+            lease,
+            JoinSavedStage {
+                target: request.target,
                 action: request.prepared.request(request.dataset),
                 publication: request.publication,
             },

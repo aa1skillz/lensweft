@@ -21,7 +21,8 @@ use crate::{
 mod grouping;
 pub use grouping::{
     GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
-    GroupingSchemaLease, GroupingStage, GroupingTargets, NativeGroupingOperation, StagedGrouping,
+    GroupingSavedStage, GroupingSchemaLease, GroupingStage, GroupingTargets,
+    NativeGroupingOperation, StagedGrouping, StagedSavedGrouping,
 };
 
 mod saved;
