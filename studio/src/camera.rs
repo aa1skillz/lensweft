@@ -276,19 +276,8 @@ fn containing_block<'a>(draft: &'a Draft, scope: &[BranchStep]) -> Option<Sequen
 fn block_members<'a>(nodes: &'a [Node], output: &mut HashSet<&'a Id>) {
     for node in nodes {
         output.insert(node.id());
-        if let Node::If {
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::IfV2 {
-            then_body,
-            else_body,
-            ..
-        } = node
-        {
-            block_members(then_body, output);
-            block_members(else_body, output);
+        for (_, nodes) in node.arms() {
+            block_members(nodes, output);
         }
     }
 }

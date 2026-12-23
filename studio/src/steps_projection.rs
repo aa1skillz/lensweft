@@ -63,26 +63,17 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
                 level,
                 ordinal: *ordinal,
             });
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                for (arm, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {
-                    out.push(Row::Heading {
-                        sequence: sequence.branch(id, arm, nodes),
-                        level,
-                    });
-                    collect(sequence.branch(id, arm, nodes), level.child(), ordinal, out);
-                }
+            for (arm, nodes) in node.arms() {
+                out.push(Row::Heading {
+                    sequence: sequence.branch(node.id(), arm, nodes),
+                    level,
+                });
+                collect(
+                    sequence.branch(node.id(), arm, nodes),
+                    level.child(),
+                    ordinal,
+                    out,
+                );
             }
         }
         out.push(Row::Slot {

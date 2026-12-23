@@ -23,6 +23,9 @@ pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
+    if entry.is_loop() {
+        return Icon::Refresh;
+    }
     lensweft_catalog::resolve(entry.id, Some(entry.version))
         .ok()
         .and_then(|item| semantic_icon(item.icon))
@@ -838,13 +841,15 @@ impl Studio {
             target,
             position,
             window.focused(cx),
-            entry.uses_binding_form(),
+            entry.uses_binding_form() || entry.is_loop(),
             window,
             cx,
         );
         if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
             self.retain_refused_library_action(entry, cx);
+        } else if entry.is_loop() {
+            self.configure_loop(window, cx);
         }
     }
 
@@ -1839,9 +1844,13 @@ mod tests {
 
         let mut checked = 0;
         for row in Filter::default().results("") {
-            let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
             let path = super::library_icon(row).asset();
-            assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            if row.is_loop() {
+                assert_eq!(path, "refresh.svg");
+            } else {
+                let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
+                assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
+            }
             let mask = Assets
                 .load(path)
                 .unwrap()
@@ -1851,7 +1860,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 89); // 83 insertable and 6 view-only.
+        assert_eq!(checked, 90); // 84 insertable and 6 view-only.
     }
 
     #[test]
@@ -1975,14 +1984,14 @@ mod tests {
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 23),
-                    (Group::Data, 26),
+                    (Group::Data, 27),
                     (Group::Clipboard, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                89
+                90
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -2039,6 +2048,7 @@ mod tests {
                     ("list.contains", 1),
                     ("list.slice", 1),
                     ("list.reverse", 1),
+                    (crate::catalog::LOOP_ID, 1),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
@@ -2058,7 +2068,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 83);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 84);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

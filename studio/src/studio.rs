@@ -99,6 +99,13 @@ mod join_picker;
 mod lab_stop;
 #[path = "library.rs"]
 mod library;
+#[path = "loop_form.rs"]
+mod loop_form;
+#[path = "loop_progress.rs"]
+mod loop_progress;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "loop_test.rs"]
+mod loop_test;
 #[path = "picker_action_preview.rs"]
 mod picker_action_preview;
 #[path = "picker_family.rs"]
@@ -503,6 +510,7 @@ pub struct Studio {
     scope_disclosure: properties_scope::Disclosure,
     file_focus: [FocusHandle; 5],
     edit_all_focus: FocusHandle,
+    loop_focus: [FocusHandle; 2],
     edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
     typed_json_edit: Option<typed_json_editor::Edit>,
@@ -586,6 +594,7 @@ enum Phase {
     Search(Rc<ActionSearch>),
     Bindings(Box<BindingForm>),
     Configure(&'static Entry, Entity<TextInput>),
+    Loop(loop_form::LoopForm),
 }
 
 impl Phase {
@@ -653,6 +662,7 @@ impl Focusable for Phase {
             Self::Search(search) => search.focus_handle(cx),
             Self::Bindings(form) => form.controls(cx)[0].clone(),
             Self::Configure(_, input) => input.focus_handle(cx),
+            Self::Loop(form) => form.first_focus(cx),
         }
     }
 }
@@ -660,6 +670,11 @@ impl Focusable for Phase {
 impl Picker {
     fn searching(&self) -> bool {
         !self.authorizing_tabular_insert() && matches!(self.phase, Phase::Search(_))
+    }
+
+    /// A loop form without any list has nothing to add.
+    fn offers_commit(&self) -> bool {
+        !matches!(&self.phase, Phase::Loop(form) if !form.ready())
     }
 
     fn authorizing_tabular_insert(&self) -> bool {
@@ -672,7 +687,7 @@ impl Picker {
     fn value<'a>(&self, cx: &'a App) -> &'a str {
         match &self.phase {
             Phase::Search(search) => search.value(cx),
-            Phase::Bindings(_) => "",
+            Phase::Bindings(_) | Phase::Loop(_) => "",
             Phase::Configure(_, input) => input.read(cx).value(),
         }
     }
@@ -688,12 +703,15 @@ impl Picker {
             Phase::Search(search) => search.is_composing(cx),
             Phase::Bindings(form) => form.composing(cx),
             Phase::Configure(_, input) => input.read(cx).is_composing(),
+            Phase::Loop(form) => form.is_composing(cx),
         }
     }
 
     fn field(&self) -> AnyElement {
         match &self.phase {
-            Phase::Bindings(_) => unreachable!("binding fields render together"),
+            Phase::Bindings(_) | Phase::Loop(_) => {
+                unreachable!("binding fields render together")
+            }
             Phase::Search(search) => search
                 .field(self.filter.locale, "lensweft.action-picker.search")
                 .into_any_element(),
@@ -892,6 +910,7 @@ impl Studio {
             scope_disclosure: properties_scope::Disclosure::new(cx),
             file_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_focus: cx.focus_handle().tab_stop(true),
+            loop_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_bounds: Rc::default(),
             property: None,
             typed_json_edit: None,
@@ -1013,7 +1032,7 @@ impl Studio {
             return false;
         }
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
-            matches!(picker.phase, Phase::Bindings(_))
+            matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
                 || picker.sort.is_some()
                 || picker.predicate.is_some()
                 || picker.grouping.is_some()
@@ -1783,6 +1802,10 @@ impl Studio {
         {
             return;
         }
+        if entry.is_loop() {
+            self.configure_loop(window, cx);
+            return;
+        }
         if entry.uses_binding_form() {
             let returning = self.configuration_search_return(entry, window, cx);
             let search_refusal = self
@@ -1829,6 +1852,14 @@ impl Studio {
                 .is_some_and(Picker::authorizing_tabular_insert)
             || self.configure_picker_preview(window, cx)
         {
+            return;
+        }
+        if self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| matches!(picker.phase, Phase::Loop(_)))
+        {
+            self.submit_loop(window, cx);
             return;
         }
         let recheck = self.picker.as_ref().and_then(|picker| {
@@ -2136,12 +2167,13 @@ impl Studio {
                 }
                 Phase::Configure(_, input) => vec![input.focus_handle(cx)],
                 Phase::Bindings(form) => form.controls(cx),
+                Phase::Loop(form) => form.controls(cx),
             };
             if let Some(focus) = self.configuration_back_focus(window, cx) {
                 controls.push(focus);
             }
             controls.push(picker.cancel.clone());
-            if !picker.searching() {
+            if !picker.searching() && picker.offers_commit() {
                 controls.push(picker.submit.clone());
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
@@ -2156,6 +2188,9 @@ impl Studio {
                 }
             } else if let Phase::Bindings(form) = &picker.phase {
                 form.reveal_focus(window, cx);
+                cx.notify();
+            } else if let Phase::Loop(form) = &picker.phase {
+                form.reveal_focus(window);
                 cx.notify();
             }
             return;
@@ -3310,14 +3345,7 @@ impl Studio {
                     };
                     (label, value)
                 }
-                Node::ForEach { .. } => (
-                    locale.label(Msg::Source("For each", "Lặp từng phần tử")),
-                    Self::property_value(
-                        locale.label(Msg::Source("Loop container", "Khối vòng lặp")),
-                        theme,
-                    )
-                    .into_any_element(),
-                ),
+                Node::ForEach { .. } => ("", self.loop_properties(draft, node, theme, cx)),
                 Node::IfV2 { condition, .. } => (
                     locale.label(Msg::BooleanCondition),
                     self.typed_condition_properties(draft, condition, theme, cx),
@@ -3656,6 +3684,7 @@ impl Studio {
         } else {
             28.
         };
+        let loop_detail;
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => {
                 self.locale.label(Msg::EditingOnly)
@@ -3666,6 +3695,14 @@ impl Studio {
                 Msg::FlowConditionFalse
             }),
             Node::IfV2 { condition, .. } => self.locale.label(typed_condition_caption(condition)),
+            Node::ForEach { items, item, .. } => {
+                let caption = loop_form::caption(draft, items, item, self.locale);
+                loop_detail = match self.run_loop_progress(&id) {
+                    Some(progress) => format!("{caption} · {progress}"),
+                    None => caption,
+                };
+                &loop_detail
+            }
             _ => node_detail(node),
         };
         let output = flowchart_node_output::caption(draft, node);
@@ -3902,11 +3939,15 @@ impl Studio {
             Orientation::Vertical => (0., -7., 4., 0.),
             Orientation::Horizontal => (-7., 0., 0., 4.),
         };
+        // A loop's return line meets its card from the side.
+        let side = (by, bx, dy, dx);
         let arrows = graph
             .arrows
             .into_iter()
+            .map(|at| (at, (bx, by, dx, dy)))
+            .chain(graph.returns.into_iter().map(|at| (at, side)))
             .filter(|_| flowchart_paint::show_arrowheads(z))
-            .map(|(x, y)| {
+            .map(|((x, y), (bx, by, dx, dy))| {
                 let (x, y) = (x * z, y * z);
                 [
                     (x, y),
@@ -3980,6 +4021,17 @@ impl Studio {
                     .w_full()
                     .h_full()
                     .into_any_element(),
+                // Too small for the text: Steps, Outline and the card still say it.
+                Kind::Branch(label)
+                    if label == crate::graph::LOOP_CAPTION && !flowchart_paint::show_detail(z) =>
+                {
+                    gpui::Empty.into_any_element()
+                }
+                Kind::Branch(label) if label == crate::graph::LOOP_CAPTION => {
+                    flowchart_paint::loop_caption(orientation, self.locale.label(label), z)
+                        .text_color(rgb(theme.muted))
+                        .into_any_element()
+                }
                 Kind::Branch(label) => flowchart_paint::branch_caption(
                     orientation,
                     label == Msg::FlowThen,
@@ -4612,6 +4664,11 @@ impl Studio {
                     .to_owned(),
             ),
             Phase::Bindings(form) if form.editing() => Some(form.edit_title(locale)),
+            Phase::Loop(form) if form.editing() => Some(
+                locale
+                    .label(Msg::Source("Edit loop", "Sửa vòng lặp"))
+                    .to_owned(),
+            ),
             _ => None,
         };
         let add = locale.label(Msg::AddAction);
@@ -4782,6 +4839,7 @@ impl Studio {
                 Phase::Bindings(bindings) => {
                     form.child(self.binding_fields(bindings, field_cap, locale, theme, cx))
                 }
+                Phase::Loop(fields) => form.child(self.loop_fields(picker, fields, theme, cx)),
                 _ => form,
             })
             .when(matches!(picker.phase, Phase::Configure(..)), |form| {
@@ -4890,7 +4948,9 @@ impl Studio {
                         ))
                     })
                     .when(
-                        !searching && !picker.authorizing_tabular_insert(),
+                        !searching
+                            && !picker.authorizing_tabular_insert()
+                            && picker.offers_commit(),
                         |footer| {
                             footer.child(
                                 crate::ui::dialog::primary(
@@ -5399,7 +5459,8 @@ fn typed_condition_caption(condition: &lensweft_editor::IfV2Condition) -> Msg {
 
 fn node_icon(node: &Node) -> Icon {
     match node {
-        Node::ForEach { .. } | Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
+        Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
+        Node::ForEach { .. } => library::library_icon(&crate::catalog::LOOP),
         Node::Action {
             action: Action::Log { .. },
             ..
