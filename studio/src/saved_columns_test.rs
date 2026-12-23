@@ -141,12 +141,12 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
     }
 }
 
-fn mount_read<'a>(
-    app: &'a mut TestAppContext,
+fn mount_read(
+    app: &mut TestAppContext,
     step: Wire,
     locale: Locale,
     dark: bool,
-) -> (Entity<Studio>, &'a mut VisualTestContext) {
+) -> (Entity<Studio>, &mut VisualTestContext) {
     let variables = json!([table("raw", "local"), table("plain", "input")]);
     mount(app, &flow(variables, json!([step])), locale, dark)
 }
