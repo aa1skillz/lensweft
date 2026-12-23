@@ -12,6 +12,8 @@ pub(super) struct Visit {
     /// The row's own handle, so closing gives focus back to the same field.
     scope: FocusHandle,
     held: saved_values::Held,
+    /// Opened from Not set, which an empty field keeps.
+    unset: bool,
     /// One per choice, in `choices` order. Arrow keys move inside the group.
     options: Vec<FocusHandle>,
     variable: FocusHandle,
@@ -60,6 +62,16 @@ fn choices(row: &Row, locale: Locale) -> Vec<(usize, &'static str)> {
             .collect();
     }
     Vec::new()
+}
+
+/// A field that can also take a variable or return to Not set, which only the
+/// dialog has room for.
+fn offers_more(row: &Row) -> bool {
+    !row.choices.is_empty()
+        || row
+            .text_modes
+            .as_ref()
+            .is_some_and(|mode| mode.clear_focus.is_some())
 }
 
 impl BindingForm {
@@ -156,7 +168,9 @@ impl Studio {
         let row = &mut form.rows[index];
         // An unset optional Text opens as an empty value. Leaving it empty is
         // no change, so it stays unset.
+        let mut unset = false;
         if let Some(mode) = &mut row.text_modes {
+            unset = mode.mode == TextMode::Unset;
             mode.mode = TextMode::Value;
         }
         let mut watch = vec![cx.on_focus_out(&scope, window, |s, _, w, c| {
@@ -194,6 +208,7 @@ impl Studio {
             row: index,
             scope,
             held: saved_values::Held::of(row, cx),
+            unset,
             options: choices(row, Locale::En)
                 .iter()
                 .map(|_| cx.focus_handle())
@@ -300,16 +315,48 @@ impl Studio {
 
     /// The staged field continues in the dialog when its row is not on screen,
     /// for example after the window became too narrow for the panel.
-    pub(in crate::studio) fn reconcile_inline(&mut self, window: &Window) {
+    pub(in crate::studio) fn reconcile_inline(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing_inline()
             && (!self.show_panel(Panel::Properties, window) || self.variables_tab_open())
-            && let Some(Picker {
-                phase: Phase::Bindings(form),
-                ..
-            }) = &mut self.picker
         {
-            form.inline = None;
+            self.continue_inline_in_dialog(window, cx);
         }
+    }
+
+    /// Hand the open field to the dialog with its staged value.
+    pub(crate) fn continue_inline_in_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        let Some(visit) = form.inline.take() else {
+            return;
+        };
+        let row = &mut form.rows[visit.row];
+        if visit.unset
+            && !visit.held.differs(row, cx)
+            && let Some(mode) = &mut row.text_modes
+        {
+            mode.mode = TextMode::Unset;
+        }
+        let focus = match row.literal() {
+            Some(input) => input.focus_handle(cx),
+            None => row.focus.clone(),
+        };
+        window.focus(&focus, cx);
+        form.reveal_focus(window, cx);
+        cx.notify();
     }
 
     /// Switch from a value to a variable. Nothing is written until Apply.
@@ -330,14 +377,19 @@ impl Studio {
             .as_ref()
             .map(|visit| visit.row)
             .and_then(|index| form.rows.get_mut(index))
-            .filter(|row| !row.choices.is_empty())
+            .filter(|row| offers_more(row))
         else {
             return;
         };
         if let Some(input) = row.literal().cloned()
             && input.read(cx).value() == "{"
+            && !row.choices.is_empty()
         {
             input.update(cx, |input, cx| input.restore_value("", window, cx));
+        }
+        if row.choices.is_empty() {
+            self.continue_inline_in_dialog(window, cx);
+            return;
         }
         if let Some(mode) = &mut row.text_modes {
             mode.choose_mode(TextMode::Variable, true);
@@ -437,7 +489,12 @@ impl Studio {
             return None;
         }
         let locale = self.locale;
-        let offers_variable = !row.choices.is_empty();
+        let more = offers_more(row);
+        let (more_label, more_icon) = if row.choices.is_empty() {
+            (Msg::Source("More options", "Tùy chọn khác"), Icon::Right)
+        } else {
+            (Msg::Source("Use a variable", "Dùng biến"), Icon::Variable)
+        };
         let guidance = if row.literal().is_some() {
             Msg::Source(
                 "Enter or leaving the field saves. Escape restores.",
@@ -449,8 +506,8 @@ impl Studio {
                 "Dùng phím mũi tên để chọn. Nhấn Enter hoặc rời trường để lưu. Nhấn Escape để khôi phục.",
             )
         };
-        let use_variable = offers_variable.then(|| {
-            let label = locale.label(Msg::Source("Use a variable", "Dùng biến"));
+        let use_variable = more.then(|| {
+            let label = locale.label(more_label);
             button(theme, ("field-use-variable", slot))
                 .debug_selector(move || format!("field-use-variable-{slot}"))
                 // Out of the Tab ring: Tab still walks from field to field.
@@ -464,7 +521,7 @@ impl Studio {
                     theme,
                     &format!("{label} (Alt+B)"),
                 ))
-                .child(Icon::Variable.glyph(theme.accent))
+                .child(more_icon.glyph(theme.accent))
                 .key_context("ActivateChoice")
                 .on_action(cx.listener(|s, _: &ActivateChoice, w, c| {
                     c.stop_propagation();
@@ -497,7 +554,7 @@ impl Studio {
                 .on_mouse_down_out(
                     cx.listener(|s, event, w, c| s.press_outside_inline(event, w, c)),
                 )
-                .when(offers_variable, |group| {
+                .when(more, |group| {
                     group.on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
                         if event.keystroke.key == "b"
                             && event.keystroke.modifiers == gpui::Modifiers::alt()

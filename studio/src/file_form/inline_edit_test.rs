@@ -3,6 +3,25 @@
 use super::*;
 use gpui::EntityInputHandler;
 
+/// For tests about the full form: Properties opens a plain value in its row,
+/// and the dialog takes over the same staged field. Nothing else changes.
+pub(in crate::studio) fn full_form(cx: &mut VisualTestContext) {
+    cx.update(|w, app| {
+        let studio = w.root::<Studio>().flatten().expect("Studio window");
+        studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
+    });
+    cx.run_until_parked();
+}
+
+/// A real click that leaves an open field where it is.
+fn press(cx: &mut VisualTestContext, selector: &'static str) {
+    let bounds = cx
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector}"));
+    cx.simulate_click(bounds.center(), Default::default());
+    cx.run_until_parked();
+}
+
 const SIZES: [(f32, f32); 3] = [(1440., 900.), (1024., 768.), (640., 430.)];
 
 fn step(id: &str, action: &str, inputs: Value, outputs: Value) -> Value {
@@ -110,7 +129,7 @@ fn reach(studio: &Entity<Studio>, cx: &mut VisualTestContext, slot: usize) {
 fn click_row(studio: &Entity<Studio>, cx: &mut VisualTestContext, slot: usize) {
     reach(studio, cx, slot);
     let selector = row(cx, slot);
-    dv21_click(cx, selector);
+    press(cx, selector);
 }
 
 fn keys(cx: &mut VisualTestContext, keys: &str) {
@@ -259,7 +278,7 @@ fn u1_leaving_a_field_commits_it_once(cx: &mut TestAppContext) {
     click_row(&studio, cx, 0);
     replace(cx, "first");
     let next = row(cx, 1);
-    dv21_click(cx, next);
+    press(cx, next);
     assert_eq!(value(&studio, cx, 0, "text"), json!("first"));
     assert_eq!(depth(&studio, cx), start + 1);
     assert!(open_at(cx, 1), "the clicked field opens");
@@ -364,7 +383,13 @@ fn u1_choice_fields_choose_in_place(cx: &mut TestAppContext) {
                 mount(&studio, cx, locale, dark, viewport, step);
                 let start = depth(&studio, cx);
                 click_row(&studio, cx, slot);
-                assert!(open_at(cx, slot), "{step} {viewport:?}");
+                assert!(
+                    open_at(cx, slot),
+                    "{step} {viewport:?} {:?} {:?}",
+                    cx.debug_bounds("properties-scroll"),
+                    ["saved-all-field", "file-edit", "field-inline"]
+                        .map(|prefix| cx.debug_bounds(key(prefix, slot)))
+                );
                 keys(cx, "down");
                 assert_eq!(value(&studio, cx, at, name), first, "arrows only stage");
                 keys(cx, "escape");
@@ -385,7 +410,7 @@ fn u1_choice_fields_choose_in_place(cx: &mut TestAppContext) {
                     let count = depth(&studio, cx);
                     click_row(&studio, cx, slot);
                     let prefix = format!("field-inline-choice-{slot}");
-                    dv21_click(cx, key(&prefix, choice));
+                    press(cx, key(&prefix, choice));
                     assert!(closed(&studio, cx), "a click chooses and saves");
                     let changed = usize::from(value(&studio, cx, at, name) != was);
                     assert_eq!(depth(&studio, cx), count + changed);
@@ -410,7 +435,7 @@ fn u1_a_value_switches_to_a_variable_and_a_variable_opens_its_choice(cx: &mut Te
                 cx.run_until_parked();
             }
             "shortcut" => keys(cx, "alt-b"),
-            _ => dv21_click(cx, "field-use-variable-0"),
+            _ => press(cx, "field-use-variable-0"),
         }
         assert!(
             cx.debug_bounds("insert-picker").is_some(),

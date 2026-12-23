@@ -149,6 +149,9 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
         .unwrap_or_else(|| panic!("missing {id}"));
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
+    // These tests cover the full form, which takes over a field from its row.
+    #[cfg(debug_assertions)]
+    full_form(cx);
 }
 
 fn binding_form(studio: &Studio) -> &BindingForm {

@@ -1965,6 +1965,8 @@ fn dv21_click(cx: &mut VisualTestContext, selector: &'static str) {
         .unwrap_or_else(|| panic!("{selector}"));
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
+    // These tests cover the full form, which takes over a field from its row.
+    inline_edit_test::full_form(cx);
 }
 
 fn dv21_check_focus(
@@ -4473,7 +4475,7 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
 
 #[cfg(debug_assertions)]
 #[path = "file_form/inline_edit_test.rs"]
-mod inline_edit_test;
+pub(super) mod inline_edit_test;
 #[cfg(debug_assertions)]
 #[path = "file_form/shared_field_test.rs"]
 mod shared_field_test;

@@ -4994,7 +4994,7 @@ impl Render for Studio {
                 .into_any_element();
         }
         self.reconcile_right_tabs(window);
-        self.reconcile_inline(window);
+        self.reconcile_inline(window, cx);
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
         self.reconcile_properties_support(window, cx);
