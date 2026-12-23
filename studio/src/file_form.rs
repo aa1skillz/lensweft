@@ -2423,6 +2423,9 @@ struct DestinationFilter {
     map_output_aliases: HashMap<Id, String>,
     // Explicit R4 browse is a visit-local display mode, not a staged binding.
     browse_all: bool,
+    page: usize,
+    page_query: String,
+    page_controls: [FocusHandle; 2],
     browse_focus: FocusHandle,
     scroll: ScrollHandle,
     _watch: gpui::Subscription,
@@ -2473,10 +2476,14 @@ impl DestinationFilter {
                     paint.edit = edit;
                     paint.identity = cx.focus_handle();
                 }
-                if !observed.read(cx).value().trim().is_empty() {
+                let query = observed.read(cx).value();
+                if !query.trim().is_empty() {
                     filter.browse_all = false;
                 }
-                filter.scroll.scroll_to_item(0);
+                if query != filter.page_query {
+                    filter.page_query = query.to_owned();
+                    filter.reset_page(0, cx);
+                }
                 cx.notify();
             }
         });
@@ -2491,6 +2498,9 @@ impl DestinationFilter {
             guarded_query_paint,
             map_output_aliases: HashMap::new(),
             browse_all: false,
+            page: 0,
+            page_query: String::new(),
+            page_controls: [cx.focus_handle(), cx.focus_handle()],
             browse_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _watch: watch,
@@ -2550,6 +2560,16 @@ impl DestinationFilter {
         )
     }
 
+    fn reset_page(&mut self, page: usize, cx: &mut Context<Studio>) {
+        self.page = page;
+        self.page_controls = [cx.focus_handle(), cx.focus_handle()];
+        if let Some(paint) = &mut self.guarded_query_paint {
+            paint.identity = cx.focus_handle();
+        }
+        self.scroll.set_offset(Default::default());
+        self.scroll.scroll_to_item(0);
+    }
+
     fn visible_indices(&self, row: &Row, cx: &App) -> Vec<usize> {
         if self.input.read(cx).value().trim().is_empty() && !self.browse_all {
             return Vec::new();
@@ -2557,6 +2577,7 @@ impl DestinationFilter {
         self.indices(row, cx)
             .unwrap_or_default()
             .into_iter()
+            .skip(self.page * DESTINATION_FILTER_VISIBLE)
             .take(DESTINATION_FILTER_VISIBLE)
             .collect()
     }
@@ -7662,9 +7683,7 @@ impl Studio {
         filter.browse_all = !filter.browse_all;
         // Retire old painted result callbacks even though the query text
         // didn't change. Stage still revalidates the canonical result.
-        filter.guarded_query_paint.as_mut().unwrap().identity = cx.focus_handle();
-        filter.scroll.set_offset(Default::default());
-        filter.scroll.scroll_to_item(0);
+        filter.reset_page(0, cx);
         let query_focus = filter.input.focus_handle(cx);
         let reveal = filter
             .browse_all
@@ -7701,6 +7720,61 @@ impl Studio {
                 });
             });
         }
+        cx.notify();
+    }
+
+    fn turn_variable_page(
+        &mut self,
+        forward: bool,
+        painted: &FocusHandle,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &self.picker
+        else {
+            return;
+        };
+        if self.file_busy
+            || !w.is_window_active()
+            || !painted.is_rendered(w)
+            || !form.destination_filter_current(self)
+            || form.composing(cx)
+        {
+            return;
+        }
+        let (Some(filter), [row]) = (&form.destination_filter, form.rows.as_slice()) else {
+            return;
+        };
+        if &filter.page_controls[usize::from(forward)] != painted
+            || !filter.visible_for(row)
+            || filter.input.read(cx).value() != filter.page_query
+            || (filter.page_query.trim().is_empty() && !filter.browse_all)
+        {
+            return;
+        }
+        let Some(next) = filter.page.checked_add_signed(if forward { 1 } else { -1 }) else {
+            return;
+        };
+        if !filter
+            .indices(row, cx)
+            .is_some_and(|hits| next * DESTINATION_FILTER_VISIBLE < hits.len())
+        {
+            return;
+        }
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &mut self.picker
+        else {
+            return;
+        };
+        let filter = form.destination_filter.as_mut().unwrap();
+        filter.reset_page(next, cx);
+        w.focus(&filter.input.focus_handle(cx), cx);
+        form.reveal_focus(w, cx);
         cx.notify();
     }
 
@@ -7816,11 +7890,13 @@ impl Studio {
             }
             (false, Locale::En) if total_count == 0 => "No matching destination.".to_owned(),
             (false, Locale::Vi) if total_count == 0 => "Không có biến đích phù hợp.".to_owned(),
-            (false, Locale::En) if total_count > DESTINATION_FILTER_VISIBLE => {
-                format!("Showing {DESTINATION_FILTER_VISIBLE} of {total_count}. Refine the filter.")
-            }
-            (false, Locale::Vi) if total_count > DESTINATION_FILTER_VISIBLE => {
-                format!("Hiển thị {DESTINATION_FILTER_VISIBLE}/{total_count}. Hãy lọc cụ thể hơn.")
+            (false, _) if total_count > DESTINATION_FILTER_VISIBLE => {
+                let page = locale.label(Msg::Source("Page", "Trang"));
+                format!(
+                    "{page} {}/{} · Alt+PgUp/PgDn",
+                    filter.page + 1,
+                    total_count.div_ceil(DESTINATION_FILTER_VISIBLE)
+                )
             }
             (_, Locale::En) if workflow_input => {
                 format!("{total_count} matches. Select a workflow input to stage it.")
@@ -7831,16 +7907,72 @@ impl Studio {
             (_, Locale::En) => format!("{total_count} matches. Select a destination to stage it."),
             (_, Locale::Vi) => format!("{total_count} kết quả. Chọn biến đích trước khi áp dụng."),
         };
-        view = view.child(
+        let mut status_line = div().flex().min_w_0().items_center().gap_1().child(
             div()
                 .debug_selector(move || {
                     let state = if total_count == 0 { "empty" } else { "results" };
                     format!("{prefix}-filter-{state}")
                 })
+                .role(Role::Status)
+                .aria_label(status.clone())
+                .flex_1()
+                .min_w_0()
                 .text_size(px(metrics::CAPTION))
                 .text_color(rgb(theme.muted))
                 .child(status),
         );
+        if total_count > DESTINATION_FILTER_VISIBLE {
+            let keys = filter.page_controls.clone();
+            view = view.capture_key_down(cx.listener(move |s, e: &gpui::KeyDownEvent, w, c| {
+                if e.keystroke.modifiers == gpui::Modifiers::alt()
+                    && matches!(e.keystroke.key.as_str(), "pageup" | "pagedown")
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                    let forward = e.keystroke.key == "pagedown";
+                    if !e.is_held {
+                        s.turn_variable_page(forward, &keys[usize::from(forward)], w, c);
+                    }
+                }
+            }));
+            for (forward, available, selector, caption, shortcut) in [
+                (
+                    false,
+                    filter.page > 0,
+                    "variable-picker-previous",
+                    Msg::Source("Previous", "Trước"),
+                    "Alt+PageUp",
+                ),
+                (
+                    true,
+                    (filter.page + 1) * DESTINATION_FILTER_VISIBLE < total_count,
+                    "variable-picker-next",
+                    Msg::Source("Next", "Sau"),
+                    "Alt+PageDown",
+                ),
+            ] {
+                if available {
+                    let painted = filter.page_controls[usize::from(forward)].clone();
+                    let name = locale.label(caption);
+                    status_line = status_line.child(
+                        button(theme, &painted)
+                            .debug_selector(move || selector.into())
+                            .track_focus(&painted)
+                            .tab_stop(false)
+                            .aria_label(name)
+                            .aria_keyshortcuts(shortcut)
+                            .h(px(26.))
+                            .px_2()
+                            .child(name)
+                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.turn_variable_page(forward, &painted, w, c)
+                            })),
+                    );
+                }
+            }
+        }
+        view = view.child(status_line);
         if total_count == 0 {
             return view.into_any_element();
         }
@@ -7903,11 +8035,7 @@ impl Studio {
             .editable()
             .filter(|_| form.destination_filter_current(self))
             .map(|draft| draft.document().variables());
-        for index in indices
-            .unwrap_or_default()
-            .into_iter()
-            .take(DESTINATION_FILTER_VISIBLE)
-        {
+        for index in filter.visible_indices(row, cx) {
             let (id, caption) = &row.choices[index];
             let focus = &filter.result_focus[index];
             let painted = focus.clone();

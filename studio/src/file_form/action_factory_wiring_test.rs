@@ -31458,3 +31458,91 @@ fn v35_native_saved_local_six_exact_outputs_apply_cancel_reopen_and_one_undo(
         assert_eq!(undone["variables"], before.0["variables"]);
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn variable_picker_pages_canonical_choices_before_staging(cx: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let mut vars: Vec<_> = (0..18)
+        .map(|i| json!({"id":format!("source_{i:02}"),"name":"Same","scope":"input","type":"Text"}))
+        .collect();
+    vars.push(json!({"id":"result","name":"Result","scope":"output","type":"Text"}));
+    let wire = serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"page_inputs","name":"Browse inputs",
+        "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":vars,
+        "body":[{"kind":"action","id":"step","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"variable","id":"source_00"}},"outputs":{"text":"result"}}]
+    }))
+    .unwrap();
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::Vi, false, 640., 430.),
+    ] {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.simulate_accessibility_activation();
+        let OpenedWorkflow::Editable(workflow) = decode(&wire).unwrap() else {
+            panic!("editable Trim")
+        };
+        studio.update_in(cx, |s, w, app| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("step").unwrap());
+            s.locale = locale;
+            s.apply_theme(dark, app);
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, app);
+            w.activate_window();
+        });
+        cx.run_until_parked();
+        select(cx, 0);
+        let before = snapshot(&studio, cx);
+        click(cx, "file-edit-0");
+        cx.simulate_keystrokes("tab tab alt-down");
+        cx.run_until_parked();
+        for (key, first, page) in [
+            ("alt-pagedown", "source_08", 2),
+            ("alt-pageup", "source_00", 1),
+            ("alt-pagedown", "source_08", 2),
+            ("alt-pagedown", "source_16", 3),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(
+                cx.debug_bounds(&format!("binding-source-match-{first}"))
+                    .is_some(),
+                "{key} {first}"
+            );
+            cx.update(|w, c| {
+                assert!(
+                    w.debug_a11y_tree_json()
+                        .unwrap()
+                        .contains(&format!("{page}/3"))
+                );
+                let form = binding_form(studio.read(c));
+                assert!(
+                    form.destination_filter
+                        .as_ref()
+                        .unwrap()
+                        .input
+                        .focus_handle(c)
+                        .is_focused(w)
+                );
+                assert_eq!(form.rows[0].selected().unwrap().0.as_str(), "source_00");
+            });
+        }
+        assert!(cx.debug_bounds("variable-picker-next").is_none());
+        assert!(cx.debug_bounds("binding-source-match-source_00").is_none());
+        cx.simulate_input("source_09");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("binding-source-match-source_09").is_some());
+        assert!(cx.debug_bounds("binding-source-match-source_16").is_none());
+        cx.simulate_keystrokes("tab space");
+        cx.run_until_parked();
+        assert_eq!(snapshot(&studio, cx), before);
+        click(cx, "commit-insert");
+        let (saved, depth) = snapshot(&studio, cx);
+        assert_eq!(saved["body"][0]["inputs"]["text"]["id"], "source_09");
+        assert_eq!(depth, before.1 + 1);
+    }
+}
