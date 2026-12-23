@@ -294,3 +294,46 @@ fn live_operation_detail_returns_to_same_session_and_works_without_an_editable_d
     assert!(cx.debug_bounds("execution-summary").is_none());
     assert_eq!(std::fs::read(path).unwrap(), b"{\"schema_version\":2}");
 }
+
+/// Watching an action that has not reported yet proves nothing about steps.
+/// Only the state at the top of this view may say what is known. The line under
+/// it has no accessible name, so the test reads the message that it always shows.
+#[gpui::test]
+fn review7_waiting_for_an_action_does_not_say_that_no_step_is_running(cx: &mut TestAppContext) {
+    use crate::wave_k_presentation::LabSession;
+    use lensweft_runtime::live_observation::Presentation;
+
+    cx.update(|c| {
+        super::super::bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    for (locale, claim) in [
+        (Locale::En, "No step is running"),
+        (Locale::Vi, "Không có bước nào đang chạy"),
+    ] {
+        let session = LabSession::new();
+        let reader = session.attach(Presentation::Studio);
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(1024.), px(768.)));
+        cx.simulate_accessibility_activation();
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.load_file(provenance(), w, c);
+            s.set_wave_k_observation(Some(reader.observation()), c);
+            s.open_debugger(w, c);
+        });
+        cx.simulate_keystrokes("tab tab enter");
+        cx.run_until_parked();
+        cx.update(|_, c| {
+            let s = studio.read(c);
+            assert!(s.debugger.as_ref().unwrap().observing);
+            assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Awaiting);
+            let line = locale.label(Msg::DebuggerEvidenceNoFrame);
+            assert!(
+                !line.contains(claim),
+                "{line:?} stands under {:?}",
+                locale.label(Msg::DebuggerEvidenceAwaiting)
+            );
+        });
+    }
+}
