@@ -471,18 +471,17 @@ impl Store {
         if self.access != Access::Writable {
             return Err(self.access);
         }
-        let _lock = {
-            let mut attempts = 0;
-            loop {
-                match self.writer_lock() {
-                    Err(Access::Conflict) if attempts < 10 => {
-                        attempts += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                    }
-                    result => break result?,
-                }
+        // A competing publication holds the lock through file and directory
+        // sync. Back off between attempts and report persistent contention.
+        let mut lock = self.writer_lock();
+        for delay in [1, 2, 4, 8, 16, 32, 64, 128] {
+            if !matches!(lock, Err(Access::Conflict)) {
+                break;
             }
-        };
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            lock = self.writer_lock();
+        }
+        let _lock = lock?;
         let mut latest = Self::load(self.dir.clone()).map_err(|_| Access::Unavailable)?;
         if latest.access != Access::Writable {
             return Err(latest.access);
