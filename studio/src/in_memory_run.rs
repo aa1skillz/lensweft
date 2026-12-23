@@ -396,24 +396,18 @@ pub(super) struct NodeObservationMark(Phase);
 impl NodeObservationMark {
     pub(super) fn label(self, locale: Locale) -> &'static str {
         let (en, vi) = match self.0 {
-            Phase::Started => (
-                "Last observed: step started",
-                "Ghi nhận gần nhất: bước bắt đầu",
-            ),
-            Phase::Completed => (
-                "Last observed: step completed",
-                "Ghi nhận gần nhất: bước hoàn tất",
-            ),
+            Phase::Started => ("Latest: step started", "Mới nhất: bước bắt đầu"),
+            Phase::Completed => ("Latest: step completed", "Mới nhất: bước hoàn tất"),
             Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
                 ("Loop iteration", "Lượt lặp")
             }
             Phase::Selected(lensweft_editor::Branch::Then) => (
-                "Last observed: Then selected",
-                "Ghi nhận gần nhất: đã chọn nhánh Thì",
+                "Latest: took the Then branch",
+                "Mới nhất: đã chọn nhánh Thì",
             ),
             Phase::Selected(lensweft_editor::Branch::Else) => (
-                "Last observed: Else selected",
-                "Ghi nhận gần nhất: đã chọn nhánh Khác",
+                "Latest: took the Else branch",
+                "Mới nhất: đã chọn nhánh Khác",
             ),
         };
         locale.label(Msg::Source(en, vi))
@@ -862,10 +856,9 @@ impl Studio {
         let painted = self.live_reveal_receipt(panel)?;
         let click = painted.clone();
         let key = painted.clone();
-        let name = self.locale.label(Msg::Source(
-            "Reveal last observed step",
-            "Hiện bước ghi nhận gần nhất",
-        ));
+        let name = self
+            .locale
+            .label(Msg::Source("Show the latest step", "Hiện bước mới nhất"));
         let caption = self.locale.label(Msg::Source("Show step", "Hiện bước"));
         Some(
             button(

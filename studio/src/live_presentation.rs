@@ -123,8 +123,8 @@ impl Evidence {
                         label("Diagnostic refused", "Bản ghi thử bị từ chối")
                     }
                     Some(Outcome::DiagnosticObservedStop) => label(
-                        "Diagnostic observed Stop",
-                        "Bộ ghi thử đã ghi nhận lệnh dừng",
+                        "The test log stopped as asked",
+                        "Bộ ghi thử đã dừng theo yêu cầu",
                     ),
                     Some(Outcome::EffectUnknown) => label(
                         "The result is not known. Please check it.",

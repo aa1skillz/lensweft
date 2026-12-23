@@ -125,10 +125,7 @@ fn terminal_history_card(
         .flex_col()
         .gap_1()
         .text_color(rgb(theme.muted))
-        .child(l(
-            "Terminal history · Observation only",
-            "Lịch sử kết quả · Chỉ quan sát",
-        ));
+        .child(l("Finished runs · View only", "Các lượt đã xong · Chỉ xem"));
     let Some(history) = history else {
         let message = l(
             "No authorized history feed",
@@ -493,8 +490,8 @@ pub(in crate::studio) fn sealed_card(
                         .flex_col()
                         .gap_1()
                         .child(l(Msg::Source(
-                            "Terminal history · Observation only",
-                            "Lịch sử kết quả · Chỉ quan sát",
+                            "Finished runs · View only",
+                            "Các lượt đã xong · Chỉ xem",
                         )))
                         .children(rows),
                 );

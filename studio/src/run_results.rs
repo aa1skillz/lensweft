@@ -580,8 +580,8 @@ pub(super) fn render_sent_inputs(
     );
     let boundary = label(
         locale,
-        "Sent to coordinator · not outputs or proof of execution.",
-        "Đã gửi bộ điều phối · không phải đầu ra hay bằng chứng đã chạy.",
+        "What you entered for this run. These are not results.",
+        "Giá trị bạn nhập cho lượt chạy này. Đây không phải kết quả.",
     );
     let mut group = div()
         .id("run-results-sent-inputs")

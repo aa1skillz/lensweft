@@ -1624,7 +1624,7 @@ impl Studio {
                     })
                     .when(table.show_source, |dialog| {
                         let variable = &panel.lens.variable;
-                        let label = self.locale.label(Msg::Source("Declaration", "Khai báo"));
+                        let label = self.locale.label(Msg::Source("Variable details", "Chi tiết biến"));
                         let scope = self.locale.label(match variable.scope {
                             Scope::Local => Msg::Source("Local", "Cục bộ"),
                             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
@@ -2542,9 +2542,7 @@ impl Studio {
             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
             Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
         });
-        let field = self
-            .locale
-            .label(Msg::Source("Declaration ID", "ID khai báo"));
+        let field = self.locale.label(Msg::Source("Variable ID", "ID biến"));
         let back = &details.uses;
         let origin = &details.origin;
         let back_click = back.clone();
@@ -2887,13 +2885,13 @@ impl Studio {
                     .aria_label(aria)
                     .aria_description(self.locale.label(if passive_find {
                         Msg::Source(
-                            "Use arrow keys to browse authored occurrences.",
+                            "Use the arrow keys to move through the list.",
                             "Dùng phím mũi tên để duyệt nơi sử dụng.",
                         )
                     } else {
                         Msg::Source(
-                            "Enter opens this exact authored field.",
-                            "Enter mở đúng trường đã khai báo này.",
+                            "Press Enter to open this field.",
+                            "Nhấn Enter để mở trường này.",
                         )
                     }))
                     .track_focus(&panel.rows[i])
@@ -2976,7 +2974,7 @@ impl Studio {
                             (Msg::Source("Dock Data Lens to selected field", "Gắn Data Lens vào trường đã chọn"),
                              Msg::Source("Dock", "Gắn"))
                         } else {
-                            (Msg::Source("Open full Data Lens for authored uses", "Mở Data Lens đầy đủ cho nơi sử dụng đã khai báo"),
+                            (Msg::Source("Open the full Data Lens", "Mở Data Lens đầy đủ"),
                              Msg::Source("Expand", "Mở rộng"))
                         };
                         let painted = panel.presentation_button.clone();
@@ -3127,8 +3125,8 @@ impl Studio {
             })
             .when(declared_extract, |dialog| {
                 let label = self.locale.label(Msg::Source(
-                    "Extract JSON value declares this variable as its output. No value was inspected.",
-                    "Biến này được khai báo là đầu ra của bước Trích xuất giá trị JSON. Không đọc giá trị của biến.",
+                    "Extract JSON value saves its result here. The value is not shown.",
+                    "Bước Trích xuất giá trị JSON lưu kết quả vào đây. Giá trị không được hiện.",
                 ));
                 dialog.child(
                     div()
@@ -3272,7 +3270,7 @@ impl Studio {
                         )
                     })
                     .when(current && panel.field_visit.is_some(), |footer| {
-                        let label = self.locale.label(Msg::Source("Declaration", "Khai báo"));
+                        let label = self.locale.label(Msg::Source("Variable details", "Chi tiết biến"));
                         let painted = panel.declaration_button.clone();
                         footer.child(
                             button(theme, &panel.declaration_button)

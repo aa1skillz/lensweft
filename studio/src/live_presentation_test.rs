@@ -152,8 +152,8 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
         ),
         (
             Outcome::DiagnosticObservedStop,
-            "Diagnostic observed Stop",
-            "Bộ ghi thử đã ghi nhận lệnh dừng",
+            "The test log stopped as asked",
+            "Bộ ghi thử đã dừng theo yêu cầu",
         ),
     ] {
         let observation = Evidence::Observed {

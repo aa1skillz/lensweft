@@ -243,7 +243,7 @@ impl Item {
 const TEMPLATE_DECLARATION_LIMIT: usize = 8;
 const TEMPLATE_DETAILS: Msg = Msg::Source("Starter details", "Chi tiết quy trình mẫu");
 const TEMPLATE_DETAILS_SHORT: Msg = Msg::Source("Details", "Chi tiết");
-const TEMPLATE_DECLARED_INTERFACE: Msg = Msg::Source("Declared interface", "Khai báo trong mẫu");
+const TEMPLATE_DECLARED_INTERFACE: Msg = Msg::Source("Inputs and results", "Đầu vào và kết quả");
 const RECENT_FOLDER: Msg = Msg::Source("Folder", "Thư mục");
 const AUTHORED_WORKFLOW_NAME: Msg = Msg::Source("Workflow name", "Tên quy trình");
 const WORKFLOW_ID: Msg = Msg::Source("Workflow ID", "Mã quy trình");
@@ -2948,8 +2948,8 @@ impl Studio {
             declarations.push(format!(
                 "{}: {remaining}",
                 label(Msg::Source(
-                    "More declarations in the starter",
-                    "Khai báo khác trong mẫu",
+                    "More variables in the example",
+                    "Biến khác trong mẫu",
                 ))
             ));
         }
@@ -3244,8 +3244,8 @@ impl Studio {
             .when(details_expanded, |d| {
                 let hint = if page == Page::Resources {
                     Msg::Source(
-                        "Review the authored starter steps and declarations before opening an example.",
-                        "Xem các bước và khai báo của mẫu trước khi mở một ví dụ.",
+                        "Look at the steps and variables before you open an example.",
+                        "Xem các bước và biến của mẫu trước khi mở.",
                     )
                 } else {
                     Msg::StartTemplatesHint

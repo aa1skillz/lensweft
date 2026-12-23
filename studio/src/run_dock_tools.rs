@@ -512,7 +512,7 @@ impl Studio {
                 .unwrap_or_default()
         };
         let note = locale.label(if lenses.is_empty() {
-            Msg::Source("No variables are declared.", "Chưa khai báo biến nào.")
+            Msg::Source("No variables yet.", "Chưa có biến nào.")
         } else {
             Msg::Source(
                 "Where the workflow uses each value. Results of a run are under Run.",
