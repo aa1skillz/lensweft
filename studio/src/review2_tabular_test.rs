@@ -50,24 +50,56 @@ fn reopening_a_one_column_deduplicate_keeps_the_keyboard_in_the_form(app: &mut T
 }
 
 #[gpui::test]
-fn closing_the_window_asks_before_dropping_an_open_table_form(app: &mut TestAppContext) {
-    for (id, offer, add) in [
-        (
-            "data.group",
-            "picker-group-authorized",
-            "native-grouping-add-key",
-        ),
-        ("data.sort", "picker-sort-authorized", "sort-picker-add-key"),
+fn closing_the_window_asks_before_dropping_a_saved_step_edit(app: &mut TestAppContext) {
+    let group = [
+        "native-grouping-add-key",
+        "native-grouping-result",
+        "native-grouping-submit",
+        "native-grouping-submit",
+        "native-grouping-remove-key",
+    ];
+    let sort = [
+        "sort-picker-add-key",
+        "sort-picker-destination",
+        "sort-picker-submit",
+        "sort-picker-submit",
+        "sort-picker-remove-key",
+    ];
+    for (id, offer, [add, output, stage, apply, change]) in [
+        ("data.group", "picker-group-authorized", group),
+        ("data.sort", "picker-sort-authorized", sort),
     ] {
         let (studio, cx) = fixture(app, Locale::En);
         define_columns(cx, &["Alpha", "Beta"]);
         choose(cx, id, offer);
         click(cx, add);
-        let closes = studio.update_in(cx, |s, w, c| {
-            assert!(!s.document.editable().unwrap().is_dirty());
-            s.should_close(w, c)
+        click(cx, output);
+        if id == "data.group" {
+            let alias = cx.debug_bounds("native-grouping-alias").unwrap();
+            cx.simulate_click(
+                gpui::point(alias.center().x, alias.bottom() - px(10.)),
+                Modifiers::default(),
+            );
+            cx.simulate_input("Count");
+            settle(cx);
+        }
+        click(cx, stage);
+        click(cx, apply);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("table.lwflow");
+        cx.simulate_keystrokes("ctrl-shift-s");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        settle(cx);
+        if cx.debug_bounds("properties-scroll").is_none() {
+            cx.simulate_keystrokes("ctrl-alt-b");
+            settle(cx);
+        }
+        click(cx, "saved-table-edit");
+        click(cx, change);
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_some() && !s.document.editable().unwrap().is_dirty());
         });
-        assert!(!closes, "CLOSED_WITHOUT_ASKING: {id}");
+        assert!(!cx.simulate_close(), "CLOSED_WITHOUT_ASKING: {id}");
         assert!(cx.has_pending_prompt());
     }
 }
