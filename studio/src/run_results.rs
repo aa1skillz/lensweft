@@ -4,14 +4,14 @@
 //! It must lend the already-authorized, current snapshot for each render and
 //! withdraw it on replacement or revocation. This surface never starts,
 //! cancels, polls, persists or copies anything. Draft Test is a separate view.
-use super::{button, settings::dialog_shell};
+use super::{button, run_rows, settings::dialog_shell};
 use crate::{
     catalog::{Locale, Msg},
     style::{Theme, metrics},
 };
 use gpui::{
-    App, Div, ElementId, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Stateful, Window,
-    div, point, prelude::*, px, rgb,
+    AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Stateful,
+    Window, div, point, prelude::*, px, rgb,
 };
 use lensweft_runtime::run_control::{Connection, RunIdentity, Status, StopProgress, TerminalKind};
 use lensweft_runtime::runtime_v1::{Failure, Phase, RunReport, Terminal as NativeTerminal, Value};
@@ -23,6 +23,16 @@ use std::{
 const HISTORY_LIMIT: usize = 8;
 const HISTORY_INPUT_LIMIT: usize = 24;
 const TEXT_CHARACTER_LIMIT: usize = 160;
+// An uncomplicated accepted success can put real step states first.
+// Every other terminal keeps preflight and diagnostic ahead of the content.
+// Use the same exact report/Stop rule for rendering and focus-driven reveal.
+pub(super) fn native_summary_outer_slot(report: &RunReport, stop: StopProgress) -> usize {
+    if report.terminal == NativeTerminal::Succeeded && stop == StopProgress::Unrequested {
+        0
+    } else {
+        2
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Gate {
@@ -312,20 +322,81 @@ fn milestone_label(_: Locale, milestone: Milestone) -> &'static str {
     match milestone {}
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum NativeTab {
+    #[default]
+    Summary,
+    Values,
+    Debugger,
+    History,
+}
+
+impl NativeTab {
+    const ALL: [Self; 4] = [Self::Summary, Self::Values, Self::Debugger, Self::History];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Summary => 0,
+            Self::Values => 1,
+            Self::Debugger => 2,
+            Self::History => 3,
+        }
+    }
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Summary => "run-dock-summary",
+            Self::Values => "run-dock-values",
+            Self::Debugger => "run-dock-debugger",
+            Self::History => "run-dock-history",
+        }
+    }
+    fn caption(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Summary => label(locale, "Summary", "Tóm tắt"),
+            Self::Values => label(locale, "Values", "Giá trị"),
+            Self::Debugger => label(locale, "Debugger", "Gỡ lỗi"),
+            Self::History => label(locale, "History", "Lịch sử"),
+        }
+    }
+}
+
 pub(super) struct Controls {
     pub(super) reading: FocusHandle,
     pub(super) back: FocusHandle,
     pub(super) scroll: ScrollHandle,
+    // One scroll handle per tab, all scoped to this presentation visit.
+    // Switching keeps reading context without retaining another report.
+    tab_scrolls: [ScrollHandle; 4],
+    pub(super) section: NativeTab,
+    pub(super) sections: [FocusHandle; 4],
 }
 
 impl Controls {
     /// Create these for one presentation visit, not for a reused run id.
     pub(super) fn new(cx: &App) -> Self {
+        let tab_scrolls = std::array::from_fn(|_| ScrollHandle::new());
         Self {
             reading: cx.focus_handle().tab_stop(true),
             back: cx.focus_handle().tab_stop(true),
-            scroll: ScrollHandle::new(),
+            scroll: tab_scrolls[NativeTab::Summary.index()].clone(),
+            tab_scrolls,
+            section: NativeTab::Summary,
+            sections: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         }
+    }
+
+    pub(super) fn select_tab(&mut self, tab: NativeTab) {
+        if self.section != tab {
+            self.section = tab;
+            // GPUI clamps its exact tracked handle to the newly measured
+            // layout during prepaint. No delayed callback or stale offset
+            // can be applied to a different presentation visit.
+            self.scroll = self.tab_scrolls[tab.index()].clone();
+        }
+    }
+
+    pub(super) fn tab_focus(&self, tab: NativeTab) -> &FocusHandle {
+        &self.sections[tab.index()]
     }
 }
 
@@ -344,7 +415,7 @@ fn stable_element(
     ElementId::NamedInteger(name.into(), hasher.finish())
 }
 
-fn scroll_reading(scroll: &ScrollHandle, key: &str, w: &mut Window) -> bool {
+pub(super) fn scroll_reading(scroll: &ScrollHandle, key: &str, w: &mut Window) -> bool {
     let span = scroll.bounds().size.height;
     let max = scroll.max_offset().y;
     let offset = scroll.offset();
@@ -407,19 +478,498 @@ fn text_card(
         })
 }
 
+/// The visible text is an escaped preview; `spoken` is exactly the same string
+/// except for an empty value, which is named instead of rendered as quotes.
+fn value_text(
+    id: impl Into<ElementId>,
+    preview: &crate::value_preview::Preview,
+    locale: Locale,
+) -> AnyElement {
+    let (visible, spoken) = if preview.bytes == 0 {
+        let empty = label(locale, "Empty Text value", "Giá trị Văn bản trống");
+        (empty.to_owned(), empty.to_owned())
+    } else {
+        (preview.visible.clone(), preview.spoken.clone())
+    };
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(spoken)
+        .child(visible)
+        .into_any_element()
+}
+
+/// Compact on screen, complete for assistive technology.
+fn byte_size(id: impl Into<ElementId>, bytes: usize, locale: Locale, theme: Theme) -> AnyElement {
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_label(utf8_caption(locale, bytes))
+        .flex_none()
+        .text_size(px(metrics::CAPTION))
+        .text_color(rgb(theme.muted))
+        .child(format!("{} B", locale.quantity(bytes)))
+        .into_any_element()
+}
+
+fn clipped_note(locale: Locale, theme: Theme) -> Div {
+    run_rows::note(
+        theme,
+        label(
+            locale,
+            "Preview limited to 160 characters",
+            "Xem trước tối đa 160 ký tự",
+        ),
+    )
+    .px_2()
+}
+
+fn utf8_caption(locale: Locale, bytes: usize) -> String {
+    format!(
+        "{} {} (UTF-8)",
+        locale.quantity(bytes),
+        label(locale, "bytes", "byte")
+    )
+}
+
+/// Bounded Studio-owned display receipt of the actual Text passed to the
+/// coordinator. This is not a Runtime output, grant, raw-value store or
+/// clipboard source. Payloads are discarded with the exact run visit.
+pub(super) struct SentInput {
+    id: lensweft_editor::Id,
+    name: String,
+    preview: crate::value_preview::Preview,
+}
+
+impl SentInput {
+    pub(super) fn capture(id: lensweft_editor::Id, name: &str, value: &str) -> Self {
+        let (name, _) = bounded_text(name);
+        Self {
+            id,
+            name,
+            preview: crate::value_preview::preview_text(value, TEXT_CHARACTER_LIMIT),
+        }
+    }
+}
+
+pub(super) fn render_sent_inputs(
+    inputs: &[SentInput],
+    visible: bool,
+    locale: Locale,
+    theme: Theme,
+) -> Stateful<Div> {
+    let title = label(
+        locale,
+        "Inputs sent to the run",
+        "Đầu vào đã gửi cho lượt chạy",
+    );
+    let boundary = label(
+        locale,
+        "Sent to coordinator · not outputs or proof of execution.",
+        "Đã gửi bộ điều phối · không phải đầu ra hay bằng chứng đã chạy.",
+    );
+    let mut group = div()
+        .id("run-results-sent-inputs")
+        .debug_selector(|| "run-results-sent-inputs".into())
+        .role(Role::List)
+        .aria_label(title)
+        .aria_description(boundary)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .child(run_rows::heading(theme, title, None));
+    if !visible {
+        return group.child(
+            div()
+                .id("run-results-sent-inputs-withheld")
+                .role(Role::Status)
+                .px_2()
+                .text_color(rgb(theme.muted))
+                .child(label(
+                    locale,
+                    "Submitted input previews withheld",
+                    "Đã ẩn bản xem trước đầu vào đã gửi",
+                )),
+        );
+    }
+    if inputs.is_empty() {
+        return group.child(
+            div()
+                .id("run-results-sent-inputs-empty")
+                .role(Role::Status)
+                .px_2()
+                .text_color(rgb(theme.muted))
+                .child(label(
+                    locale,
+                    "No workflow Inputs were sent",
+                    "Không gửi đầu vào quy trình nào",
+                )),
+        );
+    }
+    for input in inputs {
+        let id = input.id.as_str();
+        let selector = format!("run-results-input-{id}");
+        group = group
+            .child(
+                run_rows::ValueRow {
+                    selector: selector.clone(),
+                    caption: input.name.clone(),
+                    id: id.to_owned(),
+                    kind: "Text",
+                    value: value_text(
+                        format!("run-results-input-preview-{id}"),
+                        &input.preview,
+                        locale,
+                    ),
+                    size: Some(byte_size(
+                        format!("run-results-input-bytes-{id}"),
+                        input.preview.bytes,
+                        locale,
+                        theme,
+                    )),
+                    state: (label(locale, "Sent", "Đã gửi"), theme.muted),
+                }
+                .view(theme, selector),
+            )
+            .when(input.preview.truncated, |group| {
+                group.child(clipped_note(locale, theme))
+            });
+    }
+    group
+}
+
+/// R4 session-lifetime archive of exact observed terminal metadata only.
+/// No RunReport, event payload, value, duration or persistence is retained.
+pub(super) struct RunHistory {
+    session: Rc<()>,
+    entries: Vec<AttemptMetadata>,
+}
+
+#[derive(Clone, Copy)]
+struct AttemptMetadata {
+    generation: u64,
+    revision: u64,
+    terminal: NativeTerminal,
+    stop_requested: bool,
+}
+
+impl RunHistory {
+    pub(super) fn record(
+        archive: &mut Option<Self>,
+        session: &Rc<()>,
+        report: &RunReport,
+        stop_requested: bool,
+    ) {
+        Self::record_metadata(
+            archive,
+            session,
+            AttemptMetadata {
+                generation: report.generation,
+                revision: report.revision,
+                terminal: report.terminal,
+                stop_requested,
+            },
+        );
+    }
+
+    fn record_metadata(archive: &mut Option<Self>, session: &Rc<()>, entry: AttemptMetadata) {
+        if archive
+            .as_ref()
+            .is_none_or(|a| !Rc::ptr_eq(&a.session, session))
+        {
+            *archive = Some(Self {
+                session: session.clone(),
+                entries: Vec::new(),
+            });
+        }
+        let archive = archive.as_mut().expect("current session archive");
+        if archive
+            .entries
+            .iter()
+            .any(|previous| previous.generation == entry.generation)
+        {
+            return;
+        }
+        archive.entries.insert(0, entry);
+        archive.entries.truncate(HISTORY_LIMIT);
+    }
+
+    pub(super) fn current<'a>(archive: &'a Option<Self>, session: &Rc<()>) -> Option<&'a Self> {
+        archive.as_ref().filter(|a| Rc::ptr_eq(&a.session, session))
+    }
+
+    pub(super) fn to_view(archive: Option<&Self>, locale: Locale, theme: Theme) -> Stateful<Div> {
+        let title = label(
+            locale,
+            "Recent attempts · this document session",
+            "Các lượt gần đây · phiên tài liệu này",
+        );
+        let mut group = div()
+            .id("run-session-history")
+            .debug_selector(|| "run-session-history".into())
+            .role(Role::List)
+            .aria_label(title)
+            .aria_description(label(
+                locale,
+                "Observed terminal outcomes only · no elapsed time or prior values retained.",
+                "Chỉ kết quả cuối đã ghi nhận · không lưu thời gian hoặc giá trị cũ.",
+            ))
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(run_rows::heading(
+                theme,
+                label(locale, "Recent attempts", "Các lượt gần đây"),
+                Some(label(locale, "this document session", "phiên tài liệu này")),
+            ));
+        let entries = archive.map_or(&[][..], |a| a.entries.as_slice());
+        if entries.is_empty() {
+            return group.child(
+                div()
+                    .id("run-session-history-empty")
+                    .role(Role::Status)
+                    .child(label(
+                        locale,
+                        "No terminal attempt in this session",
+                        "Chưa có lượt chạy kết thúc trong phiên này",
+                    )),
+            );
+        }
+        for entry in entries {
+            let (outcome, tone) = match entry.terminal {
+                NativeTerminal::Succeeded if entry.stop_requested => (
+                    label(locale, "Succeeded · withheld", "Thành công · đã ẩn"),
+                    theme.warning,
+                ),
+                NativeTerminal::Succeeded => {
+                    (label(locale, "Succeeded", "Thành công"), theme.success)
+                }
+                NativeTerminal::Rejected(_) => {
+                    (label(locale, "Rejected", "Bị từ chối"), theme.warning)
+                }
+                NativeTerminal::Failed(_) => (label(locale, "Failed", "Thất bại"), theme.danger),
+                NativeTerminal::Stopped => (label(locale, "Stopped", "Đã dừng"), theme.muted),
+                NativeTerminal::Cancelled => (label(locale, "Cancelled", "Đã hủy"), theme.muted),
+                NativeTerminal::TimedOut => {
+                    (label(locale, "Timed out", "Hết thời gian"), theme.warning)
+                }
+            };
+            let mut caption = format!(
+                "{} #{} · {} {}",
+                label(locale, "Run", "Lượt chạy"),
+                entry.generation,
+                label(locale, "revision", "phiên bản"),
+                entry.revision
+            );
+            if entry.stop_requested {
+                caption.push_str(" · ");
+                caption.push_str(label(locale, "Stop requested", "Đã yêu cầu dừng"));
+            }
+            let selector = format!("run-history-attempt-{}", entry.generation);
+            group = group.child(
+                run_rows::row(
+                    theme,
+                    selector.clone(),
+                    selector,
+                    format!("{caption} · {outcome}"),
+                )
+                .child(div().flex_1().min_w_0().whitespace_normal().child(caption))
+                .child(run_rows::badge(theme, outcome, tone)),
+            );
+        }
+        group
+    }
+}
+
 pub(super) struct NativeReport<'a> {
     pub(super) identity: RunIdentity,
     pub(super) report: &'a RunReport,
     pub(super) stop: StopProgress,
     pub(super) outputs_visible: bool,
+    pub(super) sent_inputs: &'a [SentInput],
+    pub(super) inputs_visible: bool,
+    pub(super) history: Option<&'a RunHistory>,
+    /// Current authored declarations: display names only, never values.
+    pub(super) variables: &'a [lensweft_editor::Variable],
+    /// Authored step titles by exact ID, from the accepted Summary.
+    pub(super) titles: Vec<(lensweft_editor::Id, String)>,
+    /// Room for Return to editing beside the tabs instead of a footer row.
+    pub(super) inline_back: bool,
+}
+
+impl NativeReport<'_> {
+    /// Names may repeat. Add the ID only when the name alone is ambiguous.
+    fn output_name(&self, id: &lensweft_editor::Id) -> String {
+        let name_of = |id| {
+            self.variables
+                .iter()
+                .find(|variable| &variable.id == id)
+                .map(|variable| variable.name.as_str())
+                .filter(|name| !name.is_empty())
+        };
+        let Some(name) = name_of(id) else {
+            return id.as_str().to_owned();
+        };
+        let (shown, _) = bounded_text(name);
+        if self
+            .report
+            .outputs
+            .iter()
+            .any(|(other, _)| other != id && name_of(other) == Some(name))
+        {
+            format!("{shown} · {}", id.as_str())
+        } else {
+            shown
+        }
+    }
+
+    fn step_title(&self, id: &lensweft_editor::Id) -> String {
+        self.titles
+            .iter()
+            .find(|(step, _)| step == id)
+            .map_or_else(|| id.as_str().to_owned(), |(_, title)| title.clone())
+    }
+}
+
+fn native_tab_bar(
+    native: &NativeReport<'_>,
+    controls: &Controls,
+    locale: Locale,
+    theme: Theme,
+    on_tab: impl Fn(NativeTab, &FocusHandle, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let pick = Rc::new(on_tab);
+    let count = if native.report.terminal == NativeTerminal::Succeeded
+        && native.outputs_visible
+        && native.stop == StopProgress::Unrequested
+    {
+        native.report.outputs.len()
+    } else {
+        0
+    };
+    let identity = native.identity;
+    div()
+        .id("run-dock-tabs")
+        .debug_selector(|| "run-dock-tabs".into())
+        .role(Role::TabList)
+        .aria_label(label(locale, "Run views", "Các chế độ lượt chạy"))
+        .flex()
+        .flex_wrap()
+        .min_w_0()
+        .gap_1()
+        .children(NativeTab::ALL.into_iter().map(|tab| {
+            let focus = controls.tab_focus(tab).clone();
+            let keyboard_focus = focus.clone();
+            let sections = controls.sections.clone();
+            let click = pick.clone();
+            let keyboard = pick.clone();
+            let selector = tab.selector();
+            let active = controls.section == tab;
+            let caption = if tab == NativeTab::Values {
+                format!("{} ({})", tab.caption(locale), locale.quantity(count))
+            } else {
+                tab.caption(locale).to_owned()
+            };
+            button(theme, stable_element(selector, &focus, Some(identity)))
+                .debug_selector(move || selector.into())
+                .role(Role::Tab)
+                .aria_selected(active)
+                .aria_label(caption)
+                .aria_keyshortcuts("Left Right Home End Enter Space")
+                .track_focus(&focus)
+                .tab_stop(active)
+                .relative()
+                .px_2()
+                .text_color(rgb(if active { theme.ink } else { theme.muted }))
+                .when(active, |item| {
+                    item.font_weight(FontWeight::SEMIBOLD)
+                        .child(run_rows::tab_mark(theme))
+                })
+                .child(tab.caption(locale))
+                .when(tab == NativeTab::Values && count > 0, |item| {
+                    item.child(
+                        div()
+                            .px_1()
+                            .rounded(px(metrics::CONTROL_RADIUS))
+                            .bg(rgb(theme.hover))
+                            .text_size(px(metrics::CAPTION))
+                            .child(locale.quantity(count)),
+                    )
+                })
+                .capture_key_down(move |event, w, c| {
+                    if !keyboard_focus.is_focused(w) || event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    let index = match event.keystroke.key.as_str() {
+                        "left" => (tab.index() + 3) % 4,
+                        "right" => (tab.index() + 1) % 4,
+                        "home" => 0,
+                        "end" => 3,
+                        "enter" | "space" => tab.index(),
+                        _ => return,
+                    };
+                    w.prevent_default();
+                    c.stop_propagation();
+                    if !event.is_held {
+                        keyboard(NativeTab::ALL[index], &sections[index], w, c);
+                    }
+                })
+                .on_click(move |_, w, c| click(tab, &focus, w, c))
+        }))
+}
+
+struct NativeDockChrome {
+    tabs: Stateful<Div>,
+    summary: Option<AnyElement>,
+    summary_focus: Vec<FocusHandle>,
+    wide_summary: bool,
+}
+
+fn native_diagnostic(failure: Option<Failure>, refused: bool) -> Diagnostic {
+    match failure {
+        Some(Failure::StaleRevision) => Diagnostic::RevisionChanged,
+        Some(Failure::UnsupportedAction) => Diagnostic::UnsupportedAction,
+        Some(Failure::MissingValue) => Diagnostic::InputsUnavailable,
+        Some(_) if refused => Diagnostic::PreflightRefused,
+        Some(_) => Diagnostic::Protected,
+        None => Diagnostic::NoReport,
+    }
+}
+
+/// The run's own refusal or failure, in the same words as its Summary.
+pub(super) fn native_problem(report: &RunReport, locale: Locale) -> Option<&'static str> {
+    let (failure, refused) = match report.terminal {
+        NativeTerminal::Rejected(reason) => (reason, true),
+        NativeTerminal::Failed(reason) => (reason, false),
+        NativeTerminal::TimedOut => {
+            return Some(label(
+                locale,
+                "The run reached its time limit.",
+                "Lượt chạy đã hết thời gian.",
+            ));
+        }
+        NativeTerminal::Succeeded | NativeTerminal::Stopped | NativeTerminal::Cancelled => {
+            return None;
+        }
+    };
+    Some(diagnostic_label(
+        locale,
+        native_diagnostic(Some(failure), refused),
+    ))
 }
 
 pub(super) fn render_native_report(
     native: NativeReport<'_>,
     controls: &Controls,
     (locale, theme): (Locale, Theme),
+    summary: Option<(AnyElement, Vec<FocusHandle>)>,
+    wide_summary: bool,
     on_back: impl Fn(&mut Window, &mut App) + 'static,
+    on_tab: impl Fn(NativeTab, &FocusHandle, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let tabs = native_tab_bar(&native, controls, locale, theme, on_tab);
+    let (summary, summary_focus) =
+        summary.map_or((None, Vec::new()), |(view, focus)| (Some(view), focus));
     use lensweft_runtime::run_control::{Evidence, Terminal};
     let kind = |kind| {
         Some(Terminal {
@@ -469,14 +1019,7 @@ pub(super) fn render_native_report(
             None,
         ),
     };
-    let diagnostic = match failure {
-        Some(Failure::StaleRevision) => Diagnostic::RevisionChanged,
-        Some(Failure::UnsupportedAction) => Diagnostic::UnsupportedAction,
-        Some(Failure::MissingValue) => Diagnostic::InputsUnavailable,
-        Some(_) if gate == Gate::Refused => Diagnostic::PreflightRefused,
-        Some(_) => Diagnostic::Protected,
-        None => Diagnostic::NoReport,
-    };
+    let diagnostic = native_diagnostic(failure, gate == Gate::Refused);
     let report = Report {
         status: Status {
             identity: native.identity,
@@ -506,13 +1049,64 @@ pub(super) fn render_native_report(
         controls,
         (locale, theme),
         Some(native),
+        Some(NativeDockChrome {
+            tabs,
+            summary,
+            summary_focus,
+            wide_summary,
+        }),
         on_back,
     )
 }
 
-fn native_report_details(native: NativeReport<'_>, locale: Locale, theme: Theme) -> Div {
+// The native Runtime V1 report is observation-only. Reuse the existing
+// disabled Stop accessibility treatment (no focus handle, no callback).
+fn unavailable_debugger_controls(locale: Locale, theme: Theme) -> Stateful<Div> {
+    let reason = label(
+        locale,
+        "Not available in Runtime V1",
+        "Chưa có trong Runtime V1",
+    );
+    let actions = [
+        ("run-debug-pause", label(locale, "Pause", "Tạm dừng")),
+        (
+            "run-debug-step-over",
+            label(locale, "Step over", "Bước qua"),
+        ),
+        (
+            "run-debug-step-into",
+            label(locale, "Step into", "Bước vào"),
+        ),
+        ("run-debug-step-out", label(locale, "Step out", "Bước ra")),
+        (
+            "run-debug-run-to-cursor",
+            label(locale, "Run to cursor", "Chạy đến vị trí chọn"),
+        ),
+    ];
+    div().id("run-debug-unavailable-controls").debug_selector(|| "run-debug-unavailable-controls".into())
+        .role(Role::Group).aria_label(label(locale, "Unavailable execution controls", "Điều khiển thực thi chưa có"))
+        .flex().flex_col().min_w_0().gap_1()
+        .child(div().flex().flex_wrap().gap_1().children(actions.into_iter().map(|(id,title)| {
+            div().id(id).debug_selector(move || id.into()).role(Role::Button)
+                .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
+                .aria_label(format!("{title} · {reason}")).aria_description(reason)
+                .text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION))
+                .border_1().border_color(rgb(theme.control_outline)).rounded(px(metrics::CONTROL_RADIUS))
+                .min_h(px(24.)).px_2().flex().items_center().child(title)
+        })))
+        .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(label(locale,
+            "Runtime V1 runs to the end or until stopped. Pause and stepping are not available.",
+            "Runtime V1 chạy đến hết hoặc khi bị dừng. Chưa hỗ trợ tạm dừng và chạy từng bước.")))
+}
+
+fn native_report_details(
+    native: NativeReport<'_>,
+    locale: Locale,
+    theme: Theme,
+    tab: NativeTab,
+) -> Div {
     let report = native.report;
-    let mut details = div().flex().flex_col().min_w_0().gap_2();
+    let mut details = div().flex().flex_col().min_w_0().gap_3();
     if native.stop != StopProgress::Unrequested && report.terminal == NativeTerminal::Succeeded {
         let note = label(
             locale,
@@ -571,100 +1165,127 @@ fn native_report_details(native: NativeReport<'_>, locale: Locale, theme: Theme)
     }
     let mut outputs = div()
         .id("run-results-native-outputs")
+        .debug_selector(|| "run-results-native-outputs".into())
         .role(Role::List)
         .aria_label(label(locale, "Workflow outputs", "Đầu ra quy trình"))
         .flex()
         .flex_col()
         .min_w_0()
-        .gap_1();
+        .child(run_rows::heading(
+            theme,
+            label(locale, "Outputs", "Đầu ra"),
+            Some(label(locale, "declaration order", "thứ tự khai báo")),
+        ));
     if report.terminal == NativeTerminal::Succeeded && !report.outputs.is_empty() {
         let reveal = native.outputs_visible && native.stop == StopProgress::Unrequested;
         for (index, (id, value)) in report.outputs.iter().enumerate() {
             let kind = match value {
-                Value::Text(_) => label(locale, "Text", "Văn bản"),
-                Value::Boolean(_) => label(locale, "Boolean", "Luận lý"),
+                // Type names stay identical to the catalog and Properties.
+                Value::Text(_) => "Text",
+                Value::Boolean(_) => "Boolean",
             };
-            let caption = format!("{} · {kind}", id.as_str());
-            let selector = format!("run-results-output-{}", id.as_str());
-            let mut row = div()
-                .id(("run-results-native-output-row", index))
-                .debug_selector(move || selector.clone())
-                .role(Role::ListItem)
-                .aria_label(caption.clone())
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_2()
-                .border_1()
-                .border_color(rgb(theme.border))
-                .rounded(px(metrics::DIALOG_RADIUS))
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .min_w_0()
-                        .truncate()
-                        .child(caption),
-                );
-            if reveal {
-                let (value, clipped) = match value {
-                    Value::Text(text) => bounded_text(text),
-                    Value::Boolean(true) => (label(locale, "True", "Đúng").to_owned(), false),
-                    Value::Boolean(false) => (label(locale, "False", "Sai").to_owned(), false),
-                };
-                row = row.child(
-                    div()
-                        .id(("run-results-native-value", index))
-                        .role(Role::Label)
-                        .aria_label(value.clone())
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(if value.is_empty() {
-                            label(locale, "Empty Text value", "Giá trị Văn bản trống").to_owned()
-                        } else {
-                            value
-                        }),
-                );
-                if clipped {
-                    row = row.child(div().text_color(rgb(theme.muted)).child(label(
-                        locale,
-                        "Preview limited to 160 characters",
-                        "Xem trước tối đa 160 ký tự",
-                    )));
-                }
+            let state = if reveal {
+                (label(locale, "Published", "Đã công bố"), theme.success)
             } else {
-                row = row.child(div().text_color(rgb(theme.muted)).child(label(
-                    locale,
-                    "Value withheld",
-                    "Đã ẩn giá trị",
-                )));
-            }
-            outputs = outputs.child(row);
+                (label(locale, "Withheld", "Đã ẩn"), theme.muted)
+            };
+            let mut clipped = false;
+            let mut size = None;
+            let value_id = ("run-results-native-value", index);
+            let shown = match value {
+                _ if !reveal => div()
+                    .text_color(rgb(theme.muted))
+                    .child(label(locale, "Value withheld", "Đã ẩn giá trị"))
+                    .into_any_element(),
+                Value::Text(text) => {
+                    let preview = crate::value_preview::preview_text(text, TEXT_CHARACTER_LIMIT);
+                    clipped = preview.truncated;
+                    // Summary shares the dock with the step list, so the exact
+                    // size stays in Values where the row has the full width.
+                    size = (tab == NativeTab::Values).then(|| {
+                        byte_size(
+                            ("run-results-native-value-bytes", index),
+                            preview.bytes,
+                            locale,
+                            theme,
+                        )
+                    });
+                    value_text(value_id, &preview, locale)
+                }
+                Value::Boolean(flag) => {
+                    let text = if *flag {
+                        label(locale, "True", "Đúng")
+                    } else {
+                        label(locale, "False", "Sai")
+                    };
+                    div()
+                        .id(value_id)
+                        .role(Role::Label)
+                        .aria_label(text)
+                        .child(text)
+                        .into_any_element()
+                }
+            };
+            outputs = outputs
+                .child(
+                    run_rows::ValueRow {
+                        selector: format!("run-results-output-{}", id.as_str()),
+                        caption: native.output_name(id),
+                        id: id.as_str().to_owned(),
+                        kind,
+                        value: shown,
+                        size,
+                        state,
+                    }
+                    .view(theme, ("run-results-native-output-row", index)),
+                )
+                .when(clipped, |group| group.child(clipped_note(locale, theme)));
         }
     } else {
-        outputs = outputs.child(label(
+        outputs = outputs.child(div().px_2().text_color(rgb(theme.muted)).child(label(
             locale,
             "No workflow outputs published",
             "Chưa công bố đầu ra quy trình",
-        ));
+        )));
     }
-    let text = label(
-        locale,
-        "Recent steps in observed order",
-        "Các bước gần đây theo thứ tự ghi nhận",
-    );
+    let full_trace = tab == NativeTab::Debugger;
+    let text = if full_trace {
+        format!(
+            "{} · {}",
+            label(
+                locale,
+                "Observed terminal event trace",
+                "Dấu vết sự kiện cuối đã ghi nhận"
+            ),
+            locale.quantity(report.events.len())
+        )
+    } else {
+        label(
+            locale,
+            "Recent steps in observed order",
+            "Các bước gần đây theo thứ tự ghi nhận",
+        )
+        .to_owned()
+    };
     let mut history = div()
         .id("run-results-native-history")
+        .debug_selector(|| "run-results-native-history".into())
         .role(Role::List)
-        .aria_label(text)
+        .aria_label(text.clone())
         .flex()
         .flex_col()
         .min_w_0()
-        .gap_1()
-        .border_t_1()
-        .border_color(rgb(theme.border))
-        .pt_2()
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(text));
+        .child(run_rows::heading(
+            theme,
+            text,
+            full_trace.then(|| {
+                label(
+                    locale,
+                    "no event values or step timing",
+                    "không có giá trị hay thời gian từng bước",
+                )
+            }),
+        ));
     if report.events.is_empty() {
         history = history.child(label(
             locale,
@@ -672,12 +1293,15 @@ fn native_report_details(native: NativeReport<'_>, locale: Locale, theme: Theme)
             "Chưa ghi nhận sự kiện bước",
         ));
     }
-    for (index, event) in report
-        .events
-        .iter()
-        .enumerate()
-        .skip(report.events.len().saturating_sub(HISTORY_LIMIT))
-    {
+    // Runtime V1 bounds authored nodes to 256, with at most three phases
+    // per node. Debugger exposes the actual full accepted terminal trace;
+    // History retains a compact recent excerpt, not a second archival copy.
+    let first = if full_trace {
+        0
+    } else {
+        report.events.len().saturating_sub(HISTORY_LIMIT)
+    };
+    for (index, event) in report.events.iter().enumerate().skip(first) {
         let phase = match event.phase {
             Phase::Started => label(locale, "Started", "Đã bắt đầu"),
             Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
@@ -688,22 +1312,99 @@ fn native_report_details(native: NativeReport<'_>, locale: Locale, theme: Theme)
                 label(locale, "Else selected", "Đã chọn nhánh Khác")
             }
         };
+        let title = native.step_title(&event.node);
         let detail = format!(
-            "{} · {} · {phase}",
+            "{} · {title} · {} · {phase}",
             locale.quantity(index + 1),
             event.node.as_str()
         );
+        let selector = format!("run-trace-event-{}", index + 1);
         history = history.child(
-            div()
-                .id(("run-results-native-history-row", index))
-                .role(Role::ListItem)
-                .aria_label(detail.clone())
-                .min_w_0()
-                .truncate()
-                .child(detail),
+            run_rows::row(
+                theme,
+                ("run-results-native-history-row", index),
+                selector,
+                detail,
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(24.))
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(locale.quantity(index + 1)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(title))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(if event.phase == Phase::Completed {
+                        theme.success
+                    } else {
+                        theme.muted
+                    }))
+                    .child(phase),
+            ),
         );
     }
-    details.child(outputs).child(history)
+    match tab {
+        // Summary shows exact step states beside published outputs; the
+        // current observed event trace remains in Debugger and History.
+        NativeTab::Summary => details.child(outputs),
+        NativeTab::Values => details
+            .child(render_sent_inputs(
+                native.sent_inputs,
+                native.inputs_visible,
+                locale,
+                theme,
+            ))
+            .child(outputs)
+            .child(
+                div()
+                    .id("run-results-locals-disclosure")
+                    .debug_selector(|| "run-results-locals-disclosure".into())
+                    .role(Role::Group)
+                    .aria_label(label(
+                        locale,
+                        "Locals · not published",
+                        "Biến cục bộ · không công bố",
+                    ))
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(run_rows::heading(
+                        theme,
+                        label(locale, "Locals", "Biến cục bộ"),
+                        Some(label(locale, "not published", "không công bố")),
+                    ))
+                    .child(
+                        run_rows::note(
+                            theme,
+                            label(
+                                locale,
+                                "Runtime V1 keeps local values inside the run.",
+                                "Runtime V1 giữ giá trị cục bộ bên trong lượt chạy.",
+                            ),
+                        )
+                        .px_2(),
+                    ),
+            ),
+        NativeTab::Debugger => details
+            .child(unavailable_debugger_controls(locale, theme))
+            .child(history),
+        NativeTab::History => details
+            .child(RunHistory::to_view(native.history, locale, theme))
+            .child(run_rows::note(
+                theme,
+                label(
+                    locale,
+                    "Event trace below is for the current run only.",
+                    "Dấu vết sự kiện bên dưới chỉ thuộc lượt chạy hiện tại.",
+                ),
+            ))
+            .child(history),
+    }
 }
 
 #[cfg(test)]
@@ -715,7 +1416,15 @@ pub(super) fn render(
     theme: Theme,
     on_back: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    render_impl(selected, source, controls, (locale, theme), None, on_back)
+    render_impl(
+        selected,
+        source,
+        controls,
+        (locale, theme),
+        None,
+        None,
+        on_back,
+    )
 }
 
 fn render_impl(
@@ -724,15 +1433,38 @@ fn render_impl(
     controls: &Controls,
     (locale, theme): (Locale, Theme),
     native: Option<NativeReport<'_>>,
+    chrome: Option<NativeDockChrome>,
     on_back: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let dock = native.is_some();
+    // Every tab of an uncomplicated success leads with its own content; the
+    // passive preflight receipt follows. Other terminals keep it first.
+    let concise_success = native
+        .as_ref()
+        .is_some_and(|native| native_summary_outer_slot(native.report, native.stop) == 0);
+    let inline_back = native.as_ref().is_some_and(|native| native.inline_back);
+    let (tabs, summary, summary_focus, wide_summary) =
+        chrome.map_or((None, None, Vec::new(), false), |chrome| {
+            (
+                Some(chrome.tabs),
+                chrome.summary,
+                chrome.summary_focus,
+                chrome.wide_summary,
+            )
+        });
     let projection = Projection::current(selected, source);
     #[cfg(test)]
     let fixture = projection.availability == Availability::Fixture;
     #[cfg(not(test))]
     let fixture = false;
     let title = label(locale, "Run results", "Kết quả lượt chạy");
-    let back_label = label(locale, "Back", "Quay lại");
+    let back_label = if dock {
+        // Existing native Back is the explicit retirement boundary for the
+        // current raw report before ordinary authoring becomes available.
+        label(locale, "Return to editing", "Quay lại chỉnh sửa")
+    } else {
+        label(locale, "Back", "Quay lại")
+    };
     let reading = controls.reading.clone();
     let back = controls.back.clone();
     let scroll = controls.scroll.clone();
@@ -750,9 +1482,10 @@ fn render_impl(
         .overflow_y_scroll()
         .min_h_0()
         .min_w_0()
+        .when(dock, |list| list.flex_1())
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_3()
         .px_3()
         .py_2()
         .on_key_down(move |event, w, c| {
@@ -777,15 +1510,17 @@ fn render_impl(
             Gate::Refused => label(locale, "Preflight refused", "Kiểm tra trước chạy từ chối"),
         };
         list = list
-            .child(
-                div()
-                    .id("run-results-status")
-                    .debug_selector(|| "run-results-status".into())
-                    .role(Role::Status)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(status_label(locale, &report)),
-            )
-            .child(div().child(preflight))
+            .when(!dock, |list| {
+                list.child(
+                    div()
+                        .id("run-results-status")
+                        .debug_selector(|| "run-results-status".into())
+                        .role(Role::Status)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(status_label(locale, &report)),
+                )
+            })
+            .when(!concise_success, |list| list.child(div().child(preflight)))
             .when(
                 report.status.connection == Connection::Disconnected
                     && report.status.terminal.is_some(),
@@ -822,11 +1557,14 @@ fn render_impl(
                     )
                 },
             )
-            .child(
-                div()
-                    .id("run-results-diagnostic")
-                    .child(diagnostic_label(locale, report.diagnostic)),
-            )
+            .when(!concise_success, |list| {
+                list.child(
+                    div()
+                        .id("run-results-diagnostic")
+                        .debug_selector(|| "run-results-diagnostic".into())
+                        .child(diagnostic_label(locale, report.diagnostic)),
+                )
+            })
             .when(native.is_none(), |list| {
                 list.child(div().id("run-results-output").child(output_label(
                     locale,
@@ -884,7 +1622,52 @@ fn render_impl(
                 )
             })
             .when_some(native, |list, native| {
-                list.child(native_report_details(native, locale, theme))
+                let details = native_report_details(native, locale, theme, controls.section);
+                if let Some(summary) = summary {
+                    // Exactly one responsive group in the outer reading scroll.
+                    // Existing focus-driven scroll reveal addresses this same
+                    // direct child, independent of row/column arrangement.
+                    let column = || div().min_w_0().when(wide_summary, |col| col.flex_1());
+                    list.child(
+                        div()
+                            .id("run-summary-layout")
+                            .debug_selector(|| "run-summary-layout".into())
+                            .role(Role::Group)
+                            .aria_label(label(
+                                locale,
+                                "Step states and outputs",
+                                "Trạng thái bước và đầu ra",
+                            ))
+                            .flex()
+                            .min_w_0()
+                            .gap(px(if wide_summary { 20. } else { 12. }))
+                            .when(!wide_summary, |group| group.flex_col())
+                            .child(column().child(summary))
+                            .child(column().child(details)),
+                    )
+                } else {
+                    list.child(details)
+                }
+            })
+            .when(concise_success, |list| {
+                // These exact receipt facts are still readable. They are
+                // passive, not redundant above the authored state rows, and
+                // never replace a real failure, refusal or Stop diagnostic.
+                let receipt = format!(
+                    "{} · {}",
+                    preflight,
+                    diagnostic_label(locale, report.diagnostic)
+                );
+                list.child(
+                    div()
+                        .id("run-results-success-receipt")
+                        .debug_selector(|| "run-results-success-receipt".into())
+                        .role(Role::Label)
+                        .aria_label(receipt.clone())
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(receipt),
+                )
             });
     } else {
         let message = match projection.availability {
@@ -906,24 +1689,93 @@ fn render_impl(
                 .child(message),
         );
     }
+    let back_button = button(theme, stable_element("run-results-back", &back, selected))
+        .debug_selector(|| "run-results-back".into())
+        .track_focus(&back)
+        .aria_label(back_label)
+        .px_2()
+        .when(dock, |control| control.text_color(rgb(theme.accent)))
+        .child(back_label)
+        .on_click(move |_, w, c| {
+            if w.is_window_active() {
+                back_callback(w, c);
+            }
+        });
+    let (inline, footer) = if inline_back {
+        (Some(back_button), None)
+    } else {
+        (
+            None,
+            Some(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_end()
+                    .when(dock, |footer| footer.px_2())
+                    .when(!dock, |footer| footer.p_3())
+                    .child(back_button),
+            ),
+        )
+    };
     let escape_reading = controls.reading.clone();
     let escape_back = controls.back.clone();
-    dialog_shell("runtime-run-results", title, theme)
+    let escape_tabs = controls.sections.clone();
+    let surface = if dock {
+        // The native report is a real child of the Run dock. The fixture
+        // renderer retains its original modal shell and acceptance path.
+        div()
+            .id("runtime-run-results")
+            .debug_selector(|| "runtime-run-results".into())
+            .role(Role::Group)
+            .aria_label(title)
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(theme.workspace))
+    } else {
+        dialog_shell("runtime-run-results", title, theme)
+    };
+    surface
         .key_context("RuntimeRunResults")
         .on_action(move |_: &super::Dismiss, w, c| {
-            if w.is_window_active() && (escape_reading.is_focused(w) || escape_back.is_focused(w)) {
+            if w.is_window_active()
+                && (escape_reading.is_focused(w)
+                    || escape_back.is_focused(w)
+                    || (dock
+                        && (escape_tabs.iter().any(|tab| tab.is_focused(w))
+                            || summary_focus.iter().any(|row| row.is_focused(w)))))
+            {
                 escape_callback(w, c);
             } else {
                 c.propagate();
             }
         })
-        .child(
-            div()
-                .flex_none()
-                .p_3()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
+        .when(!dock, |surface| {
+            surface.child(
+                div()
+                    .flex_none()
+                    .p_3()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+        })
+        .when_some(tabs, |surface, tabs| {
+            surface.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .child(tabs.flex_1())
+                    .children(inline),
+            )
+        })
         .when(fixture, |surface| {
             surface.child(
                 div()
@@ -940,25 +1792,104 @@ fn render_impl(
             )
         })
         .child(list)
-        .child(
-            div().flex_none().flex().justify_end().p_3().child(
-                button(theme, stable_element("run-results-back", &back, selected))
-                    .debug_selector(|| "run-results-back".into())
-                    .track_focus(&back)
-                    .aria_label(back_label)
-                    .px_2()
-                    .child(back_label)
-                    .on_click(move |_, w, c| {
-                        if w.is_window_active() {
-                            back_callback(w, c);
-                        }
-                    }),
-            ),
-        )
+        .children(footer)
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_refused_failed_or_timed_out_run_is_a_problem() {
+        use super::{Failure, Locale, NativeTerminal as End};
+        let problem = |terminal, locale| {
+            super::native_problem(
+                &super::RunReport {
+                    workflow_id: lensweft_editor::Id::new("run").unwrap(),
+                    revision: 1,
+                    generation: 1,
+                    terminal,
+                    rejected_node: None,
+                    events: vec![],
+                    outputs: vec![],
+                },
+                locale,
+            )
+        };
+        for locale in [Locale::En, Locale::Vi] {
+            for quiet in [End::Succeeded, End::Stopped, End::Cancelled] {
+                assert_eq!(problem(quiet, locale), None);
+            }
+            assert!(problem(End::Failed(Failure::MissingValue), locale).is_some());
+            assert!(problem(End::Rejected(Failure::StaleRevision), locale).is_some());
+        }
+        assert_eq!(
+            problem(End::TimedOut, Locale::En),
+            Some("The run reached its time limit.")
+        );
+    }
+
+    #[test]
+    fn observed_terminal_archive_is_bounded_exact_and_session_local() {
+        let session = std::rc::Rc::new(());
+        let other = std::rc::Rc::new(());
+        let mut archive = None;
+        for generation in 1..=10 {
+            super::RunHistory::record_metadata(
+                &mut archive,
+                &session,
+                super::AttemptMetadata {
+                    generation,
+                    revision: generation + 5,
+                    terminal: super::NativeTerminal::Succeeded,
+                    stop_requested: false,
+                },
+            );
+        }
+        let current = super::RunHistory::current(&archive, &session).unwrap();
+        assert_eq!(
+            current
+                .entries
+                .iter()
+                .map(|entry| entry.generation)
+                .collect::<Vec<_>>(),
+            vec![10, 9, 8, 7, 6, 5, 4, 3]
+        );
+        assert!(super::RunHistory::current(&archive, &other).is_none());
+        super::RunHistory::record_metadata(
+            &mut archive,
+            &session,
+            super::AttemptMetadata {
+                generation: 10,
+                revision: 99,
+                terminal: super::NativeTerminal::Cancelled,
+                stop_requested: true,
+            },
+        );
+        assert_eq!(
+            super::RunHistory::current(&archive, &session)
+                .unwrap()
+                .entries[0]
+                .revision,
+            15
+        );
+        super::RunHistory::record_metadata(
+            &mut archive,
+            &other,
+            super::AttemptMetadata {
+                generation: 11,
+                revision: 0,
+                terminal: super::NativeTerminal::Stopped,
+                stop_requested: true,
+            },
+        );
+        assert!(super::RunHistory::current(&archive, &session).is_none());
+        let entries = &super::RunHistory::current(&archive, &other)
+            .unwrap()
+            .entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].generation, 11);
+        assert_eq!(entries[0].terminal, super::NativeTerminal::Stopped);
+    }
+
     use super::*;
     use lensweft_runtime::run_control::{Evidence, Terminal};
     use std::num::NonZeroU64;

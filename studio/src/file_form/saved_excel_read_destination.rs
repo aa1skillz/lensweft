@@ -145,6 +145,30 @@ impl SavedInput {
         }
     }
 
+    /// Existing saved-input population rule and exact localized refusal.
+    /// Reused by the field-local presentation, never an alternate validator.
+    pub(super) fn population_refusal(
+        self,
+        field: &Field,
+        draft: &Draft,
+        value: Option<&Input>,
+    ) -> Option<Msg> {
+        if self.population(field, draft, value) {
+            return None;
+        }
+        Some(
+            if field.required && matches!(value, Some(Input::Text(text)) if text.trim().is_empty())
+            {
+                Msg::Source(
+                    "Enter a nonblank worksheet name.",
+                    "Nhập tên trang tính không để trống.",
+                )
+            } else {
+                Msg::BindingUnavailable
+            },
+        )
+    }
+
     pub(super) fn workflow_input<'a>(
         self,
         field: &Field,

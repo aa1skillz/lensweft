@@ -2,6 +2,8 @@
 use crate::catalog::Msg;
 #[path = "../src/catalog.rs"]
 pub mod catalog;
+#[path = "../src/ui/value_preview.rs"]
+pub mod value_preview;
 mod inspection {
     include!("../src/ui/inspection.rs");
     include!("tests.rs");

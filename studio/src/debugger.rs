@@ -1415,6 +1415,9 @@ impl Studio {
             return;
         }
         let designer_target = designer_target.zip(panel.draft);
+        if matches!(pick, Pick::Show | Pick::ShowCondition) {
+            self.show_properties_tab();
+        }
         // The new route hands focus to the condition only after its field
         // has actually been laid out. Keep the established Show route intact.
         if pick == Pick::ShowCondition {
@@ -6239,6 +6242,8 @@ mod search_tests {
                 );
             });
         }
+        // A Variables tab left on this step yields to the field it covers.
+        studio.update(cx, |s, _| s.leave_variables_tab_on(&parent));
         cx.simulate_event(KeyUpEvent { keystroke: enter });
         for _ in 0..2 {
             cx.update(|w, c| {

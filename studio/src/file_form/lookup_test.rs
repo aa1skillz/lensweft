@@ -14,11 +14,18 @@ fn apply_saved_lookup_by_keyboard(studio: &Entity<Studio>, cx: &mut gpui::Visual
         assert!(row.focus.is_focused(window), "start on the Lookup choice");
         let filter = form.destination_filter.as_ref().unwrap();
         assert!(filter.input.read(app).value().is_empty());
-        [
-            (filter.input.focus_handle(app), "Lookup search"),
+        let mut controls = vec![(filter.input.focus_handle(app), "Lookup search")];
+        // Only the output row can create its own Local.
+        controls.extend(
+            form.saved_local
+                .as_ref()
+                .map(|local| (local.toggle.clone(), "Create local variable")),
+        );
+        controls.extend([
             (picker.cancel.clone(), "Cancel"),
             (picker.submit.clone(), "Apply"),
-        ]
+        ]);
+        controls
     });
     for (focus, label) in controls {
         cx.simulate_keystrokes("tab");

@@ -5,11 +5,45 @@ use gpui::{
     ClickEvent, DispatchPhase, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, Stateful,
 };
 
-const MIN_WIDTH: f32 = 720.;
+const MIN_WIDTH: f32 = 224.;
+const BOTTOM_MAX_CANVAS: f32 = 460.;
+const BOTTOM_STRIP_HEIGHT: f32 = 128.;
+const BOTTOM_MAP_WIDTH: f32 = 155.;
+const BOTTOM_MAP_HEIGHT: f32 = 116.;
+const BOTTOM_MIN_GRAPH: f32 = 64.;
+const FLOAT_WIDTH: f32 = 188.;
+const FLOAT_MAX_CANVAS: f32 = 820.;
+const SIDE_COLUMN_WIDTH: f32 = 222.;
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum OverviewPlacement {
+    Bottom,
+    Floating,
+    Side,
+}
+impl OverviewPlacement {
+    fn for_width(width: f32) -> Self {
+        if width <= BOTTOM_MAX_CANVAS {
+            Self::Bottom
+        } else if width <= FLOAT_MAX_CANVAS {
+            Self::Floating
+        } else {
+            Self::Side
+        }
+    }
+    fn reserved(self) -> (f32, f32) {
+        match self {
+            Self::Bottom => (0., BOTTOM_STRIP_HEIGHT),
+            Self::Floating => (0., 0.),
+            Self::Side => (SIDE_COLUMN_WIDTH, 0.),
+        }
+    }
+}
 const MIN_HEIGHT: f32 = 230.;
 const WIDTH: f32 = 192.;
 const HEIGHT: f32 = 120.;
 const PAD: f32 = 6.;
+/// One leading edge for the side column's caption, controls and map.
+const SIDE_INSET: f32 = 15.;
 const MAX_MARKERS: usize = 256;
 const OUTLINE_DRAG_THRESHOLD: f32 = 4.;
 
@@ -21,6 +55,7 @@ pub(super) struct Slot {
 }
 
 struct Visit {
+    placement: OverviewPlacement,
     draft: DraftPin,
     camera_visit: Rc<()>,
     // A restored visit keeps its caller and focus identity, not its old hitboxes.
@@ -49,6 +84,15 @@ pub(in crate::studio) struct OverviewSearchReturn {
     extent: (f32, f32),
     pose: CameraPose,
     selected: Option<Id>,
+}
+
+impl OverviewSearchReturn {
+    pub(in crate::studio) fn reserves_bottom_strip(&self) -> bool {
+        self.visit.placement == OverviewPlacement::Bottom
+    }
+    pub(in crate::studio) fn reserves_side_column(&self) -> bool {
+        self.visit.placement == OverviewPlacement::Side
+    }
 }
 
 struct OverviewCaller {
@@ -99,6 +143,17 @@ impl Paint {
 }
 
 impl Slot {
+    pub(super) fn is_open(&self) -> bool {
+        self.current.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn toggle_is_focused(&self, window: &Window) -> bool {
+        self.toggle
+            .get()
+            .is_some_and(|toggle| toggle.is_focused(window))
+    }
+
     pub(super) fn close(&self) {
         if let Some(current) = self.current.borrow_mut().take() {
             self.retired.replace(Some(current.focus.clone()));
@@ -190,19 +245,92 @@ fn overview_element(
     ElementId::NamedInteger(name.into(), digest.finish())
 }
 
+#[derive(Clone, Copy)]
+struct OverviewGeometry {
+    bar_height: Pixels,
+    map_width: f32,
+    map_height: f32,
+    placement: OverviewPlacement,
+}
 fn inset_with_selection(
     map: Stateful<Div>,
     reveal: Option<Stateful<Div>>,
     back: Option<Stateful<Div>>,
-    bar_height: Pixels,
+    geometry: OverviewGeometry,
+    label: &'static str,
+    theme: Theme,
 ) -> Stateful<Div> {
+    let OverviewGeometry {
+        bar_height,
+        map_width,
+        map_height,
+        placement,
+    } = geometry;
+    let bottom_strip = placement == OverviewPlacement::Bottom;
+    let side_column = placement == OverviewPlacement::Side;
     div()
-        .id("flowchart-overview-inset")
-        .absolute()
-        .right_0()
-        .bottom(bar_height + px(10.))
-        .w(px(WIDTH))
-        .h(px(HEIGHT))
+        .id(match placement {
+            OverviewPlacement::Bottom => "flowchart-overview-bottom-strip",
+            OverviewPlacement::Side => "flowchart-overview-side-column",
+            OverviewPlacement::Floating => "flowchart-overview-inset",
+        })
+        .when(bottom_strip, |strip| {
+            strip
+                .debug_selector(|| "flowchart-overview-bottom-strip".into())
+                .relative()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_end()
+                .px_2()
+                .w_full()
+                .h(px(BOTTOM_STRIP_HEIGHT))
+                .border_t_1()
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.panel))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .top(px(7.))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(label),
+                )
+        })
+        .when(side_column, |column| {
+            column
+                .debug_selector(|| "flowchart-overview-side-column".into())
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_start()
+                .pl(px(SIDE_INSET))
+                .w(px(SIDE_COLUMN_WIDTH))
+                .h_full()
+                .pt(px(68.))
+                .border_l_1()
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.panel))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(SIDE_INSET))
+                        .top(px(8.))
+                        .text_size(px(metrics::BODY))
+                        .text_color(rgb(theme.ink))
+                        .child(label),
+                )
+        })
+        .when(placement == OverviewPlacement::Floating, |inset| {
+            inset
+                .absolute()
+                .right_0()
+                .bottom(bar_height + px(10.))
+                .w(px(map_width))
+                .h(px(map_height))
+        })
         .child(map)
         .when_some(reveal, |inset, reveal| inset.child(reveal))
         .when_some(back, |inset, back| inset.child(back))
@@ -215,12 +343,29 @@ fn overview_continuation_button(
     label: &'static str,
     help: &'static str,
     glyph: Icon,
+    geometry: OverviewGeometry,
 ) -> Stateful<Div> {
+    let OverviewGeometry {
+        placement,
+        map_height,
+        ..
+    } = geometry;
+    let bottom_strip = placement == OverviewPlacement::Bottom;
     button(theme, id)
         .debug_selector(move || selector.into())
         .absolute()
-        .left_0()
-        .bottom(px(HEIGHT + 4.))
+        .when(bottom_strip, |control| control.left(px(8.)).top(px(70.)))
+        .when(placement == OverviewPlacement::Side, |control| {
+            control.left(px(SIDE_INSET)).top(px(30.))
+        })
+        .when(placement == OverviewPlacement::Floating, |control| {
+            control
+                .left_0()
+                .bottom(px(map_height + 4.))
+                .bg(rgb(theme.panel))
+                .border_1()
+                .border_color(rgb(theme.border))
+        })
         .h(px(32.))
         .w(px(32.))
         .justify_center()
@@ -240,9 +385,144 @@ impl Studio {
     fn overview_available(&self, cx: &App) -> bool {
         self.camera_local_fit_available(cx)
             && self.navigation.pinch.is_none()
-            && self
-                .flow_bounds()
-                .is_some_and(|b| b.size.width >= px(MIN_WIDTH) && b.size.height >= px(MIN_HEIGHT))
+            && self.flow_bounds().is_some_and(|b| {
+                let (reserved_width, reserved_height) = self
+                    .navigation
+                    .overview
+                    .current
+                    .borrow()
+                    .as_ref()
+                    .map_or((0., 0.), |visit| visit.placement.reserved());
+                let width = f32::from(b.size.width) + reserved_width;
+                let height = f32::from(b.size.height) + reserved_height;
+                width >= MIN_WIDTH
+                    && if width <= BOTTOM_MAX_CANVAS {
+                        height >= BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
+                    } else {
+                        height >= MIN_HEIGHT
+                    }
+            })
+    }
+
+    pub(in crate::studio) fn overview_bottom_height(&self, shell: &Shell) -> f32 {
+        let (width, height) = shell.graph_viewport();
+        if width < MIN_WIDTH
+            || width > BOTTOM_MAX_CANVAS
+            || height < BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
+            || self
+                .document
+                .editable()
+                .is_none_or(|draft| draft.view != View::Flowchart)
+        {
+            return 0.;
+        }
+        let active = self
+            .navigation
+            .overview
+            .current
+            .borrow()
+            .as_ref()
+            .is_some_and(|visit| {
+                visit.placement == OverviewPlacement::Bottom
+                    && visit.draft.matches(self)
+                    && Rc::ptr_eq(&visit.camera_visit, &self.navigation.fit_visit)
+            });
+        let reserved = self
+            .palette
+            .as_ref()
+            .is_some_and(|palette| palette.reserves_bottom_overview());
+        if active || reserved {
+            BOTTOM_STRIP_HEIGHT
+        } else {
+            0.
+        }
+    }
+
+    pub(in crate::studio) fn overview_side_width(&self, shell: &Shell) -> f32 {
+        let (width, height) = shell.graph_viewport();
+        if width <= FLOAT_MAX_CANVAS
+            || height < MIN_HEIGHT
+            || self
+                .document
+                .editable()
+                .is_none_or(|draft| draft.view != View::Flowchart)
+        {
+            return 0.;
+        }
+        let active = self
+            .navigation
+            .overview
+            .current
+            .borrow()
+            .as_ref()
+            .is_some_and(|visit| {
+                visit.placement == OverviewPlacement::Side
+                    && visit.draft.matches(self)
+                    && Rc::ptr_eq(&visit.camera_visit, &self.navigation.fit_visit)
+            });
+        let reserved = self
+            .palette
+            .as_ref()
+            .is_some_and(|palette| palette.reserves_side_overview());
+        if active || reserved {
+            SIDE_COLUMN_WIDTH
+        } else {
+            0.
+        }
+    }
+
+    pub(in crate::studio) fn graph_viewport_with_overview(&self, shell: &Shell) -> (f32, f32) {
+        let (width, height) = shell.graph_viewport();
+        (
+            (width - self.overview_side_width(shell)).max(0.),
+            (height - self.overview_bottom_height(shell)).max(0.),
+        )
+    }
+
+    pub(in crate::studio) fn overview_side_column(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let visit = self.navigation.overview.current.borrow().clone()?;
+        let label = self
+            .locale
+            .label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ"));
+        self.overview_inset(
+            visit,
+            label,
+            OverviewGeometry {
+                bar_height: px(0.),
+                map_width: WIDTH,
+                map_height: HEIGHT,
+                placement: OverviewPlacement::Side,
+            },
+            theme,
+            cx,
+        )
+    }
+
+    pub(in crate::studio) fn overview_bottom_strip(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let visit = self.navigation.overview.current.borrow().clone()?;
+        let label = self
+            .locale
+            .label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ"));
+        self.overview_inset(
+            visit,
+            label,
+            OverviewGeometry {
+                bar_height: px(0.),
+                map_width: BOTTOM_MAP_WIDTH,
+                map_height: BOTTOM_MAP_HEIGHT,
+                placement: OverviewPlacement::Bottom,
+            },
+            theme,
+            cx,
+        )
     }
 
     pub(in crate::studio) fn suspend_overview_for_search(
@@ -292,7 +572,12 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.overview_available(cx)
+        let available = self.overview_available(cx)
+            || ((receipt.reserves_bottom_strip() || receipt.reserves_side_column())
+                && self.camera_local_fit_available(cx)
+                && self.navigation.pinch.is_none()
+                && self.flow_bounds() == Some(receipt.viewport));
+        if !available
             || !window.is_window_active()
             || self.navigation.space
             || self.reorder.is_some()
@@ -746,7 +1031,12 @@ impl Studio {
         let selected = p.selection.as_ref()?;
         if selected.id != caller.selection.id
             || !Rc::ptr_eq(&selected.epoch, &caller.selection.epoch)
-            || p.viewport != caller.viewport
+            || (p.viewport != caller.viewport && {
+                let (width, height) = p.visit.placement.reserved();
+                caller.viewport.origin != p.viewport.origin
+                    || caller.viewport.size.width != p.viewport.size.width + px(width)
+                    || caller.viewport.size.height != p.viewport.size.height + px(height)
+            })
             || p.extent != caller.extent
             || self.camera != caller.pose.camera
         {
@@ -774,8 +1064,35 @@ impl Studio {
         // Return exactly to the camera position that already exposed the
         // caller, not a second Fit/Reveal or an unrelated newer selection.
         self.scroll_to(caller.pose.offset, window);
+        let closed_viewport = caller.viewport;
+        let requested = caller.pose;
+        let after_clamp = self.camera_pose();
+        let pin = DraftPin::current(self);
+        let visit = self.navigation.fit_visit.clone();
+        let focus = caller.source.focus.clone();
         self.navigation.overview.close();
-        window.focus(&caller.source.focus, cx);
+        window.focus(&focus, cx);
+        if p.viewport != closed_viewport {
+            // The strip's explicit dismissal restores the opening aperture.
+            // Reapply the same offset only once actual full geometry exists.
+            after_designer_layout(window, cx, move |s, w, c| {
+                let max = s.scroll.max_offset();
+                let expected = point(
+                    after_clamp.offset.x.clamp(-max.x, px(0.)),
+                    after_clamp.offset.y.clamp(-max.y, px(0.)),
+                );
+                if pin.as_ref().is_some_and(|pin| pin.matches(s))
+                    && Rc::ptr_eq(&visit, &s.navigation.fit_visit)
+                    && focus.is_focused(w)
+                    && s.reveal_transfer_available(w, c)
+                    && s.flow_bounds() == Some(closed_viewport)
+                    && s.camera == requested.camera
+                    && s.scroll.offset() == expected
+                {
+                    s.scroll_to(requested.offset, w);
+                }
+            });
+        }
         cx.notify();
         true
     }
@@ -811,6 +1128,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
         let slot = &self.navigation.overview;
+        let placement = OverviewPlacement::for_width(width);
         if !flow || width < MIN_WIDTH || !self.overview_available(cx) {
             slot.close();
             return None;
@@ -819,7 +1137,7 @@ impl Studio {
             .current
             .borrow()
             .as_ref()
-            .is_some_and(|v| !v.draft.matches(self))
+            .is_some_and(|v| !v.draft.matches(self) || v.placement != placement)
         {
             slot.close();
         }
@@ -859,7 +1177,7 @@ impl Studio {
             .tooltip(commands::tip(theme, label))
             .child(super::footer::caption(
                 Icon::Canvas.glyph(theme.muted),
-                label,
+                self.locale.label(Msg::Source("Overview", "Tổng quan")),
                 footer.framing_labels,
             ))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -890,6 +1208,7 @@ impl Studio {
                     let caller = this.capture_overview_caller(window, cx);
                     let selection = caller.as_ref().map(|caller| caller.selection.clone());
                     slot.current.replace(Some(Rc::new(Visit {
+                        placement,
                         draft,
                         camera_visit: camera_visit.clone(),
                         paint_epoch: RefCell::new(Rc::new(())),
@@ -904,9 +1223,29 @@ impl Studio {
                     })));
                     window.focus(&focus, cx);
                 }
+                if placement != OverviewPlacement::Floating {
+                    cx.on_next_frame(window, |_, _, c| c.notify());
+                }
                 cx.notify();
             }));
-        let inset = current.and_then(|v| self.overview_inset(v, label, bar_height, theme, cx));
+        let inset = if placement != OverviewPlacement::Floating {
+            None
+        } else {
+            current.and_then(|v| {
+                self.overview_inset(
+                    v,
+                    label,
+                    OverviewGeometry {
+                        bar_height,
+                        map_width: FLOAT_WIDTH,
+                        map_height: HEIGHT,
+                        placement: OverviewPlacement::Floating,
+                    },
+                    theme,
+                    cx,
+                )
+            })
+        };
         Some((button, inset))
     }
 
@@ -914,10 +1253,17 @@ impl Studio {
         &self,
         visit: Rc<Visit>,
         label: &'static str,
-        bar_height: Pixels,
+        geometry: OverviewGeometry,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
+        let OverviewGeometry {
+            map_width,
+            map_height,
+            placement,
+            ..
+        } = geometry;
+        let bottom_strip = placement == OverviewPlacement::Bottom;
         let draft = self.document.editable()?;
         let viewport = self.flow_bounds()?;
         let origin = self.world_to_screen((0., 0.))?;
@@ -930,7 +1276,8 @@ impl Studio {
             extent,
             (viewport.size.width.into(), viewport.size.height.into()),
         );
-        let (scale, (mx, my)) = overview_projection(extent, (WIDTH - 2. * PAD, HEIGHT - 2. * PAD))?;
+        let (scale, (mx, my)) =
+            overview_projection(extent, (map_width - 2. * PAD, map_height - 2. * PAD))?;
         let left = PAD + mx;
         let top = PAD + my;
         let world_x = |p| (f32::from(p - origin.x) / zoom).clamp(0., extent.0);
@@ -1017,16 +1364,38 @@ impl Studio {
             button(theme, id)
                 .debug_selector(|| "flowchart-overview-reveal".into())
                 .absolute()
-                .right_0()
-                .bottom(px(HEIGHT + 4.))
+                .when(bottom_strip, |control| {
+                    control
+                        .left(px(8.))
+                        .right(px(BOTTOM_MAP_WIDTH + 12.))
+                        .top(px(30.))
+                })
+                .when(placement == OverviewPlacement::Side, |control| {
+                    control.right(px(SIDE_INSET - 1.)).top(px(30.))
+                })
+                .when(placement == OverviewPlacement::Floating, |control| {
+                    // Floats over cards, so it carries its own surface.
+                    control
+                        .right_0()
+                        .bottom(px(map_height + 4.))
+                        .bg(rgb(theme.panel))
+                        .border_1()
+                        .border_color(rgb(theme.border))
+                })
                 .h(px(32.))
-                .px_2()
+                .px(px(if placement == OverviewPlacement::Floating {
+                    4.
+                } else {
+                    8.
+                }))
                 .occlude()
                 .tab_stop(false)
                 .aria_label(reveal_label)
                 .aria_description(shortcut)
                 .tooltip(commands::tip(theme, shortcut))
-                .when(can_continue, |d| d.max_w(px(WIDTH - 36.)).min_w_0())
+                .when(can_continue && !bottom_strip, |d| {
+                    d.max_w(px(map_width - 36.)).min_w_0()
+                })
                 .child(div().min_w_0().truncate().child(reveal_label))
                 .capture_any_mouse_down(|event, window, _| {
                     if event.button == MouseButton::Left {
@@ -1060,6 +1429,7 @@ impl Studio {
                 back_label,
                 back_help,
                 Icon::Undo,
+                geometry,
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.modifiers() == Default::default() {
@@ -1088,6 +1458,7 @@ impl Studio {
                 label,
                 focus_help,
                 Icon::Canvas,
+                geometry,
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.modifiers() == Default::default() {
@@ -1121,6 +1492,7 @@ impl Studio {
                 label,
                 visible_help,
                 Icon::Canvas,
+                geometry,
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.modifiers() == Default::default() {
@@ -1173,8 +1545,9 @@ impl Studio {
                 .id(id)
                 .debug_selector(|| "flowchart-overview-map".into())
                 .relative()
-                .w(px(WIDTH))
-                .h(px(HEIGHT))
+                .w(px(map_width))
+                .h(px(map_height))
+                .flex_none()
                 .occlude()
                 .overflow_hidden()
                 .bg(rgb(theme.workspace))
@@ -1290,7 +1663,9 @@ impl Studio {
                 })),
             reveal,
             back.or(focus_revealed).or(focus_visible),
-            bar_height,
+            geometry,
+            label,
+            theme,
         ))
     }
 }
@@ -1338,6 +1713,7 @@ mod selected_overview_tests {
     fn draw(cx: &mut VisualTestContext) {
         cx.run_until_parked();
         cx.update(|w, c| {
+            w.simulate_next_frame(c);
             w.refresh();
             w.draw(c).clear(c);
         });

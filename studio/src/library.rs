@@ -1,130 +1,77 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
 use crate::catalog::{Msg, fold_search};
+pub(super) use families::Families;
 use std::hash::{Hash, Hasher};
 
+#[path = "library/families.rs"]
+mod families;
 #[path = "library/family_navigation.rs"]
 mod family_navigation;
 #[path = "library/live_status.rs"]
 mod live_status;
 
+/// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
+/// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
-    // R3 owns the semantic name. Only bundled monochrome masks are eligible;
-    // neither a translated title nor workflow data is an asset path.
-    match lensweft_catalog::resolve(entry.id, Some(entry.version)).map(|item| item.icon) {
-        Ok("terminal") => Icon::Log,
-        Ok("settings")
-            if (entry.id, entry.version) == (crate::catalog::ENVIRONMENT_ID, 1)
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::EnvironmentSettings
-        }
-        Ok("resources") if entry.choose_folder_insert() => Icon::ChooseFolder,
-        Ok("file") if entry.choose_file_insert() => Icon::ChooseFile,
-        Ok("user")
-            if (entry.id, entry.version) == (crate::catalog::SYSTEM_SESSION_ID, 1)
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::SystemSession
-        }
-        Ok("bell")
-            if (entry.id, entry.version) == (crate::catalog::NOTIFY_ID, 1)
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::NotificationBell
-        }
-        Ok("clock") if entry.wait_v2_insert() => Icon::Clock,
-        Ok("message") if entry.confirm_insert() => Icon::ConfirmationMessage,
-        Ok("form") if entry.request_input_insert() => Icon::RequestInputForm,
-        Ok("variable") if entry.set_variable_text_insert() => Icon::Variable,
-        Ok("clipboard-read") if entry.clipboard_read_insert() => Icon::ClipboardRead,
-        Ok("clipboard-write") if entry.clipboard_write_insert() => Icon::ClipboardWrite,
-        Ok("rename") if entry.rename_insert() => Icon::RenameFile,
-        Ok("copy") if entry.id == crate::catalog::FILE_COPY_ID && entry.file_transfer_insert() => {
-            Icon::CopyFile
-        }
-        Ok("folder-move")
-            if entry.id == crate::catalog::FILE_MOVE_ID && entry.file_transfer_insert() =>
-        {
-            Icon::MoveFile
-        }
-        Ok("folder-new") if entry.file_mkdir_insert() => Icon::CreateFolder,
-        Ok("folder-list") if entry.file_list_insert() => Icon::ListFolder,
-        Ok("file-new")
-            if entry.excel_create_file_insert()
-                || ((entry.id, entry.version) == ("excel.create", 1)
-                    && entry.excel_session_insert()) =>
-        {
-            Icon::ExcelCreateFile
-        }
-        Ok("range")
-            if (entry.id, entry.version) == ("excel.read_range", 1)
-                && entry.excel_session_insert() =>
-        {
-            Icon::ExcelReadRange
-        }
-        Ok("close")
-            if (entry.id, entry.version) == ("excel.close", 1) && entry.excel_session_insert() =>
-        {
-            Icon::Close
-        }
-        Ok("archive") if entry.file_collection_insert() || entry.file_unzip_insert() => {
-            Icon::ZipArchive
-        }
-        Ok("merge") if entry.file_collection_insert() => Icon::PdfMerge,
-        Ok("export") if entry.pdf_pages_insert() || entry.csv_write_insert() => Icon::PdfExport,
-        Ok("warning") if (entry.id, entry.version) == (crate::catalog::BUSINESS_ID, 1) => {
-            Icon::Warning
-        }
-        Ok("file-text") => Icon::File,
-        Ok("hash") => Icon::Hash,
-        Ok("file-check") => Icon::FileCheck,
-        Ok("info") if entry.file_info_insert() => Icon::Info,
-        Ok("edit") if entry.file_write_text_insert() => Icon::FileWriteText,
-        Ok("table") => Icon::Table,
-        Ok("spreadsheet") if entry.excel_read_file_insert() => Icon::Spreadsheet,
-        Ok("lookup") => Icon::Lookup,
-        Ok("map-columns")
-            if (entry.id, entry.version) == ("data.map_columns", 1)
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::MapColumns
-        }
-        Ok("json")
-            if ((entry.id, entry.version) == ("data.parse_json", 1)
-                || entry.extract_json_insert())
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::Json
-        }
-        Ok("text")
-            if (entry.id, entry.version) == (crate::catalog::FORMAT_ID, 1)
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::FormatText
-        }
-        Ok("regex")
-            if (entry.id, entry.version) == (crate::catalog::REGEX_ID, 1)
-                && entry.factory_insert_only()
-                && entry.can_insert() =>
-        {
-            Icon::Regex
-        }
-        Ok("replace") => Icon::Replace,
-        Ok("validate") => Icon::Validate,
-        Ok("trim") => Icon::Trim,
-        Ok("split") => Icon::Split,
-        // Exact historical authoring offer uses the existing bundled calendar mask.
-        Ok("calendar-add") if entry.date_add_insert() => Icon::Calendar,
-        Ok("calendar") => Icon::Calendar,
-        _ => Icon::Actions,
-    }
+    lensweft_catalog::resolve(entry.id, Some(entry.version))
+        .ok()
+        .and_then(|item| semantic_icon(item.icon))
+        .unwrap_or(Icon::Actions)
+}
+
+/// The one map from an R3 catalog icon name to its bundled 16 DIP mask.
+fn semantic_icon(name: &str) -> Option<Icon> {
+    Some(match name {
+        "archive" => Icon::ZipArchive,
+        "arrow-left" => Icon::Back,
+        "arrow-right" => Icon::Right,
+        "bell" => Icon::NotificationBell,
+        "calendar" => Icon::Calendar,
+        "calendar-add" => Icon::CalendarAdd,
+        "clipboard-read" => Icon::ClipboardRead,
+        "clipboard-write" => Icon::ClipboardWrite,
+        "clock" => Icon::Clock,
+        "close" => Icon::Close,
+        "copy" => Icon::CopyFile,
+        "edit" => Icon::FileWriteText,
+        "export" => Icon::PdfExport,
+        "file" => Icon::ChooseFile,
+        "file-check" => Icon::FileCheck,
+        "file-new" => Icon::ExcelCreateFile,
+        "file-text" => Icon::File,
+        "folder-list" => Icon::ListFolder,
+        "folder-move" => Icon::MoveFile,
+        "folder-new" => Icon::CreateFolder,
+        "form" => Icon::RequestInputForm,
+        "globe" => Icon::Globe,
+        "hash" => Icon::Hash,
+        "hourglass" => Icon::Hourglass,
+        "info" => Icon::Info,
+        "json" => Icon::Json,
+        "lookup" => Icon::Lookup,
+        "map-columns" => Icon::MapColumns,
+        "merge" => Icon::PdfMerge,
+        "message" => Icon::ConfirmationMessage,
+        "range" => Icon::ExcelReadRange,
+        "refresh" => Icon::Refresh,
+        "regex" => Icon::Regex,
+        "rename" => Icon::RenameFile,
+        "replace" => Icon::Replace,
+        "resources" => Icon::ChooseFolder,
+        "settings" => Icon::EnvironmentSettings,
+        "split" => Icon::Split,
+        "spreadsheet" => Icon::Spreadsheet,
+        "table" => Icon::Table,
+        "terminal" => Icon::Log,
+        "text" => Icon::FormatText,
+        "trim" => Icon::Trim,
+        "user" => Icon::SystemSession,
+        "validate" => Icon::Validate,
+        "variable" => Icon::Variable,
+        "warning" => Icon::Warning,
+        _ => return None,
+    })
 }
 
 struct LibraryDrag {
@@ -207,6 +154,7 @@ fn broader_library_query(locale: Locale, query: &str) -> Option<&str> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EmptyLibraryAction {
     WidenFamily,
+    AllFamilies,
     ClearQuery,
     ShowViewOnly,
 }
@@ -228,7 +176,9 @@ impl EmptyLibraryAction {
 
     fn label(self, locale: Locale) -> &'static str {
         locale.label(match self {
-            Self::WidenFamily => Msg::Source("Search all families", "Tìm trong mọi nhóm"),
+            Self::WidenFamily | Self::AllFamilies => {
+                Msg::Source("Search all families", "Tìm trong mọi nhóm")
+            }
             Self::ClearQuery => Msg::Source("Clear search", "Xóa nội dung tìm kiếm"),
             Self::ShowViewOnly => Msg::Source("Show view-only", "Hiện mục chỉ xem"),
         })
@@ -237,6 +187,7 @@ impl EmptyLibraryAction {
     fn selector(self) -> &'static str {
         match self {
             Self::WidenFamily => "library-widen-search",
+            Self::AllFamilies => "library-all-families",
             Self::ClearQuery => "library-clear-search",
             Self::ShowViewOnly => "library-show-view-only",
         }
@@ -309,6 +260,19 @@ impl LibraryRecovery {
 
     fn offer<'a>(studio: &Studio, cx: &'a App) -> Option<(EmptyLibraryAction, &'a str)> {
         let query = studio.library_search.value(cx);
+        // The family choice hides these matches, so undo that choice first.
+        if studio.library_family().is_some()
+            && studio.library_results(cx).is_empty()
+            && (Filter {
+                locale: studio.locale,
+                group: None,
+            })
+            .results(query)
+            .iter()
+            .any(|entry| !studio.library_authoring_filter() || entry.can_insert())
+        {
+            return Some((EmptyLibraryAction::AllFamilies, query));
+        }
         if studio.library_authoring_filter()
             && !query.trim().is_empty()
             && studio.library_results(cx).is_empty()
@@ -352,7 +316,7 @@ impl Studio {
     fn library_catalog_results(&self, cx: &App) -> Vec<&'static Entry> {
         Filter {
             locale: self.locale,
-            group: None,
+            group: self.library_family(),
         }
         .results(self.library_search.value(cx))
     }
@@ -392,20 +356,52 @@ impl Studio {
     // Headings and view-only entries take up scroll slots, but neither
     // participates in keyboard traversal. Always use the current filter.
     fn library_stops(&self, cx: &App) -> impl Iterator<Item = (usize, &FocusHandle)> {
-        let mut group = None;
-        let mut headings = 0;
-        self.library_results(cx)
+        self.library_stop_list(None, cx)
             .into_iter()
-            .enumerate()
-            .filter_map(move |(index, entry)| {
-                if group != Some(entry.group) {
-                    group = Some(entry.group);
-                    headings += 1;
+            .map(|(slot, _, focus)| (slot, focus))
+    }
+
+    /// The stops as keyboard movement sees them: a heading that holds focus
+    /// counts even when its family is open, so movement can leave it.
+    fn library_key_stops(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Vec<(usize, crate::catalog::Group, &FocusHandle)> {
+        self.library_stop_list(self.library_families.focused(window), cx)
+    }
+
+    fn library_stop_list(
+        &self,
+        focused: Option<crate::catalog::Group>,
+        cx: &App,
+    ) -> Vec<(usize, crate::catalog::Group, &FocusHandle)> {
+        let mut stops = Vec::new();
+        let mut group = None;
+        let mut folded = false;
+        let mut slot = 0;
+        for entry in self.library_results(cx) {
+            if group != Some(entry.group) {
+                group = Some(entry.group);
+                folded = self.library_folded(entry.group, cx);
+                if folded || focused == group {
+                    // A folded heading stands in for its hidden rows.
+                    stops.push((
+                        slot,
+                        entry.group,
+                        self.library_families.heading(entry.group),
+                    ));
                 }
-                self.library_rows
-                    .get(&(entry.id, entry.version))
-                    .map(|handle| (index + headings, handle))
-            })
+                slot += 1;
+            }
+            if !folded {
+                if let Some(row) = self.library_rows.get(&(entry.id, entry.version)) {
+                    stops.push((slot, entry.group, row));
+                }
+                slot += 1;
+            }
+        }
+        stops
     }
 
     pub(super) fn reveal_only_compact_library_match(&self, window: &Window, cx: &App) {
@@ -436,12 +432,10 @@ impl Studio {
     // Reveal only on navigation or resize. A normal render must not undo
     // pointer scrolling or move keyboard focus out of another control.
     pub(super) fn reveal_library_focus(&self, window: &Window, cx: &mut Context<Self>) {
-        if !self.library_rows.values().any(|f| f.is_focused(window)) {
-            return;
-        }
         let slot = self
-            .library_stops(cx)
-            .find_map(|(slot, handle)| handle.is_focused(window).then_some(slot));
+            .library_key_stops(window, cx)
+            .into_iter()
+            .find_map(|(slot, _, handle)| handle.is_focused(window).then_some(slot));
         if let Some(slot) = slot {
             self.library_scroll.scroll_to_item(slot);
             cx.notify();
@@ -459,8 +453,9 @@ impl Studio {
         let search = self.library_search.focus_handle(cx);
         let mut rows = vec![(None, &search)];
         rows.extend(
-            self.library_stops(cx)
-                .map(|(slot, handle)| (Some(slot), handle)),
+            self.library_key_stops(window, cx)
+                .into_iter()
+                .map(|(slot, _, handle)| (Some(slot), handle)),
         );
         let Some(current) = rows
             .iter()
@@ -518,7 +513,9 @@ impl Studio {
         {
             return false;
         }
-        if recovery.action == EmptyLibraryAction::ShowViewOnly {
+        if recovery.action == EmptyLibraryAction::AllFamilies {
+            self.show_all_library_families();
+        } else if recovery.action == EmptyLibraryAction::ShowViewOnly {
             // This is a scope change, not an edit. The same Hero input keeps
             // its exact query and character selection.
             self.library_authorable_only = false;
@@ -534,6 +531,57 @@ impl Studio {
         window.focus(&search, cx);
         cx.notify();
         true
+    }
+
+    fn library_clear_control(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let query = self.library_search.value(cx);
+        if query.is_empty()
+            || self.library_search.is_composing(cx)
+            || matches!(
+                LibraryRecovery::offer(self, cx),
+                Some((EmptyLibraryAction::ClearQuery, _))
+            )
+        {
+            return None;
+        }
+        let owner = LibraryRecoveryOwner::capture(self)?;
+        let search = self.library_search.focus_handle(cx);
+        let locale = self.locale;
+        let caption = EmptyLibraryAction::ClearQuery.label(locale);
+        let mut key = std::hash::DefaultHasher::new();
+        query.hash(&mut key);
+        owner.hash(&mut key);
+        let original = query.to_owned();
+        Some(
+            button(theme, ("library-clear-query", key.finish()))
+                .debug_selector(|| "library-clear-query".into())
+                .tab_stop(false)
+                .aria_label(caption)
+                .tooltip(super::commands::tip(theme, caption))
+                .flex_none()
+                .justify_center()
+                .w(px(metrics::BUTTON))
+                .child(Icon::Close.glyph(theme.muted))
+                .on_click(cx.listener(move |s, _, w, c| {
+                    if s.library_search_navigation_current(w, c)
+                        && owner.current(s)
+                        && s.locale == locale
+                        && search == s.library_search.focus_handle(c)
+                        && search.is_rendered(w)
+                        && s.library_search.replace_if_current(&original, "", c)
+                    {
+                        s.library_scroll.set_offset(point(px(0.), px(0.)));
+                        w.focus(&search, c);
+                        w.prevent_default();
+                        c.stop_propagation();
+                        c.notify();
+                    }
+                })),
+        )
     }
 
     fn library_recovery_control(
@@ -569,8 +617,10 @@ impl Studio {
             }))
             .on_click(cx.listener(move |s, _, w, c| {
                 if s.recover_library_query(&painted, w, c)
-                    && (painted.action == EmptyLibraryAction::ShowViewOnly
-                        || matches!(painted.owner, LibraryRecoveryOwner::ReadOnly(_)))
+                    && (matches!(
+                        painted.action,
+                        EmptyLibraryAction::ShowViewOnly | EmptyLibraryAction::AllFamilies
+                    ) || matches!(painted.owner, LibraryRecoveryOwner::ReadOnly(_)))
                 {
                     // This recovery removes its own button.
                     // Consume only the successful click so it cannot finish
@@ -591,7 +641,8 @@ impl Studio {
         }
         let scroll = &self.library_scroll;
         let viewport = scroll.bounds();
-        let origin_is_current = self.library_stops(cx).any(|(slot, focus)| {
+        let stops = self.library_key_stops(window, cx);
+        let origin_is_current = stops.into_iter().any(|(slot, _, focus)| {
             focus.is_focused(window)
                 && focus.is_rendered(window)
                 && scroll.bounds_for_item(slot).is_some_and(|mut row| {
@@ -628,11 +679,8 @@ impl Studio {
         {
             return false;
         }
-        let entries = self.library_results(cx);
-        let mut rows = entries
-            .iter()
-            .filter(|entry| entry.can_insert())
-            .filter_map(|entry| self.library_rows.get(&(entry.id, entry.version)));
+        let stops = self.library_key_stops(window, cx);
+        let mut rows = stops.iter().map(|(_, _, focus)| *focus);
         if !rows
             .clone()
             .any(|row| row.is_focused(window) && row.is_rendered(window))
@@ -671,33 +719,29 @@ impl Studio {
 
         // Focus and the current projection are sampled together, synchronously.
         // No previously painted row or deferred event can retarget the move.
-        let entries = self.library_results(cx);
+        let stops = self.library_key_stops(window, cx);
         let search = self.library_search.focus_handle(cx);
         let origin = if search.is_focused(window) && search.is_rendered(window) {
             None
         } else {
-            let Some(entry) = entries.iter().find(|entry| {
-                entry.can_insert()
-                    && self
-                        .library_rows
-                        .get(&(entry.id, entry.version))
-                        .is_some_and(|row| row.is_focused(window) && row.is_rendered(window))
-            }) else {
+            let Some((_, group, _)) = stops
+                .iter()
+                .find(|(_, _, stop)| stop.is_focused(window) && stop.is_rendered(window))
+            else {
                 return;
             };
-            Some(entry.group)
+            Some(*group)
         };
-        let families = family_entries(&entries);
+        let families = family_navigation::starts(
+            stops
+                .iter()
+                .enumerate()
+                .map(|(index, (_, group, _))| (*group, index)),
+        );
         let Some(index) = family_navigation::landing(&families, origin, backward) else {
             return;
         };
-        let entry = entries[index];
-        let Some(target) = self.library_rows.get(&(entry.id, entry.version)) else {
-            return;
-        };
-        let Some((slot, _)) = self.library_stops(cx).find(|(_, row)| *row == target) else {
-            return;
-        };
+        let (slot, _, target) = stops[index];
         let viewport = self.library_scroll.bounds();
         if !target.is_rendered(window)
             || viewport.size.width <= px(0.)
@@ -724,7 +768,8 @@ impl Studio {
         let Some(entry) = self
             .library_results(cx)
             .into_iter()
-            .find(|e| e.can_insert())
+            // Enter in Search never adds a row its folded family hides.
+            .find(|e| e.can_insert() && !self.library_folded(e.group, cx))
         else {
             return;
         };
@@ -996,6 +1041,7 @@ impl Studio {
             || offer.query.as_str() != self.library_search.value(cx)
             || offer.locale != self.locale
             || offer.authorable_only != self.library_authoring_filter()
+            || self.library_folded(offer.entry.group, cx)
         {
             return;
         }
@@ -1026,24 +1072,66 @@ impl Studio {
     fn library_family_heading(
         &self,
         group: crate::catalog::Group,
+        count: usize,
         offer: Option<Rc<LibraryFamilyFocus>>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let heading = self.locale.label(group.labels());
+        let count = self.locale.quantity(count);
+        let folded = self.library_folded(group, cx);
+        let hover = SharedString::from(format!("library-family-{group:?}"));
         div()
             .id(("library-family", group as usize))
+            .group(hover.clone())
             .role(Role::Heading)
             .aria_level(3)
             .aria_label(heading)
+            .aria_description(count.clone())
             .flex()
             .items_center()
             .h(px(self.row_height()))
             .px_1()
-            .text_color(rgb(theme.muted))
+            .text_color(rgb(theme.ink))
             .text_size(px(metrics::CAPTION))
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            .child(div().flex_1().min_w_0().truncate().child(heading))
+            .map(|row| {
+                if !self.library_can_fold(cx) {
+                    return row.child(div().flex_1().min_w_0().truncate().child(heading));
+                }
+                let toggle = cx.listener(move |studio, _: &gpui::ClickEvent, w, c| {
+                    studio.fold_library_family(group, !folded, w, c);
+                });
+                row.child(
+                    button(theme, ("library-family-fold", group as usize))
+                        .debug_selector(move || format!("library-family-fold-{group:?}"))
+                        .key_context("LibraryFamily")
+                        .track_focus(
+                            &self
+                                .library_families
+                                .heading(group)
+                                .clone()
+                                .tab_stop(folded),
+                        )
+                        .aria_label(heading)
+                        .aria_expanded(!folded)
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_1()
+                        .child(
+                            if folded {
+                                Icon::Collapsed
+                            } else {
+                                Icon::Expanded
+                            }
+                            .glyph(theme.muted)
+                            .size(px(12.)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(heading))
+                        .on_click(toggle),
+                )
+            })
             .when_some(offer, |row, offer| {
                 let verb = self.locale.label(Msg::Source(
                     "Focus the first action in",
@@ -1063,6 +1151,9 @@ impl Studio {
                         .justify_center()
                         .w(px(metrics::BUTTON))
                         .h(px(self.row_height()))
+                        // Quiet until the pointer reaches its heading.
+                        .opacity(0.)
+                        .group_hover(hover, |style| style.opacity(1.))
                         .child(Icon::Right.glyph(theme.accent).size(px(14.)))
                         .on_action(cx.listener(move |studio, _: &ActivateChoice, w, c| {
                             studio.focus_library_family_heading(&keyboard, w, c);
@@ -1072,6 +1163,14 @@ impl Studio {
                         })),
                 )
             })
+            .child(
+                div()
+                    .flex_none()
+                    .px_1()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(rgb(theme.muted))
+                    .child(count),
+            )
     }
 
     pub(super) fn library(
@@ -1083,6 +1182,7 @@ impl Studio {
         let locale = self.locale;
         let blocked = self.property.is_some() || self.file_busy;
         let single = crate::workbench::Band::of(self.last_width) == crate::workbench::Band::Single;
+        let inline_filter = self.library_inline_filter();
         let entries = self.library_results(cx);
         let authorable_only = self.library_authoring_filter();
         let inventory = if authorable_only {
@@ -1100,7 +1200,7 @@ impl Studio {
                 locale.quantity(total),
                 locale.label(Msg::Source("actions can be added", "hành động có thể thêm")),
             )
-        } else if self.library_search.value(cx).trim().is_empty() {
+        } else if self.library_can_fold(cx) {
             live_status::catalog_inventory(locale)
         } else {
             let listed = Filter {
@@ -1216,11 +1316,15 @@ impl Studio {
             .px_2();
         let mut group = None;
         let mut heading_slots = Vec::new();
+        let mut folded = false;
+        let mut slot = 0;
         for (index, &entry) in entries.iter().enumerate() {
             if group != Some(entry.group) {
                 group = Some(entry.group);
-                heading_slots.push((index + heading_slots.len(), entry.group));
-                let offer = (insertable && !self.outline)
+                folded = self.library_folded(entry.group, cx);
+                heading_slots.push((slot, entry.group));
+                slot += 1;
+                let offer = (insertable && !self.outline && !folded)
                     .then(|| {
                         let (_, index) =
                             families.iter().find(|(group, _)| *group == entry.group)?;
@@ -1234,8 +1338,17 @@ impl Studio {
                         }))
                     })
                     .flatten();
-                list = list.child(self.library_family_heading(entry.group, offer, theme, cx));
+                let count = entries[index..]
+                    .iter()
+                    .take_while(|item| item.group == entry.group)
+                    .count();
+                list =
+                    list.child(self.library_family_heading(entry.group, count, offer, theme, cx));
             }
+            if folded {
+                continue;
+            }
+            slot += 1;
             let title = locale.label(entry.title);
             let id = (entry.id, entry.version);
             if let Some(draft) = draft
@@ -1273,6 +1386,10 @@ impl Studio {
                             "Home End Control+Up"
                         })
                         .aria_description(description)
+                        .tooltip(super::commands::tip(
+                            theme,
+                            &format!("{title} · {description}"),
+                        ))
                         .when(fields, |row| {
                             row.capture_key_down(cx.listener(
                                 move |s, event: &KeyDownEvent, w, c| {
@@ -1287,7 +1404,7 @@ impl Studio {
                             "{title} · {}",
                             locale.label(Msg::InsertAfterSelection)
                         ))
-                        .child(library_icon(entry).glyph(theme.accent))
+                        .child(library_icon(entry).glyph(theme.muted))
                         .child(div().flex_1().truncate().child(title))
                         .child(Icon::Plus.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
@@ -1311,18 +1428,45 @@ impl Studio {
                 );
             } else {
                 let view_only = locale.label(Msg::ViewOnly);
+                let reason = locale.label(if !entry.can_insert() {
+                    Msg::Source(
+                        "Authoring is unavailable for this action.",
+                        "Chưa hỗ trợ soạn thảo hành động này.",
+                    )
+                } else if draft.is_none() {
+                    Msg::Source(
+                        "Requires an editable workflow.",
+                        "Cần quy trình có thể chỉnh sửa.",
+                    )
+                } else if self.library_search.is_composing(cx) {
+                    Msg::Source(
+                        "Finish typing in Search first.",
+                        "Hãy hoàn tất nhập nội dung tìm kiếm.",
+                    )
+                } else {
+                    Msg::Source(
+                        "Editing is temporarily unavailable.",
+                        "Tạm thời không thể chỉnh sửa.",
+                    )
+                });
                 list = list.child(
                     div()
                         .id(id)
                         .role(Role::Label)
                         .aria_label(format!("{title} · {view_only}"))
+                        .aria_description(reason)
+                        .tooltip(super::commands::tip(theme, &format!("{title} · {reason}")))
                         .flex()
                         .items_center()
-                        .gap_1()
+                        .gap_2()
                         .px_1()
+                        // Same leading edge as the bordered, insertable rows.
+                        .border_1()
+                        .border_color(gpui::transparent_black())
                         .h(px(self.row_height()))
                         .text_color(rgb(theme.muted))
-                        .child(div().flex_1().truncate().child(title))
+                        .child(library_icon(entry).glyph(theme.muted))
+                        .child(div().flex_1().min_w_0().truncate().child(title))
                         .child(Icon::Lock.glyph(theme.muted).size(px(12.)))
                         .child(
                             div()
@@ -1335,7 +1479,12 @@ impl Studio {
         }
         if entries.is_empty() {
             let hidden_only = authorable_only && !self.library_catalog_results(cx).is_empty();
-            let no_match = locale.label(if hidden_only {
+            let no_match = locale.label(if self.library_family().is_some() && !hidden_only {
+                Msg::Source(
+                    "No actions match in this family.",
+                    "Không có hành động phù hợp trong nhóm này.",
+                )
+            } else if hidden_only {
                 Msg::Source(
                     "Only view-only actions match.",
                     "Chỉ có hành động chỉ xem phù hợp.",
@@ -1392,13 +1541,30 @@ impl Studio {
                 .child(
                     canvas(
                         move |bounds, window, cx| {
-                            let (_, group) = heading_slots
+                            let (slot, group) = heading_slots
                                 .iter()
                                 .rev()
                                 .find(|(slot, _)| *slot <= scroll.top_item())
                                 .copied()
                                 .expect("first family starts at zero");
-                            let label = locale.label(group.labels());
+                            // The reserved context strip and actual Heading
+                            // previously repeated the same family name on
+                            // adjacent rows when that heading was fully visible.
+                            // Keep the exact aperture/scroll and actual focus
+                            // action; display context until sticky text is needed.
+                            let viewport = scroll.bounds();
+                            let heading_visible =
+                                scroll.bounds_for_item(slot).is_some_and(|mut row| {
+                                    row.origin += scroll.offset();
+                                    row.size.height > px(0.)
+                                        && row.top() >= viewport.top() - px(0.5)
+                                        && row.bottom() <= viewport.bottom()
+                                });
+                            let label = locale.label(if heading_visible {
+                                Msg::Source("Action families", "Nhóm hành động")
+                            } else {
+                                group.labels()
+                            });
                             let run = gpui::TextRun {
                                 len: label.len(),
                                 font: gpui::Font {
@@ -1421,7 +1587,11 @@ impl Studio {
                             let marker = {
                                 let mut element = div()
                                     .debug_selector(move || {
-                                        format!("library-pinned-family-{group:?}")
+                                        if heading_visible {
+                                            "library-family-context".to_owned()
+                                        } else {
+                                            format!("library-pinned-family-{group:?}")
+                                        }
                                     })
                                     .size_full()
                                     .into_any_element();
@@ -1436,7 +1606,7 @@ impl Studio {
                             (line, marker)
                         },
                         move |bounds, (line, mut marker), window, cx| {
-                            window.paint_quad(fill(bounds, rgb(theme.panel)));
+                            window.paint_quad(fill(bounds, rgb(theme.workspace)));
                             window.with_content_mask(
                                 Some(gpui::ContentMask { bounds }),
                                 |window| {
@@ -1477,16 +1647,32 @@ impl Studio {
                         .gap_1()
                         .min_w_0()
                         .flex_none()
-                        .px_2()
+                        .px_3()
+                        .map(|header| if single { header.pt_1() } else { header.pt_2() })
                         .pb_1()
                         .when(single, |header| header.pb_0())
-                        .when(draft.is_some(), |header| {
-                            let can_add = locale.label(Msg::Source("Can add", "Có thể thêm"));
-                            let detail = locale.label(Msg::Source(
-                                "Only show actions supported for authoring.",
-                                "Chỉ hiện hành động được hỗ trợ khi soạn thảo.",
-                            ));
-                            header.child(
+                        // Keep Can add before Search in the established Tab order.
+                        .when(!inline_filter, |header| {
+                            header.flex_col_reverse().items_start()
+                        })
+                        .map(|header| {
+                            let filters = div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                // The family comes first: Can add and Search stay adjacent stops.
+                                .when(!inline_filter, |row| {
+                                    row.w_full().child(self.library_family_filter(theme, cx))
+                                })
+                                .when(draft.is_some(), |header| {
+                                    let can_add =
+                                        locale.label(Msg::Source("Can add", "Có thể thêm"));
+                                    let detail = locale.label(Msg::Source(
+                                        "Only show actions supported for authoring.",
+                                        "Chỉ hiện hành động được hỗ trợ khi soạn thảo.",
+                                    ));
+                                    header.child(
                                 button(theme, "library-can-add")
                                     .debug_selector(|| "library-can-add".into())
                                     .track_focus(&self.library_authorable_focus)
@@ -1532,16 +1718,32 @@ impl Studio {
                                         );
                                     })),
                             )
+                                });
+                            header.child(filters)
                         })
                         .child(
-                            div().flex_1().min_w_0().child(
-                                self.library_search
-                                    .field(locale, "lensweft.action-library.search"),
-                            ),
-                        )
-                        .when_some(compact_fields, |header, fields| {
-                            header.child(self.library_query_fields_control(fields, true, theme, cx))
-                        }),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .min_w_0()
+                                .when(inline_filter, |row| row.flex_1())
+                                .when(!inline_filter, |row| row.w_full())
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        self.library_search
+                                            .field(locale, "lensweft.action-library.search"),
+                                    ),
+                                )
+                                .when_some(self.library_clear_control(theme, cx), |row, clear| {
+                                    row.child(clear)
+                                })
+                                .when_some(compact_fields, |row, fields| {
+                                    row.child(
+                                        self.library_query_fields_control(fields, true, theme, cx),
+                                    )
+                                }),
+                        ),
                 )
             })
             .on_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
@@ -1554,7 +1756,9 @@ impl Studio {
                     c.stop_propagation();
                     return;
                 }
-                if studio.move_library_edge(event, w, c) {
+                if studio.move_library_edge(event, w, c)
+                    || studio.fold_library_from_key(event, w, c)
+                {
                     w.prevent_default();
                     c.stop_propagation();
                     return;
@@ -1620,24 +1824,15 @@ mod tests {
     }
 
     #[test]
-    fn insertable_rows_use_their_exact_catalog_masks() {
+    fn every_row_uses_its_exact_catalog_mask() {
         use crate::style::Assets;
         use gpui::AssetSource;
 
         let mut checked = 0;
-        for row in Filter::default()
-            .results("")
-            .into_iter()
-            .filter(|e| e.can_insert())
-        {
+        for row in Filter::default().results("") {
             let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
             let path = super::library_icon(row).asset();
-            if row.date_add_insert() {
-                assert_eq!(entry.icon, "calendar-add");
-                assert_eq!(path, "calendar.svg");
-            } else {
-                assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
-            }
+            assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
             let mask = Assets
                 .load(path)
                 .unwrap()
@@ -1647,7 +1842,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 49);
+        assert_eq!(checked, 55); // 49 insertable and 6 view-only.
     }
 
     #[test]
@@ -2940,6 +3135,48 @@ mod family_navigation_view_tests {
     }
 
     #[gpui::test]
+    fn library_clear_matching_query_restores_search(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            crate::ui::init_studio_kit(app);
+            bind_keys(app);
+            crate::input::bind_keys(app);
+        });
+        let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        cx.simulate_resize(size(px(640.), px(430.)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = Locale::Vi;
+            s.apply_theme(true, c);
+            w.activate_window();
+            c.notify();
+        });
+        let toggle = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.actions");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        };
+        if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+            toggle(cx);
+        }
+        toggle(cx);
+        cx.simulate_input("text.trim");
+        cx.run_until_parked();
+        let before = studio.read_with(cx, |s, c| {
+            assert!(!s.library_results(c).is_empty());
+            s.library_results(c).len()
+        });
+        let clear = cx.debug_bounds("library-clear-query").unwrap();
+        cx.simulate_click(clear.center(), Default::default());
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.library_search.value(c).is_empty());
+            assert!(s.library_search.focus_handle(c).is_focused(w));
+            assert!(s.library_results(c).len() > before);
+        });
+    }
+
+    #[gpui::test]
     fn wide_library_pins_visible_family_without_occluding_results(cx: &mut TestAppContext) {
         use crate::catalog::Group;
         cx.update(|app| {
@@ -2990,7 +3227,15 @@ mod family_navigation_view_tests {
             Group::Data => "library-pinned-family-Data",
             Group::Clipboard => "library-pinned-family-Clipboard",
         };
-        assert!(cx.debug_bounds(marker(first)).is_some());
+        let context = cx
+            .debug_bounds("library-family-context")
+            .expect("visible real heading is not repeated in the context strip");
+        assert!(cx.debug_bounds(marker(first)).is_none());
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(context.bottom() <= s.library_scroll.bounds().top());
+            assert!(search.is_focused(w) && s.picker.is_none());
+        });
         cx.update(|w, c| {
             studio
                 .read(c)
@@ -3002,6 +3247,7 @@ mod family_navigation_view_tests {
         let pinned = cx
             .debug_bounds(marker(next))
             .expect("pinned family follows actual scroll");
+        assert!(cx.debug_bounds("library-family-context").is_none());
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(pinned.bottom() <= s.library_scroll.bounds().top());
@@ -3010,6 +3256,7 @@ mod family_navigation_view_tests {
         cx.simulate_input("text.trim");
         cx.run_until_parked();
         assert!(cx.debug_bounds(marker(next)).is_none());
+        assert!(cx.debug_bounds("library-family-context").is_none());
         assert!(cx.debug_bounds("library-text.trim").is_some());
     }
 
@@ -3173,13 +3420,16 @@ mod empty_clear_tests {
             });
             refresh(cx);
             let is_visible = cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w));
-            let trigger = cx
-                .debug_bounds(palette::Command::Actions.id())
-                .expect("actual Actions toolbar control");
             if is_visible {
+                let trigger = cx
+                    .debug_bounds("toggle-actions")
+                    .expect("R4 Actions header toggle");
                 cx.simulate_click(trigger.center(), gpui::Modifiers::none());
                 refresh(cx);
             }
+            let trigger = cx
+                .debug_bounds("toggle-actions")
+                .expect("R4 named Actions strip reentry");
             cx.simulate_click(trigger.center(), gpui::Modifiers::none());
             refresh(cx);
             cx.simulate_input("unknown catalog catalog-family-147 / text.replace");

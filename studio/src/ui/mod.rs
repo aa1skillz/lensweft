@@ -160,7 +160,7 @@ pub fn apply_theme(dark: bool, cx: &mut App) {
     } else {
         (HeroTheme::light(), Theme::LIGHT)
     };
-    let theme = HeroTheme::builder("lensweft", base)
+    let mut theme = HeroTheme::builder("lensweft", base)
         .background(rgb(colors.workspace).into())
         .foreground(rgb(colors.ink).into())
         .accent(rgb(colors.accent).into())
@@ -170,6 +170,10 @@ pub fn apply_theme(dark: bool, cx: &mut App) {
         .field_placeholder(rgb(colors.muted).into())
         .field_radius(px(metrics::CONTROL_RADIUS))
         .build();
+    // R4 fields are outlined, not raised. Hero ships a zero-width border and a
+    // shadow, which left the border colour above unpainted.
+    theme.layout.field_border_width = px(1.);
+    theme.layout.field_shadow.clear();
     if cx.has_global::<ThemeProvider>() {
         herogpui_theme::set_theme(theme, cx);
     } else {

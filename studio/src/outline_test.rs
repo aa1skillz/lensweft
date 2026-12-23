@@ -2009,3 +2009,93 @@ fn docked_outline_tab_return_retires_the_old_browse_before_inserting(cx: &mut Te
         });
     }
 }
+
+#[gpui::test]
+fn r4_outline_focus_selected_path_hides_unrelated_nested_conditions_and_restores(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let id = |s| Id::new(s).unwrap();
+    let mut body = outline_selection_fixture().body().to_vec();
+    body.push(Node::If {
+        id: id("r4-unrelated-root"),
+        condition: false,
+        then_body: vec![Node::If {
+            id: id("r4-unrelated-inner"),
+            condition: true,
+            then_body: vec![Node::Action {
+                id: id("r4-hidden-leaf"),
+                action: Action::Log {
+                    message: "Other branch".into(),
+                },
+            }],
+            else_body: vec![],
+        }],
+        else_body: vec![],
+    });
+    let document = WorkflowDocument::new(id("r4-outline-focus-path"), 0, body).unwrap();
+    for (locale, width, height) in [(Locale::En, 1320., 740.), (Locale::Vi, 640., 430.)] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            let mut d = Draft::new(WorkflowDraft::new(
+                "Branch focus",
+                EditorSession::new(document.clone()),
+            ));
+            d.select_view(View::Steps);
+            d.selected = Some(id(OUTLINE_SELECTED));
+            s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            w.activate_window();
+        });
+        test.simulate_keystrokes("alt-o");
+        outline_frame(test);
+        let before = studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.camera,
+                s.scroll.offset(),
+                s.outline_nav.folded.clone(),
+            )
+        });
+        assert!(test.debug_bounds("outline-r4-hidden-leaf").is_some());
+        let focus = test.debug_bounds("outline-focus-path").unwrap();
+        test.simulate_click(focus.center(), Default::default());
+        outline_frame(test);
+        assert!(test.debug_bounds("outline-r4-hidden-leaf").is_none());
+        let selected = test.debug_bounds("outline-selected-outline-else").unwrap();
+        outline_frame(test);
+        let selected = test
+            .debug_bounds("outline-selected-outline-else")
+            .unwrap_or(selected);
+        assert!(
+            test.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&selected.center())
+        );
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&id(OUTLINE_SELECTED)));
+            assert_eq!(d.workflow_bytes(), before.0);
+            assert_eq!(d.editor().history_state(), before.1);
+            assert_eq!(d.selected, before.2);
+            assert!(s.camera == before.3 && s.scroll.offset() == before.4);
+        });
+        let restore = test.debug_bounds("outline-restore-path").unwrap();
+        test.simulate_click(restore.center(), Default::default());
+        outline_frame(test);
+        assert!(test.debug_bounds("outline-r4-hidden-leaf").is_some());
+        studio.read_with(test, |s, _| assert_eq!(s.outline_nav.folded, before.5));
+    }
+}

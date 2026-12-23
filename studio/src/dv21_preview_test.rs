@@ -110,6 +110,7 @@ fn studio(cx: &mut TestAppContext) -> &mut VisualTestContext {
     let (_, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.simulate_accessibility_activation();
+    cx.update(|w, _| w.activate_window());
     cx.run_until_parked();
     cx
 }
@@ -186,7 +187,55 @@ fn ensure_properties(cx: &mut VisualTestContext) {
     );
 }
 
+fn support_wheel(cx: &mut VisualTestContext, delta: Pixels) {
+    let viewport = bounds(cx, "properties-scroll");
+    cx.simulate_event(gpui::ScrollEvent {
+        position: viewport.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), delta)),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+}
+
+fn reveal_support_toggle(cx: &mut VisualTestContext) {
+    let viewport = bounds(cx, "properties-scroll");
+    let row = bounds(cx, "ea-support-disclosure");
+    if row.top() < viewport.top() {
+        support_wheel(cx, viewport.top() - row.top() + px(2.));
+    } else if row.bottom() > viewport.bottom() {
+        support_wheel(cx, viewport.bottom() - row.bottom() - px(2.));
+    }
+    assert!(viewport.contains(&bounds(cx, "ea-support-disclosure").center()));
+}
+
+fn open_support(cx: &mut VisualTestContext) {
+    for (axis, _) in AXES {
+        assert!(
+            cx.debug_bounds(axis).is_none(),
+            "passive details initially collapsed: {axis}"
+        );
+    }
+    reveal_support_toggle(cx);
+    click(cx, "ea-support-disclosure");
+}
+
+fn close_support(cx: &mut VisualTestContext) {
+    reveal_support_toggle(cx);
+    // Native keyboard activation of the same focused disclosure.
+    cx.simulate_keystrokes("space");
+    cx.run_until_parked();
+    for (axis, _) in AXES {
+        assert!(
+            cx.debug_bounds(axis).is_none(),
+            "passive details collapse: {axis}"
+        );
+    }
+    support_wheel(cx, px(1000.));
+}
+
 fn axes(cx: &mut VisualTestContext, locale: Locale) {
+    assert!(cx.debug_bounds("properties-role-heading-0").is_some());
+    open_support(cx);
     let viewport = bounds(cx, "properties-scroll");
     for (axis, label) in AXES {
         let row = bounds(cx, axis);
@@ -196,6 +245,7 @@ fn axes(cx: &mut VisualTestContext, locale: Locale) {
         assert!(!rendered_copy.is_empty());
         eprintln!("DV21 axis {axis}: {rendered_copy} bounds={row:?}");
     }
+    close_support(cx);
     // Context is only authoring: no execution detail, command, or forced floating host.
     for unavailable in [
         "studio-lab-stop",
@@ -446,6 +496,8 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
     let viewport = bounds(cx, "properties-scroll");
     assert!(viewport.left() >= px(0.) && viewport.right() <= px(352.));
     assert!(viewport.top() >= px(0.) && viewport.bottom() <= px(320.));
+    assert!(cx.debug_bounds("properties-role-heading-0").is_some());
+    open_support(cx);
     assert!(
         bounds(cx, "ea-support-run").bottom() > viewport.bottom(),
         "compact witness must actually exercise scrolling"
@@ -461,7 +513,9 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
     };
     for (selector, message) in AXES {
         let before = bounds(cx, selector);
-        if before.bottom() > viewport.bottom() {
+        if before.top() < viewport.top() {
+            wheel(cx, viewport.top() - before.top() + px(2.));
+        } else if before.bottom() > viewport.bottom() {
             wheel(cx, viewport.bottom() - before.bottom() - px(2.));
         }
         let row = bounds(cx, selector);
@@ -478,7 +532,12 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
             Locale::Vi.label(message)
         );
     }
-    wheel(cx, px(1000.));
+    close_support(cx);
+    // The R4 step header is taller than this aperture leaves room for.
+    let edit = bounds(cx, "file-edit-0");
+    if edit.bottom() > viewport.bottom() {
+        wheel(cx, viewport.bottom() - edit.bottom() - px(2.));
+    }
     let edit = bounds(cx, "file-edit-0");
     assert!(viewport.contains(&edit.center()));
     click(cx, "file-edit-0");

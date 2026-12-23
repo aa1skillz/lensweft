@@ -45,3 +45,101 @@ pub(super) fn outputs<'a>(
     });
     Ok(sources)
 }
+
+/// Exact current authored source choices for the existing Insert-only
+/// Trim/Replace path. Use the same provider for presentation and staging;
+/// no inference about unassigned Local/Output declarations.
+pub(super) fn eligible_indices(
+    draft: &Draft,
+    target: &Target,
+    form: &BindingForm,
+    index: usize,
+) -> Result<Vec<usize>, EditError> {
+    let row = form.rows.get(index).ok_or(EditError::InvalidBinding)?;
+    let destination = form
+        .rows
+        .iter()
+        .find(|row| row.field.role == FieldRole::Output && row.field.key == "text")
+        .and_then(Row::selected)
+        .map(|(id, _)| id);
+    let eligible = outputs(draft, target, form.entry, row.field, destination)?;
+    let variables = draft.document().variables();
+    Ok(row
+        .choices
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (id, _))| {
+            (eligible.contains(&id)
+                || variables.iter().any(|variable| {
+                    &variable.id == id
+                        && variable.scope == Scope::Input
+                        && variable.validate_reference(row.field).is_ok()
+                }))
+            .then_some(index)
+        })
+        .collect())
+}
+
+// Match Steps preorder without allocating its slots or branch headings.
+pub(super) fn position(draft: &Draft, id: &Id) -> Option<usize> {
+    fn visit(nodes: &[Node], id: &Id, row: &mut usize) -> Option<usize> {
+        for node in nodes {
+            *row += 1;
+            if node.id() == id {
+                return Some(*row);
+            }
+            if let Node::If {
+                then_body,
+                else_body,
+                ..
+            } = node
+                && let Some(found) = visit(then_body, id, row).or_else(|| visit(else_body, id, row))
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    visit(draft.document().body(), id, &mut 0)
+}
+
+pub(super) fn saved_source(
+    draft: &Draft,
+    entry: &Entry,
+    field: &Field,
+    variable: &Variable,
+    locale: Locale,
+) -> Option<String> {
+    if !source(entry, field) {
+        return None;
+    }
+    let document = draft.document();
+    let node = draft.selected.as_ref()?;
+    let target = PriorTextTarget::Saved {
+        workflow: document.id(),
+        revision: document.revision(),
+        node,
+    };
+    let eligible = draft
+        .editor()
+        .prior_produced_text_sources(target, entry.id, entry.version, field, None)
+        .ok()?;
+    if !eligible.contains(&&variable.id) {
+        return None;
+    }
+    let scope = field_anatomy::scope_label(variable.scope, locale)?;
+    // Only attribute a unique, unconditional root writer. A join can have
+    // more than one producer even when the editor proves availability.
+    let mut writers = document.body().iter().take_while(|n| n.id()!=node).filter(|n| {
+        matches!(n, Node::If { .. }) || matches!(n, Node::Action { action: Action::Catalog(a), .. } if a.bindings().outputs.values().any(|id| id == &variable.id))
+    });
+    let origin = if let Some(writer @ Node::Action { .. }) = writers.next()
+        && writers.next().is_none()
+        && let Some(row) = position(draft, writer.id())
+    {
+        locale.format(Pattern::StepPosition { row })
+    } else {
+        locale.label(RESULT).to_owned()
+    };
+    Some(format!("Text · {scope} · {origin}"))
+}

@@ -35,6 +35,7 @@ pub(super) struct Outline {
     comparison: Option<BranchComparison>,
     scope: Rc<()>,
     folded: HashSet<Id>,
+    focused_path: Option<FocusedPath>,
     scroll: ScrollHandle,
 }
 
@@ -47,6 +48,7 @@ impl Outline {
             comparison: None,
             scope: Rc::new(()),
             folded: HashSet::new(),
+            focused_path: None,
             scroll: ScrollHandle::new(),
         }
     }
@@ -57,8 +59,40 @@ impl Outline {
         self.comparison = None;
         self.scope = Rc::new(());
         self.folded.clear();
+        self.focused_path = None;
         self.scroll = ScrollHandle::new();
     }
+}
+
+struct FocusedPath {
+    target: TargetNode,
+    previous: HashSet<Id>,
+    applied: HashSet<Id>,
+}
+
+#[derive(Clone)]
+struct FocusPathPaint {
+    target: TargetNode,
+    expected: HashSet<Id>,
+    next: HashSet<Id>,
+    restore: bool,
+}
+
+fn path_fold_projection(draft: &Draft, selected: &Id) -> Option<HashSet<Id>> {
+    let path = draft.sequence_edge(selected, false)?;
+    let ancestors: HashSet<_> = path.scope.into_iter().map(|step| step.parent).collect();
+    // Use the real AST rather than visible rows: every unrelated nested
+    // condition is folded even if it was already occluded by another one.
+    let mut rows = Vec::new();
+    collect(draft.root(), 0, &HashSet::new(), &mut rows);
+    Some(
+        rows.into_iter()
+            .filter_map(|row| match row.node() {
+                Some(Node::If { id, .. }) if !ancestors.contains(id) => Some(id.clone()),
+                _ => None,
+            })
+            .collect(),
+    )
 }
 
 enum Row<'a> {
@@ -74,6 +108,21 @@ enum Row<'a> {
         scope: Msg,
         node: &'a Node,
     },
+}
+
+fn hidden_steps(node: &Node) -> usize {
+    match node {
+        Node::If {
+            then_body,
+            else_body,
+            ..
+        } => then_body
+            .iter()
+            .chain(else_body.iter())
+            .map(|child| 1 + hidden_steps(child))
+            .sum(),
+        _ => 0,
+    }
 }
 
 fn collect<'a>(
@@ -222,6 +271,15 @@ impl Studio {
             return false;
         }
         let selected = self.document.editable().and_then(|d| d.selected.clone());
+        if self.outline_nav.focused_path.as_ref().is_some_and(|r| {
+            selected.as_ref() != Some(&r.target.node)
+                || self
+                    .document
+                    .editable()
+                    .is_none_or(|d| d.document().revision() != r.target.revision)
+        }) {
+            self.outline_nav.focused_path = None;
+        }
         if selected.is_none() && self.outline_nav.cursor.is_none() {
             return false;
         }
@@ -584,6 +642,94 @@ impl Studio {
         })
     }
 
+    fn focus_path_paint(&self, draft: &Draft) -> Option<FocusPathPaint> {
+        let target = self.outline_selection_target(draft)?;
+        let expected = self.outline_nav.folded.clone();
+        if let Some(r) = self.outline_nav.focused_path.as_ref().filter(|r| {
+            Rc::ptr_eq(&r.target.session, &target.session)
+                && r.target.workflow == target.workflow
+                && r.target.revision == target.revision
+                && r.target.node == target.node
+                && r.applied == expected
+        }) {
+            return Some(FocusPathPaint {
+                target,
+                expected,
+                next: r.previous.clone(),
+                restore: true,
+            });
+        }
+        let next = path_fold_projection(draft, &target.node)?;
+        (next.len() >= 2 && next != expected).then_some(FocusPathPaint {
+            target,
+            expected,
+            next,
+            restore: false,
+        })
+    }
+
+    fn apply_focus_path(&mut self, paint: &FocusPathPaint, w: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked(cx)
+            || !w.is_window_active()
+            || !self.outline
+            || !self.show_panel(Panel::Actions, w)
+            || self.outline_nav.folded != paint.expected
+        {
+            return;
+        }
+        let Some(current) = self
+            .document
+            .editable()
+            .and_then(|d| self.focus_path_paint(d))
+        else {
+            return;
+        };
+        if !Rc::ptr_eq(&current.target.session, &paint.target.session)
+            || current.target.workflow != paint.target.workflow
+            || current.target.revision != paint.target.revision
+            || current.target.node != paint.target.node
+            || current.next != paint.next
+            || current.restore != paint.restore
+        {
+            return;
+        }
+        if paint.restore {
+            self.outline_nav.focused_path = None;
+        } else {
+            // Reopen only the selected ancestor path before remembering the
+            // previous unrelated folds; Restore never hides the selected row.
+            self.expand_outline_ancestors(&paint.target.node);
+            self.outline_nav.focused_path =
+                (self.outline_nav.folded != paint.next).then(|| FocusedPath {
+                    target: paint.target.clone(),
+                    previous: self.outline_nav.folded.clone(),
+                    applied: paint.next.clone(),
+                });
+        }
+        self.outline_nav.folded = paint.next.clone();
+        if self.show_outline_selection(&paint.target, w, cx)
+            && let Some(owner) = &self.outline_nav.browse_owner
+        {
+            let visit = owner.visit.clone();
+            cx.on_next_frame(w, move |_, w, c| {
+                c.on_next_frame(w, move |s, w, c| {
+                    if w.is_window_active()
+                        && s.outline_nav.focus.is_focused(w)
+                        && s.outline_nav.focus.is_rendered(w)
+                        && s.outline_browse_still_owned()
+                        && s.outline_nav
+                            .browse_owner
+                            .as_ref()
+                            .is_some_and(|current| Rc::ptr_eq(&current.visit, &visit))
+                    {
+                        s.reveal_outline_focus(w, c);
+                    }
+                });
+            });
+        }
+        cx.notify();
+    }
+
     fn show_outline_selection(
         &mut self,
         target: &TargetNode,
@@ -801,6 +947,7 @@ impl Studio {
             return;
         }
 
+        self.outline_nav.focused_path = None;
         if fold {
             // Prune removed conditions while keeping still-existing edits folded.
             let Some(draft) = self.document.editable() else {
@@ -847,6 +994,7 @@ impl Studio {
             return;
         }
         if let Some(first) = first {
+            self.outline_nav.focused_path = None;
             self.outline_nav.folded.remove(&target.node);
             self.set_outline_cursor(Some(first.clone()));
             w.focus(&self.outline_nav.focus, cx);
@@ -1170,6 +1318,7 @@ impl Studio {
                 let pos = position;
                 position += 1;
                 let disclosure = target.clone();
+                let folded = self.outline_nav.folded.contains(node.id());
                 let row = button(theme, item_id.clone())
                     .tab_stop(false)
                     .debug_selector(move || item_id.clone())
@@ -1183,7 +1332,12 @@ impl Studio {
                     .when(cursor == Some(i), |row| {
                         row.bg(rgb(theme.hover)).aria_active_descendant()
                     })
-                    .when(selected, |row| row.text_color(rgb(theme.accent)))
+                    .when(selected, |row| {
+                        row.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
+                    })
+                    .when(depth > 0, |row| {
+                        row.child(div().flex_none().w(px(1.)).h_full().bg(rgb(theme.border)))
+                    })
                     .child(node_icon(node).glyph(if selected { theme.accent } else { theme.muted }))
                     .child(div().min_w_0().flex_1().truncate().child(label))
                     // The branch heading can be above the viewport when a
@@ -1207,7 +1361,27 @@ impl Studio {
                 if !matches!(node, Node::If { .. }) {
                     return row.into_any_element();
                 }
-                let folded = self.outline_nav.folded.contains(node.id());
+                let row = row.when(folded, |row| {
+                    let count = hidden_steps(node);
+                    let noun = locale.label(Msg::Source(
+                        if count == 1 {
+                            "hidden step"
+                        } else {
+                            "hidden steps"
+                        },
+                        "bước ẩn",
+                    ));
+                    let detail = format!("{} {noun}", locale.quantity(count));
+                    row.aria_description(detail.clone())
+                        .tooltip(commands::tip(theme, &detail))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(locale.quantity(count)),
+                        )
+                });
                 let (name, action, icon) = if folded {
                     (
                         "outline-expand-branch",
@@ -1442,6 +1616,50 @@ impl Studio {
             .min_h_0()
             .w_full()
             .child(toolbar)
+            .when_some(self.focus_path_paint(draft), |panel, paint| {
+                let label = locale.label(if paint.restore {
+                    Msg::Source(
+                        "Restore previous branch folds",
+                        "Khôi phục nhánh đã thu gọn",
+                    )
+                } else {
+                    Msg::Source(
+                        "Focus selected branch path",
+                        "Tập trung đường dẫn nhánh đã chọn",
+                    )
+                });
+                let selector = if paint.restore {
+                    "outline-restore-path"
+                } else {
+                    "outline-focus-path"
+                };
+                let key = paint.clone();
+                panel.child(
+                    div().px_3().pb_1().child(
+                        button(theme, paint.target.painted_id(selector))
+                            .debug_selector(move || selector.into())
+                            .key_context("ActivateChoice WorkflowOutline")
+                            .aria_label(label)
+                            .tooltip(commands::tip(theme, label))
+                            .w_full()
+                            .px_2()
+                            .min_w_0()
+                            .child(Icon::Branch.glyph(theme.muted))
+                            .child(div().min_w_0().truncate().child(label))
+                            .capture_any_mouse_down(|event, w, _| {
+                                if event.button == MouseButton::Left {
+                                    w.prevent_default();
+                                }
+                            })
+                            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                s.apply_focus_path(&key, w, c)
+                            }))
+                            .on_click(
+                                cx.listener(move |s, _, w, c| s.apply_focus_path(&paint, w, c)),
+                            ),
+                    ),
+                )
+            })
             .child(list)
     }
 }

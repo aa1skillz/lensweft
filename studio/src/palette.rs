@@ -40,6 +40,17 @@ pub(super) struct Palette {
 }
 
 impl Palette {
+    pub(super) fn reserves_bottom_overview(&self) -> bool {
+        self.overview_return
+            .as_ref()
+            .is_some_and(|receipt| receipt.reserves_bottom_strip())
+    }
+    pub(super) fn reserves_side_overview(&self) -> bool {
+        self.overview_return
+            .as_ref()
+            .is_some_and(|receipt| receipt.reserves_side_column())
+    }
+
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.input.read(cx).is_composing()
     }
@@ -346,6 +357,9 @@ impl Command {
     pub(super) fn shortcut(self) -> &'static str {
         match self {
             Test => "F5",
+            Focus => "Ctrl+Alt+F",
+            Actions => "Ctrl+B",
+            Inspector => "Ctrl+Alt+B",
             Insert => "A",
             Earlier => "Alt+Up",
             Later => "Alt+Down",

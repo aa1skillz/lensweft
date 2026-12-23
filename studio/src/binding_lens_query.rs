@@ -184,7 +184,7 @@ pub(super) struct PairedField {
 }
 
 pub(super) fn paired_field(draft: &Draft, lens: &Lens) -> Option<PairedField> {
-    let Origin::Field { index, entry, .. } = &lens.origin else {
+    let Origin::Field { index, entry, node } = &lens.origin else {
         return None;
     };
     if !lens.is_current(draft) {
@@ -218,7 +218,7 @@ pub(super) fn paired_field(draft: &Draft, lens: &Lens) -> Option<PairedField> {
         else {
             continue;
         };
-        if variable.validate_reference(field).is_err() {
+        if !authored_reference(draft, node, entry, field, variable) {
             continue;
         }
         if other.is_some() || field.role != opposite || variable.id == lens.variable.id {
@@ -374,6 +374,36 @@ fn reference<'a>(bindings: &'a Bindings, field: &Field) -> Option<&'a Id> {
     }
 }
 
+// A saved Text source can depend on a previous producer. The generic
+// field check only admits workflow inputs, so ask Editor at this exact node.
+fn authored_reference(
+    draft: &Draft,
+    node: &Id,
+    entry: &Entry,
+    field: &Field,
+    variable: &Variable,
+) -> bool {
+    if variable.validate_reference(field).is_ok() {
+        return true;
+    }
+    if field.role != Role::Input
+        || field.key != "text"
+        || variable.ty != lensweft_editor::Scalar::Text
+    {
+        return false;
+    }
+    let doc = draft.document();
+    let target = lensweft_editor::PriorTextTarget::Saved {
+        workflow: doc.id(),
+        revision: doc.revision(),
+        node,
+    };
+    draft
+        .editor()
+        .prior_produced_text_sources(target, entry.id, entry.version, field, None)
+        .is_ok_and(|ids| ids.contains(&&variable.id))
+}
+
 pub(super) fn inspectable_variable(draft: &Draft, field_index: usize) -> Option<&Variable> {
     let Node::Action { action, .. } = draft.selected_node()? else {
         return None;
@@ -382,8 +412,7 @@ pub(super) fn inspectable_variable(draft: &Draft, field_index: usize) -> Option<
     let field = entry.fields().nth(field_index)?;
     let id = reference(bindings, field)?;
     let variable = draft.document().variables().iter().find(|v| &v.id == id)?;
-    variable.validate_reference(field).ok()?;
-    Some(variable)
+    authored_reference(draft, draft.selected.as_ref()?, entry, field, variable).then_some(variable)
 }
 
 pub(super) fn inspect(draft: &Draft, field_index: usize) -> Option<Lens> {
@@ -562,7 +591,7 @@ fn collect_with_find(
                 };
                 for (field_index, field) in entry.fields().enumerate() {
                     if reference(bindings, field) == Some(&variable.id)
-                        && variable.validate_reference(field).is_ok()
+                        && authored_reference(draft, id, entry, field, variable)
                     {
                         if let Some(search) = search.as_deref_mut() {
                             search.record(id, ordinal, entry, field_index, field, total);
@@ -637,6 +666,46 @@ mod tests {
         });
         let doc = WorkflowDocument::with_variables(id("flow"), 7, body, vars.into()).unwrap();
         Draft::new(WorkflowDraft::new("Test", EditorSession::new(doc)))
+    }
+
+    #[test]
+    fn text_input_reading_an_earlier_step_result_is_one_exact_use() {
+        // First step writes `dest`; the second reads it and writes `temp`.
+        let Node::Action { id: second, .. } = trim("second") else {
+            unreachable!()
+        };
+        let reader = Node::Action {
+            id: second,
+            action: Action::catalog(
+                "text.trim",
+                1,
+                Bindings {
+                    inputs: [("text".into(), Input::Variable(id("dest")))].into(),
+                    outputs: [("text".into(), id("temp"))].into(),
+                },
+            )
+            .unwrap(),
+        };
+        let mut draft = draft(vec![trim("first"), reader]);
+        draft.selected = Some(id("second"));
+        let lens = inspect(&draft, 0).expect("the earlier result is inspectable");
+        assert_eq!(lens.variable.id, id("dest"));
+        assert_eq!(
+            lens.uses
+                .iter()
+                .map(|usage| usage.node.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        // Local and Output pair on the same step, so the lens can switch side.
+        let paired = paired_field(&draft, &lens).expect("own destination");
+        assert_eq!(
+            inspect_paired_field(&draft, &lens, &paired)
+                .unwrap()
+                .variable
+                .id,
+            id("temp")
+        );
     }
 
     #[test]

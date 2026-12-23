@@ -577,7 +577,14 @@ impl Studio {
             },
         )
         .ok()?;
-        Some((result.geometry.layout, result.smart?.state().clone()))
+        let layout = lensweft_flow_layout::smart::preview_if_arms(
+            &body,
+            &options,
+            viewport,
+            &text,
+            result.geometry.layout,
+        );
+        Some((layout, result.smart?.state().clone()))
     }
 
     fn rotate_smart_preview(
@@ -1138,6 +1145,7 @@ impl Studio {
                         .collect();
                     let arrows = group
                         .iter()
+                        .filter(|_| super::flowchart_paint::show_arrowheads(z))
                         .filter_map(|e| {
                             let a = terminal_arrow(e, 5., 3.)?;
                             Some([coord(a.tip), coord(a.base_left), coord(a.base_right)])
@@ -1218,7 +1226,13 @@ impl Studio {
                                 studio.inspect_preview_step(&focus, &visit, id.clone(), window, cx);
                             }))
                     })
-                    .child(div().min_w_0().truncate().child(label))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(super::flowchart_paint::title_size(metrics::BODY, z)))
+                            .child(label),
+                    )
                     .into_any_element(),
             };
             div()
@@ -1251,6 +1265,10 @@ impl Studio {
                     .w(px(r.w as f32 * z))
                     .h(px(r.h as f32 * z))
                     .text_color(rgb(color))
+                    .text_size(px(super::flowchart_paint::caption_size(
+                        metrics::CAPTION,
+                        z,
+                    )))
                     .child(label.clone())
             });
         let frame = Self::flowchart_frame(
@@ -1636,6 +1654,70 @@ mod tests {
         cx.update(|w, c| {
             w.refresh();
             w.draw(c).clear(c);
+        });
+    }
+
+    #[gpui::test]
+    fn r4_smart_layout_stacks_nested_if_arms_without_crossings_or_edits(cx: &mut TestAppContext) {
+        cx.update(bind_keys);
+        let mut wire: serde_json::Value =
+            serde_json::from_str(include_str!("../samples/route-request.lwflow")).unwrap();
+        let mut inner = wire["body"][0].clone();
+        inner["id"] = "inner".into();
+        inner["then"][0]["id"] = "upper".into();
+        inner["else"][0]["id"] = "lower".into();
+        wire["body"][0]["then"][0] = inner;
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("nested If fixture")
+        };
+        let (studio, visual) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        visual.simulate_resize(size(px(430.), px(820.)));
+        let before = studio.update_in(visual, |s, w, c| {
+            w.activate_window();
+            let mut draft = Draft::new(workflow);
+            draft.view = View::Flowchart;
+            let before = (draft.workflow_bytes(), draft.editor().history_state());
+            s.document = Document::Editable(Box::new(draft));
+            w.focus(&s.focus, c);
+            c.notify();
+            before
+        });
+        draw(visual);
+        let trigger = visual
+            .debug_bounds("smart-layout-preview")
+            .unwrap()
+            .center();
+        visual.simulate_click(trigger, Default::default());
+        for _ in 0..4 {
+            draw(visual);
+            visual.update(|w, c| w.simulate_next_frame(c));
+        }
+        studio.read_with(visual, |s, _| {
+            let layout = &s.smart_layout_preview.as_ref().unwrap().layout;
+            let m = lensweft_flow_layout::metrics::metrics(layout, None, false);
+            assert_eq!(
+                (
+                    m.overlaps,
+                    m.crossings,
+                    m.edge_node,
+                    m.label_collisions,
+                    m.non_orthogonal
+                ),
+                (0, 0, 0, 0, 0)
+            );
+            let bounds = |id: &str| layout.nodes.iter().find(|n| n.id == id).unwrap().bounds;
+            for (first, second) in [("upper", "lower"), ("lower", "missing_attachment")] {
+                let (a, b) = (bounds(first), bounds(second));
+                assert_eq!(a.x, b.x);
+                assert!(a.y + a.h < b.y);
+            }
+            let draft = s.document.editable().unwrap();
+            assert_eq!(
+                (draft.workflow_bytes(), draft.editor().history_state()),
+                before
+            );
         });
     }
 
@@ -2587,7 +2669,8 @@ mod tests {
             assert!(s.smart_layout_trigger.is_rendered(w));
             w.focus(&s.steps_focus, c);
         });
-        visual.simulate_keystrokes("tab");
+        // The Steps and Flowchart view tabs precede the Smart Layout trigger.
+        visual.simulate_keystrokes("tab tab");
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_trigger.is_focused(w))

@@ -35,7 +35,7 @@ enum Widths {
 }
 
 impl<'a> Graph<'a> {
-    const GAP: f32 = 40.;
+    const GAP: f32 = 30.;
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {
@@ -129,7 +129,7 @@ impl<'a> Graph<'a> {
 
     fn gap(&mut self, slot: Target, p: f32, c: f32) -> f32 {
         self.line(p, c, p + Self::GAP, c);
-        self.push(p + 2., c, 32., 32., Kind::Slot(slot));
+        self.push(p + 3., c, 24., 24., Kind::Slot(slot));
         p + Self::GAP
     }
 
@@ -187,7 +187,7 @@ impl<'a> Graph<'a> {
 
     fn node_size(&self) -> Coordinate {
         match self.orientation {
-            Orientation::Vertical => (54., 248.),
+            Orientation::Vertical => (52., 228.),
             Orientation::Horizontal => (176., 60.),
         }
     }

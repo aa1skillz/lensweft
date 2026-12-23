@@ -55,6 +55,13 @@ mod commands;
 mod date_parse_properties;
 #[path = "debugger.rs"]
 mod debugger;
+#[path = "flow_summary.rs"]
+mod flow_summary;
+#[path = "panel_strip_label.rs"]
+mod panel_strip_label;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "status_clarity_test.rs"]
+mod status_clarity_test;
 use crate::workbench::{Mode, Side, State};
 use adaptive::Shell;
 use camera::Camera;
@@ -70,6 +77,8 @@ mod file_form;
 mod file_info_properties;
 #[path = "floating_window.rs"]
 mod floating_window;
+#[path = "flowchart_node_output.rs"]
+mod flowchart_node_output;
 #[path = "flowchart_paint.rs"]
 mod flowchart_paint;
 #[cfg(all(test, target_os = "linux"))]
@@ -96,6 +105,8 @@ mod sort_picker;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_sort_test.rs"]
 mod sort_test;
+#[path = "step_selection.rs"]
+mod step_selection;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
@@ -146,12 +157,18 @@ mod reorder;
 mod run_presentation;
 #[path = "run_results.rs"]
 mod run_results;
+#[path = "run_rows.rs"]
+mod run_rows;
 #[path = "settings.rs"]
 mod settings;
 #[path = "steps_branch_heading.rs"]
 mod steps_branch_heading;
+#[path = "steps_context_menu.rs"]
+mod steps_context_menu;
 #[path = "steps_indent.rs"]
 mod steps_indent;
+#[path = "steps_projection.rs"]
+mod steps_projection;
 #[path = "tabular_authoring.rs"]
 mod tabular_authoring;
 #[path = "typed_json_binding.rs"]
@@ -160,6 +177,8 @@ mod typed_json_binding;
 mod typed_json_editor;
 #[path = "variables.rs"]
 mod variables;
+#[path = "variables_tab.rs"]
+mod variables_tab;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "workflow_input_test.rs"]
 mod workflow_input_test;
@@ -224,26 +243,35 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !WorkflowOutline",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline",
     );
+    // From a panel tab or collapse button these would edit a step out of context.
+    // Navigation keys such as Alt+O keep working there.
+    let step_edits = canvas_keys.map(|keys| format!("{keys} && !PanelHeader"));
+    let step_edits = step_edits.as_deref();
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
     cx.bind_keys([
         KeyBinding::new("enter", ToggleProperties, Some("PropertiesTrigger")),
         KeyBinding::new("space", ToggleProperties, Some("PropertiesTrigger")),
         KeyBinding::new("enter", ToggleFocus, Some("FocusTrigger")),
         KeyBinding::new("space", ToggleFocus, Some("FocusTrigger")),
+        KeyBinding::new("ctrl-alt-f", ToggleFocus, context),
+        KeyBinding::new("ctrl-b", ToggleActions, context),
+        KeyBinding::new("ctrl-alt-b", ToggleProperties, context),
         KeyBinding::new("enter", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("space", ToggleActions, Some("LibraryTrigger")),
         KeyBinding::new("enter", AddLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryQuery > Input")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
+        KeyBinding::new("down", NextLibraryResult, Some("LibraryFamily")),
+        KeyBinding::new("up", PreviousLibraryResult, Some("LibraryFamily")),
         KeyBinding::new("alt-o", OpenWorkflowOutline, canvas_keys),
         KeyBinding::new("alt-right", ReturnBranchCaller, canvas_keys),
         KeyBinding::new(
             "alt-o",
             OpenWorkflowOutline,
-            Some("LibraryQuery || LibraryRow || WorkflowOutline"),
+            Some("LibraryQuery || LibraryRow || LibraryFamily || VariablesTab || WorkflowOutline"),
         ),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
@@ -256,12 +284,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", RunCommand, Some("CommandPalette")),
         KeyBinding::new("tab", Tab, context),
         KeyBinding::new("shift-tab", BackTab, context),
-        KeyBinding::new("a", InsertAfter, canvas_keys),
+        KeyBinding::new("a", InsertAfter, step_edits),
         KeyBinding::new("shift-f10", NodeMenu, canvas_keys),
-        KeyBinding::new("alt-up", MoveEarlier, canvas_keys),
-        KeyBinding::new("alt-down", MoveLater, canvas_keys),
-        KeyBinding::new("delete", DeleteAction, canvas_keys),
-        KeyBinding::new("ctrl-d", DuplicateAction, canvas_keys),
+        KeyBinding::new("alt-up", MoveEarlier, step_edits),
+        KeyBinding::new("alt-down", MoveLater, step_edits),
+        KeyBinding::new("delete", DeleteAction, step_edits),
+        KeyBinding::new("ctrl-d", DuplicateAction, step_edits),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -300,6 +328,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", SwitchLanguage, Some("PickerLanguage")),
         KeyBinding::new("space", SwitchLanguage, Some("PickerLanguage")),
         KeyBinding::new("enter", ChooseResult, Some("ActionSearch > Input")),
+        KeyBinding::new("ctrl-enter", Submit, Some("SharedFieldEdit")),
         KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, workspace),
         KeyBinding::new("ctrl-o", Open, workspace),
@@ -352,6 +381,7 @@ struct StudioHeaderTestScale(f32);
 #[cfg(test)]
 impl gpui::Global for StudioHeaderTestScale {}
 
+#[derive(Clone)]
 struct DraftPin {
     session: Rc<()>,
     revision: u64,
@@ -415,16 +445,21 @@ pub struct Studio {
     retired_lab_stop: bool,
     test_panel: Option<draft_test::Panel>,
     log_recheck: Option<draft_test::LogRecheck>,
+    run_recheck: Option<in_memory_run::RecheckNotice>,
     variables: Option<variables::Variables>,
+    right_tabs: variables_tab::RightTabs,
+    flow_summary_focus: FocusHandle,
     binding_lens: Option<binding_lens::Panel>,
     lens_focus: [FocusHandle; 5],
     binding_scroll: binding_lens::Anchors,
+    properties_support: file_form::SupportDisclosure,
     debugger: Option<debugger::Panel>,
     draft_review_trigger: FocusHandle,
     test_trigger: FocusHandle,
     runtime_run_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
     in_memory_generation: u64,
+    in_memory_history: Option<run_results::RunHistory>,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
@@ -440,6 +475,7 @@ pub struct Studio {
     view_trigger: FocusHandle,
     menu: Option<Menu>,
     node_menu: Option<(crate::model::ActionTarget, Bounds<Pixels>)>,
+    step_menu_focus: FocusHandle,
     steps_focus: FocusHandle,
     picker: Option<Picker>,
     message_focus: FocusHandle,
@@ -456,12 +492,14 @@ pub struct Studio {
     library_pressed: bool,
     reorder: Option<reorder::Press>,
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
+    steps_scroll_rows: RefCell<Option<steps_projection::ScrollRows>>,
     dark: bool,
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
+    library_families: library::Families,
     library_trigger: FocusHandle,
     workbench: State,
     preferences: Option<preferences::Store>,
@@ -471,6 +509,7 @@ pub struct Studio {
     drag_start: Pixels,
     properties_trigger: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
+    before_focus_drawer: Option<Side>,
     panel_focus: [FocusHandle; 2],
     outline: bool,
     outline_nav: outline::Outline,
@@ -494,7 +533,7 @@ enum Panel {
 
 enum NodePresentation {
     Step { index: usize, depth: usize },
-    Flow(f32),
+    Flow { scale: f32, ordinal: usize },
 }
 
 struct JsonTextEditPin {
@@ -525,7 +564,7 @@ struct MessageEdit {
 
 enum Phase {
     Search(Rc<ActionSearch>),
-    Bindings(BindingForm),
+    Bindings(Box<BindingForm>),
     Configure(&'static Entry, Entity<TextInput>),
 }
 
@@ -575,6 +614,7 @@ struct Picker {
     show_view_only: FocusHandle,
     widen_search: FocusHandle,
     standalone_repair: Option<draft_test::StandaloneRepairReturn>,
+    run_repair: Option<in_memory_run::RepairOrigin>,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
@@ -733,6 +773,9 @@ impl Studio {
                 })
                 .unwrap_or(true)
         });
+        let binding_scroll = binding_lens::Anchors::new();
+        let properties_support =
+            file_form::SupportDisclosure::new(cx, binding_scroll.scroll.clone());
         let mut studio = Self {
             preferences: None,
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -761,16 +804,21 @@ impl Studio {
             retired_lab_stop: false,
             test_panel: None,
             log_recheck: None,
+            run_recheck: None,
             variables: None,
+            right_tabs: variables_tab::RightTabs::new(cx),
+            flow_summary_focus: cx.focus_handle().tab_stop(true),
             binding_lens: None,
             lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
-            binding_scroll: binding_lens::Anchors::new(),
+            binding_scroll,
+            properties_support,
             debugger: None,
             draft_review_trigger: cx.focus_handle().tab_stop(true),
             test_trigger: cx.focus_handle().tab_stop(true),
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
             in_memory_generation: 0,
+            in_memory_history: None,
             comfortable: false,
             workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
@@ -787,6 +835,7 @@ impl Studio {
             view_trigger: cx.focus_handle().tab_stop(true),
             menu: None,
             node_menu: None,
+            step_menu_focus: cx.focus_handle().tab_stop(true),
             steps_focus: cx.focus_handle().tab_stop(true),
             picker: None,
             message_focus: cx.focus_handle().tab_stop(true),
@@ -803,6 +852,7 @@ impl Studio {
             library_pressed: false,
             reorder: None,
             canvas_controls: RefCell::default(),
+            steps_scroll_rows: RefCell::default(),
             dark,
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
@@ -814,6 +864,7 @@ impl Studio {
                 .filter(|entry| entry.can_insert())
                 .map(|entry| ((entry.id, entry.version), cx.focus_handle().tab_stop(true)))
                 .collect(),
+            library_families: library::Families::new(cx),
             library_trigger: cx.focus_handle().tab_stop(true),
             workbench: State::default(),
             last_width: adaptive::viewport(window).0,
@@ -821,6 +872,7 @@ impl Studio {
             drag_start: px(0.),
             properties_trigger: cx.focus_handle().tab_stop(true),
             before_focus: None,
+            before_focus_drawer: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
             outline: false,
             outline_nav: outline::Outline::new(cx),
@@ -1161,6 +1213,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         self.in_memory = None;
+        self.in_memory_history = None;
         self.binding_lens = None;
         self.debugger = None;
         if self
@@ -1194,6 +1247,7 @@ impl Studio {
         self.cancel_navigation();
         self.camera = Camera::default();
         self.before_focus = None;
+        self.before_focus_drawer = None;
         self.workbench.drawer = None;
         self.canvas_controls.get_mut().clear();
         self.outline_nav.reset();
@@ -1450,6 +1504,7 @@ impl Studio {
             show_view_only: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
             standalone_repair: None,
+            run_repair: None,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -1685,6 +1740,7 @@ impl Studio {
                 .as_ref()?
                 .standalone_typed_recheck(self)
         });
+        let run_recheck = self.run_recheck_origin();
         let edit_point = self.picker.as_ref().and_then(|picker| match &picker.phase {
             Phase::Configure(..) => self.capture_insert_edit_point(&picker.target, window),
             Phase::Bindings(form) if !form.editing() => {
@@ -1713,7 +1769,11 @@ impl Studio {
             ) {
                 Ok(changed) => {
                     if changed {
-                        self.set_notice(Msg::ActionUpdated, false);
+                        if let Some(message) = form.batch_label(locale, true) {
+                            self.set_status(message, false);
+                        } else {
+                            self.set_notice(Msg::ActionUpdated, false);
+                        }
                     }
                     self.close_picker(window, cx);
                     if changed && let Some(anchor) = edit_point {
@@ -1721,6 +1781,9 @@ impl Studio {
                     }
                     if changed && let Some(recheck) = recheck {
                         self.offer_log_recheck(recheck, cx);
+                    }
+                    if changed && let Some(repaired) = run_recheck {
+                        self.offer_run_recheck(repaired, cx);
                     }
                 }
                 Err(error) => {
@@ -1981,6 +2044,11 @@ impl Studio {
         self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
         self.reveal_edit_all_focus(window, cx);
+        self.reveal_properties_support(window, cx);
+        if self.step_menu_focus.is_focused(window) {
+            self.reveal_selected_step_menu(window);
+            return;
+        }
         let controls = self.canvas_controls.borrow();
         let Some(target) = controls
             .values()
@@ -2069,6 +2137,115 @@ impl Studio {
     }
 
     fn editor_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
+        self.editor_body_above(shell, theme, 0., cx)
+    }
+
+    /// Document state and the latest notice. Also shown below the Run dock.
+    fn status_bar(&self, shell: &Shell, theme: Theme) -> Option<Stateful<Div>> {
+        if shell.layout.chrome.status == 0 {
+            return None;
+        }
+        let read_only = matches!(&self.document, Document::ReadOnly { .. });
+        let notice = self.status_text();
+        let has_notice = !notice.trim().is_empty();
+        let document_status = self.document_status();
+        let excel_session_warning = self.excel_session_warning();
+        Some(
+            div()
+                .id("studio-status")
+                .debug_selector(|| "studio-status".into())
+                .role(Role::Status)
+                .aria_label(if has_notice {
+                    format!(
+                        "{notice} · {document_status} · {}",
+                        self.locale.label(Msg::DevelopmentBuild)
+                    )
+                } else {
+                    format!(
+                        "{document_status} · {}",
+                        self.locale.label(Msg::DevelopmentBuild)
+                    )
+                })
+                .flex()
+                .items_center()
+                .h(px(shell.layout.chrome.status as f32))
+                .flex_none()
+                .px_3()
+                .gap_2()
+                .bg(rgb(theme.titlebar))
+                .border_t_1()
+                .border_color(rgb(theme.border))
+                .text_size(px(shell.caption))
+                .line_height(px(shell.layout.chrome.status as f32 - 4.))
+                .text_color(rgb(theme.muted))
+                .when(read_only, |bar| bar.child(Icon::Lock.glyph(theme.muted)))
+                // No anonymous information glyph or empty
+                // tooltip when no actual notice exists.
+                .when(has_notice, |bar| {
+                    bar.child(
+                        Icon::Info
+                            .glyph(if self.error {
+                                theme.danger
+                            } else {
+                                theme.muted
+                            })
+                            .size(px(14.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(rgb(if self.error {
+                                theme.danger
+                            } else {
+                                theme.muted
+                            }))
+                            .id("status-message")
+                            .debug_selector(|| "status-message".into())
+                            .tooltip(rail::status_tip(theme, &notice))
+                            .child(notice),
+                    )
+                })
+                .child(
+                    div()
+                        .id("studio-document-status")
+                        .debug_selector(move || {
+                            if excel_session_warning.is_some() {
+                                "excel-session-open-warning".into()
+                            } else {
+                                "studio-document-status".into()
+                            }
+                        })
+                        .ml_auto()
+                        .min_w_0()
+                        // Reserve meaningful space for the real notice
+                        // in narrow layouts, but keep the full document
+                        // status (including any workbook warning) readable.
+                        .when(has_notice, |state| state.max_w(gpui::relative(0.48)))
+                        .truncate()
+                        .tooltip(rail::status_tip(theme, &document_status))
+                        .child(document_status),
+                )
+                .when(shell.status_detail, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .child(self.locale.label(Msg::DevelopmentBuild)),
+                    )
+                }),
+        )
+    }
+
+    /// The same body with `reserve` DIP kept free below the Canvas only, so a
+    /// Run dock can sit in the centre column while both panels keep full height.
+    fn editor_body_above(
+        &self,
+        shell: &Shell,
+        theme: Theme,
+        reserve: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let layout = &shell.layout;
         let draft = self.document.editable();
         let mode = draft
@@ -2125,7 +2302,19 @@ impl Studio {
                     .when(layout.panel(Side::Left).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Actions, layout, theme, cx))
                     })
+                    .when(layout.side_strip_width(Side::Left) > 0, |body| {
+                        body.child(self.collapsed_panel_strip(Panel::Actions, layout, theme, cx))
+                    })
                     .child(match &self.document {
+                        Document::Editable(draft) if reserve > 0. => div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(self.designer(draft, shell, theme, cx))
+                            .child(div().flex_none().h(px(reserve)))
+                            .into_any_element(),
                         Document::Editable(draft) => {
                             self.designer(draft, shell, theme, cx).into_any_element()
                         }
@@ -2179,6 +2368,9 @@ impl Studio {
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))
                     })
+                    .when(layout.side_strip_width(Side::Right) > 0, |body| {
+                        body.child(self.collapsed_panel_strip(Panel::Properties, layout, theme, cx))
+                    })
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.
@@ -2212,39 +2404,161 @@ impl Studio {
             )
     }
 
+    // R4 owns reopening at the panel edge, not the execution toolbar.
+    // A compact drawer keeps its strip aperture as a passive spacer while
+    // the panel header owns the one active control.
+    fn collapsed_panel_strip(
+        &self,
+        panel: Panel,
+        layout: &crate::workbench::Layout,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let side = panel.side();
+        let width = layout.side_strip_width(side) as f32;
+        let (selector, toggle, name, reopen, chevron) = if panel == Panel::Actions {
+            (
+                "r4-actions-strip",
+                "toggle-actions",
+                Msg::Source("Actions", "Hành động"),
+                Msg::Source("Show Actions panel", "Hiện bảng hành động"),
+                "›",
+            )
+        } else {
+            (
+                "r4-properties-strip",
+                "toggle-properties",
+                Msg::Properties,
+                Msg::Source("Show Properties panel", "Hiện bảng thuộc tính"),
+                "‹",
+            )
+        };
+        let label = self.locale.label(reopen);
+        let name = self.locale.label(name);
+        let selected = panel == Panel::Properties
+            && self
+                .document
+                .editable()
+                .is_some_and(|d| d.selected.is_some());
+        div()
+            .id(selector)
+            .debug_selector(move || selector.into())
+            .flex_none()
+            .w(px(width))
+            .bg(rgb(theme.panel))
+            .when(side == Side::Left, |d| {
+                d.border_r_1().border_color(rgb(theme.border))
+            })
+            .when(side == Side::Right, |d| {
+                d.border_l_1().border_color(rgb(theme.border))
+            })
+            .when(layout.panel(side).mode != Mode::Overlay, |d| {
+                d.child(
+                    button(theme, format!("{toggle}-strip"))
+                        .debug_selector(move || toggle.into())
+                        .track_focus(self.trigger(side))
+                        .key_context("ActivateChoice")
+                        .aria_label(label)
+                        .aria_expanded(false)
+                        .tooltip(commands::tip(theme, label))
+                        .w_full()
+                        .h_full()
+                        .flex_col()
+                        .justify_start()
+                        .items_center()
+                        .py_2()
+                        .gap_1()
+                        .overflow_hidden()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(chevron))
+                        .when(selected, |d| {
+                            d.child(
+                                div()
+                                    .id("r4-properties-selected-dot")
+                                    .debug_selector(|| "r4-properties-selected-dot".into())
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(theme.accent)),
+                            )
+                        })
+                        .child(panel_strip_label::vertical_name(
+                            side,
+                            name,
+                            theme,
+                            cx.text_scale_factor(),
+                        ))
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.toggle_panel(panel, w, c)
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| s.toggle_panel(panel, w, c))),
+                )
+            })
+    }
+
     fn panel_header(
         &self,
-        label: &'static str,
+        title: impl IntoElement,
         panel: Panel,
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let (side, selector, name, chevron) = if panel == Panel::Actions {
+            (
+                Side::Left,
+                "toggle-actions",
+                Msg::Source("Collapse Actions panel", "Thu gọn bảng hành động"),
+                "‹",
+            )
+        } else {
+            (
+                Side::Right,
+                "toggle-properties",
+                Msg::Source("Collapse Properties panel", "Thu gọn bảng thuộc tính"),
+                "›",
+            )
+        };
+        let caption = self.locale.label(name);
         div()
+            // Keys that edit a step, such as Delete, never act from this header.
+            .key_context("PanelHeader")
             .flex()
             .items_center()
             .flex_none()
             .h(px(38.))
             .px_3()
+            // R4: header rows use the panel tone, panel bodies the workspace.
+            .bg(rgb(theme.panel))
             .border_b_1()
             .border_color(rgb(theme.border))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(label),
+                    .child(title),
             )
             .child(
                 button(theme, ("close-panel", panel as usize))
+                    .debug_selector(move || selector.into())
+                    .track_focus(self.trigger(side))
                     .key_context("ActivateChoice")
                     .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
                         this.toggle_panel(panel, w, c)
                     }))
-                    .aria_label(format!("{} {label}", self.locale.label(Msg::Close)))
+                    .aria_label(caption)
+                    .aria_expanded(true)
+                    .tooltip(commands::tip(theme, caption))
                     .w(px(metrics::BUTTON))
                     .justify_center()
-                    .child(Icon::Close.glyph(theme.muted))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.muted))
+                            .child(chevron),
+                    )
                     .on_click(
                         cx.listener(move |this, _, window, cx| {
                             this.toggle_panel(panel, window, cx)
@@ -2273,12 +2587,11 @@ impl Studio {
             });
             tab.aria_label(label)
                 .aria_toggled(toggled(active))
+                .relative()
+                .h_full()
                 .px_2()
-                .when(active, |element| {
-                    element
-                        .bg(rgb(theme.selection))
-                        .text_color(rgb(theme.accent))
-                })
+                .text_color(rgb(if active { theme.accent } else { theme.muted }))
+                .when(active, |tab| tab.child(run_rows::tab_mark(theme)))
                 .child(label)
                 .key_context("ActivateChoice")
                 .when(outline, |tab| tab.aria_keyshortcuts("Alt+O"))
@@ -2293,22 +2606,26 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .bg(rgb(theme.panel))
-            .child(self.panel_header(locale.label(Msg::ActionLibrary), Panel::Actions, theme, cx))
-            .when_some(draft, |panel, draft| {
-                panel
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .p_2()
-                            .child(tab(locale.label(Msg::Actions), false))
-                            .child(tab(locale.label(Msg::Outline), true)),
-                    )
-                    .when(self.outline, |panel| {
-                        panel.child(self.workflow_outline(draft, theme, cx))
-                    })
+            .bg(rgb(theme.workspace))
+            // R4 keeps one header row: the views name the panel themselves.
+            .child(self.panel_header(
+                if draft.is_some() {
+                    div()
+                        .h_full()
+                        .flex()
+                        .ml(px(-8.))
+                        .child(tab(locale.label(Msg::Actions), false))
+                        .child(tab(locale.label(Msg::Outline), true))
+                        .into_any_element()
+                } else {
+                    locale.label(Msg::ActionLibrary).into_any_element()
+                },
+                Panel::Actions,
+                theme,
+                cx,
+            ))
+            .when_some(draft.filter(|_| self.outline), |panel, draft| {
+                panel.child(self.workflow_outline(draft, theme, cx))
             })
             .when(!self.outline || draft.is_none(), |panel| {
                 panel.child(self.library(draft, theme, cx))
@@ -2756,6 +3073,39 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if self.variables_tab_open() {
+            return div()
+                // Canvas keys such as Delete never reach the hidden step.
+                .key_context("VariablesTab")
+                .flex()
+                .flex_col()
+                .size_full()
+                .flex_none()
+                .bg(rgb(theme.workspace))
+                .child(self.panel_header(
+                    self.right_panel_tabs(theme, cx),
+                    Panel::Properties,
+                    theme,
+                    cx,
+                ))
+                .child(self.variables_tab(draft, theme, cx));
+        }
+        if !draft.additional_steps.is_empty() {
+            let content = self.shared_properties(draft, theme, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .flex_none()
+                .bg(rgb(theme.workspace))
+                .child(self.panel_header(
+                    self.right_panel_tabs(theme, cx),
+                    Panel::Properties,
+                    theme,
+                    cx,
+                ))
+                .child(self.properties_body(draft, content, theme, cx));
+        }
         let content = if let Some(Node::Action {
             action: action @ Action::Catalog(node),
             ..
@@ -2786,6 +3136,14 @@ impl Studio {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
                         self.saved_file_write_text_path_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_file_list_properties(draft, action, theme, cx)
+                    {
+                        (locale.label(Msg::Execution), value)
+                    } else if let Some(value) =
+                        self.saved_file_transfer_properties(draft, action, theme, cx)
                     {
                         (locale.label(Msg::Execution), value)
                     } else if let Some(value) =
@@ -2948,10 +3306,7 @@ impl Studio {
                     },
                 )
         } else {
-            div()
-                .p_4()
-                .text_color(rgb(theme.muted))
-                .child(self.locale.label(Msg::SelectStep))
+            self.flow_summary(draft, theme, cx)
         };
         div()
             .flex()
@@ -2961,7 +3316,7 @@ impl Studio {
             .h_full()
             .bg(rgb(theme.workspace))
             .child(self.panel_header(
-                self.locale.label(Msg::Properties),
+                self.right_panel_tabs(theme, cx),
                 Panel::Properties,
                 theme,
                 cx,
@@ -3117,17 +3472,10 @@ impl Studio {
             }))
             .h(px(32.))
             .when(compact, |slot| {
-                slot.w(px(32.)).justify_center().child(
+                slot.w(px(24.)).justify_center().child(
                     div()
-                        .size(px(18.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(rgb(theme.panel))
-                        .border_1()
-                        .border_color(rgb(theme.edge))
-                        .child(Icon::Plus.glyph(theme.accent).size(px(12.))),
+                        .size(px(14.))
+                        .child(Icon::Plus.glyph(theme.accent).size(px(14.))),
                 )
             })
             .when(!compact, |slot| {
@@ -3161,12 +3509,17 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let id = node.id().clone();
-        let (row, zoom) = match presentation {
-            NodePresentation::Step { index, depth } => (Some((index, depth)), 1.),
-            NodePresentation::Flow(scale) => (None, scale),
+        let (row, zoom, flow_ordinal) = match presentation {
+            NodePresentation::Step { index, depth } => (Some((index, depth)), 1., None),
+            NodePresentation::Flow { scale, ordinal } => (None, scale, Some(ordinal)),
         };
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
+        let step_height = if wrap_step_title {
+            metrics::ROW_COMFORTABLE
+        } else {
+            28.
+        };
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => {
                 self.locale.label(Msg::EditingOnly)
@@ -3178,25 +3531,51 @@ impl Studio {
             }),
             _ => node_detail(node),
         };
-        let selected = draft.selected.as_ref() == Some(&id);
+        let output = flowchart_node_output::caption(draft, node);
+        let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
+        let selected = draft.step_selected(&id);
         let (element, control) =
             self.canvas_control(format!("node-{}", id.as_str()), Some(&id), theme, cx);
         let painted = DraftPin::for_draft(&self.document_session, draft);
         let view = draft.view;
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
-        let accessible_label = if let Some((row, _)) = row {
+        let run_mark = self.run_observation_mark(&id);
+        let terminal_mark = self.run_terminal_mark(&id);
+        let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
+            format!("{step}. {title}. {detail}. {scope}")
+        } else if let Some(ordinal) = flow_ordinal {
+            let step = self.locale.format(Pattern::StepPosition { row: ordinal });
             format!("{step}. {title}. {detail}. {scope}")
         } else {
             format!("{title}. {detail}. {scope}")
         };
-        let visual_title = div().font_weight(FontWeight::MEDIUM).child(title);
+        if let Some(mark) = run_mark {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(mark.label(self.locale));
+        }
+        if let Some(mark) = terminal_mark {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(mark.label(self.locale));
+        }
+        if let Some(output) = &output {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(output);
+        }
+        let tooltip_label = accessible_label.clone();
+        let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
+        let mark = run_mark
+            .map(|m| ("node", m.label(self.locale), m.glyph(theme)))
+            .or_else(|| terminal_mark.map(|m| ("terminal", m.label(self.locale), m.glyph(theme))));
+        let visual_title = div().font_weight(FontWeight::SEMIBOLD).child(title);
         let visual_title = if row.is_some() {
             let selector = format!("steps-title-{}", id.as_str());
             visual_title
                 .id(selector.clone())
                 .debug_selector(move || selector)
+                .flex_1()
+                .min_w_0()
                 // Keep two lines in the same comfortable row to preserve
                 // indentation, scroll anchoring and drag slot geometry.
                 .when(wrap_step_title, |title| {
@@ -3205,15 +3584,26 @@ impl Studio {
                 .when(!wrap_step_title, |title| title.truncate())
                 .into_any_element()
         } else {
-            visual_title.truncate().into_any_element()
+            let selector = format!("flowchart-title-{}", id.as_str());
+            visual_title
+                .id(selector.clone())
+                .debug_selector(move || selector)
+                .truncate()
+                .into_any_element()
         };
         element
             .aria_label(accessible_label)
+            .when(output.is_some(), |element| {
+                element.tooltip(move |_, cx| {
+                    cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
+                        .into()
+                })
+            })
             .aria_description(self.locale.label(Msg::Source(
                 "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
                 "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
             )))
-            .aria_keyshortcuts("Control+ArrowUp Control+ArrowDown")
+            .aria_keyshortcuts(if view==View::Steps {"Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"}else{"Control+ArrowUp Control+ArrowDown"})
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, w, c| {
@@ -3223,14 +3613,18 @@ impl Studio {
             )
             .aria_selected(selected)
             .h(px(if row.is_some() {
-                self.row_height().max(metrics::BUTTON)
+                step_height
             } else {
-                54.
+                52.
             }))
             .w_full()
-            .px(px(12. * zoom))
-            .gap(px(8. * zoom))
-            .text_size(px(metrics::BODY * zoom.max(0.85)))
+            .px(px(10. * zoom))
+            .when(detailed_flow, |card| card.pb(px(22. * zoom)))
+            .when(row.is_some() || mark.is_some(), |card| card.pr(px(26. * zoom.max(0.75))))
+            .gap(px(6. * zoom))
+            .text_size(px(if row.is_some() { metrics::BODY } else {
+                flowchart_paint::title_size(metrics::BODY, zoom)
+            }))
             .line_height(px(18. * zoom.max(0.85)))
             .min_w_0()
             .bg(rgb(if row.is_some() {
@@ -3240,41 +3634,71 @@ impl Studio {
             }))
             .border_color(rgb(theme.border))
             .when(selected, |element| {
-                element
-                    .border_color(rgb(theme.accent))
-                    .bg(rgb(theme.selection))
+
+                element.border_color(rgb(theme.accent))
+                    .when(row.is_some(), |step| step.bg(rgb(theme.selection)))
+            })
+            .when(detailed_flow || (selected && row.is_none()), |card| {
+                card.child(flowchart_paint::card_rule(theme, id.as_str(), selected, zoom))
             })
             .when_some(row, |element, (_, depth)| element.aria_level(depth + 1))
-            .child(
-                node_icon(node)
-                    .glyph(if selected { theme.accent } else { theme.muted })
-                    .size(px(16. * zoom.max(0.75))),
-            )
+            .when_some(flow_ordinal.filter(|_|flowchart_paint::show_detail(zoom)), |element,ordinal| {
+                let selector=format!("flowchart-number-{}-{ordinal}",id.as_str());
+                element.child(div().id(selector.clone()).debug_selector(move || selector)
+                    .flex_none().w(px(22.*zoom.max(0.75)))
+                    .text_size(px(flowchart_paint::caption_size(11.,zoom)))
+                    .text_color(rgb(theme.muted))
+                    .child(format!("{ordinal:02}")))
+            })
+            .child({
+                let icon=node_icon(node);
+                let size=px(16.*zoom.max(0.75));
+                let selector=format!("designer-glyph-{}-{}",id.as_str(),icon.asset());
+                div().id(selector.clone()).debug_selector(move || selector)
+                    .flex_none().size(size)
+                    .child(icon.glyph(if selected { theme.accent } else { theme.muted }).size(size))
+            })
             .child(
                 div()
                     .flex()
                     .when(row.is_none(), |label| label.flex_col())
                     .when(row.is_some(), |label| {
-                        label.items_center().gap_2().h(px(self.row_height()))
+                        label.items_center().gap_2().h(px(step_height))
                     })
                     .min_w_0()
                     .flex_1()
                     .child(visual_title)
-                    .when(zoom >= 0.75, |label| {
-                        label.child(
-                            div()
-                                .text_size(px(metrics::CAPTION * zoom.max(0.85)))
-                                .text_color(rgb(theme.muted))
-                                .when(wrap_step_title, |detail| {
-                                    detail.flex_none().max_w(gpui::relative(0.30))
-                                })
-                                .truncate()
-                                .child(detail.to_owned()),
-                        )
+                    .when(row.is_some(), |label| {
+                        let selector = format!("steps-detail-{}", id.as_str());
+                        label.child(div().id(selector.clone()).debug_selector(move || selector)
+                            .min_w_0().flex_none().w(gpui::relative(0.45))
+                            .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
+                            .truncate().child(output_detail.clone()))
                     }),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.activate_painted_canvas_card(
+            .when(detailed_flow, |card| {
+                let prefix = if output.is_some() { "flowchart-node-output" } else { "flowchart-detail" };
+                let selector = format!("{prefix}-{}", id.as_str());
+                card.child(div().id(selector.clone()).debug_selector(move || selector)
+                    .absolute().left(px(10.*zoom)).right(px(10.*zoom)).bottom(px(2.*zoom))
+                    .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
+                    .line_height(px(16.*zoom.max(0.85))).text_color(rgb(theme.muted))
+                    .truncate().child(output_detail))
+            })
+            .when_some(mark, |element, (kind, label, (icon, tone))| {
+                let selector = format!("r4-run-{kind}-mark-{}", id.as_str());
+                let scale = zoom.clamp(0.75, 1.);
+                element.when(row.is_none(), |card| card.border_color(rgb(tone)))
+                    .child(div().id(selector.clone()).debug_selector(move || selector)
+                        .role(Role::Label).aria_label(label)
+                        .absolute().right(px(5.*scale))
+                        .when(detailed_flow, |disc| disc.top(px(14.*zoom - 8.*scale)))
+                        .flex().items_center().justify_center().rounded_full()
+                        .size(px(16.*scale)).bg(gpui::rgba((tone << 8) | 0x18))
+                        .child(icon.glyph(tone).size(px(12.*scale))))
+            })
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                this.select_painted_card(event.modifiers(),
                     (&id, view, &painted, &control.focus),
                     window,
                     cx,
@@ -3282,8 +3706,19 @@ impl Studio {
             }))
     }
 
+    #[cfg(test)]
     fn activate_painted_canvas_card(
         &mut self,
+        (id, view, painted, focus): (&Id, View, &DraftPin, &FocusHandle),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_painted_card(Default::default(), (id, view, painted, focus), window, cx);
+    }
+
+    fn select_painted_card(
+        &mut self,
+        modifiers: gpui::Modifiers,
         (id, view, painted, focus): (&Id, View, &DraftPin, &FocusHandle),
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -3302,9 +3737,12 @@ impl Studio {
         if self.property.is_none()
             && let Some(draft) = self.document.editable_mut()
         {
-            draft.selected = Some(id.clone());
+            draft.select_steps(id, modifiers.control, modifiers.shift);
             self.retire_branch_caller();
-            if opens_properties {
+            if view == View::Steps && (modifiers.control || modifiers.shift) {
+                window.focus(focus, cx);
+            }
+            if opens_properties && !modifiers.control && !modifiers.shift {
                 self.workbench.drawer = Some(Side::Right);
                 self.focus_properties_entry(window, cx);
             }
@@ -3324,12 +3762,13 @@ impl Studio {
 
         let edge = rgb(theme.meaningful_edge);
         let (bx, by, dx, dy) = match orientation {
-            Orientation::Vertical => (0., -5., 3., 0.),
-            Orientation::Horizontal => (-5., 0., 0., 3.),
+            Orientation::Vertical => (0., -7., 4., 0.),
+            Orientation::Horizontal => (-7., 0., 0., 4.),
         };
         let arrows = graph
             .arrows
             .into_iter()
+            .filter(|_| flowchart_paint::show_arrowheads(z))
             .map(|(x, y)| {
                 let (x, y) = (x * z, y * z);
                 [
@@ -3348,17 +3787,23 @@ impl Studio {
             arrows,
             theme,
         );
+        let mut authored_ordinal = 0;
         let items = graph.items.into_iter().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
             match item.kind {
                 Kind::Slot(_) => {
-                    // Expand within the connector gap. Steps offers the same targets
-                    // when the entire gap is smaller than a 24 DIP hit area.
-                    let side = w.max(24.).min(40. * z);
+                    // Keep the wire continuous beside the insertion target.
+                    // At small scales keep its centre in the gap, and preserve
+                    // the card centreline for selection even at minimum zoom.
+                    let side = w.max(24.);
                     x -= (side - w) / 2.;
                     y -= (side - h) / 2.;
+                    match orientation {
+                        Orientation::Vertical => x += side / 2. + 2.,
+                        Orientation::Horizontal => y += side / 2. + 2.,
+                    }
                     w = side;
                     h = side;
                 }
@@ -3386,24 +3831,29 @@ impl Studio {
                             .label(if start { Msg::FlowStart } else { Msg::FlowEnd });
                     Self::flowchart_terminal(start, label.into(), z, theme)
                 }
-                Kind::Node(node, scope) => self
-                    .node_button(
+                Kind::Node(node, scope) => {
+                    authored_ordinal += 1;
+                    self.node_button(
                         draft,
                         node,
                         self.locale.label(scope),
-                        NodePresentation::Flow(z),
+                        NodePresentation::Flow {
+                            scale: z,
+                            ordinal: authored_ordinal,
+                        },
                         theme,
                         cx,
                     )
                     .h_full()
-                    .into_any_element(),
+                    .into_any_element()
+                }
                 Kind::Slot(target) => self
                     .slot(target, true, theme, cx)
                     .w_full()
                     .h_full()
                     .into_any_element(),
                 Kind::Branch(label) => div()
-                    .text_size(px(11. * z.max(0.9)))
+                    .text_size(px(flowchart_paint::caption_size(11., z)))
                     .whitespace_nowrap()
                     .text_color(rgb(theme.muted))
                     .child(self.locale.label(label))
@@ -3447,7 +3897,7 @@ impl Studio {
             .border_1()
             .border_color(rgb(theme.border))
             .rounded_full()
-            .text_size(px(metrics::CAPTION * z.max(0.85)))
+            .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, z)))
             .text_color(rgb(theme.muted))
             .child(icon.glyph(theme.muted).size(px(14. * z)))
             .when(z >= 0.75, |d| d.child(label))
@@ -3463,22 +3913,62 @@ impl Studio {
         canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
+                // Use the actual GPUI paint clip after scrolling, rather than
+                // a stale model viewport. Nodes and insertion controls keep their
+                // stable focus/hit geometry even when their routes are offscreen.
+                let mask = window.content_mask().bounds;
+                #[cfg(test)]
+                let mut counts = flowchart_paint::PaintCounts::default();
                 for (from, to) in segments {
+                    #[cfg(test)]
+                    {
+                        counts.total += 1;
+                    }
                     let quad = flowchart_paint::connector_quad(from, to);
                     let origin = bounds.origin + point(px(quad.x), px(quad.y));
                     let extent = size(px(quad.width), px(quad.height));
-                    window.paint_quad(fill(Bounds::new(origin, extent), edge));
+                    let wire = Bounds::new(origin, extent);
+                    if !flowchart_paint::intersects_clip(wire, mask) {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    {
+                        counts.submitted += 1;
+                    }
+                    window.paint_quad(fill(wire, edge));
                 }
                 for [(x, y), (lx, ly), (rx, ry)] in arrows {
+                    #[cfg(test)]
+                    {
+                        counts.total += 1;
+                    }
+                    // A conservative 1 DIP guard includes antialiased triangle edges.
+                    let left = x.min(lx).min(rx) - 1.;
+                    let top = y.min(ly).min(ry) - 1.;
+                    let right = x.max(lx).max(rx) + 1.;
+                    let bottom = y.max(ly).max(ry) + 1.;
+                    let arrow = Bounds::new(
+                        bounds.origin + point(px(left), px(top)),
+                        size(px(right - left), px(bottom - top)),
+                    );
+                    if !flowchart_paint::intersects_clip(arrow, mask) {
+                        continue;
+                    }
                     let mut path = PathBuilder::fill();
                     path.move_to(bounds.origin + point(px(x), px(y)));
                     path.line_to(bounds.origin + point(px(lx), px(ly)));
                     path.line_to(bounds.origin + point(px(rx), px(ry)));
                     path.close();
                     if let Ok(path) = path.build() {
+                        #[cfg(test)]
+                        {
+                            counts.submitted += 1;
+                        }
                         window.paint_path(path, edge);
                     }
                 }
+                #[cfg(test)]
+                flowchart_paint::record_paint(counts);
             },
         )
         .absolute()
@@ -3509,93 +3999,88 @@ impl Studio {
     fn steps_rows(
         &self,
         draft: &Draft,
-        sequence: Sequence<'_>,
-        level: steps_indent::Indent,
-        index: &mut usize,
+        projected: Vec<steps_projection::Row<'_>>,
+        indexed: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let mut rows = Vec::new();
-        let indent = px(level.offset());
+        use steps_projection::Row;
         let gutter = px(steps_indent::Indent::NUMBER_GUTTER);
-        for (gap, node) in sequence.nodes.iter().enumerate() {
-            rows.push(
-                div()
-                    .pl(gutter + indent + px(28.))
-                    .child(self.slot(sequence.target(gap), false, theme, cx))
-                    .into_any_element(),
-            );
-            *index += 1;
-            let number = format!("steps-number-{}", node.id().as_str());
-            rows.push(
-                div()
-                    .flex()
-                    .items_stretch()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id(number.clone())
-                            .debug_selector(move || number)
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .w(gutter)
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(index.to_string()),
-                    )
-                    .when(level.offset() > 0., |row| {
-                        row.child(div().relative().flex_none().w(indent).children(
-                            level.guides().map(|x| {
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left(px(x))
-                                    .w(px(1.))
-                                    .bg(rgb(theme.border))
-                            }),
-                        ))
-                    })
-                    .child(div().flex_1().min_w_0().child(self.node_button(
-                        draft,
+        projected
+            .into_iter()
+            .map(|row| {
+                let key = row.key();
+                match row {
+                    Row::Slot { target, level } => div()
+                        .debug_selector(move || key)
+                        .when(indexed, |row| row.flex_none().w_full())
+                        .pl(gutter + px(level.offset()) + px(28.))
+                        .child(self.slot(target, false, theme, cx))
+                        .into_any_element(),
+                    Row::Heading { sequence, level } => div()
+                        .debug_selector(move || key)
+                        .when(indexed, |row| row.flex_none().w_full())
+                        .pl(gutter + px(level.offset()) + px(26.))
+                        .child(self.steps_branch_heading(draft, &sequence, theme, cx))
+                        .into_any_element(),
+                    Row::Node {
                         node,
-                        self.locale.label(sequence.name()),
-                        NodePresentation::Step {
-                            index: *index,
-                            depth: level.depth(),
-                        },
-                        theme,
-                        cx,
-                    )))
-                    .into_any_element(),
-            );
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                for (branch, nodes) in [(Branch::Then, then_body), (Branch::Else, else_body)] {
-                    let sequence = sequence.branch(id, branch, nodes);
-                    rows.push(
+                        scope,
+                        level,
+                        ordinal,
+                        ..
+                    } => {
+                        let number = format!("steps-number-{}", node.id().as_str());
                         div()
-                            .pl(gutter + indent + px(26.))
-                            .child(self.steps_branch_heading(draft, &sequence, theme, cx))
-                            .into_any_element(),
-                    );
-                    rows.extend(self.steps_rows(draft, sequence, level.child(), index, theme, cx));
+                            .debug_selector(move || key)
+                            .when(indexed, |row| row.flex_none().w_full())
+                            .flex()
+                            .items_stretch()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id(number.clone())
+                                    .debug_selector(move || number)
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .w(gutter)
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(rgb(theme.muted))
+                                    .child(format!("{ordinal:02}")),
+                            )
+                            .when(level.offset() > 0., |row| {
+                                row.child(
+                                    div().relative().flex_none().w(px(level.offset())).children(
+                                        level.guides().map(|x| {
+                                            div()
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .left(px(x))
+                                                .w(px(1.))
+                                                .bg(rgb(theme.border))
+                                        }),
+                                    ),
+                                )
+                            })
+                            .child(div().flex_1().min_w_0().child(self.node_button(
+                                draft,
+                                node,
+                                self.locale.label(scope),
+                                NodePresentation::Step {
+                                    index: ordinal,
+                                    depth: level.depth(),
+                                },
+                                theme,
+                                cx,
+                            )))
+                            .child(self.selected_step_menu(draft, node, theme, cx))
+                            .into_any_element()
+                    }
                 }
-            }
-        }
-        rows.push(
-            div()
-                .pl(gutter + indent + px(28.))
-                .child(self.slot(sequence.target(sequence.nodes.len()), false, theme, cx))
-                .into_any_element(),
-        );
-        rows
+            })
+            .collect()
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -3627,48 +4112,83 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let mut zoom = None;
+        let step_count;
+        let mut indexed_rows = None;
+        self.steps_scroll_rows.borrow_mut().take();
         let view = match draft.view {
             View::Flowchart => {
                 let graph = Graph::new(draft.root(), draft.editor().orientation());
-                let z = self.camera.scale(graph.size, shell.graph_viewport());
+                step_count = graph
+                    .items
+                    .iter()
+                    .filter(|item| matches!(item.kind, Kind::Node(..)))
+                    .count();
+                let z = self
+                    .camera
+                    .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
-                self.flowchart(draft, graph, z, theme, cx)
-                    .into_any_element()
+                Some(
+                    self.flowchart(draft, graph, z, theme, cx)
+                        .into_any_element(),
+                )
             }
-            View::Steps => div()
-                .px(px(steps_indent::Indent::SIDE_INSET))
-                .py_3()
-                .flex()
-                .flex_col()
-                .w_full()
-                .children(self.steps_rows(
-                    draft,
+            View::Steps => {
+                let projected = steps_projection::rows(
                     draft.root(),
                     steps_indent::Indent::root(shell.layout.canvas.w),
-                    &mut 0,
-                    theme,
-                    cx,
-                ))
-                .into_any_element(),
+                );
+                step_count = projected
+                    .iter()
+                    .filter(|row| matches!(row, steps_projection::Row::Node { .. }))
+                    .count();
+                if projected.len() > 80 {
+                    let index = steps_projection::ScrollRows::new(
+                        DraftPin::for_draft(&self.document_session, draft),
+                        &projected,
+                    );
+                    let receipt = index.paint_receipt();
+                    self.steps_scroll_rows.replace(Some(index));
+                    indexed_rows =
+                        Some((self.steps_rows(draft, projected, true, theme, cx), receipt));
+                    None
+                } else {
+                    Some(
+                        div()
+                            .px(px(steps_indent::Indent::SIDE_INSET))
+                            .py_3()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .children(self.steps_rows(draft, projected, false, theme, cx))
+                            .into_any_element(),
+                    )
+                }
+            }
         };
         // Size the scroll aperture from the measured body, not the graph
         // or list's intrinsic height. A relative h_full in this flex pane
         // can otherwise resolve to the full content and admit no scrolling.
         let pane_height = shell.layout.canvas.h as f32;
         let scroll_height = if draft.view == View::Flowchart {
-            shell.graph_viewport().1
+            self.graph_viewport_with_overview(shell).1
         } else {
             (pane_height - shell.designer_header()).max(0.)
         };
+        let side_width = self.overview_side_width(shell);
         let scroll = div()
             .id("designer-scroll")
             .flex_none()
             .w_full()
+            .when(side_width > 0., |scroll| {
+                scroll.w(px(self.graph_viewport_with_overview(shell).0))
+            })
             .min_w_0()
             .min_h_0()
             .h(px(scroll_height))
-            .bg(rgb(theme.canvas))
+            .when(draft.view == View::Steps, |scroll| {
+                scroll.bg(rgb(theme.canvas))
+            })
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
@@ -3682,7 +4202,40 @@ impl Studio {
                     }
                 }
             }))
-            .child(view);
+            .when_some(view, |scroll, view| scroll.child(view))
+            .when_some(indexed_rows, |scroll, (rows, receipt)| {
+                scroll
+                    .flex()
+                    .flex_col()
+                    .px(px(steps_indent::Indent::SIDE_INSET))
+                    .child(div().flex_none().h(px(12.)))
+                    .children(rows)
+                    .child(
+                        div().relative().flex_none().h(px(12.)).child(
+                            // GPUI records direct child bounds before prepainting
+                            // its children. This sentinel certifies their exact
+                            // current row projection, including same-count edits.
+                            canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
+                                .absolute()
+                                .size(px(0.)),
+                        ),
+                    )
+            });
+        let scroll = if draft.view == View::Flowchart {
+            let (width, height) = self.graph_viewport_with_overview(shell);
+            div()
+                .relative()
+                .flex_none()
+                .w(px(width))
+                .h(px(height))
+                .overflow_hidden()
+                .bg(rgb(theme.canvas))
+                .child(flowchart_paint::grid(width, height, theme))
+                .child(scroll)
+                .into_any_element()
+        } else {
+            scroll.into_any_element()
+        };
         div()
             .relative()
             .flex()
@@ -3695,7 +4248,7 @@ impl Studio {
             .max_h(px(pane_height))
             .pt(px(shell.designer_header()))
             .bg(rgb(theme.canvas))
-            .child(self.designer_view_header(draft, shell, theme, cx))
+            .child(self.designer_view_header(draft, step_count, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {
                 // Keep the floating controls anchored within their own chrome
                 // sibling, never in the scroll view that owns graph paint and hit tests.
@@ -3712,7 +4265,34 @@ impl Studio {
                         .child(self.canvas_layout(zoom, shell, theme, cx)),
                 )
             })
-            .child(scroll)
+            .when(self.overview_bottom_height(shell) > 0., |designer| {
+                // A real sibling below graph paint, not an occluding floating
+                // map. Search retains the reserved geometry until return.
+                designer.child(self.overview_bottom_strip(theme, cx).unwrap_or_else(|| {
+                    div()
+                        .id("overview-strip-reserved")
+                        .flex_none()
+                        .h(px(self.overview_bottom_height(shell)))
+                }))
+            })
+            .child(if side_width > 0. {
+                div()
+                    .flex()
+                    .flex_none()
+                    .w_full()
+                    .h(px(scroll_height))
+                    .child(scroll)
+                    .child(self.overview_side_column(theme, cx).unwrap_or_else(|| {
+                        div()
+                            .id("overview-side-reserved")
+                            .flex_none()
+                            .w(px(side_width))
+                            .h_full()
+                    }))
+                    .into_any_element()
+            } else {
+                scroll
+            })
     }
 
     fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
@@ -3895,6 +4475,11 @@ impl Studio {
         } else {
             add
         };
+        let batch_label = match &picker.phase {
+            Phase::Bindings(form) => form.batch_label(locale, false),
+            _ => None,
+        };
+        let commit = batch_label.as_deref().unwrap_or(commit).to_owned();
         let back_to_library = searching
             && picker.restore_panel == Some(Panel::Actions)
             && !self.outline
@@ -3903,7 +4488,9 @@ impl Studio {
                 .restore_focus
                 .as_ref()
                 .is_some_and(|focus| focus.is_rendered(window));
-        let cancel = if back_to_library {
+        let cancel = if batch_label.is_some() {
+            locale.label(Msg::CancelEscape)
+        } else if back_to_library {
             locale.label(Msg::Source("Back to Library", "Về thư viện"))
         } else if preview.is_some() {
             locale.label(Msg::Back)
@@ -3912,6 +4499,18 @@ impl Studio {
         };
         let margin = px(metrics::SPACE_12 * 2.);
         let viewport = window.viewport_size();
+        let edit_all_width = match &picker.phase {
+            Phase::Bindings(form) => form.edit_all_sheet_width(),
+            _ => None,
+        };
+        let wide_sheet =
+            edit_all_width.is_some() && viewport.width >= px(900.) && viewport.height >= px(540.);
+        let sheet_width = if wide_sheet {
+            edit_all_width.unwrap_or(px(364.))
+        } else {
+            px(364.)
+        };
+        let field_cap = if wide_sheet { px(420.) } else { px(264.) };
         let form = div()
             .id("insert-picker")
             .debug_selector(|| "insert-picker".into())
@@ -3930,13 +4529,15 @@ impl Studio {
             )
             .key_context(if searching {
                 "ActionPicker ActionSearch"
+            } else if batch_label.is_some() {
+                "ActionPicker ActionConfiguration SharedFieldEdit"
             } else {
                 "ActionPicker ActionConfiguration"
             })
             .occlude()
             .flex()
             .flex_col()
-            .w((viewport.width - margin).clamp(px(0.), px(364.)))
+            .w((viewport.width - margin).clamp(px(0.), sheet_width))
             .max_h((viewport.height - margin).max(px(0.)))
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::DIALOG_RADIUS))
@@ -4023,7 +4624,7 @@ impl Studio {
             })
             .map(|form| match &picker.phase {
                 Phase::Bindings(bindings) => {
-                    form.child(self.binding_fields(bindings, locale, theme, cx))
+                    form.child(self.binding_fields(bindings, field_cap, locale, theme, cx))
                 }
                 _ => form,
             })
@@ -4132,7 +4733,7 @@ impl Studio {
                                     .key_context("PickerCommit")
                                     .track_focus(&picker.submit)
                                     .px_3()
-                                    .aria_label(commit)
+                                    .aria_label(commit.clone())
                                     .bg(rgb(PRIMARY))
                                     .text_color(rgb(PRIMARY_TEXT))
                                     .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
@@ -4162,14 +4763,33 @@ impl Studio {
                     ),
             )
             .child(
-                deferred(
-                    div().absolute().inset_0().child(
-                        anchored()
-                            .position(picker.anchor)
-                            .snap_to_window_with_margin(px(metrics::SPACE_12))
-                            .child(form),
-                    ),
-                )
+                deferred(if edit_all_width.is_some() {
+                    // Edit All is a bounded centered sheet, never a
+                    // click-anchor popover that drifts over the canvas footer.
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .debug_selector(|| "r4-edit-all-sheet".into())
+                                .child(form),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(
+                            anchored()
+                                .position(picker.anchor)
+                                .snap_to_window_with_margin(px(metrics::SPACE_12))
+                                .child(form),
+                        )
+                        .into_any_element()
+                })
                 // While open, paint the stock deferred family menu after
                 // its Picker parent at the same priority, not behind it.
                 .with_priority(usize::from(!picker.family_menu_open)),
@@ -4187,8 +4807,9 @@ impl Render for Studio {
             // Retiring this exact visit cancels only its run and drops all results.
             self.in_memory = None;
         }
+        self.reconcile_in_memory_dock_focus(window, cx);
         if let Some(panel) = &self.in_memory {
-            return self.in_memory_view(panel, cx);
+            return self.in_memory_view(panel, window, cx);
         }
         self.reconcile_smart_layout_preview(window, cx);
         if let Some(preview) = &self.smart_layout_preview {
@@ -4196,8 +4817,12 @@ impl Render for Studio {
                 .smart_layout_preview_view(preview, window, cx)
                 .into_any_element();
         }
+        self.reconcile_right_tabs(window);
+        self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
+        self.reconcile_properties_support(window, cx);
         self.prune_log_recheck();
+        self.prune_run_recheck();
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
@@ -4238,19 +4863,17 @@ impl Render for Studio {
         let theme = self.theme();
         let draft = self.document.editable();
         let library_revision = draft.map(|d| d.document().revision());
-        let read_only = match &self.document {
-            Document::ReadOnly { workflow, .. } => Some(workflow),
-            Document::Editable(_) => None,
-        };
-        let notice = self.status_text();
         let document_status = self.document_status();
-        let excel_session_warning = self.excel_session_warning();
         let scale = cx.text_scale_factor();
         #[cfg(test)]
         let scale = cx
             .try_global::<StudioHeaderTestScale>()
             .map_or(scale, |s| s.0);
-        let shell = self.measure_shell(window, scale, &document_status);
+        let shell = if let Some(aperture) = self.contextual_lens_workbench_aperture(window) {
+            self.measure_shell_in_aperture(window, scale, &document_status, aperture)
+        } else {
+            self.measure_shell(window, scale, &document_status)
+        };
         use palette::Command as Cmd;
         let root = div()
             .id("lensweft-studio")
@@ -4264,6 +4887,11 @@ impl Render for Studio {
             }))
             .capture_key_down(cx.listener(|this, event, window, cx| {
                 if this.binding_lens.is_none() {
+                    if this.step_selection_key(event, window, cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        return;
+                    }
                     this.space_down(event, window, cx);
                 } else {
                     window.prevent_default();
@@ -4397,7 +5025,8 @@ impl Render for Studio {
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
                     return;
                 }
-                if this.dismiss_picker_family_menu(window, cx)
+                if this.dismiss_library_family_menu(window, cx)
+                    || this.dismiss_picker_family_menu(window, cx)
                     || this.dismiss_picker_action_preview(window, cx)
                 {
                     return;
@@ -4409,7 +5038,8 @@ impl Render for Studio {
                     return;
                 }
                 if this.workbench.drag.is_none()
-                    && this.library_rows.values().any(|f| f.is_focused(window))
+                    && (this.library_rows.values().any(|f| f.is_focused(window))
+                        || this.library_families.focused(window).is_some())
                 {
                     window.focus(&this.library_search.focus_handle(cx), cx);
                     return;
@@ -4426,6 +5056,13 @@ impl Render for Studio {
                     }
                 }
                 if this.dismiss_focused_docked_outline(window, cx) {
+                    return;
+                }
+                if let Some(draft) = this.document.editable_mut()
+                    && !draft.additional_steps.is_empty()
+                {
+                    draft.additional_steps.clear();
+                    cx.notify();
                     return;
                 }
                 this.dismiss_layout(window, cx);
@@ -4470,76 +5107,8 @@ impl Render for Studio {
                     .child(self.toolbar(&shell, theme, cx))
                     .child(self.editor_body(&shell, theme, cx))
                     .children(self.log_recheck_view(theme, cx))
-                    .when(shell.layout.chrome.status > 0, |root| {
-                        root.child(
-                            div()
-                                .id("studio-status")
-                                .role(Role::Status)
-                                .aria_label(format!(
-                                    "{notice} · {document_status} · {}",
-                                    self.locale.label(Msg::DevelopmentBuild)
-                                ))
-                                .flex()
-                                .items_center()
-                                .h(px(shell.layout.chrome.status as f32))
-                                .flex_none()
-                                .px_3()
-                                .gap_2()
-                                .bg(rgb(theme.titlebar))
-                                .border_t_1()
-                                .border_color(rgb(theme.border))
-                                .text_size(px(shell.caption))
-                                .line_height(px(shell.layout.chrome.status as f32 - 4.))
-                                .text_color(rgb(theme.muted))
-                                .when(read_only.is_some(), |bar| {
-                                    bar.child(Icon::Lock.glyph(theme.muted))
-                                })
-                                .child(
-                                    Icon::Info
-                                        .glyph(if self.error {
-                                            theme.danger
-                                        } else {
-                                            theme.muted
-                                        })
-                                        .size(px(14.)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(if self.error {
-                                            theme.danger
-                                        } else {
-                                            theme.muted
-                                        }))
-                                        .id("status-message")
-                                        .tooltip(commands::tip(theme, &notice))
-                                        .child(notice),
-                                )
-                                .child(
-                                    div()
-                                        .id("studio-document-status")
-                                        .ml_auto()
-                                        .min_w_0()
-                                        .truncate()
-                                        .when_some(excel_session_warning, |state, warning| {
-                                            state
-                                                .debug_selector(|| {
-                                                    "excel-session-open-warning".into()
-                                                })
-                                                .tooltip(commands::tip(theme, warning))
-                                        })
-                                        .child(document_status),
-                                )
-                                .when(shell.status_detail, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .child(self.locale.label(Msg::DevelopmentBuild)),
-                                    )
-                                }),
-                        )
-                    }),
+                    .children(self.run_recheck_view(theme, cx))
+                    .children(self.status_bar(&shell, theme)),
             )
             .when(self.menu.is_some(), |root| {
                 root.child(
@@ -4636,8 +5205,10 @@ fn node_icon(node: &Node) -> Icon {
             ..
         } => Icon::Log,
         Node::Action {
-            action: Action::Catalog(_),
+            action: action @ Action::Catalog(_),
             ..
-        } => Icon::Actions,
+        } => crate::catalog::registered_entry(action.id(), action.version())
+            .map(library::library_icon)
+            .unwrap_or(Icon::Actions),
     }
 }

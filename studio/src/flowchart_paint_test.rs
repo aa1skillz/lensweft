@@ -130,3 +130,369 @@ fn flowchart_merge_port_stays_readable_and_centered_at_minimum_zoom(cx: &mut Tes
         );
     }
 }
+
+#[gpui::test]
+fn r4_large_flowchart_culls_offscreen_route_paint_without_losing_keyboard_navigation(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width, height, keys) in [
+        (Locale::En, 1440., 900., "alt-1 ctrl-0"),
+        (Locale::Vi, 640., 430., "alt-2 ctrl-0"),
+    ] {
+        let step = |i| Node::Action {
+            id: Id::new(&format!("large-route-{i:03}")).unwrap(),
+            action: Action::Log {
+                message: "Synthetic route".into(),
+            },
+        };
+        let fixture = WorkflowDocument::new(
+            Id::new("large-route-clip").unwrap(),
+            0,
+            vec![Node::If {
+                id: Id::new("large-route-controller").unwrap(),
+                condition: true,
+                then_body: (0..84).map(step).collect(),
+                else_body: (84..96).map(step).collect(),
+            }],
+        )
+        .unwrap();
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(
+                Document::Editable(Box::new(Draft::new(WorkflowDraft::new(
+                    "Large route fixture",
+                    EditorSession::new(fixture),
+                )))),
+                "Fixture",
+                w,
+                c,
+            );
+            w.activate_window();
+        });
+        test.simulate_keystrokes(keys);
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        let before = studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                s.scroll.offset(),
+            )
+        });
+        let first = super::flowchart_paint::last_paint();
+        assert!(
+            first.total > 96 && first.submitted > 0 && first.submitted * 2 < first.total,
+            "native clipped paint must skip most of the real large graph: {locale:?} {first:?}"
+        );
+        test.simulate_keystrokes("end");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert!(d.view == View::Flowchart && s.camera == Camera::Actual);
+            let tail = Id::new("large-route-095").unwrap();
+            assert_eq!(d.selected.as_ref(), Some(&tail));
+            let controls = s.canvas_controls.borrow();
+            let card = &controls["node-large-route-095"];
+            assert!(card.focus.is_focused(w));
+            assert!(s.scroll.bounds().contains(&card.bounds.get().center()));
+            assert_ne!(s.scroll.offset(), before.2);
+            assert_eq!(
+                (d.workflow_bytes(), d.editor().history_state()),
+                (before.0.clone(), before.1)
+            );
+        });
+        let last = super::flowchart_paint::last_paint();
+        assert_eq!(first.total, last.total);
+        assert!(
+            last.submitted > 0 && last.submitted * 2 < last.total,
+            "new visible route paint still culled after exact keyboard reveal: {locale:?} {last:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn r4_readable_zoom_switches_card_detail_without_losing_real_selection(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (locale, width, height, keys) in [
+        (Locale::En, 1440., 900., "alt-1 ctrl-0"),
+        (Locale::Vi, 640., 430., "alt-2 ctrl-0"),
+    ] {
+        let id = Id::new("lod-selected").unwrap();
+        let fixture = WorkflowDocument::new(
+            Id::new("lod-flow").unwrap(),
+            0,
+            vec![Node::If {
+                id: Id::new("lod-controller").unwrap(),
+                condition: true,
+                then_body: vec![Node::Action {
+                    id: id.clone(),
+                    action: Action::Log {
+                        message: "Authored route detail".into(),
+                    },
+                }],
+                else_body: vec![],
+            }],
+        )
+        .unwrap();
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            let mut draft = Draft::new(WorkflowDraft::new(
+                "LOD fixture",
+                EditorSession::new(fixture),
+            ));
+            draft.selected = Some(id.clone());
+            s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
+            w.activate_window();
+        });
+        test.simulate_keystrokes(keys);
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        let before = studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            (d.workflow_bytes(), d.editor().history_state())
+        });
+        assert!(test.debug_bounds("flowchart-title-lod-selected").is_some());
+        assert!(test.debug_bounds("flowchart-detail-lod-selected").is_some());
+        for _ in 0..8 {
+            test.dispatch_action(ZoomOut);
+            test.run_until_parked();
+            test.update(|w, c| w.draw(c).clear(c));
+        }
+        assert!(test.debug_bounds("flowchart-title-lod-selected").is_some());
+        assert!(test.debug_bounds("flowchart-detail-lod-selected").is_none());
+        studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert!(s.camera == Camera::Manual(0.4));
+            assert_eq!(d.selected.as_ref(), Some(&id));
+            assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+        });
+        test.simulate_keystrokes("ctrl-0");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("flowchart-title-lod-selected").is_some());
+        assert!(test.debug_bounds("flowchart-detail-lod-selected").is_some());
+    }
+}
+
+#[gpui::test]
+fn r4_designer_icons_match_exact_catalog_and_authored_numbering_in_nested_flow(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 640., 430.)] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+        else {
+            panic!("editable fixture")
+        };
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        let before = studio.update_in(test, |s, w, c| {
+            let mut d = Draft::new(workflow);
+            d.selected = Some(Id::new("replace").unwrap());
+            let before = (d.workflow_bytes(), d.editor().history_state());
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+            w.activate_window();
+            before
+        });
+        test.simulate_keystrokes("alt-1 ctrl-0");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        let before_number = test.debug_bounds("flowchart-number-replace-1").unwrap();
+        assert!(before_number.size.width > px(0.));
+        assert!(test.debug_bounds("flowchart-number-review-2").is_some());
+        assert!(test.debug_bounds("flowchart-number-trim-3").is_some());
+        assert!(test.debug_bounds("flowchart-number-sanitize-4").is_some());
+        assert!(
+            test.debug_bounds("designer-glyph-replace-replace.svg")
+                .is_some()
+        );
+        assert!(test.debug_bounds("designer-glyph-trim-trim.svg").is_some());
+        // Reuse the actual same registered glyph in the row renderer, without
+        // introducing duplicate ordinal columns or changing selection.
+        test.simulate_keystrokes("alt-3");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("steps-number-trim").is_some());
+        let detail = test.debug_bounds("steps-detail-replace").unwrap();
+        let peer = test.debug_bounds("steps-detail-review").unwrap();
+        assert_eq!(detail.left(), peer.left());
+        assert!(test.debug_bounds("steps-title-replace").unwrap().right() <= detail.left());
+        assert!(test.debug_bounds("designer-glyph-trim-trim.svg").is_some());
+        assert!(test.debug_bounds("flowchart-number-trim-3").is_none());
+        studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref(), Some(&Id::new("replace").unwrap()));
+            assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+        });
+    }
+}
+
+#[gpui::test]
+fn r4_native_grid_is_clipped_to_actual_flowchart_aperture_and_absent_from_steps(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 640., 430.)] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+        else {
+            panic!("editable")
+        };
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        let before = studio.update_in(test, |s, w, c| {
+            let mut d = Draft::new(workflow);
+            d.selected = Some(Id::new("replace").unwrap());
+            let wire = (d.workflow_bytes(), d.editor().history_state());
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+            w.activate_window();
+            wire
+        });
+        test.simulate_keystrokes("alt-1 ctrl-0");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        let grid = test
+            .debug_bounds("r4-flowchart-grid")
+            .expect("actual native canvas grid");
+        let footer = test.debug_bounds("designer-camera-strip").unwrap();
+        let card = studio.read_with(test, |s, _| {
+            assert_eq!(grid, s.scroll.bounds());
+            assert!(grid.bottom() <= footer.top());
+            s.canvas_controls.borrow()["node-replace"].bounds.get()
+        });
+        // Background does not intercept the actual card pointer target.
+        test.simulate_click(card.center(), Default::default());
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref(), Some(&Id::new("replace").unwrap()));
+            assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+        });
+        // Explicit view switch keeps the native list clear of the dotted canvas.
+        test.simulate_keystrokes("escape alt-3");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("r4-flowchart-grid").is_none());
+        studio.read_with(test, |s, _| {
+            assert!(s.document.editable().unwrap().view == View::Steps)
+        });
+    }
+}
+
+#[gpui::test]
+fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    for (locale, width, height) in [(Locale::En, 1440., 900.), (Locale::Vi, 640., 430.)] {
+        let OpenedWorkflow::Editable(workflow) =
+            decode(include_bytes!("../samples/typed-provenance.lwflow")).unwrap()
+        else {
+            panic!("editable")
+        };
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        let before = studio.update_in(test, |s, w, c| {
+            let mut d = Draft::new(workflow);
+            d.selected = Some(Id::new("replace").unwrap());
+            let wire = (d.workflow_bytes(), d.editor().history_state());
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+            w.activate_window();
+            wire
+        });
+        test.simulate_keystrokes("alt-1 ctrl-0 home");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        let stripe = test.debug_bounds("r4-card-rule-true-replace").unwrap();
+        let data = test
+            .debug_bounds("flowchart-node-output-replace")
+            .or_else(|| test.debug_bounds("flowchart-detail-replace"))
+            .unwrap();
+        let card = studio.read_with(test, |s, _| {
+            s.canvas_controls.borrow()["node-replace"].bounds.get()
+        });
+        // Bounds are measured inside the 1 DIP border of the 228 by 52 card.
+        assert_eq!(card.size, size(px(226.), px(50.)));
+        assert_eq!(stripe.size.height, px(2.));
+        assert!(stripe.left() >= card.left() && stripe.right() < card.right());
+        assert!(stripe.top() >= card.top() && stripe.bottom() <= card.bottom());
+        assert!(stripe.bottom() <= data.top() && stripe.top() > card.top());
+        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_none());
+        test.simulate_keystrokes("end");
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
+        assert!(test.debug_bounds("r4-card-rule-true-replace").is_none());
+        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_some());
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            assert_eq!(d.selected.as_ref(), Some(&Id::new("sanitize").unwrap()));
+            assert!(
+                s.canvas_controls.borrow()["node-sanitize"]
+                    .focus
+                    .is_focused(w)
+            );
+            assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
+        });
+        for _ in 0..8 {
+            test.dispatch_action(ZoomOut);
+            test.run_until_parked();
+            test.update(|w, c| w.draw(c).clear(c));
+        }
+        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_some());
+        assert!(test.debug_bounds("r4-card-rule-false-sanitize").is_none());
+        test.simulate_keystrokes("alt-3");
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_none());
+    }
+}

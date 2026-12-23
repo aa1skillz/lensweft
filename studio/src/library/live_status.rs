@@ -19,8 +19,7 @@ pub(super) fn catalog_inventory(locale: Locale) -> String {
         locale.label(Msg::Source(if count == 1 { one_en } else { many_en }, vi))
     };
     format!(
-        "{}: {} {} · {} {}",
-        locale.label(Msg::Source("Catalog", "Danh mục")),
+        "{} {} · {} {}",
         locale.quantity(actions),
         noun(actions, "action", "actions", "hành động"),
         locale.quantity(controls),
@@ -61,7 +60,7 @@ pub(super) fn library_inventory(theme: Theme, text: String) -> impl IntoElement 
             .aria_label(text.clone())
             .flex_none()
             .min_w_0()
-            .px_2()
+            .px_3()
             .truncate()
             .text_size(px(metrics::CAPTION))
             .text_color(rgb(theme.muted))
@@ -343,13 +342,13 @@ mod tests {
             )
         });
 
-        // The current header already leaves enough space at the original
+        // The one-row R4 header leaves enough space at the original
         // compact reference size. Keep that check, then actually shorten the
         // same mounted drawer to exercise a clipped one-row aperture.
         test.simulate_resize(size(px(352.), px(320.)));
         draw(test);
         check_bounds(test);
-        test.simulate_resize(size(px(352.), px(308.)));
+        test.simulate_resize(size(px(352.), px(264.)));
         draw(test);
         let viewport = studio.read_with(test, |s, _| {
             let scroll = &s.library_scroll;

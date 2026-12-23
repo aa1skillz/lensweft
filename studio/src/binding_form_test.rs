@@ -1763,6 +1763,8 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
         s.document = Document::Editable(Box::new(draft));
         cx.notify();
     });
+    // The support disclosure ignores input to an inactive window.
+    cx.update(|w, _| w.activate_window());
     cx.simulate_keystrokes("alt-3");
     let click = |cx: &mut VisualTestContext, selector: &'static str| {
         cx.run_until_parked();
@@ -1796,6 +1798,28 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
             cx.notify();
         });
         cx.run_until_parked();
+        // R4 keeps the five support axes behind one disclosure, below the fields.
+        let scroll = cx.debug_bounds("properties-scroll").unwrap();
+        let toggle = cx.debug_bounds("ea-support-disclosure").unwrap();
+        let travel = if toggle.bottom() > scroll.bottom() {
+            scroll.bottom() - toggle.bottom() - px(2.)
+        } else if toggle.top() < scroll.top() {
+            scroll.top() - toggle.top() + px(2.)
+        } else {
+            px(0.)
+        };
+        cx.simulate_event(gpui::ScrollEvent {
+            position: scroll.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), travel)),
+            ..Default::default()
+        });
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("ea-support-disclosure").unwrap();
+        assert!(
+            scroll.contains(&toggle.center()),
+            "{toggle:?} outside {scroll:?}"
+        );
+        click(cx, "ea-support-disclosure");
         for selector in [
             "ea-support-catalog",
             "ea-support-authoring",
@@ -1805,6 +1829,7 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
         }
+        click(cx, "ea-support-disclosure");
     }
 
     open(cx);
@@ -2197,13 +2222,31 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
             cx.simulate_keystrokes("enter");
             draw(cx);
         }
+        // The R4 step header can push the field below a short aperture.
+        let scroll = cx.debug_bounds("properties-scroll").unwrap();
+        let field = cx.debug_bounds("file-edit-0").unwrap();
+        if field.bottom() > scroll.bottom() {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: scroll.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                    px(0.),
+                    scroll.bottom() - field.bottom() - px(2.),
+                )),
+                ..Default::default()
+            });
+        }
+        draw(cx);
         let paint = cx
             .debug_bounds("file-edit-0")
             .expect("actual authored Source field");
         let viewport = cx.update(|w, _| w.viewport_size());
         assert!(paint.left() >= px(0.) && paint.right() <= viewport.width);
-        assert!(paint.top() >= px(0.) && paint.bottom() <= viewport.height);
-        let position = gpui::point(paint.left() + px(28.), paint.center().y);
+        assert!(
+            paint.top() >= px(0.) && paint.bottom() <= viewport.height,
+            "{paint:?} outside {viewport:?}"
+        );
+        // Past the leading R4 variable glyph, on the caption itself.
+        let position = gpui::point(paint.left() + px(48.), paint.center().y);
         let accessible = |cx: &mut VisualTestContext, role: &str, label: &str| {
             cx.update(|w, _| {
                 let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
@@ -2289,7 +2332,7 @@ fn properties_recovers_a_truncated_bound_declaration_without_disclosing_literals
             .debug_bounds("file-edit-0")
             .expect("live literal field at the same slot");
         cx.simulate_mouse_move(
-            gpui::point(current.left() + px(28.), current.center().y),
+            gpui::point(current.left() + px(48.), current.center().y),
             None,
             Default::default(),
         );
@@ -4019,3 +4062,282 @@ fn saved_edit_all_sections_keep_typed_inputs_and_outputs_reachable_without_apply
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
+    cx: &mut TestAppContext,
+) {
+    for (locale, viewport) in [
+        (Locale::En, size(px(1100.), px(760.))),
+        (Locale::Vi, size(px(352.), px(520.))),
+    ] {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        sanitize_single_fixture(&studio, cx);
+        studio.update_in(cx, |s, w, app| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            w.activate_window();
+            app.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-o home enter");
+        cx.run_until_parked();
+        if cx.debug_bounds("properties-scroll").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        assert!(
+            cx.debug_bounds("properties-scroll").is_some(),
+            "real Properties must be open"
+        );
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
+                "sanitize"
+            );
+        });
+        let before = snapshot(&studio, cx);
+        dv21_click(cx, "file-edit-0");
+        let check = |cx: &mut VisualTestContext, selected: Msg| {
+            let mode = cx.debug_bounds("ea-text-mode-0").unwrap();
+            let current = cx.debug_bounds("r4-binding-mode-current-0").unwrap();
+            let withheld = cx.debug_bounds("r4-binding-mode-withheld-0").unwrap();
+            assert!(mode.contains(&current.center()) && mode.contains(&withheld.center()));
+            let future = locale.label(Msg::Source(
+                "Expression and Resource",
+                "Biểu thức và Tài nguyên",
+            ));
+            cx.update(|w, _| {
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Button"
+                        && node["aria"]["label"]
+                            .as_str()
+                            .is_some_and(|label| label.contains(locale.label(selected)))
+                        && node["aria"]["description"]
+                            .as_str()
+                            .is_some_and(|description| description.contains(future))
+                }));
+            });
+        };
+        check(cx, Msg::EaModeValue);
+        dv21_click(cx, "ea-text-mode-0");
+        check(cx, Msg::EaModeVariable);
+        assert_eq!(snapshot(&studio, cx), before, "mode browsing never applies");
+        assert!(cx.debug_bounds("ea-text-variable-0").is_some());
+        dv21_click(cx, "ea-text-variable-0");
+        dv21_click(cx, "commit-insert");
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = draft.selected_node().unwrap()
+            else {
+                panic!("Sanitize selected")
+            };
+            assert_eq!(
+                node.bindings().inputs["text"],
+                Input::Variable(Id::new("source_a").unwrap())
+            );
+            assert_eq!(node.bindings().outputs["name"].as_str(), "result");
+            assert_eq!(draft.editor().undo_depth(), before.1 + 1);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), before.1);
+            let restored: Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+            let original: Value = serde_json::from_slice(&before.0).unwrap();
+            assert_eq!(restored["body"], original["body"]);
+            assert_eq!(restored["variables"], original["variables"]);
+        });
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
+    cx: &mut TestAppContext,
+) {
+    for (locale, viewport) in [
+        (Locale::En, size(px(1100.), px(760.))),
+        (Locale::Vi, size(px(352.), px(520.))),
+    ] {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(viewport);
+        cx.simulate_accessibility_activation();
+        let raw = dv21_trim_fixture(&studio, cx);
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&raw).unwrap()).unwrap()
+        else {
+            panic!("editable Trim")
+        };
+        studio.update_in(cx, |s, w, app| {
+            let mut draft = Draft::new(workflow);
+            draft.selected = Some(Id::new("trim").unwrap());
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, app);
+            s.replace_document(Document::Editable(Box::new(draft)), "Trim", w, app);
+            w.activate_window();
+        });
+        // A document replacement does not guarantee the actual Properties
+        // drawer is mounted. Enter the real authored selection and Inspector
+        // before testing Edit All, matching the accepted Source modes witness.
+        cx.simulate_keystrokes("alt-o home enter");
+        cx.run_until_parked();
+        if cx.debug_bounds("properties-scroll").is_none() {
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input("view.inspector");
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+        }
+        assert!(cx.debug_bounds("properties-scroll").is_some());
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.document
+                    .editable()
+                    .unwrap()
+                    .selected
+                    .as_ref()
+                    .unwrap()
+                    .as_str(),
+                "trim"
+            );
+        });
+        let before = snapshot(&studio, cx);
+        let check = |cx: &mut VisualTestContext, index: usize, role: Msg| {
+            let selectors = [
+                [
+                    "r4-field-heading-0",
+                    "r4-field-required-0",
+                    "r4-field-type-0",
+                ],
+                [
+                    "r4-field-heading-1",
+                    "r4-field-required-1",
+                    "r4-field-type-1",
+                ],
+            ][index];
+            let heading = cx.debug_bounds(selectors[0]).unwrap();
+            for selector in &selectors[1..] {
+                let child = cx.debug_bounds(selector).unwrap();
+                assert!(heading.contains(&child.center()));
+            }
+            let role = locale.label(role);
+            let requirement = locale.label(Msg::Source("Required", "Bắt buộc"));
+            cx.update(|w, _| {
+                let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+                    node["aria"]["role"] == "Label"
+                        && node["aria"]["description"]
+                            .as_str()
+                            .is_some_and(|description| {
+                                description == format!("{role} · Text · {requirement}")
+                            })
+                }));
+            });
+        };
+        // The richer native Properties header/rows legitimately scroll.
+        // Reveal the exact existing Edit All control, not merely its laid-out
+        // bounds (a clipped button can still have debug bounds in GPUI).
+        let frame = |cx: &mut VisualTestContext| {
+            for _ in 0..2 {
+                cx.run_until_parked();
+                cx.update(|w, app| {
+                    w.simulate_next_frame(app);
+                    w.refresh();
+                    w.draw(app).clear(app);
+                });
+            }
+        };
+        studio.update_in(cx, |s, w, app| {
+            w.focus(&s.edit_all_focus, app);
+            s.reveal_edit_all_focus(w, app);
+        });
+        frame(cx);
+        let aperture = cx.debug_bounds("properties-scroll").unwrap();
+        assert!(aperture.contains(&cx.debug_bounds("edit-all-fields").unwrap().center()));
+        dv21_click(cx, "edit-all-fields");
+        frame(cx);
+        assert!(cx.debug_bounds("r4-edit-all-sheet").is_some());
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.entry.id, "text.trim");
+            assert_eq!(form.rows.len(), 2);
+        });
+        check(cx, 0, Msg::Source("Input", "Đầu vào"));
+        // Two roles share the exact Catalog key text; metadata must not
+        // collapse both rows into one common label or change binding target.
+        cx.simulate_keystrokes("alt-pagedown");
+        frame(cx);
+        check(cx, 1, Msg::Source("Output destination", "Biến đích"));
+        dv21_click(cx, "cancel-insert");
+        assert_eq!(snapshot(&studio, cx), before);
+        studio.update_in(cx, |s, w, app| {
+            w.focus(&s.file_focus[0], app);
+            s.reveal_binding(w, app);
+        });
+        frame(cx);
+        assert!(
+            cx.debug_bounds("properties-scroll")
+                .unwrap()
+                .contains(&cx.debug_bounds("file-edit-0").unwrap().center())
+        );
+        dv21_click(cx, "file-edit-0");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            let form = dv21_form(s);
+            assert_eq!(form.entry.id, "text.trim");
+            assert_eq!(form.rows.len(), 1);
+        });
+        check(cx, 0, Msg::Source("Input", "Đầu vào"));
+        dv21_click(cx, "ea-text-mode-0");
+        dv21_click(cx, "ea-text-variable-0");
+        dv21_click(cx, "commit-insert");
+        studio.read_with(cx, |s, _| {
+            assert!(s.picker.is_none());
+            let draft = s.document.editable().unwrap();
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = draft.selected_node().unwrap()
+            else {
+                panic!("Trim selected")
+            };
+            assert_eq!(
+                node.bindings().inputs["text"],
+                Input::Variable(Id::new("source_a").unwrap())
+            );
+            assert_eq!(node.bindings().outputs["text"].as_str(), "trimmed");
+            assert_eq!(draft.editor().undo_depth(), before.1 + 1);
+        });
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.editor().undo_depth(), before.1);
+            let restored: Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
+            let original: Value = serde_json::from_slice(&before.0).unwrap();
+            assert_eq!(restored["body"], original["body"]);
+            assert_eq!(restored["variables"], original["variables"]);
+        });
+    }
+}
+
+#[cfg(debug_assertions)]
+#[path = "file_form/shared_field_test.rs"]
+mod shared_field_test;

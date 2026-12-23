@@ -30,13 +30,20 @@ pub(super) fn literal_for_entry(entry: &Entry) -> Option<&'static Field> {
 }
 
 pub(super) fn editable_literal(draft: &Draft) -> Option<(&'static Entry, &'static Field, &str)> {
-    // Validate both the incumbent exact literal shape and its declared writable Text output.
-    current(draft)?;
-    let Node::Action {
-        action: Action::Catalog(node),
-        ..
-    } = draft.selected_node()?
-    else {
+    let Node::Action { action, .. } = draft.selected_node()? else {
+        return None;
+    };
+    literal_for_action(action, draft.document().variables())
+}
+
+/// Reuse the exact saved literal form projection without changing selection.
+/// The catalog Any rows stay physically separate and Text-only.
+pub(super) fn literal_for_action<'a>(
+    action: &'a Action,
+    variables: &[Variable],
+) -> Option<(&'static Entry, &'static Field, &'a str)> {
+    current_for_action(action, variables)?;
+    let Action::Catalog(node) = action else {
         return None;
     };
     let input = literal_for_entry(&LITERAL_ENTRY)?;
@@ -81,12 +88,18 @@ pub(super) fn writable_destination<'a>(
 }
 
 pub(super) fn current(draft: &Draft) -> Option<(&'static Field, &Variable)> {
+    let Node::Action { action, .. } = draft.selected_node()? else {
+        return None;
+    };
+    current_for_action(action, draft.document().variables())
+}
+
+fn current_for_action<'a>(
+    action: &Action,
+    variables: &'a [Variable],
+) -> Option<(&'static Field, &'a Variable)> {
     let field = factory_output(OUTPUT)?;
-    let Node::Action {
-        action: action @ Action::Catalog(catalog),
-        ..
-    } = draft.selected_node()?
-    else {
+    let Action::Catalog(catalog) = action else {
         return None;
     };
     let bindings = catalog.bindings();
@@ -97,11 +110,7 @@ pub(super) fn current(draft: &Draft) -> Option<(&'static Field, &Variable)> {
     {
         return None;
     }
-    let chosen = writable_destination(
-        field,
-        draft.document().variables(),
-        bindings.outputs.get(OUTPUT.key)?,
-    )?;
+    let chosen = writable_destination(field, variables, bindings.outputs.get(OUTPUT.key)?)?;
     Some((field, chosen))
 }
 

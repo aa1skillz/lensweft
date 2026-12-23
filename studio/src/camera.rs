@@ -47,6 +47,7 @@ fn after_designer_layout(
 }
 
 const MIN: f32 = 0.4;
+const READABLE_FIT_MIN: f32 = 0.75;
 const MAX: f32 = 2.;
 const SLIDER_MIN_CANVAS: f32 = 560.;
 const SLIDER_WIDTH: f32 = 136.;
@@ -72,7 +73,7 @@ impl Camera {
             Self::Manual(s) => s.clamp(MIN, MAX),
             Self::Fit => (viewport.0 / graph.0)
                 .min(viewport.1 / graph.1)
-                .clamp(MIN, 1.),
+                .clamp(READABLE_FIT_MIN, 1.),
         }
     }
 }
@@ -114,10 +115,12 @@ pub(super) struct Navigation {
     overview: overview::Slot,
     parent_reveal: parent_reveal::Slot,
     fit_return: RefCell<Option<Rc<FitReturn>>>,
+    local_fit_feedback: RefCell<Option<LocalFitFeedback>>,
     focus_camera_return: RefCell<Option<Rc<FocusCameraReturn>>>,
     retired_fit_return: RefCell<Option<FocusHandle>>,
     zoom_out: OnceCell<FocusHandle>,
     zoom_reset: OnceCell<FocusHandle>,
+    compact_continuation: OnceCell<FocusHandle>,
     zoom_in: OnceCell<FocusHandle>,
     zoom_slider: RefCell<Option<SliderVisit>>,
     retired_zoom_slider: RefCell<Option<FocusHandle>>,
@@ -172,6 +175,45 @@ struct FocusCameraReturn {
     aperture: Bounds<Pixels>,
     extent: (f32, f32),
     before: CameraPose,
+}
+
+#[derive(Clone, Copy)]
+enum LocalFitKind {
+    Selection,
+    Block,
+}
+
+struct LocalFitFeedback {
+    draft: DraftPin,
+    visit: Rc<()>,
+    viewport: Bounds<Pixels>,
+    extent: (f32, f32),
+    pose: CameraPose,
+    kind: LocalFitKind,
+    partial: bool,
+}
+
+impl LocalFitKind {
+    fn feedback(self, partial: bool) -> Msg {
+        match (self, partial) {
+            (Self::Selection, false) => Msg::Source(
+                "Selection fits at a readable size",
+                "Bước đã chọn vừa khung ở cỡ dễ đọc",
+            ),
+            (Self::Block, false) => Msg::Source(
+                "Current block fits at a readable size",
+                "Nhánh hiện tại vừa khung ở cỡ dễ đọc",
+            ),
+            (Self::Selection, true) => Msg::Source(
+                "Selection too large to show whole at a readable size. Open Overview to see all of it.",
+                "Bước đã chọn quá lớn để hiện trọn ở cỡ dễ đọc. Mở Tổng quan để xem toàn bộ.",
+            ),
+            (Self::Block, true) => Msg::Source(
+                "Block too large to fit at a readable size. Showing the selected step. Open Overview to see all of it.",
+                "Nhánh quá lớn để hiện trọn ở cỡ dễ đọc. Đang hiện bước đã chọn. Mở Tổng quan để xem toàn bộ.",
+            ),
+        }
+    }
 }
 
 pub(super) struct FitReturn {
@@ -562,7 +604,7 @@ impl Studio {
 
     fn solved_focus_camera_aperture(&self, w: &Window, cx: &App) -> Bounds<Pixels> {
         let shell = self.measure_shell(w, cx.text_scale_factor(), &self.document_status());
-        let (width, height) = shell.graph_viewport();
+        let (width, height) = self.graph_viewport_with_overview(&shell);
         let canvas = shell.layout.canvas;
         Bounds::new(
             point(
@@ -725,6 +767,141 @@ impl Studio {
         self.scroll.set_offset(next);
         w.refresh();
         true
+    }
+
+    /// A compact pointer-visible route to the next hidden boundary. This is
+    /// camera steering only, and leaves the orthogonal axis, selection and
+    /// manual zoom alone. The wide workspace retains normal camera controls.
+    pub(super) fn compact_flow_continuation(
+        &self,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let width = shell.layout.canvas.w;
+        if !(470..720).contains(&width)
+            || self.blocked(cx)
+            || self.workbench.drawer.is_some()
+            || !self
+                .document
+                .editable()
+                .is_some_and(|d| d.view == View::Flowchart)
+            || self.navigation.overview.is_open()
+        {
+            return None;
+        }
+        let draft = Rc::new(DraftPin::current(self)?);
+        let viewport = self.graph_viewport_with_overview(shell);
+        let extent = self.navigation.extent.get();
+        let scale = self.camera.scale(extent, viewport);
+        let vertical = draft.orientation == Orientation::Vertical;
+        let overflow = if vertical {
+            extent.1 * scale - viewport.1
+        } else {
+            extent.0 * scale - viewport.0
+        };
+        if overflow <= 1. {
+            return None;
+        }
+        let offset = self.scroll.offset();
+        let axis = if vertical { offset.y } else { offset.x };
+        // Extent is from the current graph layout, not a previous document's
+        // ScrollHandle measurements during the first prepaint.
+        let maximum = self.scroll.max_offset();
+        let maximum = if vertical { maximum.y } else { maximum.x };
+        let at_end = maximum > px(1.) && (axis + maximum).abs() <= px(1.);
+        let (label, short, symbol) = if at_end {
+            (
+                self.locale.label(Msg::Source(
+                    "Scroll to workflow start",
+                    "Cuộn đến đầu quy trình",
+                )),
+                self.locale.label(Msg::Source("Start", "Đầu")),
+                if vertical { "↑" } else { "←" },
+            )
+        } else {
+            (
+                self.locale.label(Msg::Source(
+                    "Scroll to workflow end",
+                    "Cuộn đến cuối quy trình",
+                )),
+                self.locale.label(Msg::Source("End", "Cuối")),
+                if vertical { "↓" } else { "→" },
+            )
+        };
+        let visit = self.navigation.fit_visit.clone();
+        let pose = self.camera_pose();
+        let focus = self
+            .navigation
+            .compact_continuation
+            .get_or_init(|| cx.focus_handle().tab_stop(true))
+            .clone();
+        let invoke = move |studio: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+            if !w.is_window_active()
+                || !draft.matches(studio)
+                || !Rc::ptr_eq(&visit, &studio.navigation.fit_visit)
+                || studio.camera_pose() != pose
+                || !studio.camera_local_fit_available(c)
+                || studio.navigation.pinch.is_some()
+                || studio.navigation.overview.is_open()
+                || studio.navigation.space
+                || studio.reorder.is_some()
+                || !focus.is_rendered(w)
+            {
+                return;
+            }
+            let Some(viewport) = studio.flow_bounds() else {
+                return;
+            };
+            let max = studio.scroll.max_offset();
+            let (current, span, maximum) = if vertical {
+                (pose.offset.y, viewport.size.height, max.y)
+            } else {
+                (pose.offset.x, viewport.size.width, max.x)
+            };
+            if let Some(axis) = page_camera_axis(
+                if at_end { "home" } else { "end" },
+                current.into(),
+                span.into(),
+                maximum.into(),
+                studio.row_height(),
+            ) {
+                let next = if vertical {
+                    point(pose.offset.x, px(axis))
+                } else {
+                    point(px(axis), pose.offset.y)
+                };
+                if studio.scroll_to(next, w) {
+                    c.notify();
+                }
+            }
+        };
+        Some(
+            button(theme, "compact-flow-continuation")
+                .debug_selector(|| "compact-flow-continuation".into())
+                .track_focus(self.navigation.compact_continuation.get().unwrap())
+                .key_context("ActivateChoice")
+                .on_action(cx.listener({
+                    let invoke = invoke.clone();
+                    move |studio, _: &ActivateChoice, w, c| invoke(studio, w, c)
+                }))
+                .on_click(cx.listener(move |studio, _, w, c| invoke(studio, w, c)))
+                .ml_auto()
+                .flex_none()
+                .min_w(px(64.))
+                .h(px(shell.designer_header_control()))
+                .gap_1()
+                .px_2()
+                .aria_label(label)
+                .tooltip(commands::tip(theme, label))
+                .capture_any_mouse_down(|event, w, _| {
+                    if event.button == MouseButton::Left {
+                        w.prevent_default();
+                    }
+                })
+                .child(short)
+                .child(symbol),
+        )
     }
 
     // Only the percentage button owns these keys. Leave the root capture
@@ -1314,6 +1491,7 @@ impl Studio {
         &self,
         z: f32,
         canvas_width: f32,
+        theme: Theme,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
         if canvas_width < SLIDER_MIN_CANVAS
@@ -1355,6 +1533,7 @@ impl Studio {
                 .id("view.zoom-slider")
                 .debug_selector(|| "view.zoom-slider".into())
                 .track_focus(&focus)
+                .relative()
                 .w(px(SLIDER_WIDTH))
                 .flex_none()
                 .px_2()
@@ -1400,7 +1579,21 @@ impl Studio {
                         .on_change(cx.listener(move |studio, value: &f32, window, cx| {
                             studio.apply_slider_zoom(&origin, *value, window, cx);
                         })),
-                ),
+                )
+                // Hero rounds the start cap and the fill separately, which
+                // leaves a notch. Bridge it once the thumb has cleared it.
+                .when(z >= MIN + 0.2, |slider| {
+                    slider.child(
+                        div()
+                            .absolute()
+                            .left(px(12.))
+                            .top_0()
+                            .bottom_0()
+                            .flex()
+                            .items_center()
+                            .child(div().w(px(8.)).h(px(8.)).bg(rgb(theme.accent))),
+                    )
+                }),
         )
     }
 
@@ -1510,6 +1703,7 @@ impl Studio {
     }
 
     fn retire_fit_return(&self) {
+        self.navigation.local_fit_feedback.borrow_mut().take();
         if let Some(restore) = self.navigation.fit_return.borrow_mut().take() {
             self.navigation
                 .retired_fit_return
@@ -1804,7 +1998,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Some(bounds) = self.current_fit_selection_bounds(paint, window, cx) {
-            self.fit_measured_bounds(bounds, None, cx);
+            self.fit_measured_bounds(bounds, None, LocalFitKind::Selection, cx);
         }
     }
 
@@ -1912,8 +2106,11 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if let Some(bounds) = self.current_fit_block_bounds(paint, window, cx) {
-            let selected = self.current_fit_selection_bounds(&paint.source, window, cx);
-            self.fit_measured_bounds(bounds, selected, cx);
+            let Some(selected) = self.current_fit_selection_bounds(&paint.source, window, cx)
+            else {
+                return;
+            };
+            self.fit_measured_bounds(bounds, Some(selected), LocalFitKind::Block, cx);
         }
     }
 
@@ -1921,6 +2118,7 @@ impl Studio {
         &mut self,
         bounds: Bounds<Pixels>,
         selected_fallback: Option<Bounds<Pixels>>,
+        kind: LocalFitKind,
         cx: &mut Context<Self>,
     ) {
         let Some(viewport) = self.flow_bounds() else {
@@ -1941,17 +2139,18 @@ impl Studio {
             return;
         }
         let old = self.camera.scale(graph, (w, h));
-        // Keep the user's scale if it already fits. Shrink only as much
-        // as needed to keep the complete target inside the actual aperture.
-        let requested = old.min(old * ((w - 16.) / width).min((h - 16.) / height));
-        let partial = requested < MIN;
-        let (zoom, target) = if partial {
-            let Some(selected) = selected_fallback else {
-                return;
-            };
-            (MIN, selected)
+        // R4 automatic framing never shrinks text below the readable
+        // floor. Explicit user steering may still use the 40% manual limit.
+        // Preserve a larger deliberate zoom when the actual target fits it.
+        let requested = old * ((w - 16.) / width).min((h - 16.) / height);
+        let partial = requested < READABLE_FIT_MIN;
+        let zoom = requested
+            .min(old.max(READABLE_FIT_MIN))
+            .max(READABLE_FIT_MIN);
+        let target = if partial {
+            selected_fallback.unwrap_or(bounds)
         } else {
-            (requested, bounds)
+            bounds
         };
         let Some(origin) = self.world_to_screen((0., 0.)) else {
             return;
@@ -1969,23 +2168,16 @@ impl Studio {
         );
         let before = self.camera_pose();
         let fitted = CameraPose {
-            camera: if zoom < old {
+            camera: if zoom != old {
                 Camera::Manual(zoom)
             } else {
                 self.camera
             },
             offset,
         };
-        if partial {
-            self.set_notice(Msg::Source(
-                "Block too large to fit. Showing the selected step at minimum zoom.",
-                "Nhánh quá lớn để hiện toàn bộ. Đang hiện bước đã chọn ở mức thu phóng thấp nhất.",
-            ), false);
-        }
         if before == fitted {
-            if partial {
-                cx.notify();
-            }
+            self.remember_local_fit_feedback(kind, partial, viewport, fitted);
+            cx.notify();
             return;
         }
         let Some(draft) = DraftPin::current(self) else {
@@ -2001,7 +2193,51 @@ impl Studio {
         self.remember_fit_return(draft, viewport, before, fitted, cx);
         self.camera = fitted.camera;
         self.scroll.set_offset(fitted.offset);
+        self.remember_local_fit_feedback(kind, partial, viewport, fitted);
         cx.notify();
+    }
+
+    fn remember_local_fit_feedback(
+        &self,
+        kind: LocalFitKind,
+        partial: bool,
+        viewport: Bounds<Pixels>,
+        pose: CameraPose,
+    ) {
+        if let Some(draft) = DraftPin::current(self) {
+            self.navigation
+                .local_fit_feedback
+                .replace(Some(LocalFitFeedback {
+                    draft,
+                    visit: self.navigation.fit_visit.clone(),
+                    viewport,
+                    extent: self.navigation.extent.get(),
+                    pose,
+                    kind,
+                    partial,
+                }));
+        }
+    }
+
+    fn current_local_fit_feedback(&self, cx: &App) -> Option<(&'static str, bool)> {
+        let pending = self.navigation.local_fit_feedback.borrow();
+        let feedback = pending.as_ref()?;
+        let pose = self.camera_pose();
+        if !self.camera_local_fit_available(cx)
+            || !feedback.draft.matches(self)
+            || !Rc::ptr_eq(&feedback.visit, &self.navigation.fit_visit)
+            || self.flow_bounds() != Some(feedback.viewport)
+            || self.navigation.extent.get() != feedback.extent
+            || pose.camera != feedback.pose.camera
+            || (pose.offset.x - feedback.pose.offset.x).abs() > px(0.02)
+            || (pose.offset.y - feedback.pose.offset.y).abs() > px(0.02)
+        {
+            return None;
+        }
+        Some((
+            self.locale.label(feedback.kind.feedback(feedback.partial)),
+            feedback.partial,
+        ))
     }
 
     fn paint_whole_fit_return(
@@ -2073,6 +2309,26 @@ impl Studio {
     ) -> impl IntoElement {
         let height = px(shell.canvas_bar() - footer::VERTICAL_SPACE);
         let canvas_width = shell.layout.canvas.w as f32;
+        let fit_feedback = scale.and_then(|_|self.current_local_fit_feedback(cx)).or_else(||(scale.is_some() && matches!(self.camera, Camera::Fit)).then(|| {
+            let extent=self.navigation.extent.get();
+            let viewport=self.graph_viewport_with_overview(shell);
+            if extent.0*READABLE_FIT_MIN > viewport.0 || extent.1*READABLE_FIT_MIN > viewport.1 {
+                (self.locale.label(Msg::Source(
+                    "Workflow too large to show whole at a readable size. Open Overview to see all of it.",
+                    "Quy trình quá lớn để hiện trọn ở cỡ dễ đọc. Mở Tổng quan để xem toàn bộ.",
+                )),true)
+            } else {
+                (self.locale.label(Msg::Source(
+                    "Workflow fits at a readable size",
+                    "Quy trình vừa khung ở cỡ dễ đọc",
+                )),false)
+            }
+        }));
+        let feedback_width = if fit_feedback.is_some() && canvas_width >= 304. {
+            if canvas_width >= 900. { 100. } else { 24. }
+        } else {
+            0.
+        };
         let control =
             |id: &'static str, width: f32, text: &'static str, toward_max: bool, enabled: bool| {
                 let cell = if enabled {
@@ -2128,11 +2384,15 @@ impl Studio {
         let block_label = self
             .locale
             .label(Msg::Source("Fit current block", "Vừa nhánh hiện tại"));
-        let fit_return = self.presented_fit_return(scale.is_some() && canvas_width >= 280., cx);
+        // R4's two 32-DIP collapsed side strips leave a 240-DIP canvas
+        // inside a 352-DIP application. A real compact Return still fits
+        // beside zoom, Fit and the existing narrow Layout control.
+        let fit_return = self.presented_fit_return(scale.is_some() && canvas_width >= 224., cx);
         let return_label = self
             .locale
             .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
         let label_room = shell.canvas_controls
+            + feedback_width
             + if fit_return.is_some() { 34. } else { 0. }
             + if fit_selection.is_some() { 34. } else { 0. }
             + if block_scope.is_some() { 34. } else { 0. }
@@ -2141,9 +2401,14 @@ impl Studio {
             } else {
                 0.
             };
-        let slider = scale.and_then(|z| self.wide_zoom_slider(z, canvas_width, cx));
+        let slider = scale.and_then(|z| self.wide_zoom_slider(z, canvas_width, theme, cx));
         let slider_width = if slider.is_some() { SLIDER_WIDTH } else { 0. };
-        let initial = footer::Footer::measure(canvas_width, slider_width, fit_return.is_some(), 0.);
+        let initial = footer::Footer::measure(
+            canvas_width,
+            slider_width,
+            fit_return.is_some(),
+            feedback_width,
+        );
         let parent = self.flow_parent_button(
             scale.is_some()
                 && parent_reveal::has_room(
@@ -2158,11 +2423,12 @@ impl Studio {
             canvas_width,
             slider_width,
             fit_return.is_some(),
-            if parent.is_some() {
-                parent_reveal::CONTROL_WIDTH
-            } else {
-                0.
-            },
+            feedback_width
+                + if parent.is_some() {
+                    parent_reveal::CONTROL_WIDTH
+                } else {
+                    0.
+                },
         );
         let overview = self.overview_hud(scale.is_some(), canvas_width, height, &footer, theme, cx);
         let fit_workflow = self
@@ -2175,17 +2441,14 @@ impl Studio {
             .track_focus(&self.camera_focus)
             .child(Self::pinch_events(cx))
             .child(self.restore_retired_camera_focus(scale, cx))
-            .bottom(px(footer::VERTICAL_SPACE / 2.))
-            .right(px(footer::EDGE))
+            .inset_0()
+            .px(px(footer::EDGE))
             .flex()
             .flex_nowrap()
             .items_center()
             .text_size(px(shell.font))
             .line_height(px(shell.line))
             .bg(rgb(theme.panel))
-            .rounded(px(metrics::DIALOG_RADIUS))
-            .border_1()
-            .border_color(rgb(theme.border))
             .when_some(scale, |bar, z| {
                 let reset = self
                     .navigation
@@ -2213,84 +2476,37 @@ impl Studio {
                     pan_help.to_owned()
                 };
                 let zoom_description = format!("{:.0}% · {keyboard_help}", z * 100.);
-                // Prepend to the right-anchored bar, keeping existing Fit targets in place.
-                bar.when_some(parent, |bar, button| bar.child(button))
-                .when_some(overview, |bar, (button, inset)| {
-                    bar.child(button)
-                        .when_some(inset, |bar, inset| bar.child(gpui::deferred(inset)))
-                })
-                .when_some(fit_return, |bar, restore| {
-                    bar.child(
-                        button(theme, ElementId::from(&restore.focus))
-                            .debug_selector(|| "view.return-from-local-fit".into())
-                            .track_focus(&restore.focus)
-                            .h(height)
-                            .w(px(footer.cell))
-                            .justify_center()
-                            .aria_label(return_label)
-                            .tooltip(commands::tip(theme, return_label))
-                            .child(Icon::Undo.glyph(theme.muted))
-                            .capture_any_mouse_down(|event, window, _| {
-                                if event.button == MouseButton::Left {
-                                    window.prevent_default();
-                                }
-                            })
-                            .on_click(cx.listener(move |studio, _, window, cx| {
-                                studio.return_from_local_fit(&restore, window, cx);
-                            })),
-                    )
-                })
-                .child(control(
-                    "zoom-out",
-                    footer.cell,
-                    "−",
-                    false,
-                    z > MIN,
-                ))
-                .child(
-                    button(theme, "zoom-reset")
-                        .track_focus(reset)
-                        .when_some(DraftPin::current(self), |button, draft| {
-                            button.on_key_down(cx.listener(move |this, event, w, c| {
-                                if zoom_selection.as_ref().is_some_and(|paint| {
-                                    this.focus_selected_from_zoom(paint, event, w, c)
-                                }) {
-                                    return;
-                                }
-                                this.pan_from_zoom(&draft, &visit, event, w, c);
-                            }))
-                        })
-                        .w(px(footer.reset))
-                        .h(height)
-                        .justify_center()
-                        .aria_label(self.locale.label(Msg::ResetZoom))
-                        .aria_description(zoom_description)
-                        .when(shortcut_available, |button| {
-                            button.aria_keyshortcuts("Control+Enter")
-                        })
-                        .tooltip(commands::tip(theme, &keyboard_help))
-                        .on_click(|_, w, c| w.dispatch_action(Box::new(ResetZoom), c))
-                        .child(div().min_w_0().text_ellipsis().child(format!("{:.0}%", z * 100.))),
-                )
-                .child(control(
-                    "zoom-in",
-                    footer.cell,
-                    "+",
-                    true,
-                    z < MAX,
-                ))
-                .when_some(slider, |bar, slider| bar.child(slider))
-                .child(
+                bar.child(
                     button(theme, "view.fit")
+                        .relative()
                         .debug_selector(|| "view.fit".into())
                         .h(height)
                         .w(px(footer.framing))
                         .aria_label(fit_workflow)
+                        .when_some(fit_feedback,|button,(message,_)|button.aria_description(message))
                         .tooltip(move |w, c| {
-                            let text = footer::fit_tooltip_text(fit_workflow, w, c);
+                            let mut text = footer::fit_tooltip_text(fit_workflow, w, c);
+                            if let Some((message,_))=fit_feedback {
+                                text.push_str(" · ");
+                                text.push_str(message);
+                            }
                             commands::tip(theme, &text)(w, c)
                         })
                         .child(footer::caption(footer::FrameIcon::Workflow.glyph(theme), fit_workflow, footer.framing_labels))
+                        .when_some(fit_feedback.filter(|_|feedback_width==0.),|button,(message,partial)| {
+                            // No additional compact footer width: keep Fit's
+                            // normal glyph and mark its truthful status in the
+                            // existing hitbox. Full guidance stays in its AA
+                            // description and the single existing tooltip.
+                            button.child(div().id("readable-fit-feedback")
+                                .debug_selector(||"readable-fit-feedback".into())
+                                .role(Role::Status).aria_label(message)
+                                .absolute().top_0().right_0().size(px(12.))
+                                .flex().items_center().justify_center()
+                                .bg(rgb(theme.panel)).rounded_full()
+                                .child(if partial {Icon::Warning.glyph(theme.muted).size(px(10.))}
+                                    else {Icon::Info.glyph(theme.muted).size(px(10.))}))
+                        })
                         .on_click(|_, w, c| w.dispatch_action(Box::new(Fit), c)),
                 )
                 .when_some(fit_selection.map(Rc::new), |bar, paint| {
@@ -2342,23 +2558,101 @@ impl Studio {
                         )
                     })
                 })
-                .child(div().w(px(1.)).h_5().bg(rgb(theme.border)))
+                .when_some(fit_feedback.filter(|_| feedback_width>0.), |bar,(message,partial)| {
+                    bar.child(div().id("readable-fit-feedback")
+                        .debug_selector(||"readable-fit-feedback".into())
+                        .role(Role::Status).aria_label(message).tooltip(commands::tip(theme,message))
+                        .h(height).w(px(feedback_width)).flex_none().flex().items_center().justify_center()
+                        .text_color(rgb(theme.muted))
+                        .child(if partial {Icon::Warning.glyph(theme.muted)} else {Icon::Info.glyph(theme.muted)})
+                        .when(feedback_width>24.,|status| {
+                            status.child(div().min_w_0().truncate().text_size(px(metrics::CAPTION)).child(
+                                if partial {self.locale.label(Msg::Source("Partial fit","Vừa một phần"))}
+                                else {self.locale.label(Msg::Source("Readable fit","Vừa dễ đọc"))}
+                            ))
+                        }))
+                })
+                .when_some(parent, |bar, button| bar.child(button))
+                .when_some(overview, |bar, (button, inset)| {
+                    bar.child(button)
+                        .when_some(inset, |bar, inset| bar.child(gpui::deferred(inset)))
+                })
+                .when_some(fit_return, |bar, restore| {
+                    bar.child(
+                        button(theme, ElementId::from(&restore.focus))
+                            .debug_selector(|| "view.return-from-local-fit".into())
+                            .track_focus(&restore.focus)
+                            .h(height)
+                            .w(px(footer.framing_icon))
+                            .justify_center()
+                            .aria_label(return_label)
+                            .tooltip(commands::tip(theme, return_label))
+                            .child(Icon::Undo.glyph(theme.muted))
+                            .capture_any_mouse_down(|event, window, _| {
+                                if event.button == MouseButton::Left {
+                                    window.prevent_default();
+                                }
+                            })
+                            .on_click(cx.listener(move |studio, _, window, cx| {
+                                studio.return_from_local_fit(&restore, window, cx);
+                            })),
+                    )
+                })
+                .child(
+                    button(theme, "canvas-layout")
+                        .h(height)
+                        .key_context("LayoutTrigger")
+                        .track_focus(&self.layout_trigger)
+                        .aria_label(layout)
+                        .when(self.menu.is_none(), |d| {
+                            d.tooltip(commands::tip(theme, layout))
+                        })
+                        .aria_expanded(self.menu == Some(Menu::Layout))
+                        .w(px(footer.layout))
+                        .justify_center()
+                        .child(footer::caption(Icon::Layout.glyph(theme.muted), layout, false))
+                        .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c))),
+                )
+                .child(div().flex_1().min_w_0())
+                .when_some(slider, |bar, slider| bar.child(slider))
+                .child(control(
+                    "zoom-out",
+                    footer.cell,
+                    "−",
+                    false,
+                    z > MIN,
+                ))
+                .when(footer.separate_reset, |bar| bar.child(
+                    div().flex_none().w(px(footer.reset)).text_center().child(format!("{:.0}%", z * 100.))
+                ))
+                .when(footer.separate_reset, |bar| bar.child(control("zoom-in", footer.cell, "+", true, z < MAX)))
+                .child(
+                    button(theme, "zoom-reset")
+                        .track_focus(reset)
+                        .when_some(DraftPin::current(self), |button, draft| {
+                            button.on_key_down(cx.listener(move |this, event, w, c| {
+                                if zoom_selection.as_ref().is_some_and(|paint| {
+                                    this.focus_selected_from_zoom(paint, event, w, c)
+                                }) {
+                                    return;
+                                }
+                                this.pan_from_zoom(&draft, &visit, event, w, c);
+                            }))
+                        })
+                        .w(px(if footer.separate_reset { footer.cell } else { footer.reset }))
+                        .h(height)
+                        .justify_center()
+                        .aria_label(self.locale.label(Msg::ResetZoom))
+                        .aria_description(zoom_description)
+                        .when(shortcut_available, |button| {
+                            button.aria_keyshortcuts("Control+Enter")
+                        })
+                        .tooltip(commands::tip(theme, &keyboard_help))
+                        .on_click(|_, w, c| w.dispatch_action(Box::new(ResetZoom), c))
+                        .child(div().min_w_0().text_ellipsis().child(if footer.separate_reset { "1:1".to_owned() } else { format!("{:.0}%", z * 100.) })),
+                )
+                .when(!footer.separate_reset, |bar| bar.child(control("zoom-in", footer.cell, "+", true, z < MAX)))
             })
-            .child(
-                button(theme, "canvas-layout")
-                    .h(height)
-                    .key_context("LayoutTrigger")
-                    .track_focus(&self.layout_trigger)
-                    .aria_label(layout)
-                    .when(self.menu.is_none(), |d| {
-                        d.tooltip(commands::tip(theme, layout))
-                    })
-                    .aria_expanded(self.menu == Some(Menu::Layout))
-                    .w(px(footer.layout))
-                    .justify_center()
-                    .child(footer::caption(Icon::Layout.glyph(theme.muted), layout, footer.layout_label))
-                    .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::Layout, w, c))),
-            )
             .when(self.menu == Some(Menu::Layout), |d| {
                 d.child(self.choice_menu(Menu::Layout, shell, theme, cx))
             })
@@ -2585,7 +2879,11 @@ mod tests {
         assert_eq!(edge_speed(px(0.)), px(12.));
         assert_eq!(edge_speed(px(16.)), px(6.));
         assert_eq!(edge_speed(px(50.)), px(0.));
-        assert_eq!(Camera::Fit.scale((8000., 200.), (600., 300.)), MIN);
+        assert_eq!(
+            Camera::Fit.scale((8000., 200.), (600., 300.)),
+            READABLE_FIT_MIN
+        );
+        assert_eq!(Camera::Manual(MIN).scale((8000., 200.), (600., 300.)), MIN);
     }
 
     #[gpui::test]
@@ -2613,15 +2911,23 @@ mod tests {
                     );
                     assert!(matches!(s.camera, Camera::Fit));
                     assert_eq!(s.scroll.offset(), Point::default());
-                    assert_eq!(s.scroll.max_offset(), Point::default());
-                    for item in s.canvas_controls.borrow().values() {
-                        let b = item.bounds.get();
-                        assert!(
-                            b.left() >= bounds.left()
-                                && b.right() <= bounds.right()
-                                && b.top() >= bounds.top()
-                                && b.bottom() <= bounds.bottom()
-                        );
+                    let extent = s.navigation.extent.get();
+                    let partial =
+                        extent.0 * READABLE_FIT_MIN > width || extent.1 * READABLE_FIT_MIN > height;
+                    if partial {
+                        assert!(s.scroll.max_offset() != Point::default());
+                        assert_eq!(s.camera.scale(extent, (width, height)), READABLE_FIT_MIN);
+                    } else {
+                        assert_eq!(s.scroll.max_offset(), Point::default());
+                        for item in s.canvas_controls.borrow().values() {
+                            let b = item.bounds.get();
+                            assert!(
+                                b.left() >= bounds.left()
+                                    && b.right() <= bounds.right()
+                                    && b.top() >= bounds.top()
+                                    && b.bottom() <= bounds.bottom()
+                            );
+                        }
                     }
                 });
             }
@@ -3173,7 +3479,8 @@ mod selection_fit_tests {
             panic!("SETUP: actual portable nested If/Log document");
         };
         cx.simulate_resize(if compact {
-            size(px(352.), px(320.))
+            // Smallest qualified size whose R4 footer still mounts block framing.
+            size(px(640.), px(480.))
         } else {
             size(px(1320.), px(820.))
         });
@@ -3221,8 +3528,23 @@ mod selection_fit_tests {
                     "{width}: {bar:?} outside {pane:?}"
                 );
                 let fit = cx.debug_bounds("view.fit").unwrap();
+                for selector in [
+                    "view.fit",
+                    "view.fit-selection",
+                    "view.fit-current-block",
+                    "view.return-from-local-fit",
+                    "flowchart-overview-toggle",
+                ] {
+                    if let Some(target) = cx.debug_bounds(selector) {
+                        assert!(
+                            target.size.width >= px(28.) && target.size.height >= px(28.),
+                            "{selector} at {width}: {target:?}"
+                        );
+                    }
+                }
                 let zoom = cx.debug_bounds("zoom-in").unwrap();
-                assert!(fit.left() >= zoom.right() && fit.center().y == zoom.center().y);
+                assert!(fit.right() <= zoom.left() && fit.center().y == zoom.center().y);
+                assert_eq!(bar.size.width, pane.size.width);
                 let block = cx.debug_bounds("view.fit-current-block");
                 if let Some(block) = block {
                     let selection = cx.debug_bounds("view.fit-selection").unwrap();
@@ -3231,9 +3553,18 @@ mod selection_fit_tests {
                 }
                 if pane.size.width < px(640.) {
                     assert!(fit.size.width <= px(32.));
-                    // Existing Overview requires at least 720×390 and is not
-                    // advertised merely because its icon is available.
-                    assert!(cx.debug_bounds("flowchart-overview-toggle").is_none());
+                    // R4 has an explicit bottom strip in the small band,
+                    // only when a real usable canvas remains after reserving it.
+                    let available = if pane.size.width <= px(460.) {
+                        pane.size.width >= px(224.) && pane.size.height >= px(192.)
+                    } else {
+                        pane.size.height >= px(230.)
+                    };
+                    if !available {
+                        assert!(cx.debug_bounds("flowchart-overview-toggle").is_none());
+                    } else {
+                        assert!(cx.debug_bounds("flowchart-overview-toggle").is_some());
+                    }
                 } else if pane.size.width >= px(820.) {
                     assert!(fit.size.width > px(32.));
                     let overview = cx.debug_bounds("flowchart-overview-toggle").unwrap();
@@ -3291,7 +3622,7 @@ mod selection_fit_tests {
 
     fn actual_fit_block_journey(cx: &mut TestAppContext, compact: bool) {
         let (studio, cx) = mount_block(cx, compact);
-        let (wire, history, focus) = cx.update(|w, c| {
+        let (wire, history, focus, fits_at_readable_floor) = cx.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
             let paint = block_paint(s, c);
@@ -3316,15 +3647,24 @@ mod selection_fit_tests {
                 "SETUP: target block is offscreen"
             );
             if compact {
+                // The target is offscreen above; a block wider than the readable
+                // floor allows belongs to the too-large test.
                 assert_eq!(d.editor().orientation(), Orientation::Horizontal);
-                assert!(bounds.size.width > viewport.size.width - px(16.));
             } else {
                 assert_eq!(d.editor().orientation(), Orientation::Vertical);
             }
+            let zoom = s.camera.scale(
+                s.navigation.extent.get(),
+                (viewport.size.width.into(), viewport.size.height.into()),
+            );
+            let fits_at_readable_floor = bounds.size.width * READABLE_FIT_MIN / zoom
+                <= viewport.size.width - px(16.)
+                && bounds.size.height * READABLE_FIT_MIN / zoom <= viewport.size.height - px(16.);
             (
                 d.portable_test_wire().unwrap(),
                 d.editor().history_state(),
                 paint.source.focus.clone(),
+                fits_at_readable_floor,
             )
         });
         let button = cx
@@ -3359,19 +3699,31 @@ mod selection_fit_tests {
             let d = s.document.editable().unwrap();
             let area = s.scroll.bounds();
             let controls = s.canvas_controls.borrow();
-            for id in [BLOCK_FIRST, BLOCK_TAIL] {
-                let bounds = controls[&format!("node-{id}")].bounds.get();
-                assert!(
-                    bounds.left() >= area.left() - px(1.)
-                        && bounds.right() <= area.right() + px(1.)
-                        && bounds.top() >= area.top() - px(1.)
-                        && bounds.bottom() <= area.bottom() + px(1.),
-                    "whole current block must fit: {id} {bounds:?} / {area:?}"
-                );
+            if fits_at_readable_floor {
+                for id in [BLOCK_FIRST, BLOCK_TAIL] {
+                    let bounds = controls[&format!("node-{id}")].bounds.get();
+                    assert!(
+                        bounds.left() >= area.left() - px(1.)
+                            && bounds.right() <= area.right() + px(1.)
+                            && bounds.top() >= area.top() - px(1.)
+                            && bounds.bottom() <= area.bottom() + px(1.),
+                        "whole readable current block must fit: {id} {bounds:?} / {area:?}"
+                    );
+                }
+            } else {
+                let bounds = controls[&format!("node-{BLOCK_TAIL}")].bounds.get();
+                assert!(area.contains(&bounds.center()));
             }
-            if compact {
-                assert!(matches!(s.camera, Camera::Manual(_)));
-            }
+            assert_eq!(
+                s.current_local_fit_feedback(c).unwrap().1,
+                !fits_at_readable_floor
+            );
+            assert!(
+                s.camera.scale(
+                    s.navigation.extent.get(),
+                    (area.size.width.into(), area.size.height.into())
+                ) >= READABLE_FIT_MIN
+            );
             assert!(focus.is_focused(w));
             assert_eq!(d.selected.as_ref().unwrap().as_str(), BLOCK_TAIL);
             assert_eq!(d.portable_test_wire().unwrap(), wire);
@@ -3420,6 +3772,10 @@ mod selection_fit_tests {
         let opener = cx.update(|w, c| w.focused(c).unwrap());
         cx.simulate_mouse_up(toggle, MouseButton::Left, Default::default());
         draw(cx);
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
         let map = cx.debug_bounds("flowchart-overview-map").unwrap();
         let aperture = cx.debug_bounds("flowchart-overview-aperture").unwrap();
         assert!(map.contains(&aperture.center()));
@@ -3465,7 +3821,11 @@ mod selection_fit_tests {
         });
         cx.simulate_resize(size(px(352.), px(320.)));
         draw(cx);
-        assert!(cx.debug_bounds("flowchart-overview-toggle").is_none());
+        let pane = studio.read_with(cx, |s, _| s.flow_bounds().unwrap());
+        assert_eq!(
+            cx.debug_bounds("flowchart-overview-toggle").is_some(),
+            pane.size.width >= px(224.) && pane.size.height >= px(192.)
+        );
     }
 
     #[gpui::test]
@@ -3481,6 +3841,10 @@ mod selection_fit_tests {
             .center();
         cx.simulate_click(toggle, Default::default());
         draw(cx);
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
         let (before, selected, wire, history) = studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();
             (
@@ -3544,6 +3908,10 @@ mod selection_fit_tests {
             .center();
         cx.simulate_click(toggle, Default::default());
         draw(cx);
+        cx.update(|w, c| {
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
 
         let (before, selected, wire, history) = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -3602,44 +3970,41 @@ mod selection_fit_tests {
                 cx.simulate_keystrokes("alt-2 end ctrl-0");
             }
             draw(cx);
-            let (reset, before, selected, wire, history, page, last) =
-                studio.read_with(cx, |s, _| {
-                    let draft = s.document.editable().unwrap();
-                    assert_eq!(
-                        draft.editor().orientation(),
-                        if horizontal {
-                            Orientation::Horizontal
-                        } else {
-                            Orientation::Vertical
-                        }
-                    );
-                    let viewport = s.flow_bounds().unwrap();
-                    assert!(viewport.size.width >= px(720.));
-                    let extent = s.scroll.max_offset();
-                    let row = px(s.row_height());
-                    let (span, maximum) = if horizontal {
-                        (viewport.size.width, extent.x)
+            let (reset, before, selected, wire, history) = studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                assert_eq!(
+                    draft.editor().orientation(),
+                    if horizontal {
+                        Orientation::Horizontal
                     } else {
-                        (viewport.size.height, extent.y)
-                    };
-                    assert!(maximum > span);
-                    (
-                        s.navigation.zoom_reset.get().unwrap().clone(),
-                        s.camera_pose(),
-                        draft.selected.clone(),
-                        draft.portable_test_wire().unwrap(),
-                        draft.editor().history_state(),
-                        -(span - 2. * row).max(row),
-                        -maximum,
-                    )
-                });
+                        Orientation::Vertical
+                    }
+                );
+                let viewport = s.flow_bounds().unwrap();
+                assert!(viewport.size.width >= px(720.));
+                (
+                    s.navigation.zoom_reset.get().unwrap().clone(),
+                    s.camera_pose(),
+                    draft.selected.clone(),
+                    draft.portable_test_wire().unwrap(),
+                    draft.editor().history_state(),
+                )
+            });
 
             cx.update(|window, app| window.focus(&reset, app));
             draw(cx);
-            // The overview trigger precedes the enabled Zoom Out and the
-            // zoom readout. Deliberately enter the map by keyboard, not click.
-            cx.simulate_keystrokes("shift-tab shift-tab");
-            draw(cx);
+            // The overview trigger is in the framing group, before the zoom
+            // group and its readout. Deliberately enter the map by keyboard, not click.
+            for _ in 0..8 {
+                cx.simulate_keystrokes("shift-tab");
+                draw(cx);
+                if studio.update_in(cx, |s, w, _| s.navigation.overview.toggle_is_focused(w)) {
+                    break;
+                }
+            }
+            studio.update_in(cx, |s, w, _| {
+                assert!(s.navigation.overview.toggle_is_focused(w));
+            });
             let enter = gpui::Keystroke::parse("enter").unwrap();
             cx.simulate_event(KeyDownEvent {
                 keystroke: enter.clone(),
@@ -3650,7 +4015,23 @@ mod selection_fit_tests {
             assert!(cx.debug_bounds("flowchart-overview-map").is_none());
             cx.simulate_event(gpui::KeyUpEvent { keystroke: enter });
             draw(cx);
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.draw(c).clear(c);
+            });
             assert!(cx.debug_bounds("flowchart-overview-map").is_some());
+            let (page, last) = studio.read_with(cx, |s, _| {
+                let viewport = s.flow_bounds().unwrap();
+                let extent = s.scroll.max_offset();
+                let row = px(s.row_height());
+                let (span, maximum) = if horizontal {
+                    (viewport.size.width, extent.x)
+                } else {
+                    (viewport.size.height, extent.y)
+                };
+                assert!(maximum > span);
+                (-(span - 2. * row).max(row), -maximum)
+            });
             let map_focus = cx.update(|w, c| w.focused(c).unwrap());
             let at = |axis| {
                 if horizontal {
@@ -3864,8 +4245,8 @@ mod selection_fit_tests {
                     .current_fit_block_bounds(&p, w, c)
                     .expect("native branch measurements");
                 assert!(
-                    block.size.height * MIN > viewport.size.height - px(16.)
-                        || block.size.width * MIN > viewport.size.width - px(16.)
+                    block.size.height * READABLE_FIT_MIN > viewport.size.height - px(16.)
+                        || block.size.width * READABLE_FIT_MIN > viewport.size.width - px(16.)
                 );
                 let selection = s
                     .current_fit_selection_bounds(&p.source, w, c)
@@ -3890,7 +4271,7 @@ mod selection_fit_tests {
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
-                    s.camera == Camera::Manual(MIN),
+                    s.camera == Camera::Manual(READABLE_FIT_MIN),
                     "OVERSIZED_NATIVE_FIT_BLOCK_SILENT_NOOP"
                 );
                 let card = s.canvas_controls.borrow()[&format!("node-{BLOCK_TAIL}")]
@@ -3903,7 +4284,10 @@ mod selection_fit_tests {
                 } else {
                     "Block too large to fit"
                 };
-                assert!(s.status_text().contains(feedback));
+                let (message, partial) = s
+                    .current_local_fit_feedback(c)
+                    .expect("R4 local fit feedback");
+                assert!(partial && message.contains(feedback));
             });
             let reset = cx
                 .debug_bounds("view.return-from-local-fit")
@@ -3922,6 +4306,85 @@ mod selection_fit_tests {
                 assert_eq!(d.is_dirty(), dirty_before);
                 assert_eq!(d.editor().undo_depth(), undo_before);
             });
+        }
+    }
+
+    #[gpui::test]
+    fn r4_local_readable_fit_raises_manual_floor_and_returns_exact_camera(cx: &mut TestAppContext) {
+        for compact in [false, true] {
+            let (studio, test) = mount_block_with_len(cx, compact, 76);
+            if compact {
+                test.simulate_resize(size(px(640.), px(480.)));
+                draw(test);
+            }
+            for _ in 0..6 {
+                test.dispatch_action(ZoomOut);
+                draw(test);
+            }
+            let (before, wire, history, selected) = test.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(s.camera == Camera::Manual(MIN));
+                (
+                    s.camera_pose(),
+                    d.portable_test_wire().unwrap(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            let fit = test
+                .debug_bounds("view.fit-selection")
+                .expect("real selection framing button");
+            test.simulate_click(fit.center(), Default::default());
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                assert!(s.camera == Camera::Manual(READABLE_FIT_MIN));
+                let card = s.canvas_controls.borrow()[&format!("node-{BLOCK_TAIL}")]
+                    .bounds
+                    .get();
+                assert!(s.flow_bounds().unwrap().contains(&card.center()));
+                assert!(
+                    s.current_local_fit_feedback(c)
+                        .is_some_and(|(_, partial)| !partial)
+                );
+            });
+            assert!(test.debug_bounds("readable-fit-feedback").is_some());
+            let block = test
+                .debug_bounds("view.fit-current-block")
+                .expect("real current block framing");
+            test.simulate_click(block.center(), Default::default());
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let card = s.canvas_controls.borrow()[&format!("node-{BLOCK_TAIL}")]
+                    .bounds
+                    .get();
+                assert!(s.camera == Camera::Manual(READABLE_FIT_MIN));
+                assert!(s.flow_bounds().unwrap().contains(&card.center()));
+                assert!(
+                    s.current_local_fit_feedback(c)
+                        .is_some_and(|(_, partial)| partial)
+                );
+                assert_eq!(d.portable_test_wire().unwrap(), wire);
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.selected, selected);
+            });
+            let ret = test
+                .debug_bounds("view.return-from-local-fit")
+                .expect("real exact prior manual pose");
+            test.simulate_click(ret.center(), Default::default());
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                assert!(s.camera_pose() == before);
+                assert!(s.current_local_fit_feedback(c).is_none());
+            });
+            assert!(test.debug_bounds("readable-fit-feedback").is_none());
+            test.simulate_keystrokes("alt-3");
+            draw(test);
+            assert!(test.debug_bounds("readable-fit-feedback").is_none());
         }
     }
 
@@ -4537,11 +5000,19 @@ mod r3_aperture_producer_witness {
                     s.navigation.extent.get(),
                     (pane.size.width.into(), pane.size.height.into())
                 ),
-                MIN
+                READABLE_FIT_MIN
             );
             assert!(remaining.x > px(32.) || remaining.y > px(32.));
             let receipt = s.navigation.fit_return.borrow().clone().unwrap();
-            assert!(s.fit_return_is_current(&receipt, c) && receipt.focus.is_rendered(w));
+            assert!(
+                s.fit_return_is_current(&receipt, c),
+                "Fit Return receipt must still match the exact draft, viewport and pose"
+            );
+            assert!(
+                receipt.focus.is_rendered(w),
+                "R4 compact Return must be mounted; camera aperture {:?}",
+                pane.size
+            );
             assert!(receipt.before == before);
             (s.camera_pose(), pane.center(), receipt, w.focused(c))
         });
@@ -4603,7 +5074,16 @@ mod r3_aperture_producer_witness {
                         node["aria"]["role"] == "Button" && node["aria"]["label"] == action
                     })
             };
+            // R4 automatic Fit remains 75%; four explicit manual wheel
+            // steps still reach the established 40% hard zoom floor.
+            for _ in 0..4 {
+                test.simulate_event(control_scroll_delta(scene.wheel_target, -1.));
+                draw(test);
+            }
             test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.camera == Camera::Manual(MIN));
+                assert!(s.navigation.fit_return.borrow().is_none());
                 assert!(
                     has_status(w, low, locale.label(Msg::ZoomOut)),
                     "AT_MINIMUM_ZOOM_INACTIVE_CONTROL_IS_STILL_A_BUTTON"
@@ -4613,7 +5093,11 @@ mod r3_aperture_producer_witness {
             draw(test);
             test.simulate_keystrokes("shift-tab");
             draw(test);
-            test.update(|w, _| assert!(scene.receipt.focus.is_focused(w)));
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.navigation.zoom_out.get().is_none_or(|f| !f.is_focused(w)));
+                assert!(!scene.receipt.focus.is_focused(w));
+            });
 
             // Real wheel operations bring the viewport to exactly 190%.
             for _ in 0..15 {
@@ -4626,7 +5110,10 @@ mod r3_aperture_producer_witness {
                 w.focus(&readout, c);
             });
             draw(test);
-            test.simulate_keystrokes("tab");
+            // Wide bars place 1:1 after Zoom In. The compact percentage
+            // remains the reset button between Zoom Out and Zoom In.
+            let wide = test.debug_bounds("camera-footer").unwrap().size.width >= px(440.);
+            test.simulate_keystrokes(if wide { "shift-tab" } else { "tab" });
             draw(test);
             test.update(|w, _| {
                 let tree: serde_json::Value =
@@ -4662,7 +5149,7 @@ mod r3_aperture_producer_witness {
     }
 
     #[gpui::test]
-    fn rejected_zoom_out_at_real_fit_floor_keeps_usable_exact_return(cx: &mut TestAppContext) {
+    fn readable_fit_preserves_exact_return_until_explicit_manual_steering(cx: &mut TestAppContext) {
         cx.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
@@ -4670,18 +5157,25 @@ mod r3_aperture_producer_witness {
         });
         for (locale, compact) in [(Locale::En, false), (Locale::Vi, true)] {
             let (studio, test, scene) = open_real_fit_floor(cx, locale, compact);
-            test.simulate_event(control_scroll_delta(scene.wheel_target, -1.));
-            draw(test);
             test.update(|w, c| {
                 let s = studio.read(c);
                 assert!(
                     s.camera_pose() == scene.floor
-                        && s.navigation.fit_return.borrow().as_ref().is_some_and(|r| Rc::ptr_eq(r, &scene.receipt)),
-                    "A101_INTENDED_STOCK_RED: blocked Control+wheel at the 40% floor retired a live Return or changed Fit mode"
+                        && s.navigation
+                            .fit_return
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|r| Rc::ptr_eq(r, &scene.receipt))
                 );
                 assert_eq!(w.focused(c), scene.floor_focus);
             });
+            assert!(test.debug_bounds("readable-fit-feedback").is_some());
+            assert!(test.debug_bounds("flowchart-overview-map").is_none());
             let ret = test.debug_bounds("view.return-from-local-fit").unwrap();
+            assert!(ret.size.width >= px(28.) && ret.size.height >= px(28.));
+            let bar = test.debug_bounds("camera-footer").unwrap();
+            let pane = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
+            assert!(bar.left() >= pane.left() && bar.right() <= pane.right());
             test.simulate_click(ret.center(), Default::default());
             draw(test);
             assert!(test.debug_bounds("view.return-from-local-fit").is_none());
@@ -4700,6 +5194,17 @@ mod r3_aperture_producer_witness {
                 assert_eq!(d.editor().history_state(), scene.history);
                 assert_eq!(d.editor().undo_depth(), 0);
             });
+            let fit = test.debug_bounds("view.fit").unwrap();
+            test.simulate_click(fit.center(), Default::default());
+            draw(test);
+            test.simulate_event(control_scroll_delta(scene.wheel_target, -1.));
+            draw(test);
+            test.update(|_, c| {
+                let s = studio.read(c);
+                assert!(s.camera == Camera::Manual(0.65));
+                assert!(s.navigation.fit_return.borrow().is_none());
+            });
+            assert!(test.debug_bounds("readable-fit-feedback").is_none());
         }
     }
 
@@ -4719,12 +5224,367 @@ mod r3_aperture_producer_witness {
         test.update(|_, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            assert!(matches!(s.camera, Camera::Manual(0.5)));
+            assert!(s.camera == Camera::Manual(0.85));
             assert!(s.navigation.fit_return.borrow().is_none());
             assert_eq!(d.selected.as_ref(), Some(&scene.selected));
             assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
             assert_eq!(d.editor().history_state(), scene.history);
         });
+    }
+
+    #[gpui::test]
+    fn r4_readable_fit_keeps_midsize_overview_explicit_and_floating(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test, scene) = open_real_fit_floor(cx, locale, true);
+            test.simulate_resize(size(px(640.), px(480.)));
+            draw(test);
+            draw(test);
+            let aperture = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
+            assert!(aperture.size.width >= px(461.) && aperture.size.width <= px(820.));
+            assert!(test.debug_bounds("readable-fit-feedback").is_some());
+            assert!(test.debug_bounds("flowchart-overview-map").is_none());
+            let toggle = test
+                .debug_bounds("flowchart-overview-toggle")
+                .expect("R4 middle width Overview");
+            test.simulate_click(toggle.center(), Default::default());
+            draw(test);
+            let map = test
+                .debug_bounds("flowchart-overview-map")
+                .expect("actual floating map");
+            assert_eq!(map.size.width, px(188.));
+            assert!(aperture.contains(&map.center()) && map.right() <= aperture.right());
+            test.update(|w,c| {
+                let s=studio.read(c);
+                assert!(s.camera==Camera::Fit);
+                assert_eq!(s.flow_bounds(),Some(aperture),"floating map may not narrow the graph");
+                assert!(s.camera_pose()==scene.floor);
+                let tree:serde_json::Value=serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let label=locale.label(Msg::Source(
+                    "Workflow too large to show whole at a readable size. Open Overview to see all of it.",
+                    "Quy trình quá lớn để hiện trọn ở cỡ dễ đọc. Mở Tổng quan để xem toàn bộ.",
+                ));
+                assert!(tree["nodes"].as_object().unwrap().values().any(|node|
+                    node["aria"]["role"]=="Status" && node["aria"]["label"]==label));
+            });
+            test.simulate_keystrokes("escape");
+            draw(test);
+            assert!(test.debug_bounds("flowchart-overview-map").is_none());
+            test.simulate_keystrokes("alt-3");
+            draw(test);
+            assert!(test.debug_bounds("readable-fit-feedback").is_none());
+            assert!(test.debug_bounds("flowchart-overview-toggle").is_none());
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.portable_test_wire().unwrap(), scene.wire);
+                assert_eq!(d.editor().history_state(), scene.history);
+                assert_eq!(d.selected.as_ref(), Some(&scene.selected));
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn r4_small_overview_is_non_occluding_bottom_strip_with_exact_search_return(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test, _) = open_real_fit_floor(cx, locale, true);
+            test.simulate_resize(size(px(420.), px(520.)));
+            draw(test);
+            draw(test);
+            test.update(|w, c| {
+                let focus = studio.read(c).focus.clone();
+                w.focus(&focus, c);
+            });
+            test.simulate_keystrokes("home");
+            draw(test);
+            let (original, wire, history, selected, pose) = test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let aperture = s.flow_bounds().unwrap();
+                assert!(aperture.size.width <= px(460.) && aperture.size.height >= px(192.));
+                let card = &s.canvas_controls.borrow()["node-wheel-floor-if"];
+                assert!(card.focus.is_focused(w) && aperture.contains(&card.bounds.get().center()));
+                (
+                    aperture,
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                    s.camera_pose(),
+                )
+            });
+            let toggle = test
+                .debug_bounds("flowchart-overview-toggle")
+                .expect("small Overview explicit");
+            assert!(
+                test.debug_bounds("flowchart-overview-bottom-strip")
+                    .is_none()
+            );
+            test.simulate_click(toggle.center(), Default::default());
+            for _ in 0..3 {
+                test.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.draw(c).clear(c);
+                });
+            }
+            let strip = test
+                .debug_bounds("flowchart-overview-bottom-strip")
+                .expect("actual small docked strip");
+            let map = test
+                .debug_bounds("flowchart-overview-map")
+                .expect("small map");
+            let graph = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
+            assert_eq!(strip.size.height, px(128.));
+            assert_eq!(map.size, size(px(155.), px(116.)));
+            assert_eq!(graph.size.width, original.size.width);
+            assert_eq!(graph.size.height + strip.size.height, original.size.height);
+            assert!(strip.top() >= graph.bottom() && strip.contains(&map.center()));
+            test.simulate_keystrokes("right");
+            draw(test);
+            let explored = studio.read_with(test, |s, _| s.camera_pose());
+            assert!(explored.offset != pose.offset && explored.camera == pose.camera);
+            test.simulate_keystrokes("ctrl-k");
+            draw(test);
+            assert!(test.debug_bounds("command-palette").is_some());
+            assert!(test.debug_bounds("flowchart-overview-map").is_none());
+            assert_eq!(studio.read_with(test, |s, _| s.flow_bounds()), Some(graph));
+            test.simulate_keystrokes("escape");
+            draw(test);
+            draw(test);
+            assert!(
+                test.debug_bounds("flowchart-overview-bottom-strip")
+                    .is_some()
+            );
+            assert!(studio.read_with(test, |s, _| s.camera_pose()) == explored);
+            test.simulate_keystrokes("ctrl-enter");
+            for _ in 0..3 {
+                test.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    w.draw(c).clear(c);
+                });
+            }
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(s.flow_bounds(), Some(original));
+                assert!(s.camera_pose() == pose);
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.selected, selected);
+                assert!(
+                    s.canvas_controls.borrow()["node-wheel-floor-if"]
+                        .focus
+                        .is_focused(w)
+                );
+            });
+            assert!(
+                test.debug_bounds("flowchart-overview-bottom-strip")
+                    .is_none()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn r4_wide_overview_is_actual_side_column_preserving_selection_search_and_return(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, test, _) = open_real_fit_floor(cx, locale, false);
+            test.update(|w, c| {
+                let focus = studio.read(c).focus.clone();
+                w.focus(&focus, c);
+            });
+            test.simulate_keystrokes("home");
+            draw(test);
+            let (before, pose, wire, history, selected) = test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let area = s.flow_bounds().unwrap();
+                assert!(area.size.width >= px(821.));
+                let card = &s.canvas_controls.borrow()["node-wheel-floor-if"];
+                assert!(card.focus.is_focused(w) && area.contains(&card.bounds.get().center()));
+                (
+                    area,
+                    s.camera_pose(),
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            assert!(
+                test.debug_bounds("flowchart-overview-side-column")
+                    .is_none()
+            );
+            let opener = test
+                .debug_bounds("flowchart-overview-toggle")
+                .unwrap()
+                .center();
+            test.simulate_click(opener, Default::default());
+            let settle = |test: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    test.update(|w, c| {
+                        w.simulate_next_frame(c);
+                        w.draw(c).clear(c);
+                    });
+                }
+            };
+            settle(test);
+            let column = test
+                .debug_bounds("flowchart-overview-side-column")
+                .expect("native side column");
+            let map = test
+                .debug_bounds("flowchart-overview-map")
+                .expect("native side map");
+            let graph = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
+            assert_eq!(column.size.width, px(222.));
+            assert_eq!(graph.size.width + column.size.width, before.size.width);
+            assert_eq!(graph.size.height, before.size.height);
+            assert!(column.left() >= graph.right() && column.contains(&map.center()));
+            test.simulate_keystrokes("pagedown");
+            settle(test);
+            let explored = studio.read_with(test, |s, _| s.camera_pose());
+            assert!(explored.offset.y < pose.offset.y && explored.camera == pose.camera);
+            test.simulate_keystrokes("ctrl-k");
+            settle(test);
+            assert!(test.debug_bounds("command-palette").is_some());
+            assert!(test.debug_bounds("flowchart-overview-map").is_none());
+            assert_eq!(studio.read_with(test, |s, _| s.flow_bounds()), Some(graph));
+            test.simulate_keystrokes("escape");
+            settle(test);
+            assert!(
+                test.debug_bounds("flowchart-overview-side-column")
+                    .is_some()
+            );
+            assert!(studio.read_with(test, |s, _| s.camera_pose()) == explored);
+            test.simulate_keystrokes("ctrl-enter");
+            settle(test);
+            assert!(
+                test.debug_bounds("flowchart-overview-side-column")
+                    .is_none()
+            );
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert_eq!(s.flow_bounds(), Some(before));
+                assert!(s.camera_pose() == pose);
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().history_state(), history);
+                assert_eq!(d.selected, selected);
+                assert!(
+                    s.canvas_controls.borrow()["node-wheel-floor-if"]
+                        .focus
+                        .is_focused(w)
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn r4_compact_continuation_reveals_real_terminal_without_changing_selection_or_zoom(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+        });
+        for (locale, keys) in [(Locale::En, "alt-1 ctrl-0"), (Locale::Vi, "alt-2 ctrl-0")] {
+            let fixture = WorkflowDocument::new(
+                Id::new("compact-continuation").unwrap(),
+                0,
+                (0..12)
+                    .map(|i| Node::Action {
+                        id: Id::new(&format!("continuation-{i:02}")).unwrap(),
+                        action: Action::Log {
+                            message: "Authored step".into(),
+                        },
+                    })
+                    .collect(),
+            )
+            .unwrap();
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(640.), px(430.)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, c| {
+                let mut d = Draft::new(WorkflowDraft::new(
+                    "Compact continuation",
+                    EditorSession::new(fixture),
+                ));
+                d.selected = Some(Id::new("continuation-00").unwrap());
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+                w.activate_window();
+            });
+            test.simulate_keystrokes(keys);
+            draw(test);
+            let (pose, selected, wire, history, vertical) = studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert!(s.camera == Camera::Actual && d.view == View::Flowchart);
+                (
+                    s.camera_pose(),
+                    d.selected.clone(),
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.editor().orientation() == Orientation::Vertical,
+                )
+            });
+            let header = test.debug_bounds("designer-canvas-header").unwrap();
+            let control = test
+                .debug_bounds("compact-flow-continuation")
+                .expect("actual compact boundary affordance");
+            assert!(header.contains(&control.center()));
+            test.simulate_click(control.center(), Default::default());
+            draw(test);
+            let terminal = test.debug_bounds("flowchart-end").unwrap();
+            test.update(|_, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                let aperture = s.flow_bounds().unwrap();
+                let after = s.camera_pose();
+                let max = s.scroll.max_offset();
+                assert!(after.camera == pose.camera);
+                if vertical {
+                    assert_eq!(after.offset.x, pose.offset.x);
+                    assert!((after.offset.y + max.y).abs() <= px(0.1));
+                    assert!(
+                        terminal.center().y <= aperture.bottom()
+                            && terminal.center().y >= aperture.top()
+                    );
+                } else {
+                    assert_eq!(after.offset.y, pose.offset.y);
+                    assert!((after.offset.x + max.x).abs() <= px(0.1));
+                    assert!(
+                        terminal.center().x <= aperture.right()
+                            && terminal.center().x >= aperture.left()
+                    );
+                }
+                assert_eq!(d.selected, selected);
+                assert_eq!(d.workflow_bytes(), wire);
+                assert_eq!(d.editor().history_state(), history);
+            });
+            let return_control = test.debug_bounds("compact-flow-continuation").unwrap();
+            test.simulate_click(return_control.center(), Default::default());
+            draw(test);
+            studio.read_with(test, |s, _| {
+                let p = s.camera_pose();
+                assert!(p.camera == pose.camera);
+                assert_eq!(if vertical { p.offset.y } else { p.offset.x }, px(0.));
+            });
+        }
     }
 
     #[gpui::test]

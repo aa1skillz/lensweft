@@ -156,7 +156,19 @@ impl Studio {
             window.prevent_default();
             anchor.and_then(|id| sequence_peer(draft, id, key == "down"))
         } else {
-            destination(draft.document().body(), anchor, key).cloned()
+            self.steps_scroll_rows
+                .borrow()
+                .as_ref()
+                .and_then(|rows| {
+                    rows.destination(
+                        &self.document_session,
+                        draft,
+                        self.scroll.children_count(),
+                        anchor,
+                        key,
+                    )
+                })
+                .unwrap_or_else(|| destination(draft.document().body(), anchor, key).cloned())
         };
         let Some(id) = id else {
             // An authored sequence boundary must not fall through to normal
@@ -191,7 +203,7 @@ impl Studio {
         draft.selected = Some(id.clone());
         drop(controls);
         if let Some(child) = return_child {
-            self.remember_branch_caller(child, id);
+            self.remember_branch_caller(child, id.clone());
         } else {
             self.retire_branch_caller();
         }
@@ -202,7 +214,9 @@ impl Studio {
         // No structural edit: like Tab, the current bounds are already valid.
         // Reveal now; a deferred scroll could lag behind repeated key presses.
         window.focus(&target.focus, cx);
-        self.reveal(target.bounds.get(), window);
+        if !self.reveal_indexed_steps_row(&id, window) {
+            self.reveal(target.bounds.get(), window);
+        }
         cx.notify();
         true
     }

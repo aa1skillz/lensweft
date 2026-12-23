@@ -2,6 +2,19 @@
 //! A heading never opens a chooser or edits the workflow itself.
 use super::*;
 
+// Count only the authored direct children in this exact arm, including
+// nested controlling Ifs as one step. This is not an execution prediction
+// or a recursively aggregated workflow count.
+fn branch_summary(locale: Locale, count: usize) -> (String, String) {
+    match (locale, count) {
+        (Locale::En, 0) => ("Empty".into(), "Empty branch".into()),
+        (Locale::Vi, 0) => ("Trống".into(), "Nhánh trống".into()),
+        (Locale::En, 1) => ("1 step".into(), "1 direct step".into()),
+        (Locale::En, n) => (format!("{n} steps"), format!("{n} direct steps")),
+        (Locale::Vi, n) => (format!("{n} bước"), format!("{n} bước trực tiếp")),
+    }
+}
+
 impl Studio {
     pub(super) fn steps_branch_heading(
         &self,
@@ -16,6 +29,11 @@ impl Studio {
         let (button, source) = self.canvas_control(heading_id.clone(), None, theme, cx);
         let pin = std::rc::Rc::new(DraftPin::for_draft(&self.document_session, draft));
         let label = self.locale.label(sequence.name());
+        let (summary, summary_detail) = branch_summary(self.locale, sequence.nodes.len());
+        let a11y = format!("{label} · {summary_detail}");
+        let caption_id = format!("{heading_id}-caption");
+        let summary_id = format!("{heading_id}-summary");
+        let guide_id = format!("{heading_id}-guide");
         let mut sibling = gap.clone();
         let sibling = sibling
             .slot
@@ -64,6 +82,7 @@ impl Studio {
             |(_, shortcuts, hint, _)| (*shortcuts, *hint),
         );
         let hint = self.locale.label(hint);
+        let tooltip = format!("{a11y} · {hint}");
         let navigation_pin = pin.clone();
         let navigation_focus = source.focus.clone();
         let transfer = move |studio: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
@@ -73,16 +92,45 @@ impl Studio {
         button
             .debug_selector(move || heading_id.clone())
             .key_context("ActivateChoice")
-            .aria_label(label)
+            .aria_label(a11y)
             .aria_description(hint)
             .aria_keyshortcuts(shortcuts)
-            .tooltip(commands::tip(theme, hint))
+            .tooltip(commands::tip(theme, &tooltip))
             .h(px(self.row_height()))
             .px_1()
+            .gap_1()
             .min_w_0()
-            .text_size(px(metrics::CAPTION))
+            .text_size(px(11.))
             .text_color(rgb(theme.muted))
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .id(guide_id.clone())
+                    .debug_selector(move || guide_id)
+                    .flex_none()
+                    .w(px(10.))
+                    .h(px(1.))
+                    .bg(rgb(theme.edge)),
+            )
+            .child(
+                div()
+                    .id(caption_id.clone())
+                    .debug_selector(move || caption_id)
+                    .min_w_0()
+                    .flex_none()
+                    .max_w(gpui::relative(0.60))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(summary_id.clone())
+                    .debug_selector(move || summary_id)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(summary),
+            )
             .child(Icon::Right.glyph(theme.accent).size(px(12.)))
             .on_action(cx.listener(move |studio, _: &ActivateChoice, w, cx| {
                 key_transfer(studio, w, cx);
@@ -165,6 +213,135 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+    #[gpui::test]
+    fn r4_steps_branch_heading_distinguishes_authored_direct_count_and_empty_arm(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let id = |s| Id::new(s).unwrap();
+        let fixture = WorkflowDocument::new(
+            id("r4-heading-density"),
+            0,
+            vec![Node::If {
+                id: id("outer"),
+                condition: true,
+                then_body: vec![Node::If {
+                    id: id("inner"),
+                    condition: true,
+                    then_body: vec![Node::Action {
+                        id: id("inner-log"),
+                        action: Action::Log {
+                            message: "Nested".into(),
+                        },
+                    }],
+                    else_body: vec![],
+                }],
+                else_body: vec![],
+            }],
+        )
+        .unwrap();
+        for (locale, width, height) in [(Locale::En, 1320., 740.), (Locale::Vi, 352., 490.)] {
+            let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+            test.simulate_resize(size(px(width), px(height)));
+            test.simulate_accessibility_activation();
+            studio.update_in(test, |s, w, c| {
+                let mut d = Draft::new(WorkflowDraft::new(
+                    "Branch density",
+                    EditorSession::new(fixture.clone()),
+                ));
+                d.select_view(View::Steps);
+                d.selected = Some(id("inner-log"));
+                s.locale = locale;
+                s.apply_theme(locale == Locale::Vi, c);
+                s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+                w.activate_window();
+            });
+            test.run_until_parked();
+            test.update(|w, c| w.draw(c).clear(c));
+            let guide = test
+                .debug_bounds("steps-heading-insert/outer/then/inner/else/~-guide")
+                .unwrap();
+            let caption = test
+                .debug_bounds("steps-heading-insert/outer/then/inner/else/~-caption")
+                .unwrap();
+            let summary = test
+                .debug_bounds("steps-heading-insert/outer/then/inner/else/~-summary")
+                .unwrap();
+            assert_eq!((guide.size.width, guide.size.height), (px(10.), px(1.)));
+            assert!(guide.right() <= caption.left() && caption.right() <= summary.left());
+            let before = studio.update_in(test, |s, w, c| {
+                let d = s.document.editable().unwrap();
+                let controls = s.canvas_controls.borrow();
+                let source = &controls["steps-heading-insert/outer/then/inner/else/~"];
+                w.focus(&source.focus, c);
+                s.reveal(source.bounds.get(), w);
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                )
+            });
+            test.run_until_parked();
+            test.update(|w, c| w.draw(c).clear(c));
+            test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap();
+                let inner_empty = format!(
+                    "{} · {}",
+                    locale.label(Msg::ElseBranch),
+                    branch_summary(locale, 0).1
+                );
+                let direct = format!(
+                    "{} · {}",
+                    locale.label(Msg::ThenBranch),
+                    branch_summary(locale, 1).1
+                );
+                for name in [inner_empty, direct] {
+                    assert!(
+                        nodes
+                            .values()
+                            .any(|n| n["aria"]["label"].as_str() == Some(name.as_str())),
+                        "actual authored branch caption missing: {name}"
+                    );
+                }
+            });
+            let heading = studio.read_with(test, |s, _| {
+                s.canvas_controls.borrow()["steps-heading-insert/outer/then/inner/else/~"]
+                    .bounds
+                    .get()
+            });
+            test.simulate_click(heading.center(), Default::default());
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.draw(c).clear(c);
+            });
+            test.update(|w, c| {
+                let s = studio.read(c);
+                let d = s.document.editable().unwrap();
+                assert!(
+                    s.canvas_controls.borrow()["insert/outer/then/inner/else/~"]
+                        .focus
+                        .is_focused(w)
+                );
+                assert!(s.picker.is_none());
+                assert_eq!(
+                    (
+                        d.workflow_bytes(),
+                        d.editor().history_state(),
+                        d.selected.clone()
+                    ),
+                    before
+                );
+            });
+        }
+    }
 
     #[gpui::test]
     fn steps_arm_headings_reveal_exact_gap_without_opening_or_editing(cx: &mut TestAppContext) {

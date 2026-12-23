@@ -6,7 +6,10 @@ use std::collections::{HashMap, HashSet};
 
 mod action;
 mod date;
+mod edit_fields;
+pub use edit_fields::{DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS};
 mod prior_text;
+mod saved_local;
 pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
     excel_read_file_v1_fields, file_copy_authoring_fields, file_list_authoring_fields,
@@ -18,7 +21,8 @@ pub use action::{
 };
 pub use date::Date;
 pub mod numeric_draft;
-pub use prior_text::PriorTextTarget;
+pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
+pub use saved_local::saved_local_output_type;
 pub mod workflow;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -162,6 +166,24 @@ pub enum Command {
         revision: u64,
         node_id: Id,
         binding: Binding,
+    },
+    /// Edit one shared directed field on two or more existing action nodes.
+    /// WorkflowDraft validates the whole candidate and publishes one Undo.
+    EditFields {
+        workflow: Id,
+        revision: u64,
+        edits: Vec<FieldEdit>,
+    },
+    /// Create one approved typed Local and rebind its exact saved output in
+    /// one revision and one Undo. No caller-supplied generic Binding is used.
+    SetBindingWithLocal {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        action: String,
+        version: u32,
+        output: String,
+        variable: Variable,
     },
     InsertAction {
         slot: InsertionSlot,
@@ -369,6 +391,14 @@ enum UndoEntry {
         node_id: Id,
         previous: Action,
     },
+    Fields {
+        previous: Vec<(Id, Action)>,
+    },
+    BindingWithLocal {
+        node_id: Id,
+        previous: Action,
+        local_id: Id,
+    },
 }
 
 fn text_insert_preflights_capacity_only(action: &Action) -> bool {
@@ -428,6 +458,11 @@ impl EditorSession {
         persisted_draft: bool,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
+        // Multi-step authoring requires the full persisted workflow encoder,
+        // not EditorSession's narrower extract-wire entry point.
+        if matches!(&command, Command::EditFields { .. }) && !persisted_draft {
+            return Err(EditError::InvalidBinding);
+        }
         // Keep the existing JSON wire guards and check these saved v1 edits
         // against the same encoder before committing any change or Undo entry.
         let wait_milliseconds = |id: &str, version| {
@@ -495,6 +530,10 @@ impl EditorSession {
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
+            Command::EditFields { .. } => true,
+            // This edit publishes a declaration and a binding atomically.
+            // Always validate complete workflow bytes and flow dependencies.
+            Command::SetBindingWithLocal { .. } => true,
             Command::InsertAction { action, .. } => {
                 (action.id(), action.version()) == ("data.extract_json", 1)
                     || (persisted_draft && text_insert_preflights_capacity_only(action))
@@ -589,6 +628,8 @@ impl EditorSession {
                     || saved_excel_read_field
                     || saved_request_input_field
                     || check_binding_edit(action.as_str(), *version)
+                    || action::file_list_saved_input_change(action, *version, change)
+                    || action::file_transfer_saved_input_change(action, *version, change)
                     || (persisted_draft
                         && (action.as_str(), *version) == ("csv.read", 1)
                         && match change {
@@ -814,6 +855,26 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.set_binding(node_id, binding)
+            }
+            Command::EditFields {
+                workflow,
+                revision,
+                edits,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.edit_fields(edits)
+            }
+            Command::SetBindingWithLocal {
+                workflow,
+                revision,
+                node_id,
+                action,
+                version,
+                output,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_binding_with_local(node_id, action, version, output, variable)
             }
             Command::DeclareWorkflowInput {
                 workflow,
@@ -1116,6 +1177,35 @@ impl EditorSession {
             }
             UndoEntry::Binding { node_id, previous } => {
                 action_mut(&mut self.document.body, node_id)?.clone_from(previous);
+            }
+            UndoEntry::Fields { previous } => {
+                // Check all targets before touching the first one.
+                for (node_id, _) in previous {
+                    action_mut(&mut self.document.body, node_id)?;
+                }
+                for (node_id, action) in previous {
+                    action_mut(&mut self.document.body, node_id)?.clone_from(action);
+                }
+            }
+            UndoEntry::BindingWithLocal {
+                node_id,
+                previous,
+                local_id,
+            } => {
+                // Later edits/declarations were already undone. Never restore
+                // a binding while removing the wrong declaration.
+                if self
+                    .document
+                    .variables
+                    .ordered
+                    .last()
+                    .map(|local| &local.id)
+                    != Some(local_id)
+                {
+                    return Err(EditError::InvalidScope);
+                }
+                action_mut(&mut self.document.body, node_id)?.clone_from(previous);
+                self.pop_local()?;
             }
         }
         self.document.revision = revision;

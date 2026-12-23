@@ -345,6 +345,16 @@ struct Block {
     kind: BlockKind,
 }
 enum BlockKind {
+    StackedIf {
+        head: Leaf,
+        cols: Vec<Column>,
+        bus: f64,
+        top: f64,
+        lower_bus: f64,
+        lower_top: f64,
+        join_bus: f64,
+        join: f64,
+    },
     Leaf(Leaf),
     Seq(Vec<Block>),
     Scope {
@@ -394,6 +404,7 @@ pub struct BlockTree {
 }
 
 struct Measure<'a> {
+    stack_if: bool,
     opts: &'a LayoutOpts,
     text: &'a dyn TextMeasure,
     d: Spacing,
@@ -567,6 +578,37 @@ impl Measure<'_> {
                 };
                 let bus = head.nm + d.gm / 2.;
                 let top = bus + d.gm / 2. + lm;
+                if self.stack_if && matches!(n.kind, Kind::If { .. }) {
+                    // Both subtrees share an axis. Reserve a dedicated return
+                    // gutter on each side, outside even a nested fork's buses.
+                    let left = cols
+                        .iter()
+                        .map(|c| c.subtree.ax)
+                        .fold(head.nc / 2., f64::max);
+                    let right = cols
+                        .iter()
+                        .map(|c| (c.subtree.cw - c.subtree.ax).max(self.label_cross(&c.label)))
+                        .fold(head.nc / 2., f64::max);
+                    let lower_bus = top + cols[0].subtree.mh + d.gm;
+                    let lower_top = lower_bus + d.gm / 2. + lm;
+                    let join_bus = lower_top + cols[1].subtree.mh + d.gm / 2.;
+                    let join = join_bus + d.gm / 2.;
+                    return Block {
+                        ax: left + d.gc,
+                        cw: left + right + 2. * d.gc,
+                        mh: join + 8.,
+                        kind: BlockKind::StackedIf {
+                            head,
+                            cols,
+                            bus,
+                            top,
+                            lower_bus,
+                            lower_top,
+                            join_bus,
+                            join,
+                        },
+                    };
+                }
                 let join_bus =
                     top + cols.iter().map(|c| c.subtree.mh).fold(0., f64::max) + d.gm / 2.;
                 let join = join_bus + d.gm / 2.;
@@ -706,7 +748,17 @@ impl Measure<'_> {
 }
 
 pub fn measure(body: &FlowView, opts: &LayoutOpts, text: &dyn TextMeasure) -> BlockTree {
+    measure_variant(body, opts, text, false)
+}
+
+fn measure_variant(
+    body: &FlowView,
+    opts: &LayoutOpts,
+    text: &dyn TextMeasure,
+    stack_if: bool,
+) -> BlockTree {
     let measure = Measure {
+        stack_if,
         opts,
         text,
         d: opts.density.spacing(),
@@ -895,6 +947,80 @@ impl Placement {
                 let r = self.place_block(inner, c0 + pad_c, m0 + pad_m, depth, opts);
                 self.scopes[index].members = r.members.clone();
                 r
+            }
+            BlockKind::StackedIf {
+                head,
+                cols,
+                bus,
+                top,
+                lower_bus,
+                lower_top,
+                join_bus,
+                join,
+            } => {
+                let h = self.node(head, ax - head.nc / 2., m0, depth, Some("branch"));
+                let j = self.join(&head.id, ax - 4., m0 + join, depth);
+                let mut members = h.members;
+                members.extend(j.members);
+                let mut arm = |col: &Column, at: f64| {
+                    self.place_block(&col.subtree, ax - col.subtree.ax, m0 + at, depth + 1, opts)
+                };
+                let upper = arm(&cols[0], *top);
+                let lower = arm(&cols[1], *lower_top);
+                members.extend(upper.members);
+                members.extend(lower.members);
+                let left = c0 + d.gc / 2.;
+                let right = c0 + block.cw - d.gc / 2.;
+                let start = (ax, m0 + head.nm);
+                let end = (ax, m0 + join);
+                let turn = m0 + lower_bus - d.gm / 2.;
+                self.wire(
+                    &head.id,
+                    &upper.entry.id,
+                    "branch",
+                    &[start, (ax, upper.entry.m)],
+                    Some((&cols[0].label, (ax, m0 + bus + 2.), false)),
+                );
+                self.wire(
+                    &upper.exit.id,
+                    &j.entry.id,
+                    "merge",
+                    &[
+                        (ax, upper.exit.m),
+                        (ax, turn),
+                        (right, turn),
+                        (right, m0 + join_bus),
+                        (ax, m0 + join_bus),
+                        end,
+                    ],
+                    None,
+                );
+                self.wire(
+                    &head.id,
+                    &lower.entry.id,
+                    "branch",
+                    &[
+                        start,
+                        (ax, m0 + bus),
+                        (left, m0 + bus),
+                        (left, m0 + lower_bus),
+                        (ax, m0 + lower_bus),
+                        (ax, lower.entry.m),
+                    ],
+                    Some((&cols[1].label, (ax, m0 + lower_bus + 2.), false)),
+                );
+                self.wire(
+                    &lower.exit.id,
+                    &j.entry.id,
+                    "merge",
+                    &[(ax, lower.exit.m), end],
+                    None,
+                );
+                Ports {
+                    entry: h.entry,
+                    exit: j.exit,
+                    members,
+                }
             }
             BlockKind::Branch {
                 head,
@@ -1163,7 +1289,11 @@ pub fn route(p: &Placement, text: &dyn TextMeasure) -> Vec<Edge> {
 }
 
 pub fn layout(body: &FlowView, opts: &LayoutOpts, text: &dyn TextMeasure) -> Layout {
-    let placement = place(&measure(body, opts, text));
+    routed_layout(&measure(body, opts, text), text)
+}
+
+fn routed_layout(tree: &BlockTree, text: &dyn TextMeasure) -> Layout {
+    let placement = place(tree);
     let edges = route(&placement, text);
     Layout {
         direction: placement.direction,

@@ -718,6 +718,22 @@ fn observed_outcome(outcome: &Outcome, locale: Locale) -> (Icon, String) {
     }
 }
 
+/// The fields and messages the draft still needs, in document order.
+pub(super) fn setup_issues(draft: &Draft, locale: Locale) -> Vec<(Option<Id>, String)> {
+    let found = Plan::diagnose(draft.document(), &[])
+        .err()
+        .unwrap_or_default();
+    found
+        .iter()
+        .map(|found| &found.problem)
+        .filter(|problem| ProblemGroup::for_problem(problem) == ProblemGroup::Setup)
+        .map(|problem| {
+            let (step, message) = issue(problem, locale);
+            (step.cloned(), message)
+        })
+        .collect()
+}
+
 fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
     let (id, message) = match problem {
         Problem::Empty => (None, locale.label(Msg::DraftEmpty)),

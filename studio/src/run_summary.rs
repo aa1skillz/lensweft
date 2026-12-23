@@ -1,0 +1,478 @@
+//! Exact authored step-state projection from one accepted terminal RunReport.
+use super::*;
+use lensweft_editor::Branch;
+
+const MAX_STEPS: usize = 256;
+
+#[derive(Clone, Copy, Default)]
+struct Facts {
+    started: bool,
+    completed: bool,
+    selected: Option<Branch>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Completed,
+    Failed,
+    Started,
+    SelectedOnly,
+    Rejected,
+    NotTaken,
+    NoEvent,
+}
+
+impl State {
+    fn label(self, locale: Locale) -> &'static str {
+        let (en, vi) = match self {
+            Self::Completed => ("Completed", "Đã hoàn tất"),
+            Self::Failed => (
+                "Started here; run failed before completion",
+                "Đã bắt đầu bước này; lượt chạy thất bại trước khi hoàn tất",
+            ),
+            Self::Started => (
+                "Observed start; no completion reported",
+                "Đã ghi nhận bắt đầu; chưa ghi nhận hoàn tất",
+            ),
+            Self::SelectedOnly => (
+                "Branch selection reported; no completion reported",
+                "Đã ghi nhận chọn nhánh; chưa ghi nhận hoàn tất",
+            ),
+            Self::Rejected => ("Rejected before execution", "Bị từ chối trước khi chạy"),
+            Self::NotTaken => (
+                "Branch not taken (selected other arm)",
+                "Không chọn nhánh này (đã chọn nhánh kia)",
+            ),
+            Self::NoEvent => ("No event reported", "Chưa ghi nhận sự kiện"),
+        };
+        locale.label(Msg::Source(en, vi))
+    }
+}
+
+impl State {
+    /// One short word at the row edge. The full sentence stays in the name.
+    fn word(self, locale: Locale) -> &'static str {
+        let (en, vi) = match self {
+            Self::Completed => ("Completed", "Hoàn tất"),
+            Self::Failed => ("Failed", "Thất bại"),
+            Self::Started => ("Not finished", "Chưa xong"),
+            Self::SelectedOnly => ("Branch reported", "Đã ghi nhận nhánh"),
+            Self::Rejected => ("Refused", "Bị từ chối"),
+            Self::NotTaken => ("Not taken", "Không chọn"),
+            Self::NoEvent => ("No event", "Không có sự kiện"),
+        };
+        locale.label(Msg::Source(en, vi))
+    }
+
+    fn glyph(self, theme: Theme) -> (Icon, u32) {
+        match self {
+            Self::Completed => TerminalMark::Completed.glyph(theme),
+            Self::Failed => TerminalMark::Failed.glyph(theme),
+            Self::Rejected => TerminalMark::Rejected.glyph(theme),
+            Self::NotTaken => TerminalMark::NotTaken.glyph(theme),
+            Self::Started => (Icon::Warning, theme.warning),
+            Self::SelectedOnly => (Icon::Branch, theme.muted),
+            Self::NoEvent => (Icon::Info, theme.muted),
+        }
+    }
+}
+
+/// The same Summary state powers both terminal rows and Designer badges.
+/// Started/SelectedOnly/NoEvent are deliberately not terminal outcome marks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::studio) enum TerminalMark {
+    Completed,
+    Failed,
+    Rejected,
+    NotTaken,
+}
+
+impl TerminalMark {
+    pub(in crate::studio) fn label(self, locale: Locale) -> &'static str {
+        match self {
+            Self::Completed => State::Completed,
+            Self::Failed => State::Failed,
+            Self::Rejected => State::Rejected,
+            Self::NotTaken => State::NotTaken,
+        }
+        .label(locale)
+    }
+
+    pub(in crate::studio) fn glyph(self, theme: Theme) -> (Icon, u32) {
+        match self {
+            Self::Completed => (Icon::Check, theme.success),
+            Self::Failed => (Icon::Close, theme.danger),
+            Self::Rejected => (Icon::Warning, theme.danger),
+            Self::NotTaken => (Icon::Stop, theme.muted),
+        }
+    }
+}
+
+pub(super) struct Step {
+    pub(super) id: Id,
+    pub(super) focus: FocusHandle,
+    title: String,
+    state: State,
+    selected: Option<Branch>,
+}
+pub(super) struct Summary {
+    pub(super) steps: Vec<Step>,
+    pub(super) scroll: ScrollHandle,
+    pub(super) revealed: Option<Id>,
+    truncated: bool,
+}
+
+impl Summary {
+    pub(super) fn capture(draft: &Draft, report: &RunReport, locale: Locale, c: &App) -> Self {
+        let mut facts = HashMap::<Id, Facts>::new();
+        for event in &report.events {
+            let entry = facts.entry(event.node.clone()).or_default();
+            match event.phase {
+                Phase::Started => entry.started = true,
+                Phase::Completed => entry.completed = true,
+                Phase::Selected(branch) => entry.selected = Some(branch),
+            }
+        }
+        // Runtime V1 executes one action at a time. Only a terminal
+        // Failed whose *last* recorded event is this Action's Started
+        // supplies a causal incomplete-action receipt. Ancestor If starts
+        // and other unfinished/no-event steps must not be marked failed.
+        let failed_action = matches!(
+            report.terminal,
+            lensweft_runtime::runtime_v1::Terminal::Failed(_)
+        )
+        .then(|| {
+            report
+                .events
+                .last()
+                .filter(|e| e.phase == Phase::Started)
+                .map(|e| &e.node)
+        })
+        .flatten();
+        struct Walk<'a> {
+            draft: &'a Draft,
+            report: &'a RunReport,
+            locale: Locale,
+            c: &'a App,
+            facts: HashMap<Id, Facts>,
+            failed_action: Option<&'a Id>,
+            steps: Vec<Step>,
+            truncated: bool,
+        }
+        impl Walk<'_> {
+            fn nodes(&mut self, nodes: &[Node], not_taken: bool) {
+                for node in nodes {
+                    if self.steps.len() >= MAX_STEPS {
+                        self.truncated = true;
+                        return;
+                    }
+                    let facts = self.facts.get(node.id()).copied().unwrap_or_default();
+                    let state = if self.report.rejected_node.as_ref() == Some(node.id()) {
+                        State::Rejected
+                    } else if facts.completed {
+                        State::Completed
+                    } else if facts.started
+                        && matches!(node, Node::Action { .. })
+                        && self.failed_action == Some(node.id())
+                    {
+                        State::Failed
+                    } else if facts.started {
+                        State::Started
+                    } else if facts.selected.is_some() {
+                        State::SelectedOnly
+                    } else if not_taken {
+                        State::NotTaken
+                    } else {
+                        State::NoEvent
+                    };
+                    self.steps.push(Step {
+                        id: node.id().clone(),
+                        focus: self.c.focus_handle().tab_stop(true),
+                        title: self.draft.localized_title(node, self.locale).to_owned(),
+                        state,
+                        selected: facts.selected,
+                    });
+                    if let Node::If {
+                        then_body,
+                        else_body,
+                        ..
+                    } = node
+                    {
+                        self.nodes(then_body, not_taken || facts.selected == Some(Branch::Else));
+                        self.nodes(else_body, not_taken || facts.selected == Some(Branch::Then));
+                    }
+                }
+            }
+        }
+        let mut walk = Walk {
+            draft,
+            report,
+            locale,
+            c,
+            facts,
+            failed_action,
+            steps: Vec::new(),
+            truncated: false,
+        };
+        walk.nodes(draft.document().body(), false);
+        Self {
+            steps: walk.steps,
+            scroll: ScrollHandle::new(),
+            revealed: None,
+            truncated: walk.truncated,
+        }
+    }
+
+    pub(super) fn titles(&self) -> Vec<(Id, String)> {
+        self.steps
+            .iter()
+            .map(|step| (step.id.clone(), step.title.clone()))
+            .collect()
+    }
+
+    pub(super) fn failed_step(&self) -> Option<&Id> {
+        self.steps
+            .iter()
+            .find(|step| matches!(step.state, State::Failed))
+            .map(|step| &step.id)
+    }
+
+    pub(super) fn terminal_mark(&self, node: &Id) -> Option<TerminalMark> {
+        match self.steps.iter().find(|step| &step.id == node)?.state {
+            State::Completed => Some(TerminalMark::Completed),
+            State::Failed => Some(TerminalMark::Failed),
+            State::Rejected => Some(TerminalMark::Rejected),
+            State::NotTaken => Some(TerminalMark::NotTaken),
+            State::Started | State::SelectedOnly | State::NoEvent => None,
+        }
+    }
+
+    pub(super) fn view(
+        &self,
+        studio: &Studio,
+        identity: RunIdentity,
+        w: &Window,
+        c: &Context<Studio>,
+    ) -> AnyElement {
+        let locale = studio.locale;
+        let theme = studio.theme();
+        let msg = |en, vi| locale.label(Msg::Source(en, vi));
+        let title = msg("Authored step states", "Trạng thái các bước đã soạn");
+        let mut rows = div()
+            .id("run-summary-step-rows")
+            .debug_selector(|| "run-summary-step-rows".into())
+            .role(Role::List)
+            .aria_label(title)
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .max_h(px(172.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll);
+        for (index, step) in self.steps.iter().enumerate() {
+            let state = step.state.label(locale);
+            let mut caption = format!(
+                "{} · {} · {} · {state}",
+                index + 1,
+                step.title,
+                step.id.as_str()
+            );
+            if let Some(branch) = step.selected {
+                caption.push_str(" · ");
+                caption.push_str(match branch {
+                    Branch::Then => msg("Then selected", "Đã chọn nhánh Thì"),
+                    Branch::Else => msg("Else selected", "Đã chọn nhánh Khác"),
+                });
+            }
+            if self.revealed.as_ref() == Some(&step.id) {
+                caption.push_str(" · ");
+                caption.push_str(msg("Shown in Designer", "Đã hiện trong trình thiết kế"));
+            }
+            let revealed = self.revealed.as_ref() == Some(&step.id);
+            let (icon, tone) = step.state.glyph(theme);
+            let cells = div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .min_w_0()
+                .gap_2()
+                .child(icon.glyph(tone))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(format!("{:02}", index + 1)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(step.title.clone()),
+                )
+                .when_some(step.selected, |row, branch| {
+                    row.child(run_rows::badge(
+                        theme,
+                        match branch {
+                            Branch::Then => msg("Then", "Thì"),
+                            Branch::Else => msg("Else", "Khác"),
+                        },
+                        theme.muted,
+                    ))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(step.state.word(locale)),
+                );
+            let selector = format!("run-summary-step-{}", step.id.as_str());
+            if studio.run_summary_reveal_bounds(&step.id, w).is_some() {
+                let node = step.id.clone();
+                let key_node = node.clone();
+                let focus = step.focus.clone();
+                let key_focus = focus.clone();
+                let click_focus = focus.clone();
+                let reveal = msg("Reveal in Designer", "Hiện trong trình thiết kế");
+                rows = rows.child(
+                    button(theme, (ElementId::from(&focus), "run-summary-step"))
+                        .debug_selector(move || selector.clone())
+                        .track_focus(&focus)
+                        .min_w_0()
+                        .w_full()
+                        .h(px(run_rows::ROW))
+                        .px_2()
+                        .when(revealed, |row| row.bg(rgb(theme.selection)))
+                        .aria_label(format!("{caption} · {reveal}"))
+                        .aria_keyshortcuts("Enter Space")
+                        .child(cells)
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .on_click(c.listener(move |s, _, w, c| {
+                            s.invoke_run_summary_reveal(identity, &node, &click_focus, w, c)
+                        }))
+                        .capture_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
+                            if key_focus.is_focused(w)
+                                && !e.keystroke.modifiers.modified()
+                                && matches!(e.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                w.prevent_default();
+                                c.stop_propagation();
+                                if !e.is_held {
+                                    s.invoke_run_summary_reveal(
+                                        identity, &key_node, &key_focus, w, c,
+                                    );
+                                }
+                            }
+                        })),
+                );
+            } else {
+                rows = rows.child(
+                    div()
+                        .id(selector.clone())
+                        .debug_selector(move || selector.clone())
+                        .role(Role::Label)
+                        .aria_label(caption)
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .h(px(run_rows::ROW))
+                        .px_2()
+                        .child(cells),
+                );
+            }
+        }
+        if self.steps.is_empty() {
+            rows = rows.child(div().child(msg("No authored steps", "Không có bước đã soạn")));
+        }
+        div()
+            .id("run-summary-steps")
+            .debug_selector(|| "run-summary-steps".into())
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(run_rows::heading(
+                theme,
+                msg("Steps", "Các bước"),
+                Some(msg("no timing reported", "không có thời gian")),
+            ))
+            .when(self.truncated, |group| {
+                group.child(msg(
+                    "Showing the first 256 authored steps",
+                    "Hiển thị 256 bước đầu tiên",
+                ))
+            })
+            .child(rows)
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_runtime::runtime_v1::{Event, Terminal};
+
+    #[gpui::test]
+    fn summary_projection_never_marks_unobserved_branch_not_taken_without_selected_event(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let draft = Draft::sample();
+        let id = |key| Id::new(key).unwrap();
+        let condition = id("intake_valid");
+        let mut report = RunReport {
+            workflow_id: draft.document().id().clone(),
+            revision: draft.document().revision(),
+            generation: 1,
+            terminal: Terminal::Succeeded,
+            rejected_node: None,
+            events: vec![
+                Event {
+                    node: condition.clone(),
+                    phase: Phase::Selected(Branch::Then),
+                },
+                Event {
+                    node: id("accepted"),
+                    phase: Phase::Completed,
+                },
+            ],
+            outputs: vec![],
+        };
+        cx.update(|c| {
+            let projected = Summary::capture(&draft, &report, Locale::En, c);
+            assert!(
+                projected
+                    .steps
+                    .iter()
+                    .any(|step| step.id == condition && step.state == State::SelectedOnly)
+            );
+            assert!(
+                projected
+                    .steps
+                    .iter()
+                    .any(|step| step.id == id("accepted") && step.state == State::Completed)
+            );
+            assert!(
+                projected
+                    .steps
+                    .iter()
+                    .any(|step| step.id == id("review") && step.state == State::NotTaken)
+            );
+        });
+        report.events.remove(0);
+        cx.update(|c| {
+            let projected = Summary::capture(&draft, &report, Locale::En, c);
+            assert!(
+                projected
+                    .steps
+                    .iter()
+                    .any(|step| step.id == condition && step.state == State::NoEvent)
+            );
+            assert!(
+                projected
+                    .steps
+                    .iter()
+                    .any(|step| step.id == id("review") && step.state == State::NoEvent)
+            );
+        });
+    }
+}

@@ -258,3 +258,186 @@ fn copy_v1_rejects_unpersistable_new_binding_without_undo_or_revision() {
         DraftEditError::WireTooLarge
     );
 }
+
+#[test]
+fn transfer_saved_paths_preserve_fail_policy_result_and_exact_undo() {
+    // Both separately approved profiles with the same closed directed shapes.
+    for action in [COPY, "file.move"] {
+        let mut draft = seed();
+        let initial = shape(
+            Input::FilePath(SOURCE.into()),
+            Input::FilePath(DESTINATION.into()),
+            "path_local",
+        );
+        draft
+            .dispatch(Command::InsertAction {
+                slot: InsertionSlot {
+                    workflow: id("copy_inert"),
+                    revision: 7,
+                    scope: vec![],
+                    left: None,
+                    right: None,
+                },
+                node_id: id("copy"),
+                action: Action::catalog(action, 1, initial.clone()).unwrap(),
+            })
+            .unwrap();
+        let before = draft.to_bytes().unwrap();
+        let history = draft.editor().history_state();
+        let edit = |version, revision, key: &str, value| Command::SetBinding {
+            workflow: id("copy_inert"),
+            revision,
+            node_id: id("copy"),
+            binding: Binding::Field {
+                action: action.into(),
+                version,
+                change: Change::Input {
+                    key: key.into(),
+                    value,
+                },
+            },
+        };
+        // Existing exact constructor and transaction reject all these without
+        // partial changes. The output and closed policy remain read-only.
+        for command in [
+            edit(1, 7, "source", Some(Input::Variable(id("source_in")))),
+            edit(2, 8, "source", Some(Input::Variable(id("source_in")))),
+            edit(1, 8, "source", Some(Input::FilePath(DESTINATION.into()))),
+            edit(1, 8, "source", Some(Input::FilePath("  ".into()))),
+            edit(1, 8, "source", Some(Input::Variable(id("path_local")))),
+            edit(1, 8, "source", Some(Input::Variable(id("text_in")))),
+            edit(1, 8, "source", None),
+            edit(1, 8, "collision", Some(Input::Text("fail".into()))),
+            Command::SetBinding {
+                workflow: id("copy_inert"),
+                revision: 8,
+                node_id: id("copy"),
+                binding: Binding::Field {
+                    action: action.into(),
+                    version: 1,
+                    change: Change::Output {
+                        key: "file".into(),
+                        value: Some(id("path_out")),
+                    },
+                },
+            },
+            Command::SetBinding {
+                workflow: id("copy_inert"),
+                revision: 8,
+                node_id: id("copy"),
+                binding: match Action::catalog(action, 1, initial.clone()).unwrap() {
+                    Action::Catalog(node) => Binding::Catalog(node),
+                    _ => unreachable!(),
+                },
+            },
+        ] {
+            refuse(&mut draft, command);
+        }
+        assert_eq!(draft.to_bytes().unwrap(), before);
+        assert_eq!(draft.editor().history_state(), history);
+        draft
+            .dispatch(edit(1, 8, "source", Some(Input::Variable(id("source_in")))))
+            .unwrap();
+        let after_source = draft.to_bytes().unwrap();
+        let replacement = "  opaque/Đo\u{301}t\tC\n  ";
+        draft
+            .dispatch(edit(
+                1,
+                9,
+                "destination",
+                Some(Input::FilePath(replacement.into())),
+            ))
+            .unwrap();
+        let after = draft.to_bytes().unwrap();
+        let saved: Value = serde_json::from_slice(&after).unwrap();
+        assert_eq!(
+            saved["body"][0]["inputs"]["source"],
+            json!({"kind":"variable","id":"source_in"})
+        );
+        assert_eq!(
+            saved["body"][0]["inputs"]["destination"]["value"]["value"],
+            replacement
+        );
+        assert_eq!(
+            saved["body"][0]["inputs"]["collision"]["value"]["value"],
+            "fail"
+        );
+        assert_eq!(saved["body"][0]["outputs"]["file"], "path_local");
+        assert_eq!(draft.editor().undo_depth(), 3);
+        let mut reopened = open(&after);
+        reopened
+            .dispatch(edit(
+                1,
+                10,
+                "destination",
+                Some(Input::FilePath(replacement.into())),
+            ))
+            .unwrap();
+        assert_eq!(reopened.to_bytes().unwrap(), after);
+        assert_eq!(reopened.editor().undo_depth(), 0);
+        draft.dispatch(Command::Undo).unwrap();
+        let mut expected: Value = serde_json::from_slice(&after_source).unwrap();
+        expected["revision"] = json!(11);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&draft.to_bytes().unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(draft.editor().undo_depth(), 2);
+    }
+}
+
+#[test]
+fn saved_transfer_paths_refuse_full_workflow_wire_before_publish() {
+    for action in [COPY, "file.move"] {
+        let mut draft = seed();
+        draft
+            .dispatch(Command::InsertAction {
+                slot: InsertionSlot {
+                    workflow: id("copy_inert"),
+                    revision: 7,
+                    scope: vec![],
+                    left: None,
+                    right: None,
+                },
+                node_id: id("copy"),
+                action: Action::catalog(
+                    action,
+                    1,
+                    shape(
+                        Input::FilePath(SOURCE.into()),
+                        Input::FilePath(DESTINATION.into()),
+                        "path_local",
+                    ),
+                )
+                .unwrap(),
+            })
+            .unwrap();
+        let mut value: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        let width = serde_json::to_vec(&value).unwrap().len();
+        let name_len = value["name"].as_str().unwrap().len();
+        value["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - width + name_len));
+        let mut full = open(&serde_json::to_vec(&value).unwrap());
+        assert_eq!(full.to_bytes().unwrap().len(), MAX_WORKFLOW_BYTES);
+        for key in ["source", "destination"] {
+            assert_eq!(
+                refuse(
+                    &mut full,
+                    Command::SetBinding {
+                        workflow: id("copy_inert"),
+                        revision: 8,
+                        node_id: id("copy"),
+                        binding: Binding::Field {
+                            action: action.into(),
+                            version: 1,
+                            change: Change::Input {
+                                key: key.into(),
+                                value: Some(Input::FilePath("x".repeat(1024)))
+                            }
+                        },
+                    }
+                ),
+                DraftEditError::WireTooLarge
+            );
+        }
+    }
+}
