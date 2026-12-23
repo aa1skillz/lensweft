@@ -11,6 +11,15 @@ mod family_navigation;
 #[path = "library/live_status.rs"]
 mod live_status;
 
+/// Preserve the original selector when only one profile has a row.
+pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
+    if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
+        format!("{prefix}-{}@{}", entry.id, entry.version)
+    } else {
+        format!("{prefix}-{}", entry.id)
+    }
+}
+
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
@@ -1377,7 +1386,7 @@ impl Studio {
                 };
                 list = list.child(
                     button(theme, id)
-                        .debug_selector(move || format!("library-{}", entry.id))
+                        .debug_selector(move || row_selector("library", entry))
                         .key_context("ActivateChoice LibraryRow")
                         .track_focus(&self.library_rows[&id])
                         .aria_keyshortcuts(if fields {

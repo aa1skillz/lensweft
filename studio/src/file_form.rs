@@ -1495,18 +1495,12 @@ struct NewLocal {
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
     if entry.typed_pure_form()
         && field.role == FieldRole::Output
-        && entry
-            .fields()
-            .filter(|f| f.role == FieldRole::Output)
-            .count()
-            == 1
+        // Other pure profiles require a predeclared destination in Editor.
+        && lensweft_editor::scalar_ops::ScalarOperation::from_identity(entry.id, entry.version).is_some()
     {
         return match field.ty {
             FieldType::Integer => Some(Scalar::Integer),
             FieldType::Boolean => Some(Scalar::Boolean),
-            FieldType::Text => Some(Scalar::Text),
-            FieldType::List => Some(Scalar::List),
-            FieldType::JSON => Some(Scalar::Json),
             _ => None,
         };
     }
@@ -1806,6 +1800,11 @@ impl Row {
             Msg::BindingUnavailable
         } else if self.field.ty == FieldType::Boolean {
             Msg::NoBoolean
+        } else if self.field.ty == FieldType::Integer {
+            Msg::Source(
+                "No writable Integer variable",
+                "Không có biến Integer có thể ghi",
+            )
         } else if self.field.ty == FieldType::DataTable {
             Msg::NoTable
         } else if self.field.ty == FieldType::List {
@@ -1862,6 +1861,8 @@ impl Row {
                             Msg::FormVariable
                         } else if self.field.ty == FieldType::Boolean {
                             Msg::SelectBoolean
+                        } else if self.field.ty == FieldType::Integer {
+                            Msg::Source("Choose an Integer destination", "Chọn biến Integer đích")
                         } else if self.field.ty == FieldType::DataTable {
                             Msg::SelectTable
                         } else if self.field.ty == FieldType::List {
@@ -7529,7 +7530,10 @@ impl Studio {
         } else {
             row.choices.len()
         };
-        row.index = if file_list_insert && file_list_output_field(row.field) {
+        row.index = if !row.options.is_empty() {
+            // A required token starts unset, then cycles only through valid choices.
+            row.index % choices + 1
+        } else if file_list_insert && file_list_output_field(row.field) {
             if row.choices.is_empty() {
                 return;
             }
@@ -8183,10 +8187,9 @@ impl Studio {
             let format_values_enter = filter.target == SavedFilterTarget::FormatValues
                 && saved_format_values::field_for_entry(form.entry)
                     .is_some_and(|field| std::ptr::eq(field, row.field));
-            let exact_result_enter = json_output_enter
-                || worksheet_enter
-                || format_values_enter
-                || filter.supports_r4_browse();
+            let browse_keys = filter.supports_r4_browse();
+            let exact_result_enter =
+                json_output_enter || worksheet_enter || format_values_enter || browse_keys;
             let keyboard_target = target.clone();
             let keyboard_focus = focus.clone();
             let keyboard_query_paint = query_paint.clone();
@@ -8207,16 +8210,15 @@ impl Studio {
                     })
                     .child(content)
                     .when(exact_result_enter, |button| {
-                        button.aria_keyshortcuts("Enter").on_key_down(cx.listener(
+                        button.aria_keyshortcuts(if browse_keys { "Enter Space" } else { "Enter" }).on_key_down(cx.listener(
                             move |this, event: &gpui::KeyDownEvent, w, c| {
-                                if !matches!(event.keystroke.key.as_str(),"enter"|"space")
+                                if (event.keystroke.key != "enter" && !(browse_keys && event.keystroke.key == "space"))
                                     || event.keystroke.modifiers != gpui::Modifiers::default()
                                     || !keyboard_focus.is_focused(w)
                                 {
                                     return;
                                 }
-                                // Enter stages only the exact saved binding; Space
-                                // release and the distinct Apply control keep their routes.
+                                // Browse keys only stage this binding. Apply is separate.
                                 w.prevent_default();
                                 c.stop_propagation();
                                 if !event.is_held && w.is_window_active() {
@@ -9495,11 +9497,13 @@ impl Studio {
                     );
                 }
             } else if row.input.is_none() {
-                line = line.child(
-                    div()
-                        .text_color(rgb(theme.danger))
-                        .child(row.missing_destination(locale)),
-                );
+                line = line.child(div().text_color(rgb(theme.danger)).child(
+                    if form.entry.typed_pure_form() && row.field.ty == FieldType::Any {
+                        locale.label(pure::NO_SCALAR)
+                    } else {
+                        row.missing_destination(locale)
+                    },
+                ));
             }
             if let Some(focus) = row.variable_focus() {
                 let choice = row
