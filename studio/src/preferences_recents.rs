@@ -5,6 +5,9 @@ use std::time::{Duration, Instant};
 const FILE: &str = "recent-workflows.json";
 const LOCK: &str = "recent-workflows.lock";
 const PATH_UNITS: usize = 32_767;
+/// The other writer holds the lock while it flushes one small file twice.
+/// That took longer than 40 ms on a hosted Windows disk and lost a visit.
+const LOCK_WAIT: Duration = Duration::from_millis(500);
 // JSON escapes need at most six bytes per UTF-16 unit (e.g. \u0001).
 // Allow another KiB for six timestamps, delimiters and version metadata.
 const LIMIT: u64 = (workflow_manager::RECENT_LIMIT * PATH_UNITS * 6 + 1024) as u64;
@@ -170,7 +173,7 @@ impl RecentStore {
         if self.access != Access::Writable {
             return Err(self.access);
         }
-        let deadline = Instant::now() + Duration::from_millis(40);
+        let deadline = Instant::now() + LOCK_WAIT;
         let _lock = loop {
             match writer_lock(&self.dir, LOCK) {
                 Err(Conflict) if Instant::now() < deadline => {
