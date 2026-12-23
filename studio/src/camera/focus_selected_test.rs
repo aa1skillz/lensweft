@@ -230,7 +230,7 @@ fn focus_selected_offscreen_card_uses_minimal_pan_and_preserves_the_visible_axis
         bind_keys(c);
         crate::input::bind_keys(c);
     });
-    for (locale, width, height) in [(Locale::En, 640., 460.), (Locale::Vi, 352., 320.)] {
+    for (locale, width, height) in [(Locale::En, 640., 460.), (Locale::Vi, 384., 320.)] {
         let (studio, test) = mount(cx, locale, width, height);
         test.simulate_keystrokes("ctrl-0");
         draw(test);

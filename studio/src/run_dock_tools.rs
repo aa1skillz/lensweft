@@ -449,12 +449,7 @@ impl Studio {
                             }
                         }))
                 } else {
-                    run_rows::row(
-                        theme,
-                        ("run-problem", index),
-                        format!("run-problem-{index}"),
-                        name,
-                    )
+                    run_rows::row(("run-problem", index), format!("run-problem-{index}"), name)
                 };
                 row.child(Icon::Warning.glyph(tone))
                     .children(step.map(|step| {
@@ -548,38 +543,33 @@ impl Studio {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                    run_rows::row(
-                        theme,
-                        ("run-lens", index),
-                        format!("run-lens-{index}"),
-                        name,
-                    )
-                    .children(field.map(|field| {
-                        div()
-                            .flex_none()
-                            .w(px(140.))
-                            .truncate()
-                            .text_color(rgb(theme.muted))
-                            .child(field)
-                    }))
-                    .child(Icon::Variable.glyph(theme.muted))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(variable.name.clone()),
-                    )
-                    .child(run_rows::badge(theme, kind, theme.muted))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(uses),
-                    )
-                    .into_any_element()
+                    run_rows::row(("run-lens", index), format!("run-lens-{index}"), name)
+                        .children(field.map(|field| {
+                            div()
+                                .flex_none()
+                                .w(px(140.))
+                                .truncate()
+                                .text_color(rgb(theme.muted))
+                                .child(field)
+                        }))
+                        .child(Icon::Variable.glyph(theme.muted))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(variable.name.clone()),
+                        )
+                        .child(run_rows::badge(theme, kind, theme.muted))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(uses),
+                        )
+                        .into_any_element()
                 }),
         );
         rows.extend(more);

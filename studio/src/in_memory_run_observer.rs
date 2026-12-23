@@ -132,7 +132,6 @@ impl Studio {
             let phase = run_results::phase_label(update.event.phase, l);
             let number = l.quantity(update.ordinal + 1);
             run_rows::row(
-                theme,
                 ("runtime-v1-observed", update.ordinal),
                 format!("runtime-v1-observed-{}", update.ordinal + 1),
                 format!("{number} · {title} · {} · {phase}", id.as_str()),

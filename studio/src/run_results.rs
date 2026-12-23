@@ -782,14 +782,9 @@ impl RunHistory {
             }
             let selector = format!("run-history-attempt-{}", entry.generation);
             group = group.child(
-                run_rows::row(
-                    theme,
-                    selector.clone(),
-                    selector,
-                    format!("{caption} · {outcome}"),
-                )
-                .child(div().flex_1().min_w_0().whitespace_normal().child(caption))
-                .child(run_rows::badge(theme, outcome, tone)),
+                run_rows::row(selector.clone(), selector, format!("{caption} · {outcome}"))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(caption))
+                    .child(run_rows::badge(theme, outcome, tone)),
             );
         }
         group
@@ -1610,32 +1605,27 @@ fn native_report_details(
         );
         let selector = format!("run-trace-event-{}", index + 1);
         history = history.child(
-            run_rows::row(
-                theme,
-                ("run-results-native-history-row", index),
-                selector,
-                detail,
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(24.))
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(locale.quantity(index + 1)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(if event.phase == Phase::Completed {
-                        theme.success
-                    } else {
-                        theme.muted
-                    }))
-                    .child(phase.to_owned()),
-            ),
+            run_rows::row(("run-results-native-history-row", index), selector, detail)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(24.))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.quantity(index + 1)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(if event.phase == Phase::Completed {
+                            theme.success
+                        } else {
+                            theme.muted
+                        }))
+                        .child(phase.to_owned()),
+                ),
         );
     }
     match tab {

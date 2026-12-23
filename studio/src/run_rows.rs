@@ -90,12 +90,7 @@ pub(super) fn tab_mark(theme: Theme) -> Div {
 }
 
 /// A list row whose accessible name is the complete fact, not the visible cut.
-pub(super) fn row(
-    theme: Theme,
-    id: impl Into<ElementId>,
-    selector: String,
-    name: String,
-) -> Stateful<Div> {
+pub(super) fn row(id: impl Into<ElementId>, selector: String, name: String) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || selector.clone())
@@ -136,7 +131,7 @@ impl ValueRow {
         } else {
             format!("{} · {} · {} · {state}", self.caption, self.id, self.kind)
         };
-        row(theme, id, self.selector, name)
+        row(id, self.selector, name)
             .py_1()
             .child(
                 div()
