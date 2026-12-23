@@ -42,8 +42,20 @@ pub(super) fn outputs<'a>(
             .variables()
             .iter()
             .any(|variable| &variable.id == *id && variable.scope == Scope::Output)
+            || loop_item(draft, id)
     });
     Ok(sources)
+}
+
+/// Editor offers a loop's item only inside that loop's body.
+pub(super) fn loop_item(draft: &Draft, id: &Id) -> bool {
+    fn declares(nodes: &[Node], id: &Id) -> bool {
+        nodes.iter().any(|node| {
+            matches!(node, Node::ForEach { item, .. } if item == id)
+                || node.arms().any(|(_, nodes)| declares(nodes, id))
+        })
+    }
+    declares(draft.document().body(), id)
 }
 
 /// Exact current authored source choices for the existing Insert-only
@@ -88,18 +100,7 @@ pub(super) fn position(draft: &Draft, id: &Id) -> Option<usize> {
             if node.id() == id {
                 return Some(*row);
             }
-            if let Node::If {
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                then_body,
-                else_body,
-                ..
-            } = node
-                && let Some(found) = visit(then_body, id, row).or_else(|| visit(else_body, id, row))
-            {
+            if let Some(found) = node.arms().find_map(|(_, nodes)| visit(nodes, id, row)) {
                 return Some(found);
             }
         }

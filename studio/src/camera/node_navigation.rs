@@ -8,22 +8,9 @@ type Step<'a> = (&'a Id, Option<&'a Id>);
 fn collect<'a>(nodes: &'a [Node], parent: Option<&'a Id>, out: &mut Vec<Step<'a>>) {
     for node in nodes {
         out.push((node.id(), parent));
-        if let Node::If {
-            id,
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::IfV2 {
-            id,
-            then_body,
-            else_body,
-            ..
-        } = node
-        {
-            // This is the editor's structural order, not an execution trace.
-            collect(then_body, Some(id), out);
-            collect(else_body, Some(id), out);
+        // This is the editor's structural order, not an execution trace.
+        for (_, nodes) in node.arms() {
+            collect(nodes, Some(node.id()), out);
         }
     }
 }

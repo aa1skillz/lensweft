@@ -114,23 +114,60 @@ pub(super) struct Step {
     title: String,
     state: State,
     selected: Option<Branch>,
+    /// Item numbers of the loops around this step when it last reported.
+    items: Vec<(usize, usize)>,
+    is_loop: bool,
+    /// A loop that reported no item of its own in its last run.
+    no_items: bool,
 }
 pub(super) struct Summary {
     pub(super) steps: Vec<Step>,
     pub(super) scroll: ScrollHandle,
     pub(super) revealed: Option<Id>,
     truncated: bool,
+    locale: Locale,
 }
+
+impl Step {
+    fn progress(&self, locale: Locale) -> Option<String> {
+        if self.no_items && self.state == State::Completed {
+            let none = locale.label(Msg::Source("no items", "không có phần tử"));
+            return Some(match loop_progress::text(&self.items, locale) {
+                Some(outer) => format!("{outer} › {none}"),
+                None => none.into(),
+            });
+        }
+        if !self.is_loop && matches!(self.state, State::Completed | State::Rejected) {
+            return None;
+        }
+        loop_progress::text(&self.items, locale)
+    }
+}
+
+/// The loops around a step, and the item each was on at its last event.
+type ItemsAround = (Vec<Id>, Vec<(usize, usize)>);
 
 impl Summary {
     pub(super) fn capture(draft: &Draft, report: &RunReport, locale: Locale, c: &App) -> Self {
         let mut facts = HashMap::<Id, Facts>::new();
+        let mut position = loop_progress::Position::default();
+        let mut around = HashMap::<Id, ItemsAround>::new();
         for event in &report.events {
+            position.observe(event);
+            let (loops, items) = around
+                .entry(event.node.clone())
+                .or_insert_with(|| (loop_progress::loops_around(draft, &event.node), Vec::new()));
+            if !loops.is_empty() {
+                *items = position.of(loops);
+            }
             let entry = facts.entry(event.node.clone()).or_default();
             match event.phase {
+                // Inside a loop a step runs once per item. Its last run decides.
+                Phase::Started => {
+                    entry.started = true;
+                    entry.completed = false;
+                }
                 Phase::Iteration { .. } => entry.started = true,
-                // A loop starts the same step again; only its last round counts.
-                Phase::Started => (entry.started, entry.completed) = (true, false),
                 Phase::Completed => entry.completed = true,
                 Phase::Selected(branch) => entry.selected = Some(branch),
             }
@@ -157,6 +194,7 @@ impl Summary {
             locale: Locale,
             c: &'a App,
             facts: HashMap<Id, Facts>,
+            items: HashMap<Id, ItemsAround>,
             failed_action: Option<&'a Id>,
             steps: Vec<Step>,
             visited: usize,
@@ -174,11 +212,8 @@ impl Summary {
                         {
                             return;
                         }
-                        if let Some((yes, no)) = node.if_branches() {
-                            self.nodes(yes, false);
-                            self.nodes(no, false);
-                        } else if let Node::ForEach { body, .. } = node {
-                            self.nodes(body, false);
+                        for (_, nodes) in node.arms() {
+                            self.nodes(nodes, false);
                         }
                         continue;
                     }
@@ -209,13 +244,25 @@ impl Summary {
                     } else {
                         State::NoEvent
                     };
+                    let is_loop = matches!(node, Node::ForEach { .. });
+                    let (loops, items) = self.items.remove(node.id()).unwrap_or_default();
                     let step = Step {
                         ordinal: self.visited,
                         id: node.id().clone(),
                         focus: self.c.focus_handle().tab_stop(true),
-                        title: self.draft.localized_title(node, self.locale).to_owned(),
+                        title: match node {
+                            Node::ForEach { items, item, .. } => format!(
+                                "{} · {}",
+                                self.draft.localized_title(node, self.locale),
+                                loop_form::caption(self.draft, items, item, self.locale)
+                            ),
+                            _ => self.draft.localized_title(node, self.locale).to_owned(),
+                        },
                         state,
                         selected: facts.selected,
+                        no_items: is_loop && items.len() < loops.len(),
+                        items,
+                        is_loop,
                     };
                     if rejected {
                         self.steps.truncate(MAX_STEPS - 1);
@@ -226,7 +273,7 @@ impl Summary {
                     if let Some((then_body, else_body)) = node.if_branches() {
                         self.nodes(then_body, not_taken || facts.selected == Some(Branch::Else));
                         self.nodes(else_body, not_taken || facts.selected == Some(Branch::Then));
-                    } else if let Node::ForEach { body, .. } = node {
+                    } else if let Some(body) = node.branch(Branch::Body) {
                         self.nodes(body, not_taken);
                     }
                 }
@@ -238,6 +285,7 @@ impl Summary {
             locale,
             c,
             facts,
+            items: around,
             failed_action,
             steps: Vec::new(),
             visited: 0,
@@ -248,6 +296,7 @@ impl Summary {
             scroll: ScrollHandle::new(),
             revealed: None,
             truncated: walk.visited > MAX_STEPS,
+            locale,
         }
     }
 
@@ -256,6 +305,41 @@ impl Summary {
             .iter()
             .map(|step| (step.id.clone(), step.title.clone()))
             .collect()
+    }
+
+    fn step(&self, node: &Id) -> Option<&Step> {
+        self.steps.iter().find(|step| &step.id == node)
+    }
+
+    /// The item a loop reached, or the item on which a step did not finish.
+    pub(super) fn progress(&self, node: &Id) -> Option<String> {
+        self.step(node)?.progress(self.locale)
+    }
+
+    /// The loop limit this run hit, naming the loop.
+    pub(super) fn loop_limit(
+        &self,
+        report: &RunReport,
+        node: &Id,
+        locale: Locale,
+    ) -> Option<String> {
+        let lensweft_runtime::runtime_v1::Terminal::Failed(failure) = report.terminal else {
+            return None;
+        };
+        let step = self.step(node).filter(|step| step.is_loop)?;
+        loop_progress::limit(failure, &step.title, locale)
+    }
+
+    /// The failure in one line for the terminal report, when a loop is
+    /// involved: the limit it hit, or the step and its item number.
+    pub(super) fn loop_failure(&self, report: &RunReport, locale: Locale) -> Option<String> {
+        if let Some(node) = &report.rejected_node {
+            return self.loop_limit(report, node, locale);
+        }
+        let step = self.step(self.failed_step()?)?;
+        let progress = step.progress(locale)?;
+        let caption = locale.label(Msg::Source("Failed step", "Bước thất bại"));
+        Some(format!("{caption}: {} · {progress}", step.title))
     }
 
     pub(super) fn failed_step(&self) -> Option<&Id> {
@@ -313,6 +397,11 @@ impl Summary {
                     Branch::Else => msg("Else selected", "Đã chọn nhánh Khác"),
                 });
             }
+            let progress = step.progress(locale);
+            if let Some(progress) = &progress {
+                caption.push_str(" · ");
+                caption.push_str(progress);
+            }
             if self.revealed.as_ref() == Some(&step.id) {
                 caption.push_str(" · ");
                 caption.push_str(msg("Shown in Designer", "Đã hiện trong trình thiết kế"));
@@ -350,6 +439,16 @@ impl Summary {
                         },
                         theme.muted,
                     ))
+                })
+                .when_some(progress, |row, progress| {
+                    let selector = format!("run-summary-progress-{}", step.id.as_str());
+                    row.child(
+                        div()
+                            .debug_selector(move || selector)
+                            .flex_none()
+                            .text_size(px(metrics::CAPTION))
+                            .child(progress),
+                    )
                 })
                 .child(
                     div()

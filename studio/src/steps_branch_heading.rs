@@ -1,4 +1,5 @@
 //! Steps branch headings reveal the first insertion gap or the other arm of the same If.
+//! A loop has one body, so its heading only leads to the first gap.
 //! A heading never opens a chooser or edits the workflow itself.
 use super::*;
 
@@ -39,6 +40,7 @@ impl Studio {
             .slot
             .scope
             .last_mut()
+            .filter(|step| step.branch != Branch::Body)
             .map(|step| {
                 let then_arm = step.branch == Branch::Then;
                 step.branch = if then_arm { Branch::Else } else { Branch::Then };

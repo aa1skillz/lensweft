@@ -204,6 +204,9 @@ pub struct Target {
     pub slot: InsertionSlot,
     pub label: GapLabel,
     pub scope: Msg,
+    /// Item name of the loop whose body this gap is in. It tells the gaps of
+    /// nested loops apart.
+    pub item: Option<String>,
 }
 
 impl Target {
@@ -235,7 +238,11 @@ impl Target {
             }),
             GapLabel::First => locale.label(Msg::FirstAction).to_owned(),
         };
-        format!("{label} · {}", locale.label(self.scope))
+        let scope = locale.label(self.scope);
+        match &self.item {
+            Some(item) => format!("{label} · {scope} · {item}"),
+            None => format!("{label} · {scope}"),
+        }
     }
 }
 
@@ -427,7 +434,7 @@ impl Draft {
         }
         match node {
             Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
-            Node::ForEach { .. } => Msg::Source("For each", "Lặp từng phần tử"),
+            Node::ForEach { .. } => crate::catalog::LOOP_TITLE,
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
         }
     }
@@ -2194,7 +2201,8 @@ impl Draft {
     pub fn action_target_for(&self, node_id: &Id) -> Option<ActionTarget> {
         let (sequence, i) = self.root().locate(node_id)?;
         let nodes = sequence.nodes;
-        if !matches!(nodes[i], Node::Action { .. }) {
+        // A loop moves, copies and deletes as one step with its whole body.
+        if !matches!(nodes[i], Node::Action { .. } | Node::ForEach { .. }) {
             return None;
         }
         let previous = i.checked_sub(1);
@@ -2219,26 +2227,130 @@ impl Draft {
         Ok(())
     }
 
+    /// Whether the step with this ID is a loop rather than an If or an action.
+    pub(super) fn is_loop(&self, id: &Id) -> bool {
+        matches!(
+            find_node(self.document().body(), id),
+            Some(Node::ForEach { .. })
+        )
+    }
+
+    fn selected_loop(&self) -> bool {
+        matches!(self.selected_node(), Some(Node::ForEach { .. }))
+    }
+
+    /// Fresh IDs for a copy of the selected loop and every step inside it.
+    /// Each copied loop declares its own item under the next free name.
+    fn loop_copy(&self, target: &ActionTarget) -> Option<(Id, Command)> {
+        fn collect<'a>(node: &'a Node, nodes: &mut Vec<&'a Id>, items: &mut Vec<&'a Id>) {
+            nodes.push(node.id());
+            if let Node::ForEach { item, .. } = node {
+                items.push(item);
+            }
+            for child in node.arms().flat_map(|(_, nodes)| nodes) {
+                collect(child, nodes, items);
+            }
+        }
+        let source = self
+            .selected_node()
+            .filter(|node| matches!(node, Node::ForEach { .. }))?;
+        let (mut nodes, mut items) = (Vec::new(), Vec::new());
+        collect(source, &mut nodes, &mut items);
+        let revision = target.after.revision;
+        let nodes: Vec<_> = nodes
+            .into_iter()
+            .enumerate()
+            .map(|(n, old)| {
+                let fresh = self.fresh_authored_id(&format!("copy{n}"), revision);
+                (old.clone(), fresh)
+            })
+            .collect();
+        let mut names = Vec::new();
+        let items = items
+            .into_iter()
+            .enumerate()
+            .map(|(n, old)| {
+                let source = self.document().variables().iter().find(|v| &v.id == old)?;
+                let name = self.free_name(&source.name, &names);
+                names.push(name.clone());
+                let item = Variable {
+                    id: self.fresh_authored_id(&format!("item{n}"), revision),
+                    name,
+                    ..source.clone()
+                };
+                Some((old.clone(), item))
+            })
+            .collect::<Option<_>>()?;
+        Some((
+            nodes[0].1.clone(),
+            Command::DuplicateForEach {
+                slot: target.after.clone(),
+                node_id: target.node_id.clone(),
+                nodes,
+                items,
+            },
+        ))
+    }
+
+    /// `name` itself, or the first free "name 2", "name 3" and so on. An
+    /// imported name can have outer spaces, which a new name must not have.
+    pub(super) fn free_name(&self, name: &str, taken: &[String]) -> String {
+        let name = name.trim();
+        let used = |candidate: &str| {
+            let folded = candidate.to_lowercase();
+            self.document()
+                .variables()
+                .iter()
+                .map(|v| v.name.trim())
+                .chain(taken.iter().map(String::as_str))
+                .any(|other| other.to_lowercase() == folded)
+        };
+        let stem = name
+            .rsplit_once(' ')
+            .filter(|(_, n)| matches!(n.len(), 1..=2) && n.bytes().all(|b| b.is_ascii_digit()))
+            .map_or(name, |(stem, _)| stem);
+        if !used(name) {
+            return name.to_owned();
+        }
+        (2..)
+            .map(|n| format!("{stem} {n}"))
+            .find(|candidate| !used(candidate))
+            .expect("an unused name")
+    }
+
+    /// Name of the variable with this ID, for a caption.
+    pub(super) fn variable_name(&self, id: &Id) -> Option<&str> {
+        self.document()
+            .variables()
+            .iter()
+            .find(|v| &v.id == id)
+            .map(|v| v.name.as_str())
+    }
+
     pub fn move_action(
         &mut self,
         target: &ActionTarget,
         slot: &InsertionSlot,
     ) -> Result<(), &'static str> {
         self.check_action(target)?;
-        self.workflow
-            .dispatch(Command::MoveAction {
-                node_id: target.node_id.clone(),
-                slot: slot.clone(),
-            })
-            .map_err(edit_message)
+        let (node_id, slot) = (target.node_id.clone(), slot.clone());
+        let command = if self.selected_loop() {
+            Command::MoveForEach { slot, node_id }
+        } else {
+            Command::MoveAction { slot, node_id }
+        };
+        self.workflow.dispatch(command).map_err(edit_message)
     }
 
     /// Copy one authored step after itself in the same scope. Reuse typed
     /// bindings and declarations, not a new variable, action kind or runtime.
     pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
         self.check_action(target)?;
-        let Some(Node::Action { action, .. }) = self.selected_node() else {
-            return Err("Selection or workflow changed.");
+        let loop_copy = self.loop_copy(target);
+        let action = match self.selected_node() {
+            Some(Node::Action { action, .. }) => Some(action.clone()),
+            _ if loop_copy.is_some() => None,
+            _ => return Err("Selection or workflow changed."),
         };
         // Only preserve the source when it was the single action in a branch.
         // Do not choose among siblings, an enclosing condition, or root nodes.
@@ -2248,8 +2360,14 @@ impl Draft {
                 .locate(&target.node_id)
                 .is_some_and(|(sequence, _)| sequence.nodes.len() == 1);
         let before = self.editor().history_state();
-        self.insert_configured(&target.after, action.clone(), None)
-            .map_err(edit_message)?;
+        if let Some(action) = action {
+            self.insert_configured(&target.after, action, None)
+                .map_err(edit_message)?;
+        } else if let Some((copy, command)) = loop_copy {
+            self.workflow.dispatch(command).map_err(edit_message)?;
+            self.additional_steps.clear();
+            self.selected = Some(copy);
+        }
         if sole_branch_source && let Some(copy) = self.selected.clone() {
             self.duplicate_undo_focus.push(DuplicateUndoFocus {
                 before,
@@ -2264,14 +2382,28 @@ impl Draft {
 
     pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
         self.check_action(target)?;
-        self.workflow
-            .dispatch(Command::DeleteAction {
-                workflow: target.after.workflow.clone(),
-                revision: target.after.revision,
-                scope: target.after.scope.clone(),
-                node_id: target.node_id.clone(),
-            })
-            .map_err(edit_message)?;
+        let (workflow, revision) = (target.after.workflow.clone(), target.after.revision);
+        let (scope, node_id) = (target.after.scope.clone(), target.node_id.clone());
+        let command = if self.selected_loop() {
+            Command::DeleteForEach {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            }
+        } else {
+            Command::DeleteAction {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            }
+        };
+        self.workflow.dispatch(command).map_err(edit_message)?;
+        // A loop takes its body with it, selected steps included.
+        let body = self.workflow.editor().document().body();
+        self.additional_steps
+            .retain(|id| find_node(body, id).is_some());
         self.selected = self
             .take_additional_step()
             .or_else(|| target.survivor.clone());
@@ -2325,6 +2457,10 @@ impl Draft {
 
     pub fn selected_node(&self) -> Option<&Node> {
         find_node(self.document().body(), self.selected.as_ref()?)
+    }
+
+    pub fn node(&self, id: &Id) -> Option<&Node> {
+        find_node(self.document().body(), id)
     }
 
     /// The first or last gap in the node's own sequence, before any removal.
@@ -2425,18 +2561,7 @@ fn find_node<'a>(nodes: &'a [Node], id: &Id) -> Option<&'a Node> {
         if node.id() == id {
             return Some(node);
         }
-        if let Node::If {
-            then_body,
-            else_body,
-            ..
-        }
-        | Node::IfV2 {
-            then_body,
-            else_body,
-            ..
-        } = node
-            && let Some(found) = find_node(then_body, id).or_else(|| find_node(else_body, id))
-        {
+        if let Some(found) = node.arms().find_map(|(_, nodes)| find_node(nodes, id)) {
             return Some(found);
         }
     }
@@ -2507,22 +2632,9 @@ impl<'a> Sequence<'a> {
             if node.id() == selected {
                 return Some((self, index));
             }
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-                && let Some(target) = self
-                    .branch(id, Branch::Then, then_body)
-                    .locate(selected)
-                    .or_else(|| self.branch(id, Branch::Else, else_body).locate(selected))
+            if let Some(target) = node
+                .arms()
+                .find_map(|(arm, nodes)| self.branch(node.id(), arm, nodes).locate(selected))
             {
                 return Some(target);
             }
@@ -2548,7 +2660,20 @@ impl<'a> Sequence<'a> {
             },
             label,
             scope: self.name(),
+            item: self.item_name(),
         }
+    }
+
+    fn item_name(&self) -> Option<String> {
+        let step = self
+            .scope
+            .last()
+            .filter(|step| step.branch == Branch::Body)?;
+        let Node::ForEach { item, .. } = find_node(self.draft.document().body(), &step.parent)?
+        else {
+            return None;
+        };
+        self.draft.variable_name(item).map(str::to_owned)
     }
 }
 

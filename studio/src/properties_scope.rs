@@ -446,7 +446,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn mounted_typed_if_properties_are_read_only_and_both_branches_keep_their_scope(
+    fn mounted_typed_if_properties_offer_the_exact_editor_and_both_branches_keep_their_scope(
         cx: &mut gpui::TestAppContext,
     ) {
         use lensweft_editor::{
@@ -525,10 +525,7 @@ mod tests {
             w.refresh();
             w.draw(c).clear(c);
         });
-        assert!(
-            cx.debug_bounds("properties-typed-condition-read-only")
-                .is_some()
-        );
+        assert!(cx.debug_bounds("typed-if-edit").is_some());
         assert!(
             cx.debug_bounds("if-condition").is_none(),
             "no legacy toggle for Typed If"

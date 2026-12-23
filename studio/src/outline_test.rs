@@ -2099,3 +2099,99 @@ fn r4_outline_focus_selected_path_hides_unrelated_nested_conditions_and_restores
         studio.read_with(test, |s, _| assert_eq!(s.outline_nav.folded, before.5));
     }
 }
+
+#[gpui::test]
+fn outline_path_focus_keeps_the_exact_nested_typed_arm_with_equal_captions(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    use lensweft_editor::IfV2Condition;
+    let id = |s: &str| Id::new(s).unwrap();
+    let log = |s: &str| Node::Action {
+        id: id(s),
+        action: Action::Log {
+            message: "Authored branch".into(),
+        },
+    };
+    // Both typed Ifs and both inner Ifs share their captions, and so does
+    // every step, so only the document path tells the arms apart.
+    let typed = |name: &str| Node::IfV2 {
+        id: id(&format!("typed-{name}")),
+        condition: IfV2Condition::Literal(true),
+        then_body: vec![Node::If {
+            id: id(&format!("inner-{name}")),
+            condition: false,
+            then_body: vec![log(&format!("{name}-then-then"))],
+            else_body: vec![log(&format!("{name}-then-else"))],
+        }],
+        else_body: vec![log(&format!("{name}-else"))],
+    };
+    let fixture =
+        WorkflowDocument::new(id("typed-path"), 0, vec![typed("one"), typed("two")]).unwrap();
+    for (locale, width, height) in [
+        (Locale::En, 1440., 900.),
+        (Locale::Vi, 1024., 768.),
+        (Locale::Vi, 640., 430.),
+    ] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.simulate_accessibility_activation();
+        studio.update_in(test, |s, w, c| {
+            let mut d = Draft::new(WorkflowDraft::new(
+                "Typed branch focus",
+                EditorSession::new(fixture.clone()),
+            ));
+            d.select_view(View::Steps);
+            d.selected = Some(id("one-then-else"));
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
+            w.activate_window();
+        });
+        test.simulate_keystrokes("alt-o");
+        outline_frame(test);
+        let before = studio.read_with(test, |s, _| {
+            let d = s.document.editable().unwrap();
+            (
+                d.workflow_bytes(),
+                d.editor().history_state(),
+                d.selected.clone(),
+                s.outline_nav.folded.clone(),
+            )
+        });
+        let focus = test.debug_bounds("outline-focus-path").unwrap();
+        test.simulate_click(focus.center(), Default::default());
+        outline_frame(test);
+        outline_frame(test);
+        assert!(test.debug_bounds("outline-two-then-else").is_none());
+        let selected = test.debug_bounds("outline-one-then-else").unwrap();
+        assert!(
+            test.debug_bounds("outline-scroll")
+                .unwrap()
+                .contains(&selected.center())
+        );
+        test.update(|w, c| {
+            let s = studio.read(c);
+            let d = s.document.editable().unwrap();
+            for hidden in ["typed-two", "inner-two"] {
+                assert!(s.outline_nav.folded.contains(&id(hidden)));
+            }
+            for open in ["typed-one", "inner-one"] {
+                assert!(!s.outline_nav.folded.contains(&id(open)));
+            }
+            assert!(s.outline_nav.focus.is_focused(w));
+            assert_eq!(s.outline_nav.cursor.as_ref(), Some(&id("one-then-else")));
+            assert_eq!(d.workflow_bytes(), before.0);
+            assert_eq!(d.editor().history_state(), before.1);
+            assert_eq!(d.selected, before.2);
+        });
+        let restore = test.debug_bounds("outline-restore-path").unwrap();
+        test.simulate_click(restore.center(), Default::default());
+        outline_frame(test);
+        studio.read_with(test, |s, _| assert_eq!(s.outline_nav.folded, before.3));
+    }
+}
