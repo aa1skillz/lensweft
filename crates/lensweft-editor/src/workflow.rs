@@ -327,7 +327,10 @@ impl WorkflowDraft {
         // Inserts; still count the full wire when size and depth both overflow.
         let capacity_only = matches!(
             &command,
-            Command::InsertAction { action, .. } if crate::text_insert_preflights_capacity_only(action)
+            Command::InsertAction { action, slot, .. }
+                if crate::text_insert_preflights_capacity_only(action)
+                    // Loops have no such older contract: refuse what Save would refuse.
+                    && slot.scope.iter().all(|step| step.branch != crate::Branch::Body)
         );
         let mut wire_too_large = false;
         self.editor

@@ -160,6 +160,60 @@ fn approved_boolean_destination<'a>(
     action.bindings().outputs.get(key)
 }
 
+/// Apply what one Catalog step proves, or revokes, about its destinations.
+fn publish_outputs<'a>(
+    document: &WorkflowDocument,
+    action: &'a super::CatalogAction,
+    available: &mut HashSet<&'a Id>,
+) -> Result<(), EditError> {
+    let approved = approved_boolean_destination(document, action);
+    for id in action.bindings().outputs.values() {
+        // Any unrelated write revokes earlier evidence for that ID.
+        available.remove(id);
+    }
+    if let Some(id) = approved {
+        if !declared(document, id).is_some_and(|variable| {
+            variable.ty == Scalar::Boolean && matches!(variable.scope, Scope::Local | Scope::Output)
+        }) {
+            return Err(EditError::InvalidScope);
+        }
+        available.insert(id);
+    }
+    Ok(())
+}
+
+/// The facts left after `body`, without checking its conditions. Every node is
+/// visited once, so checking nested loops stays bounded by the control depth.
+fn facts_after<'a>(
+    document: &WorkflowDocument,
+    body: &'a [Node],
+    available: &mut HashSet<&'a Id>,
+    depth: usize,
+) -> Result<(), EditError> {
+    if depth > crate::workflow::MAX_JSON_DEPTH {
+        return Err(EditError::InvalidScope);
+    }
+    for node in body {
+        if let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = node
+        {
+            publish_outputs(document, action, available)?;
+        } else if let Node::ForEach { body, .. } = node {
+            let mut inside = available.clone();
+            facts_after(document, body, &mut inside, depth + 1)?;
+            available.retain(|id| inside.contains(id));
+        } else if let Some((then_body, else_body)) = node.if_branches() {
+            let mut other = available.clone();
+            facts_after(document, then_body, available, depth + 1)?;
+            facts_after(document, else_body, &mut other, depth + 1)?;
+            available.retain(|id| other.contains(id));
+        }
+    }
+    Ok(())
+}
+
 fn validate_sequence<'a>(
     document: &WorkflowDocument,
     body: &'a [Node],
@@ -178,20 +232,7 @@ fn validate_sequence<'a>(
             ..
         } = node
         {
-            let approved = approved_boolean_destination(document, action);
-            for id in action.bindings().outputs.values() {
-                // Any unrelated write revokes earlier evidence for that ID.
-                available.remove(id);
-            }
-            if let Some(id) = approved {
-                if !declared(document, id).is_some_and(|variable| {
-                    variable.ty == Scalar::Boolean
-                        && matches!(variable.scope, Scope::Local | Scope::Output)
-                }) {
-                    return Err(EditError::InvalidScope);
-                }
-                available.insert(id);
-            }
+            publish_outputs(document, action, available)?;
         }
         if let Node::IfV2 {
             id,
@@ -207,7 +248,11 @@ fn validate_sequence<'a>(
             }
         }
         if let Node::ForEach { id, body, .. } = node {
+            // A later round starts with what the previous one left behind.
+            let mut after = available.clone();
+            facts_after(document, body, &mut after, depth + 1)?;
             let mut inside = available.clone();
+            inside.retain(|id| after.contains(id));
             validate_sequence(
                 document,
                 body,

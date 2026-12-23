@@ -753,6 +753,91 @@ fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditErr
     Ok(())
 }
 
+/// Apply what one Catalog step proves, or revokes, about its destinations.
+fn publish_outputs<'a>(
+    document: &WorkflowDocument,
+    action: &'a super::CatalogAction,
+    available: &mut HashSet<&'a Id>,
+) -> Result<(), EditError> {
+    let bindings = action.bindings();
+    let set_kind = if (action.id, action.version)
+        == (crate::SET_VARIABLE_ID, crate::SET_VARIABLE_SCALAR_VERSION)
+    {
+        Some(crate::set_variable_scalar_type(
+            bindings,
+            document.variables(),
+        )?)
+    } else {
+        None
+    };
+    // Any other writer invalidates earlier proven provenance.
+    // Set v1 admits only a literal Text producer.
+    let set_text = (action.id, action.version) == (crate::SET_VARIABLE_ID, 1)
+        && crate::set_variable_text_fields().is_some_and(|[input, output]| {
+            bindings.inputs.len() == 1
+                && bindings.outputs.len() == 1
+                && matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
+                && bindings.outputs.contains_key(output.key)
+        });
+    for (key, destination) in &bindings.outputs {
+        // Never infer types or provenance from metadata alone.
+        let producer = if scalar_set_value(action.id, action.version, key) {
+            set_kind
+        } else if text_producer(action.id, action.version, key) || set_text {
+            Some(Scalar::Text)
+        } else {
+            structured_producer_type(action.id, action.version, key)
+        };
+        let typed_destination = document
+            .variables
+            .by_id
+            .get(destination)
+            .map(|index| &document.variables.ordered[*index])
+            .is_some_and(|variable| {
+                Some(variable.ty) == producer
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+            });
+        if typed_destination {
+            available.insert(destination);
+        } else {
+            available.remove(destination);
+        }
+    }
+    Ok(())
+}
+
+/// The facts left after `nodes`, without checking their reads. Every node is
+/// visited once, so checking nested loops stays bounded by the control depth.
+fn facts_after<'a>(
+    document: &WorkflowDocument,
+    nodes: &'a [Node],
+    available: &mut HashSet<&'a Id>,
+    depth: usize,
+) -> Result<(), EditError> {
+    if depth > crate::workflow::MAX_JSON_DEPTH {
+        return Err(EditError::InvalidScope);
+    }
+    for node in nodes {
+        if let Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } = node
+        {
+            publish_outputs(document, action, available)?;
+        } else if let Node::ForEach { body, .. } = node {
+            let mut inside = available.clone();
+            facts_after(document, body, &mut inside, depth + 1)?;
+            available.retain(|id| inside.contains(id));
+        } else if let Some((then_body, else_body)) = node.if_branches() {
+            let mut other = available.clone();
+            facts_after(document, then_body, available, depth + 1)?;
+            facts_after(document, else_body, &mut other, depth + 1)?;
+            available.retain(|id| other.contains(id));
+        }
+    }
+    Ok(())
+}
+
 fn validate_sequence<'a>(
     document: &WorkflowDocument,
     nodes: &'a [Node],
@@ -818,39 +903,7 @@ fn validate_sequence<'a>(
                         return Err(EditError::InvalidScope);
                     }
                 }
-                // Any other writer invalidates earlier proven provenance.
-                // Set v1 admits only a literal Text producer.
-                let set_text = (action.id, action.version) == (crate::SET_VARIABLE_ID, 1)
-                    && crate::set_variable_text_fields().is_some_and(|[input, output]| {
-                        bindings.inputs.len() == 1
-                            && bindings.outputs.len() == 1
-                            && matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
-                            && bindings.outputs.contains_key(output.key)
-                    });
-                for (key, destination) in &bindings.outputs {
-                    // Never infer types or provenance from metadata alone.
-                    let producer = if scalar_set_value(action.id, action.version, key) {
-                        set_kind
-                    } else if text_producer(action.id, action.version, key) || set_text {
-                        Some(Scalar::Text)
-                    } else {
-                        structured_producer_type(action.id, action.version, key)
-                    };
-                    let typed_destination = document
-                        .variables
-                        .by_id
-                        .get(destination)
-                        .map(|index| &document.variables.ordered[*index])
-                        .is_some_and(|variable| {
-                            Some(variable.ty) == producer
-                                && matches!(variable.scope, Scope::Local | Scope::Output)
-                        });
-                    if typed_destination {
-                        available.insert(destination);
-                    } else {
-                        available.remove(destination);
-                    }
-                }
+                publish_outputs(document, action, available)?;
             }
             Node::Action {
                 action: Action::Log { .. },
@@ -867,7 +920,11 @@ fn validate_sequence<'a>(
                 if !available.contains(items) || depth >= crate::MAX_CONTROL_DEPTH {
                     return Err(EditError::InvalidScope);
                 }
+                // A later round starts with what the previous one left behind.
+                let mut after = available.clone();
+                facts_after(document, body, &mut after, depth + 1)?;
                 let mut inside = available.clone();
+                inside.retain(|id| after.contains(id));
                 inside.insert(item);
                 validate_sequence(
                     document,
