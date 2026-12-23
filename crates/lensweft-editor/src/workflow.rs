@@ -16,6 +16,7 @@ mod json;
 pub mod json_pointer;
 mod pdf_pages;
 pub mod predicate;
+pub mod selection;
 pub mod sort_binding;
 mod v1;
 mod wait_milliseconds;

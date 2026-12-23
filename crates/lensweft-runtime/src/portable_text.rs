@@ -1,5 +1,7 @@
 //! Host-invoked, effect-free Text-input adapters for one revision-pinned action.
 //! These are not a workflow coordinator, a Studio simulation or a grant.
+pub mod json_projection;
+
 use crate::Bound;
 use lensweft_catalog::{resolve, Choices, Effect, FieldType, Kind, Role};
 use lensweft_editor::{
