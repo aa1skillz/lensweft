@@ -1,12 +1,12 @@
 name: Lensweft CI
-# Authoritative CI entry. Plans the impact set for the tested merge commit, runs the selected workflows as called
+# Legacy CI, kept on demand (workflow_dispatch only) as the rollback for CI V2. Since 2026-12-23 the required
+# production gate on main is `CI V2 Qualification Evidence` (ci-v2.yml). Rollback: restore the pull_request and
+# push triggers below, then require `Required CI Gate` again in branch protection.
+# Plans the impact set for the tested merge commit, runs the selected workflows as called
 # workflows, and `Required CI Gate` fails closed unless every selected job succeeded, unselected jobs were skipped,
 # the plan equals the gate's own recomputation and (for PRs) the merge base is still the base branch tip.
 # Whether it is a *required* status check is a repository setting owned by the repository owner, not this file.
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
