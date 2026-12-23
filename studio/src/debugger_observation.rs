@@ -125,10 +125,7 @@ fn terminal_history_card(
         .flex_col()
         .gap_1()
         .text_color(rgb(theme.muted))
-        .child(l(
-            "Terminal history · Observation only",
-            "Lịch sử kết quả · Chỉ quan sát",
-        ));
+        .child(l("Finished runs · View only", "Các lượt đã xong · Chỉ xem"));
     let Some(history) = history else {
         let message = l(
             "No authorized history feed",
@@ -158,7 +155,7 @@ fn terminal_history_card(
         let outcome = locale.label(historical_label(frame.terminal));
         let title = format!("{shown} · {outcome}");
         let completed = frame.completed_steps.map(|count| {
-            let observed = l("Completed steps observed", "Số bước đã quan sát hoàn tất");
+            let observed = l("Steps finished", "Số bước đã xong");
             format!("{observed} · {count}")
         });
         let bound = frame
@@ -197,10 +194,7 @@ fn terminal_history_card(
         list = list.child(row);
     }
     if shown == 0 {
-        let message = l(
-            "No terminal evidence in this display scope",
-            "Chưa có kết quả quan sát trong phạm vi hiển thị",
-        );
+        let message = l("No result here yet", "Chưa có kết quả ở đây");
         return card.child(
             div()
                 .id("debugger-history-authorized-empty")
@@ -388,10 +382,7 @@ fn sealed_metadata(
     locale: Locale,
     status: Msg,
 ) -> Div {
-    let count = locale.label(Msg::Source(
-        "Observed completed steps",
-        "Số bước đã quan sát hoàn tất",
-    ));
+    let count = locale.label(Msg::Source("Steps finished", "Số bước đã xong"));
     div()
         .flex()
         .flex_col()
@@ -499,8 +490,8 @@ pub(in crate::studio) fn sealed_card(
                         .flex_col()
                         .gap_1()
                         .child(l(Msg::Source(
-                            "Terminal history · Observation only",
-                            "Lịch sử kết quả · Chỉ quan sát",
+                            "Finished runs · View only",
+                            "Các lượt đã xong · Chỉ xem",
                         )))
                         .children(rows),
                 );

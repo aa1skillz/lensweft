@@ -115,8 +115,8 @@ impl JoinPicker {
                 .ok_or(INVALID)?;
         }
         let unresolved = self.pairs.iter().any(|(left, right)| {
-            !columns[0].iter().any(|(key, _)| key == left)
-                || !columns[1].iter().any(|(key, _)| key == right)
+            !columns[0].iter().any(|(key, _)| key.same_column(left))
+                || !columns[1].iter().any(|(key, _)| key.same_column(right))
         });
         self.choices = Some(Choices {
             dataset,
@@ -139,7 +139,10 @@ impl JoinPicker {
                 let [left, right] =
                     std::array::from_fn(|i| choices.columns[i][choices.column[i]].0.clone());
                 if self.pairs.len() >= 32
-                    || self.pairs.iter().any(|(a, b)| a == &left || b == &right)
+                    || self
+                        .pairs
+                        .iter()
+                        .any(|(a, b)| a.same_identity(&left) || b.same_identity(&right))
                 {
                     return Err(INVALID);
                 }
@@ -465,7 +468,7 @@ impl Studio {
             let caption = |side: usize, k: &ColumnRef| {
                 c.columns[side]
                     .iter()
-                    .find(|(key, _)| key == k)
+                    .find(|(key, _)| key.same_column(k))
                     .map_or(locale.label(MISSING), |(_, name)| name.as_str())
             };
             body = body.child(div().flex_none().child(format!(

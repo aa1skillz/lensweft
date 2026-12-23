@@ -2,7 +2,7 @@
 use lensweft_catalog::{Field, FieldType, Role};
 
 use super::super::column_identity::{
-    verify_ordered_text_keys, AuthenticatedSchema, ColumnRef, TextColumnChoice,
+    encode_with_names, verify_ordered_text_keys, AuthenticatedSchema, ColumnRef, TextColumnChoice,
 };
 use super::syntax;
 use super::{DraftIssue, RemainingProof};
@@ -199,8 +199,8 @@ pub(in crate::workflow) fn build_group_literals_from_refs<'a>(
         return Err(DraftIssue::InvalidToken);
     }
     let mut ordered = Vec::with_capacity(keys.len());
-    for key in keys {
-        syntax::push_unique_column(&mut ordered, key.clone())?;
+    for key in current.with_names(keys) {
+        syntax::push_unique_column(&mut ordered, key)?;
     }
     let options = GroupOptions {
         ordered,
@@ -212,16 +212,12 @@ pub(in crate::workflow) fn build_group_literals_from_refs<'a>(
 fn encode_group_options(options: &GroupOptions) -> Result<GroupDraftLiterals, DraftIssue> {
     use serde_json::json;
 
-    let keys = syntax::encode_literal(
-        "List",
-        serde_json::Value::Array(
-            options
-                .ordered
-                .iter()
-                .map(ColumnRef::tagged_record)
-                .collect(),
-        ),
-    )?;
+    let keys = encode_with_names(&options.ordered, |keys| {
+        syntax::encode_literal(
+            "List",
+            serde_json::Value::Array(keys.iter().map(ColumnRef::tagged_record).collect()),
+        )
+    })?;
     let aggregations = syntax::encode_literal(
         "JSON",
         json!({"op": COUNT_ROWS, "alias": options.count_alias()}),

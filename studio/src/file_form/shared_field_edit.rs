@@ -294,7 +294,7 @@ impl Studio {
                             .px_2()
                             .aria_label(format!("{name} · {caption}"))
                             .child(div().flex_1().min_w_0().truncate().child(caption))
-                            .child(Icon::Right.glyph(theme.accent))
+                            .child(field_anatomy::value_mark(false, theme))
                             .on_action(
                                 cx.listener(move |s, _: &ActivateChoice, w, c| open(s, w, c)),
                             )

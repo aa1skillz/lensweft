@@ -2,7 +2,8 @@
 //! of an insertion slot. No saved column can establish a live definition.
 use crate::studio::*;
 use lensweft_editor::{
-    Input, Scope, workflow::column_identity::authoring_provider::SavedTableTarget,
+    Input, Scope,
+    workflow::column_identity::{authoring_provider::SavedTableTarget, saved::keeps_names},
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
@@ -17,6 +18,10 @@ pub(in crate::studio) const STALE: Msg = Msg::Source(
 const DEFINE: Msg = Msg::Source(
     "Define the source columns in Variables before editing this step.",
     "Khai báo cột nguồn trong Biến trước khi sửa bước này.",
+);
+const WITHOUT_NAMES: Msg = Msg::Source(
+    "This step is saved without its column names. They are too long or there was no room for them. Define the columns again after reopening.",
+    "Bước này được lưu mà không có tên cột vì tên quá dài hoặc không đủ chỗ. Sau khi mở lại, hãy khai báo lại cột.",
 );
 const TABLE_STEPS: [&str; 6] = [
     "data.filter",
@@ -184,6 +189,14 @@ impl Studio {
             "Authoring only. No rows will run.",
             "Chỉ soạn thảo. Không chạy dữ liệu.",
         ));
+        let notice = (keeps_names(node) == Some(false)).then(|| {
+            div()
+                .id("saved-table-without-names")
+                .debug_selector(|| "saved-table-without-names".into())
+                .role(Role::Note)
+                .whitespace_normal()
+                .child(self.locale.label(WITHOUT_NAMES))
+        });
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
@@ -204,7 +217,8 @@ impl Studio {
             });
         }
         let Some(active) = active else {
-            return Some(panel.child(self.locale.label(DEFINE)).into_any_element());
+            let panel = panel.child(self.locale.label(DEFINE)).children(notice);
+            return Some(panel.into_any_element());
         };
         let receipt = active.lease.clone();
         let bounds = self.edit_all_bounds.clone();
@@ -289,7 +303,8 @@ impl Studio {
                 .on_click(cx.listener(move |s, _, w, c| open(s, w, c)))
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c))),
         );
-        Some(panel.into_any_element())
+        // Below the button, which must stay in reach in a small window.
+        Some(panel.children(notice).into_any_element())
     }
 
     pub(in crate::studio) fn table_selection_current(&self) -> bool {
@@ -326,6 +341,14 @@ impl Studio {
                 ),
                 false,
             );
+        }
+        // Properties may be closed, so the status line says it as well.
+        let unnamed = self.document.editable().is_some_and(|draft| {
+            matches!(draft.selected_node(), Some(Node::Action { action: Action::Catalog(node), .. })
+                if keeps_names(node) == Some(false))
+        });
+        if unnamed {
+            self.set_notice(WITHOUT_NAMES, false);
         }
     }
 }

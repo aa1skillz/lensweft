@@ -12,9 +12,9 @@ which existing piece to use. Update it when a piece gains or loses a consumer.
 | Lines | `border` (decorative), `control_outline` (meaningful, 3:1) | |
 | State | `accent`, `selection`, `hover`, `focus`, `success`, `warning`, `danger` | |
 | Primary action | `PRIMARY`, `PRIMARY_TEXT`, `PRIMARY_HOVER` | one primary per surface |
-| Type | `metrics::CAPTION` 12, `BODY` 13, `HEADING` 16 | family `adaptive::FAMILY` |
-| Height | `BUTTON` 32, `TOOLBAR` 44, `DOCUMENT_TABS` 36, `SUBFLOW_TABS` 32 | dense row `run_rows::ROW` 28, target floor 24 |
-| Radius | `CONTROL_RADIUS` 4, `DIALOG_RADIUS` 6 | |
+| Type | `metrics::CAPTION` 12, `BODY` 13, `TITLE` 15, `HEADING` 16 | family `adaptive::FAMILY` |
+| Height | `BUTTON` 32, `TOOLBAR` 44, `DOCUMENT_TABS` 36 | dense row `run_rows::ROW` 28, target floor 24 |
+| Radius | `CONTROL_RADIUS` 6, `CARD_RADIUS` 8, `DIALOG_RADIUS` 10 | |
 | Spacing | 4 px grid: `gap_1` 4, `gap_2` 8, `gap_3` 12 | |
 
 Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-strength glyph.

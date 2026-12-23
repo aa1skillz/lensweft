@@ -1279,9 +1279,11 @@ impl Studio {
             .flex_none()
             .px_1()
             .text_size(px(metrics::CAPTION))
+            .border_color(rgb(theme.border))
             .when(on, |control| {
                 control
                     .bg(rgb(theme.selection))
+                    .border_color(rgb(theme.accent))
                     .text_color(rgb(theme.accent))
             })
             .when(kind == LibraryToggle::Runs, |control| {
@@ -1417,6 +1419,7 @@ impl Studio {
         } else {
             (None, fields)
         };
+        let mut plain = wide_fields.is_none();
         let status = if let Some(fields) = wide_fields {
             div()
                 .flex()
@@ -1435,6 +1438,7 @@ impl Studio {
             && !self.library_search.is_composing(cx)
             && let Some(recovery) = LibraryRecovery::new(self, cx)
         {
+            plain = false;
             // The read-only notice already uses a full row. Keep the
             // explicit recovery outside the compact result scroll area
             // by giving it space in the existing inventory row.
@@ -1619,13 +1623,9 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .child(library_icon(entry).glyph(theme.muted))
                         .child(div().flex_1().min_w_0().truncate().child(title))
-                        .child(Icon::Lock.glyph(theme.muted).size(px(12.)))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(metrics::CAPTION))
-                                .child(view_only),
-                        ),
+                        // The words are in the label and tooltip; here they
+                        // would cut most action names.
+                        .child(Icon::Lock.glyph(theme.muted).size(px(12.))),
                 );
             }
         }
@@ -1678,6 +1678,8 @@ impl Studio {
         }
         // Keep the context strip outside the scroll hit area. Compact and
         // single-family results retain their entire original list aperture.
+        // The count uses the strip while no family name is needed there.
+        let mut status = Some(status);
         let list = if !single && heading_slots.len() > 1 {
             let height = px(self.row_height());
             let scroll = self.library_scroll.clone();
@@ -1689,6 +1691,20 @@ impl Studio {
                 .min_h_0()
                 .pt(height)
                 .child(list)
+                .when_some(status.take_if(|_| plain), |panel, status| {
+                    panel.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(height)
+                            .flex()
+                            .flex_col()
+                            .justify_center()
+                            .child(status),
+                    )
+                })
                 // Appended after the scroll element so prepaint sees the
                 // current frame's item bounds and offset, not cached rows.
                 .child(
@@ -1713,11 +1729,7 @@ impl Studio {
                                         && row.top() >= viewport.top() - px(0.5)
                                         && row.bottom() <= viewport.bottom()
                                 });
-                            let label = locale.label(if heading_visible {
-                                Msg::Source("Action families", "Nhóm hành động")
-                            } else {
-                                group.labels()
-                            });
+                            let label = locale.label(group.labels());
                             let run = gpui::TextRun {
                                 len: label.len(),
                                 font: gpui::Font {
@@ -1756,9 +1768,13 @@ impl Studio {
                                 );
                                 element
                             };
-                            (line, marker)
+                            ((!heading_visible).then_some(line), marker)
                         },
                         move |bounds, (line, mut marker), window, cx| {
+                            let Some(line) = line else {
+                                marker.paint(window, cx);
+                                return;
+                            };
                             window.paint_quad(fill(bounds, rgb(theme.workspace)));
                             window.with_content_mask(
                                 Some(gpui::ContentMask { bounds }),
@@ -1879,7 +1895,7 @@ impl Studio {
                 }
                 studio.move_library_family(event, w, c);
             }))
-            .child(status)
+            .children(status)
             .child(list)
             .when(!single && show_shortcut, |panel| {
                 panel.child(

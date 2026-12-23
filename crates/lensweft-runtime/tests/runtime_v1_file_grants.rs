@@ -6,15 +6,18 @@ mod folder;
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/workbook.rs"]
+mod workbook;
 
 use folder::*;
 use lensweft_editor::{workflow::decode, workflow::OpenedWorkflow, Id};
 use lensweft_runtime::{file_grants::FileGrants, runtime_v1::*, ReadError, MAX_BYTES};
-use lensweft_wait::StopSignal;
+use lensweft_wait::{Deadline, StopSignal};
 use serde_json::json;
 #[cfg(target_os = "linux")]
 use std::fs;
-use std::{cell::Cell, collections::HashMap};
+use std::{cell::Cell, collections::HashMap, sync::Arc, time::Duration};
 use tables::*;
 
 fn one_read(path: &str) -> Vec<u8> {
@@ -343,6 +346,81 @@ fn size_encoding_and_shape_problems_name_the_step_and_the_file_only() {
         assert_eq!(report.rejected_node, Some(id("read")));
         assert_eq!(report.refused_file.as_deref(), Some(path.as_str()));
     }
+}
+
+/// The names a chosen file offers for the table `out`.
+fn header(wire: &[u8], path: &str) -> Result<Vec<String>, ReadError> {
+    let Ok(OpenedWorkflow::Editable(draft)) = decode(wire) else {
+        panic!("editable fixture");
+    };
+    let header = table_header(draft.editor().document(), &id("out")).expect("one read step");
+    header.read(
+        path.into(),
+        Arc::new(StopSignal::default().control()),
+        Deadline::after(Duration::from_secs(20)).unwrap(),
+    )
+}
+
+#[test]
+fn a_chosen_file_offers_the_names_that_a_run_would_find() {
+    let folder = Folder::new();
+    // The workflow asks for a file that is not there. Only the choice counts.
+    let csv = one_read("/lensweft-missing/orders.csv");
+    let good = folder.file("đơn.csv", "tỉnh,\"số, lẻ\"\nHuế,1\n".as_bytes());
+    assert_eq!(header(&csv, &good).unwrap(), ["tỉnh", "số, lẻ"]);
+    for (bytes, expected) in [
+        (&b"a,a\n1,2\n"[..], ReadError::InvalidCsv),
+        (b"a,b\nprivate\n", ReadError::InvalidCsv),
+        (b"a\n\xff\n", ReadError::InvalidUtf8),
+        (&[b'x'; MAX_BYTES + 1], ReadError::TooLarge),
+    ] {
+        assert_eq!(header(&csv, &folder.file("bad.csv", bytes)), Err(expected));
+    }
+    assert_eq!(
+        header(&csv, &folder.path("missing.csv")),
+        Err(ReadError::UnverifiedPath)
+    );
+
+    let cell =
+        |at: &str, text: &str| format!(r#"<c r="{at}" t="inlineStr"><is><t>{text}</t></is></c>"#);
+    let rows = format!(
+        r#"<row r="1">{}{}</row><row r="2">{}{}</row>"#,
+        cell("A1", "Region"),
+        cell("B1", "Item"),
+        cell("A2", "North"),
+        cell("B2", "Tea")
+    );
+    let book = folder.file("orders.xlsx", &workbook::xlsx(&[("Data", &rows)], &[]));
+    let sheet = |name: &str| {
+        let input = literal("FilePath", json!("/lensweft-missing/orders.xlsx"));
+        let mut step = read_from("read", "excel.read_file", input, "out");
+        step["inputs"]["sheet"] = literal("Text", json!(name));
+        wire(&[("out", "DataTable", "output")], vec![step])
+    };
+    assert_eq!(header(&sheet("Data"), &book).unwrap(), ["Region", "Item"]);
+    assert_eq!(header(&sheet("data"), &book), Err(ReadError::MissingSheet));
+    assert_eq!(
+        header(&sheet("Data"), &good),
+        Err(ReadError::InvalidWorkbook)
+    );
+}
+
+#[test]
+fn only_a_table_that_one_step_reads_from_a_file_has_a_header() {
+    let table = |steps: Vec<serde_json::Value>| {
+        let wire = wire(&[("out", "DataTable", "output")], steps);
+        let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
+            panic!("editable fixture");
+        };
+        table_header(draft.editor().document(), &id("out"))
+    };
+    assert!(table(vec![read("one", "/a.csv", "out")]).is_some());
+    assert_eq!(table(vec![]), None);
+    let two = vec![read("one", "/a.csv", "out"), read("two", "/b.csv", "out")];
+    assert_eq!(table(two), None);
+    let mut other = read("one", "/a.csv", "out");
+    other["inputs"]["delimiter"] = literal("Text", json!(";"));
+    assert_eq!(table(vec![other]), None);
 }
 
 #[test]

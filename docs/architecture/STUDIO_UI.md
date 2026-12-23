@@ -11,7 +11,7 @@ Studio is a native Rust/GPUI application, not a web shell. Pins live in `studio/
 | `gpui`, `gpui_platform` | `=0.3.0` (crates.io; upstream commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`) | Registry. The Linux build adds X11 for local engineering checks. |
 | GPUI Kit (`gpui-component`) | `=0.13.0` from upstream gpui-kit commit `e4017e99e9bf629be9122f70dd29906b9c702b71` | Path override into `.gpui-kit/` prepared by `kit/prepare.py` (verifies the pinned tree and applies the three-file `kit/license.patch`). Features: `gpui-pre`, `tree-sitter-javascript`, `tree-sitter-python`. See [kit/README.md](../../studio/kit/README.md). |
 | HeroGPUI (`herogpui-components`, `herogpui-theme`) | `=0.16.0` | The theme uses the registry. The components use a path override into `studio/hero/herogpui-components-0.16.0/` prepared by `hero/prepare.py` from the official crates.io archive plus the tracked `hero/input.patch` (an optional accessibility ID and a read-only composition flag on the text input). See [hero/README.md](../../studio/hero/README.md). |
-| Lensweft tokens and brand | `studio/src/style.rs`, `studio/assets/`, [BRAND.md](../../studio/BRAND.md) | R3 visual tokens, theme-specific focus rings, A2 Optical icon and artwork. |
+| Lensweft tokens and brand | `studio/src/style.rs`, `studio/assets/`, [BRAND.md](../../studio/BRAND.md) | Studio visual tokens ([design rules](#design-rules)), theme-specific focus rings, A2 Optical icon and artwork. |
 
 Run both preparation scripts before Cargo reads the workspace. Distribution notices come from `cargo-about` 0.9.3 (`about.toml`, `about.hbs`).
 
@@ -25,6 +25,49 @@ Run both preparation scripts before Cargo reads the workspace. Distribution noti
 | Lensweft-owned UI | `style.rs`, `i18n.rs`, `locales/en.json` and `vi.json`, `assets/`, `adaptive.rs`, `workbench.rs`, `rail.rs`, `palette.rs`, `file_form.rs`, `ui/inspection.rs` wrappers. | Source of truth for tokens, localization, focus routing and layout. |
 
 Reuse rule: reuse an existing component, token or command route before writing a new one; record the real consumer. A component that only appears in a mockup or lab is not reuse.
+
+## Design rules
+
+Studio is a tool people keep open all day. It should read as calm and finished: the work is prominent, the chrome is quiet, and every sentence is one a person would say. Tokens live in `studio/src/style.rs` (`metrics`, `Theme`); use them instead of new numbers or colours. The earlier R3 and R4 drawings no longer bind the look. Their behaviour rules (shared model, typed commands, stable IDs, one undo per change, previews that change nothing) still do.
+
+**Type.** One family, three sizes, three weights.
+
+| Use | Token | Weight |
+|---|---|---|
+| The one thing a panel is about (selected step) | `TITLE` 15 | Semibold |
+| Dialog title | `HEADING` 16 | Semibold |
+| Step names on cards, active tabs, group names | `BODY` 13 | Semibold |
+| Values, rows, buttons, field names | `BODY` 13 | Regular; field names Medium |
+| Help, counts, types, status | `CAPTION` 12, muted | Regular |
+
+Text on the canvas follows zoom but never falls below 11.
+
+**Space and density.** Steps of 4: 4 inside a pair, 8 between related items, 12 at panel edges. Controls are 32 high, list rows 30 (compact) or 36 (comfortable), hit targets at least 24. Two chrome rows at most above the work area. Never add a row that only repeats what the screen already shows.
+
+**Shape.** Controls `CONTROL_RADIUS` 6, cards and rail tiles `CARD_RADIUS` 8, dialogs `DIALOG_RADIUS` 10. Only cards, menus and dialogs cast a shadow.
+
+**Colour roles.**
+
+| Role | Meaning |
+|---|---|
+| `workspace`, `panel`, `titlebar`, `canvas` | Content, header rows, outer frame, work area. Neighbouring surfaces differ by tone, so most need no line. |
+| `ink`, `muted` | What to read first; what supports it. |
+| `accent`, `selection` | Something to press, or the selected thing. Not decoration. |
+| `success`, `warning`, `danger` | Outcome. Always with an icon or a word, never colour alone. |
+| `border` | A hairline between regions. |
+| `control_outline` | The edge of a field or secondary button; at least 3:1. |
+
+Text meets WCAG AA (4.5:1) on every surface in both themes and control edges meet 3:1. A test in `style.rs` checks each pair.
+
+**Borders.** A line separates regions or marks something editable. Rows, badges and tabs use tone or space instead. No box inside a box.
+
+**States.** Hover changes tone. Focus draws the 2 DIP focus ring. Selection is accent plus tint; a selected step card has a ring outside its border, so the border stays free for the run state and nothing moves. Disabled controls say why in their tooltip and description.
+
+**Marks on values.** A pencil means "type here", a down chevron means "choose from a list". An arrow to the right is kept for controls that open another view.
+
+**Step cards.** Icon tile, name, then what goes in and what comes out: `Typed text → Trimmed order`. A card names the kind of a typed value and never shows the value.
+
+**Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
 
 ## Interaction contract (MAIN)
 

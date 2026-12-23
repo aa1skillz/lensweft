@@ -6,8 +6,8 @@ use serde_json::{Map, Value};
 
 use super::{
     column_identity::{
-        metadata_reference::MetadataReference, readable_table, verify_distinct_writable_tables,
-        verify_text_columns, AuthenticatedSchema, ColumnRef,
+        encode_with_names, metadata_reference::MetadataReference, readable_table,
+        verify_distinct_writable_tables, verify_text_columns, AuthenticatedSchema, ColumnRef,
     },
     JsonError, JsonLiteral,
 };
@@ -198,6 +198,13 @@ fn columns(
             .is_some_and(|first: &ColumnRef| !first.same_snapshot(&reference))
         {
             return Err(at(Issue::MixedSnapshot));
+        }
+        // Two rules may use one column, but it has only one name.
+        if result
+            .iter()
+            .any(|other| other.same_identity(&reference) && !other.same_column(&reference))
+        {
+            return Err(at(Issue::ColumnIdentity));
         }
         result.push(reference);
     }
@@ -495,11 +502,24 @@ fn encode_staged_predicate(
     current: &AuthenticatedSchema<'_>,
     clauses: &[PredicateColumnClause<'_>],
 ) -> Result<(String, JsonLiteral), PredicateFeedback> {
+    let named = current.with_names(clauses.iter().map(|clause| clause.column));
+    encode_with_names(&named, |columns| {
+        encode_predicate_columns(document, table, current, clauses, columns)
+    })
+}
+
+fn encode_predicate_columns(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: &AuthenticatedSchema<'_>,
+    clauses: &[PredicateColumnClause<'_>],
+    chosen: &[ColumnRef],
+) -> Result<(String, JsonLiteral), PredicateFeedback> {
     // Public ColumnRefs are just untrusted identifiers. Neither oversized
     // tokens nor large operands may allocate a JSON tree before preflight.
-    if clauses
+    if chosen
         .iter()
-        .flat_map(|clause| clause.column.identity_fields())
+        .flat_map(ColumnRef::identity_fields)
         .try_fold(MAX_PREDICATE_BYTES, |remaining, (_, token)| {
             remaining.checked_sub(token.len())
         })
@@ -509,9 +529,9 @@ fn encode_staged_predicate(
     }
     let all = clauses
         .iter()
-        .map(|clause| {
-            let column: Map<String, Value> = clause
-                .column
+        .zip(chosen)
+        .map(|(clause, column)| {
+            let column: Map<String, Value> = column
                 .identity_fields()
                 .into_iter()
                 .map(|(key, value)| (key.into(), Value::String(value.into())))

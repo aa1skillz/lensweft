@@ -449,7 +449,7 @@ fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
         test.simulate_keystrokes("alt-1 ctrl-0 home");
         test.run_until_parked();
         test.update(|w, c| w.draw(c).clear(c));
-        let stripe = test.debug_bounds("r4-card-rule-true-replace").unwrap();
+        let ring = test.debug_bounds("flowchart-selection-replace").unwrap();
         let data = test
             .debug_bounds("flowchart-node-output-replace")
             .or_else(|| test.debug_bounds("flowchart-detail-replace"))
@@ -457,21 +457,22 @@ fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
         let card = studio.read_with(test, |s, _| {
             s.canvas_controls.borrow()["node-replace"].bounds.get()
         });
-        // Bounds are measured inside the 1 DIP border of the 228 by 52 card.
-        assert_eq!(card.size, size(px(226.), px(50.)));
-        assert_eq!(stripe.size.height, px(2.));
-        assert!(stripe.left() >= card.left() && stripe.right() < card.right());
-        assert!(stripe.top() >= card.top() && stripe.bottom() <= card.bottom());
-        assert!(stripe.bottom() <= data.top() && stripe.top() > card.top());
-        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_none());
+        // Bounds are measured inside the 1 DIP border of the 272 by 60 card.
+        assert_eq!(card.size, size(px(270.), px(58.)));
+        // The ring surrounds the card, so its border can show the run state
+        // and selecting a step never moves its text.
+        assert!(ring.left() < card.left() && ring.right() > card.right());
+        assert!(ring.top() < card.top() && ring.bottom() > card.bottom());
+        assert!(data.top() > card.top() && data.bottom() < card.bottom());
+        assert!(test.debug_bounds("flowchart-selection-sanitize").is_none());
         test.simulate_keystrokes("end");
         test.run_until_parked();
         test.update(|w, c| {
             w.simulate_next_frame(c);
             w.draw(c).clear(c);
         });
-        assert!(test.debug_bounds("r4-card-rule-true-replace").is_none());
-        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_some());
+        assert!(test.debug_bounds("flowchart-selection-replace").is_none());
+        assert!(test.debug_bounds("flowchart-selection-sanitize").is_some());
         test.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
@@ -488,12 +489,11 @@ fn r4_flowchart_selection_chrome_is_real_inset_and_follows_exact_authored_node(
             test.run_until_parked();
             test.update(|w, c| w.draw(c).clear(c));
         }
-        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_some());
-        assert!(test.debug_bounds("r4-card-rule-false-sanitize").is_none());
+        assert!(test.debug_bounds("flowchart-selection-sanitize").is_some());
         test.simulate_keystrokes("alt-3");
         test.run_until_parked();
         test.update(|w, c| w.draw(c).clear(c));
-        assert!(test.debug_bounds("r4-card-rule-true-sanitize").is_none());
+        assert!(test.debug_bounds("flowchart-selection-sanitize").is_none());
     }
 }
 

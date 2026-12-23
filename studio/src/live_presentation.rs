@@ -70,7 +70,7 @@ impl Evidence {
     pub fn labels(self, locale: Locale) -> Labels {
         let label = |en, vi| locale.label(Msg::Source(en, vi));
         let mut labels = Labels {
-            heading: label("Runtime evidence unavailable", "Chưa có dữ liệu thực thi"),
+            heading: label("No run information yet", "Chưa có thông tin chạy"),
             request: None,
             outcome: None,
             needs_review: false,
@@ -82,16 +82,15 @@ impl Evidence {
                 labels.heading = match hidden {
                     Hidden::Disconnected => label("Disconnected", "Mất kết nối"),
                     Hidden::Revoked => label("Access revoked", "Đã thu hồi quyền"),
-                    Hidden::Stale => label(
-                        "Observation expired or superseded",
-                        "Dữ liệu đã hết hạn hoặc bị thay thế",
-                    ),
+                    Hidden::Stale => {
+                        label("This information is out of date", "Thông tin này đã cũ")
+                    }
                 };
             }
             Self::Observed { latch, outcome } => {
-                labels.heading = label("Operation observation", "Quan sát thao tác");
+                labels.heading = label("Operation status", "Trạng thái thao tác");
                 labels.request = Some(match latch {
-                    Latch::NotObserved => label("No request observed", "Chưa ghi nhận yêu cầu"),
+                    Latch::NotObserved => label("No request received", "Chưa nhận yêu cầu"),
                     Latch::StopRequested => label("Stop requested", "Đã yêu cầu dừng"),
                     Latch::CancelRequested => label("Cancellation requested", "Đã yêu cầu hủy"),
                     Latch::Unavailable => {
@@ -99,19 +98,17 @@ impl Evidence {
                     }
                 });
                 labels.outcome = Some(match outcome {
-                    None => label(
-                        "No action result observed",
-                        "Chưa ghi nhận kết quả thao tác",
-                    ),
+                    None => label("No result received yet", "Chưa nhận được kết quả"),
                     Some(Outcome::TextCompleted) => {
                         label("Text action completed", "Thao tác văn bản đã hoàn tất")
                     }
                     Some(Outcome::TextRefused) => {
                         label("Text action refused", "Thao tác văn bản bị từ chối")
                     }
-                    Some(Outcome::TextObservedStop) => {
-                        label("Action observed Stop", "Thao tác đã ghi nhận lệnh dừng")
-                    }
+                    Some(Outcome::TextObservedStop) => label(
+                        "The action stopped as asked",
+                        "Thao tác đã dừng theo yêu cầu",
+                    ),
                     Some(Outcome::TextCancelled) => label("Action cancelled", "Thao tác đã hủy"),
                     Some(Outcome::TextTimedOut) => {
                         label("Action timed out", "Thao tác hết thời gian")
@@ -126,12 +123,12 @@ impl Evidence {
                         label("Diagnostic refused", "Bản ghi thử bị từ chối")
                     }
                     Some(Outcome::DiagnosticObservedStop) => label(
-                        "Diagnostic observed Stop",
-                        "Bộ ghi thử đã ghi nhận lệnh dừng",
+                        "The test log stopped as asked",
+                        "Bộ ghi thử đã dừng theo yêu cầu",
                     ),
                     Some(Outcome::EffectUnknown) => label(
-                        "Effect unknown. Review required.",
-                        "Chưa rõ tác động. Cần kiểm tra.",
+                        "It is not known whether this action changed anything. Please check.",
+                        "Chưa rõ thao tác này có thay đổi gì hay không. Hãy kiểm tra.",
                     ),
                 });
                 labels.needs_review = outcome == Some(Outcome::EffectUnknown);
@@ -154,11 +151,11 @@ fn wave_labels(locale: Locale, view: WaveView) -> Labels {
         WaveView::Awaiting => l("Awaiting observation", "Đang chờ dữ liệu quan sát"),
         WaveView::Disconnected => l("Disconnected", "Mất kết nối"),
         WaveView::Revoked => l("Access revoked", "Đã thu hồi quyền"),
-        WaveView::Expired => l("Observation expired", "Dữ liệu quan sát đã hết hạn"),
+        WaveView::Expired => l("This information is out of date", "Thông tin này đã cũ"),
         WaveView::Observed(facts) => {
             labels.needs_review = facts.effect == Effect::Unknown;
             labels.request = Some(match facts.stop {
-                StopRequest::Unobserved => l("No request observed", "Chưa ghi nhận yêu cầu"),
+                StopRequest::Unobserved => l("No request received", "Chưa nhận yêu cầu"),
                 StopRequest::Requested => l("Stop requested", "Đã yêu cầu dừng"),
                 StopRequest::Accepted => l(
                     "Stop request accepted; completion not confirmed",
@@ -166,16 +163,14 @@ fn wave_labels(locale: Locale, view: WaveView) -> Labels {
                 ),
             });
             labels.outcome = Some(match facts.terminal {
-                None => l(
-                    "No action result observed",
-                    "Chưa ghi nhận kết quả thao tác",
-                ),
+                None => l("No result received yet", "Chưa nhận được kết quả"),
                 Some(Terminal::Completed) => {
                     l("Text action completed", "Thao tác văn bản đã hoàn tất")
                 }
-                Some(Terminal::ObservedStop) => {
-                    l("Action observed Stop", "Thao tác đã ghi nhận lệnh dừng")
-                }
+                Some(Terminal::ObservedStop) => l(
+                    "The action stopped as asked",
+                    "Thao tác đã dừng theo yêu cầu",
+                ),
                 Some(Terminal::Cancelled) => l("Action cancelled", "Thao tác đã hủy"),
                 Some(Terminal::TimedOut) => l("Action timed out", "Thao tác hết thời gian"),
                 Some(Terminal::Refused) => l("Action refused", "Thao tác bị từ chối"),
@@ -199,11 +194,11 @@ fn wave_labels(locale: Locale, view: WaveView) -> Labels {
             });
             if labels.needs_review {
                 l(
-                    "Effect unknown. Review required.",
-                    "Chưa rõ tác động. Cần kiểm tra.",
+                    "It is not known whether this action changed anything. Please check.",
+                    "Chưa rõ thao tác này có thay đổi gì hay không. Hãy kiểm tra.",
                 )
             } else {
-                l("Operation observation", "Quan sát thao tác")
+                l("Operation status", "Trạng thái thao tác")
             }
         }
     };

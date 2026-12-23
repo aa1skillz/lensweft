@@ -55,7 +55,7 @@ mod csv_preview_view;
 #[path = "file_form/excel_session_insert.rs"]
 mod excel_session_insert;
 #[path = "file_form/field_anatomy.rs"]
-mod field_anatomy;
+pub(super) mod field_anatomy;
 #[path = "file_form/inline_edit.rs"]
 mod inline_edit;
 #[path = "file_form/mode_presentation.rs"]
@@ -904,10 +904,9 @@ impl Studio {
             .is_some_and(|(open, selected)| {
                 selected == &node && self.properties_support_matches(open, selected)
             });
-        let caption = self.locale.label(Msg::Source(
-            "Action support details",
-            "Chi tiết hỗ trợ hành động",
-        ));
+        let caption = self
+            .locale
+            .label(Msg::Source("About this action", "Về hành động này"));
         let keyboard_pin = pin.clone();
         let keyboard_node = node.clone();
         let dismiss_pin = pin.clone();
@@ -9514,7 +9513,7 @@ impl Studio {
                                 .child(div().debug_selector(move || format!("r4-saved-scope-{i}"))
                                     .flex_none().text_size(px(metrics::CAPTION)).child(scope))
                         })
-                        .child(Icon::Right.glyph(theme.accent))
+                        .child(field_anatomy::value_mark(true, theme))
                         // These exact choices stage on button release, not repeat.
                         .when(
                             !saved_date
@@ -9666,7 +9665,7 @@ impl Studio {
                         .track_focus(focus)
                         .aria_label(format!("{name} · {choice}"))
                         .child(div().flex_1().truncate().child(choice))
-                        .child(Icon::Right.glyph(theme.accent))
+                        .child(field_anatomy::value_mark(true, theme))
                         .when(
                             !csv_write
                                 && !saved_rename
@@ -10223,7 +10222,7 @@ impl Studio {
                                     .key_context("ActivateChoice")
                                     .aria_label(accessible)
                                     .child(value_label)
-                                    .child(Icon::Right.glyph(theme.accent))
+                                    .child(field_anatomy::value_mark(bound_caption, theme))
                                     .on_action(cx.listener(
                                         move |this, _: &ActivateChoice, w, cx| open(this, w, cx),
                                     ))
@@ -10261,7 +10260,8 @@ impl Studio {
         }
         // Keep the existing field/Edit All traversal before optional inspection.
         panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
-            self.binding_lens_button(draft, entry, i, label(field, locale), theme, cx)
+            let name = field_anatomy::caption(field, label(field, locale), locale);
+            self.binding_lens_button(draft, entry, i, name, theme, cx)
         }));
         panel = panel.children(self.properties_support_disclosure(draft, theme, cx));
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {

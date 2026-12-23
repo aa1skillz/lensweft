@@ -417,8 +417,8 @@ impl Studio {
                     }
                     (!fits(d.document().body(), &mut { MAX_STEPS })).then(|| {
                         self.locale.label(Msg::Source(
-                            "Layout preview is limited to 96 authored steps.",
-                            "Chỉ xem trước bố cục tối đa 96 bước đã soạn.",
+                            "Layout preview shows up to 96 steps.",
+                            "Chỉ xem trước bố cục tối đa 96 bước.",
                         ))
                     })
                 })
@@ -1057,7 +1057,7 @@ impl Studio {
         let close = caller.clone();
         let close_key = caller.clone();
         let keys = self.locale.label(Msg::Source(
-            "Arrows pan. Page Up, Page Down, Home and End move along the layout. Ctrl+Up and Ctrl+Down inspect the previous and next authored step.",
+            "Arrows pan. Page Up, Page Down, Home and End move along the layout. Ctrl+Up and Ctrl+Down show the previous and next step.",
             "Dùng phím mũi tên để cuộn. Page Up, Page Down, Home và End di chuyển theo chiều bố cục. Ctrl+Lên và Ctrl+Xuống xem bước trước và bước sau.",
         ));
         let reveal = self

@@ -2,7 +2,23 @@
 //! No evaluation, provider authority or data values are consulted.
 use super::*;
 
-pub(super) fn caption(draft: &Draft, node: &Node) -> Option<String> {
+/// The kind of value typed into a step, never the value itself. A path is only
+/// a request: "chosen" is kept for the file a user confirms in Run setup.
+fn literal_source(input: &lensweft_editor::Input) -> Option<Msg> {
+    use lensweft_editor::Input;
+    Some(match input {
+        Input::Variable(_) => return None,
+        Input::Text(text) if text.is_empty() => return None,
+        Input::Text(_) => Msg::Source("Typed text", "Văn bản đã nhập"),
+        Input::FilePath(_) => Msg::Source("File path", "Đường dẫn tệp"),
+        Input::FilePathList(_) => Msg::Source("File paths", "Các đường dẫn tệp"),
+        Input::FolderPath(_) => Msg::Source("Folder path", "Đường dẫn thư mục"),
+        Input::Date(_) => Msg::Source("Chosen date", "Ngày đã chọn"),
+        _ => Msg::Source("Typed value", "Giá trị đã nhập"),
+    })
+}
+
+pub(super) fn caption(draft: &Draft, node: &Node, locale: Locale) -> Option<String> {
     let Node::Action {
         action: action @ Action::Catalog(step),
         ..
@@ -58,6 +74,15 @@ pub(super) fn caption(draft: &Draft, node: &Node) -> Option<String> {
                 sources.push(file_form::variable_label(variable, &counts));
             }
         }
+    }
+    // Without a variable, name the kind of value typed into the step.
+    if sources.is_empty() {
+        let first = entry
+            .fields()
+            .filter(|field| field.role == lensweft_catalog::Role::Input)
+            .find_map(|field| bindings.inputs.get(field.key))
+            .and_then(literal_source);
+        sources.extend(first.map(|kind| locale.label(kind).to_owned()));
     }
     Some(if sources.is_empty() {
         destination
@@ -146,11 +171,15 @@ mod tests {
             assert!(detail.size.width > px(0.) && detail.size.width < card.size.width);
             assert!(detail.left() >= card.left() && detail.right() <= card.right());
             assert!(detail.size.height <= px(20.));
-            let prefix = if reference { "Raw code → " } else { "" };
+            let typed = format!(
+                "{} → ",
+                locale.label(Msg::Source("Typed text", "Văn bản đã nhập"))
+            );
+            let prefix = if reference { "Raw code → " } else { &typed };
             let expected = format!("{prefix}{name} · out");
             let title = test.debug_bounds("flowchart-title-trimmed").unwrap();
             assert!(detail.top() >= title.bottom());
-            assert!(detail.left() < title.left());
+            assert_eq!(detail.left(), title.left());
             test.update(|w, c| w.focus(&control.focus, c));
             test.simulate_accessibility_activation();
             test.simulate_mouse_move(detail.center(), None, Default::default());

@@ -206,22 +206,18 @@ impl ExecutionStatus {
     /// already established; the failure line itself stays in the report body.
     fn detail(self, locale: Locale) -> Option<&'static str> {
         let (en, vi) = match self {
-            Self::Succeeded => (
-                "Declared outputs are shown below.",
-                "Các biến đầu ra đã khai báo hiện bên dưới.",
-            ),
+            Self::Succeeded => ("The results are below.", "Kết quả ở bên dưới."),
             Self::Rejected => (
-                "Runtime V1 refused the draft. No step ran.",
-                "Runtime V1 từ chối bản nháp. Chưa bước nào chạy.",
+                "This version cannot run the draft as it is. No step ran.",
+                "Phiên bản này chưa chạy được bản nháp hiện tại. Chưa bước nào chạy.",
             ),
             Self::Failed => (
-                "A step started and could not finish. No outputs were published.",
-                "Một bước đã bắt đầu nhưng không hoàn tất. Không biến đầu ra nào được công bố.",
+                "A step started and could not finish. There are no results.",
+                "Một bước đã bắt đầu nhưng không hoàn tất. Không có kết quả.",
             ),
-            Self::Stopped | Self::Cancelled | Self::TimedOut => (
-                "No outputs were published.",
-                "Không biến đầu ra nào được công bố.",
-            ),
+            Self::Stopped | Self::Cancelled | Self::TimedOut => {
+                ("There are no results.", "Không có kết quả.")
+            }
             Self::Stopping => (
                 "Stop requested. A request is not yet a result.",
                 "Đã yêu cầu dừng. Yêu cầu chưa phải là kết quả.",
@@ -400,24 +396,18 @@ pub(super) struct NodeObservationMark(Phase);
 impl NodeObservationMark {
     pub(super) fn label(self, locale: Locale) -> &'static str {
         let (en, vi) = match self.0 {
-            Phase::Started => (
-                "Last observed: step started",
-                "Ghi nhận gần nhất: bước bắt đầu",
-            ),
-            Phase::Completed => (
-                "Last observed: step completed",
-                "Ghi nhận gần nhất: bước hoàn tất",
-            ),
+            Phase::Started => ("Latest: step started", "Mới nhất: bước bắt đầu"),
+            Phase::Completed => ("Latest: step completed", "Mới nhất: bước hoàn tất"),
             Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
                 ("Loop iteration", "Lượt lặp")
             }
             Phase::Selected(lensweft_editor::Branch::Then) => (
-                "Last observed: Then selected",
-                "Ghi nhận gần nhất: đã chọn nhánh Thì",
+                "Latest: took the Then branch",
+                "Mới nhất: đã chọn nhánh Thì",
             ),
             Phase::Selected(lensweft_editor::Branch::Else) => (
-                "Last observed: Else selected",
-                "Ghi nhận gần nhất: đã chọn nhánh Khác",
+                "Latest: took the Else branch",
+                "Mới nhất: đã chọn nhánh Khác",
             ),
         };
         locale.label(Msg::Source(en, vi))
@@ -551,90 +541,6 @@ impl Studio {
                             && event.keystroke.key == "f5"))
                 {
                     s.invoke_toolbar_stop(identity, &keyboard, w, c);
-                    w.prevent_default();
-                    c.stop_propagation();
-                }
-            }))
-            .into_any_element(),
-        )
-    }
-
-    fn toolbar_return_available(&self) -> bool {
-        self.in_memory
-            .as_ref()
-            .is_some_and(|panel| panel.current(self) && panel.report_ready())
-    }
-
-    fn invoke_toolbar_return(
-        &mut self,
-        identity: RunIdentity,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !self.runtime_run_trigger.is_rendered(w)
-            || !self.in_memory.as_ref().is_some_and(|panel| {
-                panel.current(self)
-                    && panel.controls.back == *painted
-                    && panel.active.as_ref().is_some_and(|active| {
-                        active.identity == identity && active.report.is_some()
-                    })
-            })
-        {
-            return;
-        }
-        // Same exact terminal Back retires the entire current raw Panel.
-        // Nothing is unlocked before this guarded transition succeeds.
-        self.invoke_in_memory_back(painted, true, w, c);
-    }
-
-    pub(super) fn toolbar_return_control(
-        &self,
-        height: f32,
-        theme: Theme,
-        c: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let panel = self
-            .in_memory
-            .as_ref()
-            .filter(|_| self.toolbar_return_available())?;
-        let active = panel.active.as_ref()?;
-        let identity = active.identity;
-        let painted = panel.controls.back.clone();
-        let keyboard = painted.clone();
-        let name = self
-            .locale
-            .label(Msg::Source("Return to editing", "Quay lại chỉnh sửa"));
-        let caption = self.locale.label(Msg::Source("Edit", "Sửa"));
-        Some(
-            button(
-                theme,
-                (ElementId::from(&painted), "runtime-v1-toolbar-return"),
-            )
-            .debug_selector(|| "runtime-v1-toolbar-return".into())
-            .track_focus(&self.runtime_run_trigger)
-            .aria_label(name)
-            .tooltip(super::commands::tip(theme, name))
-            .h(px(height))
-            .w(px(EXECUTION_SLOT_WIDTH))
-            .flex_none()
-            .justify_center()
-            .border_1()
-            .border_color(rgb(theme.accent))
-            .text_color(rgb(theme.accent))
-            .child(Icon::Close.glyph(theme.accent))
-            .child(caption)
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(
-                c.listener(move |s, _, w, c| s.invoke_toolbar_return(identity, &painted, w, c)),
-            )
-            .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
-                if !event.is_held
-                    && event.keystroke.modifiers == Modifiers::default()
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                {
-                    s.invoke_toolbar_return(identity, &keyboard, w, c);
                     w.prevent_default();
                     c.stop_propagation();
                 }
@@ -866,10 +772,9 @@ impl Studio {
         let painted = self.live_reveal_receipt(panel)?;
         let click = painted.clone();
         let key = painted.clone();
-        let name = self.locale.label(Msg::Source(
-            "Reveal last observed step",
-            "Hiện bước ghi nhận gần nhất",
-        ));
+        let name = self
+            .locale
+            .label(Msg::Source("Show the latest step", "Hiện bước mới nhất"));
         let caption = self.locale.label(Msg::Source("Show step", "Hiện bước"));
         Some(
             button(
@@ -2041,7 +1946,16 @@ impl Studio {
         // The sentence points at the report, so it stays with the report.
         let detail = phase
             .detail(l)
-            .filter(|_| panel.tool(window) == tools::Tool::Run);
+            .filter(|_| panel.tool(window) == tools::Tool::Run)
+            // A run can succeed without results; then there is nothing below.
+            .filter(|_| {
+                !matches!(phase, ExecutionStatus::Succeeded)
+                    || panel
+                        .active
+                        .as_ref()
+                        .and_then(|active| active.report.as_ref())
+                        .is_some_and(|report| !report.outputs.is_empty())
+            });
         let terminal = panel.report_ready();
         let meta = if let Some(active) = &panel.active {
             format!(
@@ -2053,8 +1967,8 @@ impl Studio {
             )
         } else {
             l.label(Msg::Source(
-                "Current draft · no run submitted",
-                "Bản nháp hiện tại · chưa gửi lượt chạy",
+                "Current draft · not run yet",
+                "Bản nháp hiện tại · chưa chạy",
             ))
             .to_owned()
         };
@@ -2074,9 +1988,6 @@ impl Studio {
         }
         if self.toolbar_can_expand_dock() {
             order.push(panel.dock_chip.clone());
-        }
-        if self.toolbar_return_available() {
-            order.push(self.runtime_run_trigger.clone());
         }
         if !compact && self.live_reveal_receipt(panel).is_some() {
             order.push(panel.reveal_observation.clone());
@@ -2317,8 +2228,6 @@ impl Studio {
                     .h(px(if narrow_head { 56. } else { 44. }))
                     .min_w_0()
                     .px_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
                     .child(
                         div()
                             .id("run-dock-head-primary")
@@ -2710,8 +2619,8 @@ impl Studio {
             msg("Stop requested", "Đã yêu cầu dừng")
         } else if active.is_some() {
             msg(
-                "Checking and running the captured draft",
-                "Đang kiểm tra và chạy bản nháp đã chụp",
+                "Checking the workflow, then running it",
+                "Đang kiểm tra rồi chạy quy trình",
             )
         } else {
             // The dock heading already says that values stay in this run.
@@ -2752,6 +2661,11 @@ impl Studio {
                 history_focus.clone(),
             ));
         }
+        let ready_to_run = active.is_none()
+            && setup_history.is_none()
+            && info.is_empty()
+            && panel.inputs.is_empty()
+            && file_count == 0;
         // A live run has no text field, so its keys may scroll the steps.
         let live_scroll = panel.setup_scroll.clone();
         let order: Vec<_> = input_focus
@@ -2879,6 +2793,15 @@ impl Studio {
                     })
                     .when(!info.is_empty(), |body| {
                         body.child(div().id("runtime-v1-status").role(Role::Status).child(info))
+                    })
+                    .when(ready_to_run, |body| {
+                        body.child(run_rows::note(
+                            theme,
+                            msg(
+                                "Nothing to fill in. Press Run to start.",
+                                "Không cần nhập gì thêm. Nhấn Chạy để bắt đầu.",
+                            ),
+                        ))
                     })
                     .when_some(setup_history, |body, history| {
                         body.child(
@@ -3036,6 +2959,7 @@ mod tests {
     include!("loop_run_test.rs");
     include!("review2_run_test.rs");
     include!("review3_run_test.rs");
+    include!("review7_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
@@ -3541,8 +3465,8 @@ mod tests {
             test.update(|w, c| {
                 let ax = w.debug_a11y_tree_json().unwrap();
                 assert!(ax.contains(locale.label(Msg::Source(
-                    "Not available in Runtime V1",
-                    "Chưa có trong Runtime V1"
+                    "Not available in this version",
+                    "Chưa có ở phiên bản này"
                 ))));
                 assert_eq!(snapshot(studio.read(c), c), before);
             });
@@ -4162,25 +4086,14 @@ mod tests {
                 let back = test
                     .debug_bounds("run-results-back")
                     .expect("actual Return to editing");
-                let toolbar_return = test
-                    .debug_bounds("runtime-v1-toolbar-return")
-                    .expect("actual same-slot Return to editing");
-                assert_eq!(toolbar_return.size.width, px(EXECUTION_SLOT_WIDTH));
+                // One way back: the toolbar offers no second button for it.
+                assert!(test.debug_bounds("runtime-v1-toolbar-return").is_none());
                 assert!(test.debug_bounds("runtime-v1-run").is_none());
                 assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
-                let (retired_run, retired_back) = studio.read_with(test, |s, _| {
-                    let panel = s.in_memory.as_ref().unwrap();
-                    (
-                        panel.active.as_ref().unwrap().identity,
-                        panel.controls.back.clone(),
-                    )
+                let retired_back = studio.read_with(test, |s, _| {
+                    s.in_memory.as_ref().unwrap().controls.back.clone()
                 });
-                if locale == Locale::En {
-                    test.simulate_click(toolbar_return.center(), Default::default());
-                } else {
-                    // Exercise the actual dock equivalent in the other locale.
-                    test.simulate_click(back.center(), Default::default());
-                }
+                test.simulate_click(back.center(), Default::default());
                 draw(test);
                 assert!(
                     test.debug_bounds("runtime-terminal-shared-workbench")
@@ -4217,7 +4130,7 @@ mod tests {
                     assert!(!w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
                 });
                 studio.update_in(test, |s, w, c| {
-                    s.invoke_toolbar_return(retired_run, &retired_back, w, c);
+                    s.invoke_in_memory_back(&retired_back, true, w, c);
                     assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
                 });
                 test.simulate_keystrokes("escape");
@@ -4233,6 +4146,7 @@ mod tests {
             assert!(test.debug_bounds("run-tool-reading").is_some());
             assert!(test.debug_bounds("run-problem-0").is_none());
             assert!(test.debug_bounds("run-results-reading").is_none());
+            assert!(test.debug_bounds("run-tool-back").is_some());
             test.simulate_keystrokes("right");
             draw(test);
             // The selected Trim step binds one declared output.
@@ -4961,10 +4875,10 @@ mod tests {
                 let ax = w.debug_a11y_tree_json().unwrap();
                 assert!(ax.contains("Đơn/2026/08"));
                 assert!(ax.contains(locale.label(Msg::Source(
-                    "Locals · not published",
-                    "Biến cục bộ · không công bố"
+                    "Local variables · not shown",
+                    "Biến cục bộ · không hiện"
                 ))));
-                assert!(ax.contains(locale.label(Msg::Source("Published", "Đã công bố"))));
+                assert!(ax.contains(locale.label(Msg::Source("Available", "Có sẵn"))));
                 assert!(ax.contains(locale.label(Msg::Source("Sent", "Đã gửi"))));
                 let report = studio
                     .read(c)

@@ -70,15 +70,15 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
     for (locale, unobserved, requested, observed) in [
         (
             Locale::En,
-            "No action result observed",
+            "No result received yet",
             "Stop requested",
-            "Action observed Stop",
+            "The action stopped as asked",
         ),
         (
             Locale::Vi,
-            "Chưa ghi nhận kết quả thao tác",
+            "Chưa nhận được kết quả",
             "Đã yêu cầu dừng",
-            "Thao tác đã ghi nhận lệnh dừng",
+            "Thao tác đã dừng theo yêu cầu",
         ),
     ] {
         let stop = StopSignal::default();
@@ -135,7 +135,10 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
     }
     .labels(Locale::En);
     assert!(labels.needs_review);
-    assert_eq!(labels.outcome, Some("Effect unknown. Review required."));
+    assert_eq!(
+        labels.outcome,
+        Some("It is not known whether this action changed anything. Please check.")
+    );
     for (outcome, en, vi) in [
         (
             Outcome::DiagnosticAccepted,
@@ -149,8 +152,8 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
         ),
         (
             Outcome::DiagnosticObservedStop,
-            "Diagnostic observed Stop",
-            "Bộ ghi thử đã ghi nhận lệnh dừng",
+            "The test log stopped as asked",
+            "Bộ ghi thử đã dừng theo yêu cầu",
         ),
     ] {
         let observation = Evidence::Observed {
@@ -573,5 +576,31 @@ fn moved_controller_preview_resets_to_its_default_without_touching_a_window(
             let d = s.document.editable().unwrap();
             assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
         });
+    }
+}
+
+/// The effect is what may have happened outside Studio. It can be unknown
+/// while the result of the action is known, and must then still be named.
+#[test]
+fn review7_an_unknown_effect_does_not_deny_a_known_result() {
+    use lensweft_runtime::live_observation::Observation;
+    for (locale, denial) in [
+        (Locale::En, "result is not known"),
+        (Locale::Vi, "Chưa biết kết quả"),
+    ] {
+        let labels = Evidence::WaveK(WaveView::Observed(Observation {
+            stop: StopRequest::Unobserved,
+            terminal: Some(Terminal::Completed),
+            effect: Effect::Unknown,
+        }))
+        .labels(locale);
+        assert!(labels.needs_review);
+        let outcome = labels.outcome.unwrap();
+        for warning in [labels.heading, locale.label(Msg::DebuggerEvidenceUnknown)] {
+            assert!(
+                !warning.contains(denial),
+                "{warning:?} stands beside {outcome:?}"
+            );
+        }
     }
 }

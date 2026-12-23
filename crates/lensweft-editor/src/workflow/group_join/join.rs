@@ -2,8 +2,8 @@
 use lensweft_catalog::{Field, FieldType, Role};
 
 use super::super::column_identity::{
-    verify_distinct_writable_tables, verify_ordered_text_keys, AuthenticatedSchema, ColumnRef,
-    TextColumnChoice,
+    encode_with_names, verify_distinct_writable_tables, verify_ordered_text_keys,
+    AuthenticatedSchema, ColumnRef, TextColumnChoice,
 };
 use super::syntax;
 use super::{DraftIssue, RemainingProof};
@@ -112,9 +112,14 @@ pub(in crate::workflow) fn prepare_join_refs<'live, 'keys>(
         left: Vec::with_capacity(pairs.len()),
         right: Vec::with_capacity(pairs.len()),
     };
-    for (left, right) in pairs {
-        syntax::push_unique_column(&mut options.left, left.clone())?;
-        syntax::push_unique_column(&mut options.right, right.clone())?;
+    let (left, right): (Vec<_>, Vec<_>) = pairs.unzip();
+    for (left, right) in current[0]
+        .with_names(left)
+        .into_iter()
+        .zip(current[1].with_names(right))
+    {
+        syntax::push_unique_column(&mut options.left, left)?;
+        syntax::push_unique_column(&mut options.right, right)?;
     }
     let _remaining = verify_join_draft(
         workflow,
@@ -159,20 +164,18 @@ impl JoinDraftLiterals {
 pub(in crate::workflow) fn encode_join_options(
     options: &JoinOptions,
 ) -> Result<JoinDraftLiterals, DraftIssue> {
-    let keys = syntax::encode_literal(
-        "List",
-        serde_json::Value::Array(
-            options
-                .paired_keys()
-                .map(|(left, right)| {
-                    serde_json::json!({
-                        "type": "Record",
-                        "value": {"left": left.tagged_record(), "right": right.tagged_record()},
-                    })
-                })
-                .collect(),
-        ),
-    )?;
+    // Both sides share one budget.
+    let columns = [options.left.as_slice(), &options.right].concat();
+    let keys = encode_with_names(&columns, |columns| {
+        let (left, right) = columns.split_at(options.left.len());
+        let pairs = left.iter().zip(right).map(|(left, right)| {
+            serde_json::json!({
+                "type": "Record",
+                "value": {"left": left.tagged_record(), "right": right.tagged_record()},
+            })
+        });
+        syntax::encode_literal("List", serde_json::Value::Array(pairs.collect()))
+    })?;
     let mode = syntax::encode_literal("Text", serde_json::json!(MODE))?;
     let cardinality = syntax::encode_literal("Text", serde_json::json!(CARDINALITY))?;
     let literals = JoinDraftLiterals {
@@ -287,6 +290,52 @@ mod tests {
             lensweft_catalog::availability(ID, Some(1)),
             Availability::Unsupported
         );
+    }
+
+    /// The pairs that fit without names fit whatever the columns are called. Both sides lose their names together.
+    #[test]
+    fn names_never_lower_how_many_pairs_a_join_can_use() {
+        let options = |count: u8, name: &str| {
+            let side = |table: &str| {
+                (0..count)
+                    .map(|serial| {
+                        ColumnRef::new(
+                            id(table),
+                            "session_1".into(),
+                            "schema_session_1_0000000000000001".into(),
+                            "revision_session_1_0000000000000002".into(),
+                            format!("column_session_1_{serial:016x}{name}"),
+                        )
+                        .unwrap()
+                    })
+                    .collect()
+            };
+            JoinOptions {
+                left: side("left_in"),
+                right: side("right_in"),
+            }
+        };
+        let name = format!(":{}", "\"".repeat(80));
+        let (mut most, mut kept) = ([0; 2], true);
+        for count in 1..=8 {
+            for (most, name) in most.iter_mut().zip(["", name.as_str()]) {
+                let Ok(literals) = encode_join_options(&options(count, name)) else {
+                    continue;
+                };
+                *most = count;
+                let read = literals.options().unwrap();
+                let names: Vec<_> = read
+                    .paired_keys()
+                    .flat_map(|(a, b)| [a.saved_name(), b.saved_name()])
+                    .collect();
+                assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
+                kept = names[0].is_some();
+                assert!(count > 1 || kept != name.is_empty());
+            }
+        }
+        assert!(!kept, "the largest step has no room for names");
+        assert!((4..8).contains(&most[0]), "{most:?}");
+        assert_eq!(most[0], most[1]);
     }
 
     #[test]

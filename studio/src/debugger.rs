@@ -3311,7 +3311,7 @@ impl Studio {
                                     let condition = format!(
                                         "{}: {}",
                                         label(Msg::Source(
-                                            "Authored condition",
+                                            "Condition in the draft",
                                             "Điều kiện trong bản nháp"
                                         )),
                                         label(if authored.condition {
@@ -3355,8 +3355,8 @@ impl Studio {
                                                     if matches_literal {
                                                         text.push_str(" · ");
                                                         text.push_str(label(Msg::Source(
-                                                            "Matches authored condition",
-                                                            "Khớp điều kiện trong bản nháp",
+                                                            "Matches the condition",
+                                                            "Khớp điều kiện",
                                                         )));
                                                     }
                                                     div()
@@ -3371,8 +3371,8 @@ impl Studio {
                                 })
                                 .when(!step.bindings.is_empty(), |d| {
                                     let heading = label(Msg::Source(
-                                        "Binding modes (editable fields)",
-                                        "Kiểu liên kết (trường chỉnh sửa được)",
+                                        "How each field gets its value",
+                                        "Cách mỗi trường nhận giá trị",
                                     ));
                                     d.child(
                                         div()
@@ -3470,7 +3470,7 @@ impl Studio {
                                                 });
                                                 let note = format!(
                                                     "{}: {value} · {relation}",
-                                                    label(Msg::Source("Authored condition", "Điều kiện trong bản nháp")),
+                                                    label(Msg::Source("Condition in the draft", "Điều kiện trong bản nháp")),
                                                 );
                                                 d.child(
                                                     div()
@@ -8593,23 +8593,23 @@ mod search_tests {
                 let nodes = tree["nodes"].as_object().unwrap();
                 let expected = match (compact, condition) {
                     (false, false) => [
-                        "Authored condition: False",
+                        "Condition in the draft: False",
                         "Then branch · Direct steps: 2",
-                        "Else branch · Direct steps: 1 · Matches authored condition",
+                        "Else branch · Direct steps: 1 · Matches the condition",
                     ],
                     (false, true) => [
-                        "Authored condition: True",
-                        "Then branch · Direct steps: 0 · Matches authored condition",
+                        "Condition in the draft: True",
+                        "Then branch · Direct steps: 0 · Matches the condition",
                         "Else branch · Direct steps: 1",
                     ],
                     (true, false) => [
                         "Điều kiện trong bản nháp: Sai",
                         "Nhánh đúng · Bước trực tiếp: 2",
-                        "Nhánh sai · Bước trực tiếp: 1 · Khớp điều kiện trong bản nháp",
+                        "Nhánh sai · Bước trực tiếp: 1 · Khớp điều kiện",
                     ],
                     (true, true) => [
                         "Điều kiện trong bản nháp: Đúng",
-                        "Nhánh đúng · Bước trực tiếp: 0 · Khớp điều kiện trong bản nháp",
+                        "Nhánh đúng · Bước trực tiếp: 0 · Khớp điều kiện",
                         "Nhánh sai · Bước trực tiếp: 1",
                     ],
                 };
@@ -8743,14 +8743,14 @@ mod search_tests {
                 if compact {
                     [
                         "Đầu vào · Đường dẫn tệp: Giá trị trực tiếp",
-                        "Đầu vào · Dấu phân cách (tùy chọn): Chưa đặt",
-                        "Đầu ra · Bảng →: Biến đích",
+                        "Đầu vào · Dấu phân cách: Chưa đặt",
+                        "Đầu ra · Bảng kết quả: Biến đích",
                     ]
                 } else {
                     [
                         "Input · File path: Literal",
-                        "Input · Delimiter (optional): Not set",
-                        "Output · Table →: Variable destination",
+                        "Input · Delimiter: Not set",
+                        "Output · Table result: Variable destination",
                     ]
                 },
             ),
@@ -8765,13 +8765,13 @@ mod search_tests {
                     [
                         "Đầu vào · Văn bản gốc: Tham chiếu biến",
                         "Đầu vào · Thay bằng: Giá trị trực tiếp",
-                        "Đầu ra · Văn bản →: Biến đích",
+                        "Đầu ra · Văn bản kết quả: Biến đích",
                     ]
                 } else {
                     [
                         "Input · Source text: Variable reference",
                         "Input · Replace with: Literal",
-                        "Output · Text →: Variable destination",
+                        "Output · Text result: Variable destination",
                     ]
                 },
             ),
@@ -9240,8 +9240,8 @@ mod search_tests {
             ]
         } else {
             [
-                "Authored condition: False · Does not match this arm",
-                "Authored condition: False · Matches this arm",
+                "Condition in the draft: False · Does not match this arm",
+                "Condition in the draft: False · Matches this arm",
             ]
         };
         cx.update(|w, c| {

@@ -3,17 +3,19 @@
 //! step for this very run before the first step starts.
 use super::{table, Budget, Failure, Value};
 use crate::{
-    csv,
+    check_budget, csv,
     workbook::{self, Area, MAX_WORKBOOK_BYTES},
-    ReadError, MAX_BYTES,
+    ReadError, SelectedFile, MAX_BYTES,
 };
 use lensweft_editor::{
     list_text::{MAX_LIST_TEXT_BYTES, MAX_LIST_TEXT_PARTS},
     Action, Id, Input, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
+use lensweft_wait::{Deadline, WaitControl};
 use std::{
     collections::HashMap,
     path::MAIN_SEPARATOR,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -398,14 +400,16 @@ impl<'a> ReadOperation<'a> {
         let content = |limit| files.content(read, limit, &check);
         match self.reader {
             Reader::Csv => {
-                let parsed = csv::parse(&content(MAX_BYTES)?, &check);
-                check()?;
-                let table = parsed?;
+                let table = TableReader::Csv.parse(&content(MAX_BYTES)?, &check)?;
                 let size = table::table_bytes(&table);
                 Ok((Value::Table(table), size))
             }
             Reader::Sheet { name, area } => {
-                let table = workbook::sheet(&content(MAX_WORKBOOK_BYTES)?, name, area, &check)?;
+                let reader = TableReader::Sheet {
+                    name: name.to_owned(),
+                    area,
+                };
+                let table = reader.parse(&content(MAX_WORKBOOK_BYTES)?, &check)?;
                 let size = table::table_bytes(&table);
                 Ok((Value::Table(table), size))
             }
@@ -448,34 +452,110 @@ impl<'a> ReadOperation<'a> {
     }
 }
 
-/// Every file and folder the workflow would read, in document order. A step that this
-/// version cannot run is left out: the run itself refuses and names it.
-pub fn file_needs(document: &WorkflowDocument) -> Vec<FileNeed> {
-    fn visit(document: &WorkflowDocument, nodes: &[Node], needs: &mut Vec<FileNeed>) {
+/// One way to turn the bytes of a file into a table.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TableReader {
+    Csv,
+    Sheet { name: String, area: Option<Area> },
+}
+
+impl TableReader {
+    fn parse(&self, bytes: &[u8], check: &ReadCheck<'_>) -> Result<csv::DataTable, ReadError> {
+        let table = match self {
+            Self::Csv => csv::parse(bytes, check),
+            Self::Sheet { name, area } => workbook::sheet(bytes, name, *area, check),
+        };
+        check()?;
+        table
+    }
+}
+
+/// How to learn the column names of one table while its workflow is authored:
+/// the way the step that fills the table would read them in a run.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TableHeader(TableReader);
+
+impl TableHeader {
+    /// The names in the header of the file that the user has just chosen for
+    /// this. Never pass a path from workflow data. The whole file has to be
+    /// one that the step could read; its rows are dropped here.
+    pub fn read(
+        &self,
+        path: String,
+        control: Arc<WaitControl>,
+        deadline: Deadline,
+    ) -> Result<Vec<String>, ReadError> {
+        let limit = match self.0 {
+            TableReader::Csv => MAX_BYTES,
+            TableReader::Sheet { .. } => MAX_WORKBOOK_BYTES,
+        };
+        let file = SelectedFile::hold_up_to(path, limit as u64, Arc::clone(&control), deadline)?;
+        let file = file.capture()?;
+        let table = self
+            .0
+            .parse(&file.bytes, &|| check_budget(&control, deadline))?;
+        Ok(table.columns)
+    }
+}
+
+/// The reader for the columns of `table`. None unless exactly one step reads a
+/// file into it, with options that this version runs.
+pub fn table_header(document: &WorkflowDocument, table: &Id) -> Option<TableHeader> {
+    let mut readers = read_steps(document)
+        .into_iter()
+        .filter(|(_, _, read)| read.destination == table)
+        .map(|(_, _, read)| read.reader);
+    let reader = match readers.next()? {
+        Reader::Csv => TableReader::Csv,
+        Reader::Sheet { name, area } => TableReader::Sheet {
+            name: name.to_owned(),
+            area,
+        },
+        _ => return None,
+    };
+    readers.next().is_none().then_some(TableHeader(reader))
+}
+
+/// Every read step that this version can run, in document order.
+fn read_steps(document: &WorkflowDocument) -> Vec<(&Id, &Action, ReadOperation<'_>)> {
+    fn visit<'a>(
+        document: &'a WorkflowDocument,
+        nodes: &'a [Node],
+        found: &mut Vec<(&'a Id, &'a Action, ReadOperation<'a>)>,
+    ) {
         for node in nodes {
             let variable = |id: &Id| document.variables().iter().find(|v| &v.id == id);
             if let Node::Action { id, action } = node {
                 if let Ok(read) = ReadOperation::admit(action, variable) {
-                    needs.push(FileNeed {
-                        node: id.clone(),
-                        action: action.id(),
-                        access: read.access(),
-                        path: match read.path {
-                            PathSource::Literal(path) => NeededPath::Literal(path.to_owned()),
-                            PathSource::Input(id, _) => NeededPath::Input(id.clone()),
-                            PathSource::Computed(id) => NeededPath::Computed(id.clone()),
-                        },
-                    });
+                    found.push((id, action, read));
                 }
             }
             for (_, body) in node.arms() {
-                visit(document, body, needs);
+                visit(document, body, found);
             }
         }
     }
-    let mut needs = Vec::new();
-    visit(document, document.body(), &mut needs);
-    needs
+    let mut found = Vec::new();
+    visit(document, document.body(), &mut found);
+    found
+}
+
+/// Every file and folder the workflow would read, in document order. A step that this
+/// version cannot run is left out: the run itself refuses and names it.
+pub fn file_needs(document: &WorkflowDocument) -> Vec<FileNeed> {
+    read_steps(document)
+        .into_iter()
+        .map(|(node, action, read)| FileNeed {
+            node: node.clone(),
+            action: action.id(),
+            access: read.access(),
+            path: match read.path {
+                PathSource::Literal(path) => NeededPath::Literal(path.to_owned()),
+                PathSource::Input(id, _) => NeededPath::Input(id.clone()),
+                PathSource::Computed(id) => NeededPath::Computed(id.clone()),
+            },
+        })
+        .collect()
 }
 
 #[cfg(test)]

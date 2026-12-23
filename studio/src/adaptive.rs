@@ -524,7 +524,6 @@ pub(super) struct Shell {
     pub icon_title_menus: bool,
     pub title_focus_width: f32,
     pub title_focus_label: bool,
-    pub status_detail: bool,
 }
 
 impl Shell {
@@ -614,14 +613,13 @@ impl Studio {
             .map(|(_, height)| *height)
             .fold(18. * scale, f32::max)
             .ceil();
-        let (status_width, status_height) = shape(status, caption);
+        let (_, status_height) = shape(status, caption);
         let caption_line = status_height.max(16. * scale).ceil();
         let chrome = Chrome {
             tabs: metrics::DOCUMENT_TABS.max(line + 10.).ceil() as i32,
             toolbar: metrics::TOOLBAR.max(line + 12.).ceil() as i32,
-            subflow: metrics::SUBFLOW_TABS
-                .max(shape("Main", font).1.max(line) + 6.)
-                .ceil() as i32,
+            // One flow per workflow: a row naming it would only push work down.
+            subflow: 0,
             status: 26_f32.max(caption_line + 6.).ceil() as i32,
         };
         // Six icon buttons, Focus, two dividers, padding and nine gaps.
@@ -723,11 +721,6 @@ impl Studio {
             icon_title_menus,
             title_focus_width,
             title_focus_label,
-            status_detail: status_width
-                + shape(self.locale.label(Msg::DevelopmentBuild), caption).0
-                + shape(&self.status_text(), caption).0
-                + 72.
-                <= available,
         }
     }
 }

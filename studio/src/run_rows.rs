@@ -45,10 +45,9 @@ pub(super) fn note(theme: Theme, text: &'static str) -> Div {
 pub(super) fn badge(theme: Theme, title: impl Into<SharedString>, tone: u32) -> Div {
     div()
         .flex_none()
-        .px_1()
-        .rounded(px(metrics::CONTROL_RADIUS))
-        .border_1()
-        .border_color(rgb(theme.border))
+        .px(px(6.))
+        .rounded(px(4.))
+        .bg(rgb(theme.hover))
         .text_size(px(metrics::CAPTION))
         .text_color(rgb(tone))
         .child(title.into())
@@ -91,12 +90,7 @@ pub(super) fn tab_mark(theme: Theme) -> Div {
 }
 
 /// A list row whose accessible name is the complete fact, not the visible cut.
-pub(super) fn row(
-    theme: Theme,
-    id: impl Into<ElementId>,
-    selector: String,
-    name: String,
-) -> Stateful<Div> {
+pub(super) fn row(id: impl Into<ElementId>, selector: String, name: String) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || selector.clone())
@@ -108,8 +102,6 @@ pub(super) fn row(
         .min_h(px(ROW))
         .gap_2()
         .px_2()
-        .border_b_1()
-        .border_color(rgb(theme.border))
 }
 
 pub(super) struct ValueRow {
@@ -139,7 +131,7 @@ impl ValueRow {
         } else {
             format!("{} · {} · {} · {state}", self.caption, self.id, self.kind)
         };
-        row(theme, id, self.selector, name)
+        row(id, self.selector, name)
             .py_1()
             .child(
                 div()
@@ -149,7 +141,7 @@ impl ValueRow {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.caption),
             )
-            .child(badge(theme, self.kind, theme.muted))
+            .child(note(theme, self.kind).flex_none())
             .child(
                 div()
                     .flex_1()
@@ -158,6 +150,9 @@ impl ValueRow {
                     .child(self.value),
             )
             .children(self.size)
-            .child(badge(theme, state, tone))
+            // A visible value already says it is available. The state stays in the name.
+            .when(tone != theme.success, |row| {
+                row.child(badge(theme, state, tone))
+            })
     }
 }

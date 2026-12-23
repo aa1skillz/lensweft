@@ -186,7 +186,7 @@ pub(super) fn push_unique_column(
     {
         return Err(DraftIssue::MixedSnapshot);
     }
-    if ordered.contains(&next) {
+    if ordered.iter().any(|key| key.same_identity(&next)) {
         return Err(DraftIssue::DuplicateKey);
     }
     ordered.push(next);

@@ -16,7 +16,7 @@ lensweft-publication = { path = "../lensweft-publication" }
 tempfile = "=3.27.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "=0.2.191" # Format 5: read-ahead hints and per-thread CPU time (Linux only)
+libc = "=0.2.192" # Format 5: read-ahead hints and per-thread CPU time (Linux only)
 
 [features]
 # Tests and qualification only: read the F4D_* lab switches from the environment instead
