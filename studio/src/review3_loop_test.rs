@@ -118,7 +118,7 @@ fn review3_undo_with_the_condition_editor_open_keeps_the_keyboard_working(
         // The next shortcut still reaches Studio.
         keys(cx, "alt-1");
         studio.read_with(cx, |s, _| {
-            assert_eq!(s.document.editable().unwrap().view, View::Flowchart);
+            assert!(s.document.editable().unwrap().view == View::Flowchart);
         });
     }
 }
