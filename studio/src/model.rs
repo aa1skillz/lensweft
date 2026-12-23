@@ -204,6 +204,9 @@ pub struct Target {
     pub slot: InsertionSlot,
     pub label: GapLabel,
     pub scope: Msg,
+    /// Item name of the loop whose body this gap is in. It tells the gaps of
+    /// nested loops apart.
+    pub item: Option<String>,
 }
 
 impl Target {
@@ -235,7 +238,11 @@ impl Target {
             }),
             GapLabel::First => locale.label(Msg::FirstAction).to_owned(),
         };
-        format!("{label} · {}", locale.label(self.scope))
+        let scope = locale.label(self.scope);
+        match &self.item {
+            Some(item) => format!("{label} · {scope} · {item}"),
+            None => format!("{label} · {scope}"),
+        }
     }
 }
 
@@ -2285,8 +2292,10 @@ impl Draft {
         ))
     }
 
-    /// `name` itself, or the first free "name 2", "name 3" and so on.
+    /// `name` itself, or the first free "name 2", "name 3" and so on. An
+    /// imported name can have outer spaces, which a new name must not have.
     pub(super) fn free_name(&self, name: &str, taken: &[String]) -> String {
+        let name = name.trim();
         let used = |candidate: &str| {
             let folded = candidate.to_lowercase();
             self.document()
@@ -2298,7 +2307,7 @@ impl Draft {
         };
         let stem = name
             .rsplit_once(' ')
-            .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .filter(|(_, n)| matches!(n.len(), 1..=2) && n.bytes().all(|b| b.is_ascii_digit()))
             .map_or(name, |(stem, _)| stem);
         if !used(name) {
             return name.to_owned();
@@ -2391,6 +2400,10 @@ impl Draft {
             }
         };
         self.workflow.dispatch(command).map_err(edit_message)?;
+        // A loop takes its body with it, selected steps included.
+        let body = self.workflow.editor().document().body();
+        self.additional_steps
+            .retain(|id| find_node(body, id).is_some());
         self.selected = self
             .take_additional_step()
             .or_else(|| target.survivor.clone());
@@ -2647,7 +2660,20 @@ impl<'a> Sequence<'a> {
             },
             label,
             scope: self.name(),
+            item: self.item_name(),
         }
+    }
+
+    fn item_name(&self) -> Option<String> {
+        let step = self
+            .scope
+            .last()
+            .filter(|step| step.branch == Branch::Body)?;
+        let Node::ForEach { item, .. } = find_node(self.draft.document().body(), &step.parent)?
+        else {
+            return None;
+        };
+        self.draft.variable_name(item).map(str::to_owned)
     }
 }
 

@@ -5,7 +5,7 @@ Entrypoint for every contributor, human or agent, whatever tool or provider they
 ## Authority
 
 - Build the complete approved Lensweft v1.0: native Windows 11 x64, local-first Rust/GPUI automation workbench. Do not silently reduce scope.
-- Owner-approved product decisions and the original R3 PRODUCT_FREEZE govern scope. R2 governs domain, execution, reliability, security and persistence; R3 supersedes earlier UX. Accepted [ADRs](docs/decisions/README.md) govern implementation within these boundaries.
+- Owner-approved product decisions and the original R3 PRODUCT_FREEZE govern scope. R2 governs domain, execution, reliability, security and persistence; R3 supersedes earlier UX; since 2026-12-23 its visual design is a reference, not a requirement ([checkpoint](docs/checkpoint.md)). Accepted [ADRs](docs/decisions/README.md) govern implementation within these boundaries.
 - The **Owner** retains scope, spending, licensing, signing, destructive and release decisions. The **Integrator** owns engineering and integration. **Independent QA/Review** provides evidence, research and review. These are roles filled by whoever has the capability and permission, not fixed people, providers or seat counts. Older records call the Integrator "Astra" and Independent QA/Review "Steward"; the names are aliases for the roles.
 
 ## Cold start (do in this order)

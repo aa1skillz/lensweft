@@ -695,3 +695,6 @@ fn loop_items_are_text() {
         Scalar::Text
     );
 }
+
+#[path = "review3_loop_test.rs"]
+mod review3_loop_test;
