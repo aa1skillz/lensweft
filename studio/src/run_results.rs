@@ -1707,10 +1707,7 @@ fn render_impl(
         (
             None,
             Some(
-                div()
-                    .flex_none()
-                    .flex()
-                    .justify_end()
+                crate::ui::dialog::footer()
                     .when(dock, |footer| footer.px_2())
                     .when(!dock, |footer| footer.p_3())
                     .child(back_button),

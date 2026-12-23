@@ -3134,18 +3134,9 @@ impl Studio {
         ) {
             navigation.push(self.select_location_button(control, paint, cx));
         }
-        let footer = if navigation.is_empty() {
-            back_button.into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .flex()
-                .flex_wrap()
-                .gap_1()
-                .child(back_button)
-                .children(navigation)
-                .into_any_element()
-        };
+        let footer = crate::ui::dialog::footer()
+            .child(back_button)
+            .children(navigation);
         Some(
             div()
                 .id("debugger-location")
@@ -4322,15 +4313,7 @@ impl Studio {
                         .child(label(Msg::DebuggerStale)),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap_1()
-                    .justify_end()
-                    .children(choices),
-            )
+            .child(crate::ui::dialog::footer().children(choices))
     }
 }
 

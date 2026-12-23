@@ -2380,12 +2380,7 @@ impl Studio {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_1()
+                crate::ui::dialog::footer()
                     .when_some(inspect, |footer, offered| {
                         let label = locale.label(Msg::Source(
                             "Inspect uses · Alt+Enter",
