@@ -53,6 +53,26 @@ mod run_files_journey {
         cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
     }
 
+    /// Move the focus with Tab alone to the first output that opens in the
+    /// reader. The report scrolls it into view.
+    fn reach_table(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+        let mut reached = false;
+        for _ in 0..16 {
+            keys(cx, "tab");
+            reached = cx.update(|w, c| {
+                let controls = &studio.read(c).in_memory.as_ref().unwrap().controls;
+                controls
+                    .placed()
+                    .first()
+                    .is_some_and(|place| place.focus.is_focused(w))
+            });
+            if reached {
+                break;
+            }
+        }
+        assert!(reached, "the table is in the Tab order");
+    }
+
     fn mount<'a>(
         app: &'a mut TestAppContext,
         wire: &Wire,
@@ -306,21 +326,7 @@ mod run_files_journey {
             });
 
             // The table opens from its output row, by Tab or by mouse.
-            let mut reached = false;
-            for _ in 0..16 {
-                keys(cx, "tab");
-                reached = cx.update(|w, c| {
-                    let controls = &studio.read(c).in_memory.as_ref().unwrap().controls;
-                    controls
-                        .placed()
-                        .first()
-                        .is_some_and(|place| place.focus.is_focused(w))
-                });
-                if reached {
-                    break;
-                }
-            }
-            assert!(reached, "the table is in the Tab order");
+            reach_table(&studio, cx);
             if mouse {
                 click(cx, "run-results-read-0");
             } else {
