@@ -30,12 +30,12 @@ mod review7 {
         cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
     }
 
-    fn mount<'a>(
-        app: &'a mut TestAppContext,
+    fn mount(
+        app: &mut TestAppContext,
         (variables, body): (Wire, Wire),
         locale: Locale,
         (width, height): (f32, f32),
-    ) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    ) -> (Entity<Studio>, &mut VisualTestContext) {
         app.update(|c| {
             bind_keys(c);
             crate::input::bind_keys(c);

@@ -324,7 +324,7 @@ fn review7_waiting_for_an_action_does_not_say_that_no_step_is_running(cx: &mut T
         });
         cx.simulate_keystrokes("tab tab enter");
         cx.run_until_parked();
-        cx.update(|w, c| {
+        cx.update(|_, c| {
             let s = studio.read(c);
             assert!(s.debugger.as_ref().unwrap().observing);
             assert_eq!(s.wave_k_debugger().unwrap().0, WaveKView::Awaiting);
