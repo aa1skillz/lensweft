@@ -112,6 +112,17 @@ fn saved_flow(kind: &str) -> Wire {
     flow(json!(tables), json!(body))
 }
 
+/// Write the workflow as Studio itself saves it.
+fn save_flow(file: &std::path::Path, wire: &Wire) {
+    use lensweft_editor::workflow::column_identity::saved::decode_for_run;
+    let OpenedWorkflow::Editable(flow) =
+        decode_for_run(&serde_json::to_vec(wire).unwrap()).unwrap()
+    else {
+        panic!("editable fixture");
+    };
+    std::fs::write(file, flow.to_bytes().unwrap()).unwrap();
+}
+
 /// Another Studio opens the file with Ctrl+O and selects the step.
 fn reopen<'a>(
     app: &'a mut TestAppContext,
@@ -129,7 +140,10 @@ fn reopen<'a>(
         c.notify();
     });
     settle(cx);
-    assert_eq!(bytes(&studio, cx), std::fs::read(file).unwrap());
+    assert!(
+        bytes(&studio, cx) == std::fs::read(file).unwrap(),
+        "opening changes nothing"
+    );
     (studio, cx)
 }
 
@@ -266,7 +280,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
     {
         let mouse = index == 0;
         let file = folder.path().join(format!("{index}.lwflow"));
-        std::fs::write(&file, serde_json::to_vec(&saved_flow(kind)).unwrap()).unwrap();
+        save_flow(&file, &saved_flow(kind));
         let (studio, cx) = reopen(app, &file, (locale, dark));
         let opened = bytes(&studio, cx);
         resize(cx, bounds);
@@ -422,7 +436,7 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
         ] {
             let mut wire = saved_flow("data.sort");
             wire["body"][1] = sort_step("step", "raw", saved, "result");
-            std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
+            save_flow(&file, &wire);
             let (studio, cx) = reopen(app, &file, (locale, dark));
             resize(cx, bounds);
             open_form(&studio, cx, false);
@@ -438,7 +452,7 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
         }
 
         // The user renames the column that the step uses.
-        std::fs::write(&file, serde_json::to_vec(&saved_flow("data.sort")).unwrap()).unwrap();
+        save_flow(&file, &saved_flow("data.sort"));
         let (studio, cx) = reopen(app, &file, (locale, dark));
         resize(cx, bounds);
         let before = bytes(&studio, cx);
@@ -469,7 +483,7 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
 fn names_can_be_added_to_those_of_the_workflow(app: &mut TestAppContext) {
     let folder = folder();
     let file = folder.path().join("flow.lwflow");
-    std::fs::write(&file, serde_json::to_vec(&saved_flow("data.sort")).unwrap()).unwrap();
+    save_flow(&file, &saved_flow("data.sort"));
     for (locale, dark, bounds) in SIZES {
         let (studio, cx) = reopen(app, &file, (locale, dark));
         resize(cx, bounds);
