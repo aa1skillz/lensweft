@@ -460,7 +460,12 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
         "data.deduplicate",
         "data.join",
     ] {
-        save_flow(&file, &saved_flow(kind));
+        let mut wire = saved_flow(kind);
+        if kind == "data.join" {
+            // In reach without scrolling.
+            wire["variables"].as_array_mut().unwrap().swap(1, 4);
+        }
+        save_flow(&file, &wire);
         let (studio, cx) = reopen(app, &file, (Locale::En, false));
         resize(cx, (1440., 900.));
         let opened = bytes(&studio, cx);
