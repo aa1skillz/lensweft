@@ -6644,3 +6644,7 @@ fn manager_reports_bad_history_once_without_hiding_open_or_blocking_preferences(
         }
     }
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[path = "review2_recents_test.rs"]
+mod review2_recents;
