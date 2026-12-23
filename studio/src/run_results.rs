@@ -2086,6 +2086,7 @@ mod tests {
                     generation: 1,
                     terminal,
                     rejected_node: None,
+                    refused_file: None,
                     events: vec![],
                     outputs: vec![],
                 },

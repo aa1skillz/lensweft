@@ -45,7 +45,7 @@ fn rows(locale: Locale, total: usize) -> String {
 }
 
 /// One line for the output row: size first, then the first column names.
-pub(super) fn summary(table: &DataTable, locale: Locale) -> String {
+pub(in crate::studio) fn summary(table: &DataTable, locale: Locale) -> String {
     let columns = table.columns();
     let total = columns.len();
     let names: Vec<_> = columns

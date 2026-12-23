@@ -2991,6 +2991,7 @@ mod tests {
     include!("review2_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("in_memory_run_observer_test.rs");
+    include!("run_files_test.rs");
 
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
