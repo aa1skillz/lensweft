@@ -35,15 +35,16 @@ pub use saved_local::saved_local_output_type;
 pub mod workflow;
 
 /// Canonical types that the exact Workflow Input declaration command admits.
-/// Existing order is preserved; V35 adds Boolean and signed Integer only.
+/// Preserve existing ordering and append the civil Date input.
 /// This list is authoring metadata, not a grant to bind or execute any Action.
-pub const WORKFLOW_INPUT_TYPES: [Scalar; 6] = [
+pub const WORKFLOW_INPUT_TYPES: [Scalar; 7] = [
     Scalar::Text,
     Scalar::FilePath,
     Scalar::DataTable,
     Scalar::Record,
     Scalar::Boolean,
     Scalar::Integer,
+    Scalar::Date,
 ];
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -803,9 +804,10 @@ impl EditorSession {
             Command::DeclareWorkflowInput { variable, .. } => {
                 // New scalar declarations must fit the bounded wire before either
                 // public Editor or persisted Draft exposes a revision or Undo.
-                matches!(variable.ty, Scalar::Boolean | Scalar::Integer)
-                    || (persisted_draft
-                        && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
+                matches!(
+                    variable.ty,
+                    Scalar::Boolean | Scalar::Integer | Scalar::Date
+                ) || (persisted_draft && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
             }
             Command::AddVariable { variable, .. } => {
                 persisted_draft
