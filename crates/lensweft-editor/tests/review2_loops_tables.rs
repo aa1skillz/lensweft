@@ -163,9 +163,12 @@ fn an_accepted_step_in_nested_loops_never_makes_the_draft_unsavable() {
         d.to_bytes().unwrap();
     }
     assert!(levels > 1);
-    let Node::Action { action, .. } =
-        step("x", "text.trim", &[("text", text(" x "))], ("text", "clean"))
-    else {
+    let Node::Action { action, .. } = step(
+        "x",
+        "text.trim",
+        &[("text", text(" x "))],
+        ("text", "clean"),
+    ) else {
         unreachable!()
     };
     let result = d.dispatch(Command::InsertAction {
@@ -281,4 +284,190 @@ fn a_table_step_inside_a_loop_reopens_exactly_and_undo_restores_it() {
     assert_ne!(wire(&d), original);
     d.dispatch(Command::Undo).unwrap();
     assert_eq!(wire(&d), original);
+}
+
+/// Insert and re-edit a Group in a loop body. Any edit to the draft or schema
+/// after Stage makes the open form stale, and refusal changes nothing.
+#[test]
+fn group_forms_in_a_loop_body_refuse_stale_proof_and_undo_exactly() {
+    use lensweft_editor::workflow::column_identity::authoring_provider::{
+        ColumnChange, ColumnSpec, GroupingFormStage, GroupingFormTargets, GroupingSavedStage,
+        NativeGroupingOperation::Group, SavedTableTarget, SchemaChange,
+    };
+    use lensweft_editor::workflow::group_join::group::group_v1_fields;
+    use std::rc::Rc;
+
+    let table = |name: &str, scope| Variable {
+        scope,
+        ..var(name, Scalar::DataTable)
+    };
+    let doc = WorkflowDocument::with_variables(
+        id("flow"),
+        0,
+        vec![split(), each("each", "word", vec![])],
+        vec![
+            var("parts", Scalar::List),
+            var("word", Scalar::Text),
+            var("clean", Scalar::Text),
+            table("rows", Scope::Input),
+            table("kept", Scope::Output),
+            table("other", Scope::Local),
+        ],
+    )
+    .unwrap();
+    let mut d = WorkflowDraft::new("Group", EditorSession::new(doc));
+    let session = Rc::new(());
+    let rows = id("rows");
+    let spec = |caption: &str| ColumnSpec {
+        caption: caption.into(),
+        kind: Scalar::Text,
+        nullable: false,
+        available: true,
+    };
+    let define = |d: &mut WorkflowDraft| {
+        let request = d
+            .stage_native_sort_define(&session, &rows, vec![spec("Same"), spec("Same")])
+            .unwrap();
+        d.apply_native_sort_define(&session, request).unwrap().0
+    };
+    let gap = |d: &WorkflowDraft| InsertionSlot {
+        workflow: id("flow"),
+        revision: d.editor().document().revision(),
+        scope: vec![BranchStep {
+            parent: id("each"),
+            branch: Branch::Body,
+        }],
+        left: None,
+        right: None,
+    };
+    macro_rules! visit {
+        ($owner:expr) => {{
+            let visit = $owner
+                .begin_grouping_visit(&d, &session, Group, &rows)
+                .unwrap();
+            let lease = $owner.grouping_lease(&d, &session, &visit).unwrap();
+            let keys: Vec<_> = $owner
+                .grouping_schema(&d, &session, &visit, &lease)
+                .unwrap()
+                .text_column_choices()
+                .unwrap()
+                .iter()
+                .map(|c| c.reference().clone())
+                .collect();
+            (visit, lease, keys)
+        }};
+    }
+    let (kept, other) = (id("kept"), id("other"));
+    let mut owner = define(&mut d);
+    let (visit, lease, keys) = visit!(owner);
+    let slot = gap(&d);
+    let staged = owner
+        .stage_grouping_form(
+            &d,
+            &session,
+            &visit,
+            &lease,
+            GroupingFormStage {
+                slot: slot.clone(),
+                node_id: id("group"),
+                targets: GroupingFormTargets::Group {
+                    fields: group_v1_fields().unwrap(),
+                    destination: &kept,
+                    ordered_keys: &keys,
+                    count_alias: "n",
+                },
+            },
+        )
+        .unwrap();
+    owner
+        .apply_grouping(&mut d, &session, &visit, &lease, &slot, staged)
+        .unwrap();
+    assert_eq!(d.editor().undo_depth(), 1);
+    let bytes = d.to_bytes().unwrap();
+    let OpenedWorkflow::Editable(reopened) = open(&bytes) else {
+        panic!("a Group authored in a loop must reopen")
+    };
+    assert_eq!(reopened.to_bytes().unwrap(), bytes);
+
+    drop(owner);
+    // "schema" and "draft" change after Stage; "none" is the accepted control.
+    for change in ["schema", "draft", "none"] {
+        let mut owner = define(&mut d);
+        let (visit, lease, keys) = visit!(owner);
+        let target = SavedTableTarget {
+            workflow: id("flow"),
+            revision: d.editor().document().revision(),
+            node_id: id("group"),
+        };
+        let staged = owner
+            .stage_saved_grouping_controls(
+                &d,
+                &session,
+                &visit,
+                &lease,
+                GroupingSavedStage {
+                    target: target.clone(),
+                    selection: GroupingFormTargets::Group {
+                        fields: group_v1_fields().unwrap(),
+                        destination: &other,
+                        ordered_keys: &keys[1..],
+                        count_alias: "m",
+                    },
+                },
+            )
+            .unwrap();
+        if change == "schema" {
+            let document = d.editor().document();
+            let schema = owner.schema(document, &session, &rows).unwrap();
+            let replace = SchemaChange::Replace {
+                expected: schema.revision().clone(),
+                columns: schema
+                    .columns()
+                    .iter()
+                    .rev()
+                    .map(|c| ColumnChange::Keep {
+                        id: c.id().clone(),
+                        spec: c.spec().clone(),
+                    })
+                    .collect(),
+            };
+            owner
+                .change_schema(document, &session, &rows, replace)
+                .unwrap();
+        } else if change == "draft" {
+            let Node::Action { action, .. } = step(
+                "log",
+                "text.trim",
+                &[("text", Input::Variable(id("word")))],
+                ("text", "clean"),
+            ) else {
+                unreachable!()
+            };
+            d.dispatch(Command::InsertAction {
+                slot: InsertionSlot {
+                    left: Some(id("group")),
+                    ..gap(&d)
+                },
+                node_id: id("log"),
+                action,
+            })
+            .unwrap();
+        }
+        let before = d.to_bytes().unwrap();
+        let body = d.editor().document().body().to_vec();
+        let depth = d.editor().undo_depth();
+        let result =
+            owner.apply_saved_grouping_controls(&mut d, &session, &visit, &lease, &target, staged);
+        if change != "none" {
+            assert!(result.is_err(), "stale after {change} change");
+            assert_eq!(d.to_bytes().unwrap(), before);
+            assert_eq!(d.editor().undo_depth(), depth);
+        } else {
+            result.unwrap();
+            assert_eq!(d.editor().undo_depth(), depth + 1);
+            assert_ne!(d.editor().document().body(), body);
+            d.dispatch(Command::Undo).unwrap();
+            assert_eq!(d.editor().document().body(), body);
+        }
+    }
 }
