@@ -31542,3 +31542,143 @@ fn variable_picker_pages_canonical_choices_before_staging(cx: &mut TestAppContex
         assert_eq!(depth, before.1 + 1);
     }
 }
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[gpui::test]
+fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
+    use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::Vi, false, 640., 430.),
+        (Locale::En, true, 640., 430.),
+    ] {
+        let (studio, cx) = setup(cx);
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.simulate_accessibility_activation();
+        let vars = [("sum", Scalar::Integer), ("equal", Scalar::Boolean)]
+            .into_iter()
+            .map(|(key, ty)| Variable {
+                id: Id::new(key).unwrap(),
+                name: key.into(),
+                ty,
+                scope: Scope::Output,
+            })
+            .collect();
+        let doc = WorkflowDocument::with_variables(Id::new("arithmetic").unwrap(), 0, vec![], vars)
+            .unwrap();
+        studio.update_in(cx, |s, w, c| {
+            let draft = Draft::new(WorkflowDraft::new("Arithmetic", EditorSession::new(doc)));
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+            w.activate_window();
+            w.focus(&s.focus, c);
+            c.notify();
+        });
+        let frame = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        };
+        let open = |cx: &mut VisualTestContext, action: &str| {
+            frame(cx);
+            cx.simulate_keystrokes("a");
+            cx.simulate_input(action);
+            frame(cx);
+            if action != "if" {
+                cx.simulate_keystrokes("enter");
+                frame(cx);
+                studio.read_with(cx, |s, _| assert_eq!(binding_form(s).entry.id, action));
+            }
+        };
+        let initial = snapshot(&studio, cx);
+        open(cx, "number.add");
+        cx.simulate_input("3.5");
+        click(cx, "commit-insert");
+        frame(cx);
+        assert!(cx.debug_bounds("configuration-refusal-0").is_some());
+        assert_eq!(snapshot(&studio, cx), initial);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_input("40");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("2");
+        cx.simulate_keystrokes("tab space");
+        frame(cx);
+        click(cx, "commit-insert");
+        let added = snapshot(&studio, cx);
+        assert_eq!(added.1, 1, "Add at {width}");
+        assert_eq!(added.0["body"][0]["outputs"]["result"], "sum");
+        open(cx, "number.compare");
+        cx.simulate_keystrokes("tab space");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                binding_form(s).rows[0].selected().unwrap().0.as_str(),
+                "sum"
+            )
+        });
+        cx.simulate_keystrokes("tab");
+        cx.simulate_input("42");
+        cx.simulate_keystrokes("tab tab space");
+        frame(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(binding_form(s).rows[2].option(), Some("eq"))
+        });
+        cx.simulate_keystrokes("tab space");
+        frame(cx);
+        click(cx, "commit-insert");
+        let compared = snapshot(&studio, cx);
+        assert_eq!(compared.1, 2);
+        assert_eq!(compared.0["body"][1]["inputs"]["left"]["id"], "sum");
+        open(cx, "if");
+        click(cx, "picker-if-condition");
+        assert_eq!(snapshot(&studio, cx), compared);
+        click(cx, "picker-if-add");
+        let branched = snapshot(&studio, cx);
+        assert_eq!(branched.1, 3);
+        studio.read_with(cx,|s,_|{
+            assert!(matches!(s.document.editable().unwrap().document().body().last(),
+                Some(Node::IfV2{condition:lensweft_editor::IfV2Condition::Variable(id),..}) if id.as_str()=="equal"));
+        });
+        cx.simulate_keystrokes("ctrl-f5");
+        frame(cx);
+        click(cx, "runtime-v1-submit");
+        for _ in 0..16 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(20));
+            frame(cx);
+            if cx.debug_bounds("run-results-reading").is_some() {
+                break;
+            }
+        }
+        assert!(cx.debug_bounds("run-results-output-sum").is_some());
+        assert!(cx.debug_bounds("run-results-output-equal").is_some());
+        cx.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            for text in [
+                "Integer",
+                "42",
+                "Boolean",
+                locale.label(Msg::True),
+                locale.label(Msg::Source("Then selected", "Đã chọn nhánh Thì")),
+            ] {
+                assert!(tree.contains(text), "no {text} at {width}");
+            }
+        });
+        cx.simulate_keystrokes("escape");
+        frame(cx);
+        assert_eq!(snapshot(&studio, cx), branched);
+        for prior in [compared, added, initial] {
+            cx.simulate_keystrokes("ctrl-z");
+            frame(cx);
+            let (undone, depth) = snapshot(&studio, cx);
+            assert_eq!(depth, prior.1);
+            assert_eq!(undone["body"], prior.0["body"]);
+            assert_eq!(undone["variables"], prior.0["variables"]);
+        }
+    }
+}
