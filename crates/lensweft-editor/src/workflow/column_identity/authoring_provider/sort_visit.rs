@@ -117,9 +117,7 @@ impl NativeSortSchemaAttachment {
     // proof. A table that a step writes has no such original to protect, and
     // neither has an Input whose columns were taken from its own saved steps.
     fn require_table(&self, document: &WorkflowDocument, table: &Id) -> Result<(), MetadataError> {
-        if table == &self.table
-            || self.recalled.contains(table)
-            || produced_table(document, table)
+        if table == &self.table || self.recalled.contains(table) || produced_table(document, table)
         {
             Ok(())
         } else {

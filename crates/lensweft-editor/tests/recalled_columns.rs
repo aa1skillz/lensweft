@@ -164,14 +164,13 @@ impl Session {
 
     /// What the keys of a saved Sort or Filter mean now.
     fn find(&self, step: usize) -> Vec<String> {
-        let Node::Action {
-            action: Action::Catalog(node),
-            ..
-        } = &self.draft.editor().document().body()[step]
-        else {
+        let Node::Action { action, .. } = &self.draft.editor().document().body()[step] else {
+            panic!("an action");
+        };
+        let Action::Catalog(node) = action else {
             panic!("a table step");
         };
-        let keys: Vec<ColumnRef> = if node.id() == "data.sort" {
+        let keys: Vec<ColumnRef> = if action.id() == "data.sort" {
             let keys = saved_sort_keys(node).unwrap();
             keys.into_iter().map(|key| key.column).collect()
         } else {
