@@ -967,7 +967,7 @@ impl Studio {
                         if let Some(draft) = this.document.editable()
                             && let Some(node) = draft.selected.clone()
                         {
-                            let pin = DraftPin::for_draft(&this.document_session, draft);
+                            let pin = Rc::new(DraftPin::for_draft(&this.document_session, draft));
                             this.toggle_properties_support(&pin, &node, true, w, c);
                         }
                     },
