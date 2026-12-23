@@ -6,6 +6,7 @@ mod review9;
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
+#[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/workbook.rs"]
 mod workbook;
 
