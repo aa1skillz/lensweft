@@ -99,6 +99,18 @@ Documents are edited only through `lensweft-editor`; preview and observation nev
 4. The [Text](../../studio/src/portable_draft.rs) and [Split](../../studio/src/portable_split_draft.rs) checks already call bounded portable adapters for explicit literal drafts. [JSON inspection](../../studio/src/portable_json_draft.rs) assesses syntax and type only. Keep those paths separate from F5 simulation and lab hosts. No new Runtime caller, queue publisher or execution grant follows from a Studio surface.
 5. Native effects follow [G2 foundation](../decisions/G2-FOUNDATION.md): durable intent before dispatch, fencing, independent verification, unknown-effect reconciliation, independent stop.
 
+## Column names in saved table steps
+
+A saved Filter, Validate, Sort, Group, Deduplicate or Join step points at a column with five text tokens: table, provider, schema, revision and column. The first Studio builds kept the name behind those tokens only in the open session, so a reopened workflow could not run until its columns were defined again.
+
+The name is now stored in the last token, after the issued identity: `column_<provider>_<16 hex digits>:<name>`. `ColumnRef::saved_name` is the only reader.
+
+- **Why there.** The workflow codec is closed: any new field makes an older Studio open the file read-only. The column token has always been free text of up to 128 bytes that every version keeps byte for byte, so the file format does not change. The name also travels with copies of the file, with Undo and with the exact bytes that a run pins. A file next to the workflow, or a store on one computer, can get lost or stop matching the workflow, and the provider token is only unique inside one file.
+- **Older Studio, newer file.** It opens and saves the file unchanged and, as before, asks for the columns before a run.
+- **Newer Studio, older file.** The file stays as it is. Its tokens have no name, so its columns must be chosen again once.
+- **Authority.** The name proves nothing. Editing still compares the whole token with the live definition. A run looks for a Text column with exactly this name, in the file that the user confirmed for that run, and refuses by column name if there is none. It never falls back to a position or a similar name.
+- **Limit.** Names over 80 UTF-8 bytes stay in the session only, because Group, Join and Deduplicate accept tokens of at most 128 bytes.
+
 ## Target direction (PROPOSED)
 
 The V2.1 direction is modular and additive. These are design intentions, not implemented capability; each needs review, ADR where it changes a boundary, and independent acceptance.
