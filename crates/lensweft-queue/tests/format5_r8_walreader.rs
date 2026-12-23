@@ -367,9 +367,11 @@ fn short_reader_round(
     (durable_ms, flush_ms, waited_ms)
 }
 
-/// Flush allowance of the durable rotation steps: ten synchronous flushes traced on Linux
-/// (fence off, as in this binary) plus two for headroom.
-const DURABLE_FLUSHES: f64 = 12.0;
+/// Flush allowance of the durable rotation steps: the ten synchronous flushes traced on Linux
+/// (fence off, as in this binary). No extra headroom: the budget applies to the fastest of
+/// DURABLE_ROUNDS rotations, and on hosted Windows ten flushes left at least 21 ms of margin in
+/// 90 clean rounds while ten added 4 KiB durable writes (mutant M8) failed 15 of 15.
+const DURABLE_FLUSHES: f64 = 10.0;
 
 /// Median wall time of one small write + full flush on the volume of `dir` (seven
 /// samples): the unit the durable-step budget is expressed in.
