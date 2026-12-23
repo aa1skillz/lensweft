@@ -196,6 +196,18 @@ fn names_from_a_file_are_staged_and_keep_a_column_of_the_same_name(app: &mut Tes
         answer(cx, &orders);
         assert!(cx.debug_bounds("schema-from-file-state").is_none());
         click(cx, "schema-from-file");
+        // The name field is right above the first type.
+        let below = cx.debug_bounds("schema-type-0").unwrap();
+        cx.simulate_click(
+            gpui::point(below.center().x, below.top() - px(16.)),
+            Modifiers::default(),
+        );
+        cx.simulate_input("Mine");
+        settle(cx);
+        answer(cx, &orders);
+        assert!(cx.debug_bounds("schema-from-file-state").is_none());
+        assert!(says(cx, "Mine") && !says(cx, "Region"), "typing is kept");
+        click(cx, "schema-from-file");
         answer(cx, &orders);
         click(cx, "schema-apply");
         let listed = defined(&studio, cx);

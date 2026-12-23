@@ -63,7 +63,15 @@ impl ColumnDraft {
     ) -> Self {
         let caption =
             cx.new(|cx| TextInput::single_line(theme, &spec.caption, locale.label(CAPTION), cx));
-        let caption_changes = TextInput::observe_committed_changes(&caption, cx, |_, cx| {
+        let caption_changes = TextInput::observe_committed_changes(&caption, cx, |studio, cx| {
+            // Typing is an edit too: it drops the answer of an open file dialog.
+            if let Some(editor) = studio
+                .variables
+                .as_mut()
+                .and_then(|form| form.schema_columns.as_mut())
+            {
+                editor.from_file = FromFile::Idle;
+            }
             cx.notify();
         });
         Self {
