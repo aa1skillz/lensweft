@@ -2,8 +2,9 @@
 //! reopens, the Runtime must admit, and it must never read an unassigned variable.
 use lensweft_editor::{
     workflow::{decode, OpenedWorkflow, WorkflowDraft},
-    Action, Bindings, Date, EditorSession, Id, IfV2Condition, Input, Node, Scalar, Scope, Variable,
-    WorkflowDocument,
+    Action, Binding, Bindings, Branch, BranchStep, Change, Command, Date, EditorSession, Id,
+    IfV2Condition, IfV2Target, Input, InsertionSlot, Node, PriorTextTarget, Scalar, Scope,
+    Variable, WorkflowDocument,
 };
 use lensweft_runtime::runtime_v1::{
     is_supported, run, Failure, Phase, Request, RunReport, Terminal, Value,
@@ -772,4 +773,387 @@ fn every_registered_profile_is_covered_by_the_generator() {
             );
         }
     }
+}
+
+/// Independent definite assignment: every read is a host Input or written on all paths before.
+fn sound(body: &[Node], known: &mut HashSet<Id>) -> bool {
+    let input = |id: &Id| {
+        variables()
+            .iter()
+            .any(|v| v.id == *id && v.scope == Scope::Input)
+    };
+    for node in body {
+        match node {
+            Node::Action {
+                action: Action::Catalog(act),
+                ..
+            } => {
+                let bind = act.bindings();
+                for read in bind.inputs.values() {
+                    if let Input::Variable(id) = read {
+                        let alias = bind.outputs.values().any(|out| out == id);
+                        if alias || !(input(id) || known.contains(id)) {
+                            return false;
+                        }
+                    }
+                }
+                known.extend(bind.outputs.values().cloned());
+                continue;
+            }
+            Node::IfV2 {
+                condition: IfV2Condition::Variable(id),
+                ..
+            } if !(input(id) || known.contains(id)) => {
+                return false;
+            }
+            _ => {}
+        }
+        let (a, b) = node.if_branches().unwrap();
+        let (mut left, mut right) = (known.clone(), known.clone());
+        if !sound(a, &mut left) || !sound(b, &mut right) {
+            return false;
+        }
+        *known = left.intersection(&right).cloned().collect();
+    }
+    true
+}
+
+#[test]
+fn editor_accepts_exactly_the_definitely_assigned_scalar_documents() {
+    let mut rng = Rng(0xA076_1D64_78BD_642F);
+    let (mut yes, mut no) = (0, 0);
+    for _ in 0..1500 {
+        let mut body = Vec::new();
+        for n in 0..14 {
+            let name = id(&format!("n{n}"));
+            let node = if rng.below(4) == 0 {
+                let condition = match source(&mut rng, Scalar::Boolean, 80) {
+                    Input::Boolean(value) => IfV2Condition::Literal(value),
+                    Input::Variable(id) => IfV2Condition::Variable(id),
+                    _ => unreachable!(),
+                };
+                Node::IfV2 {
+                    id: name,
+                    condition,
+                    then_body: vec![],
+                    else_body: vec![],
+                }
+            } else {
+                let row = rng.pick(&ROWS[..MODELLED - 1]);
+                match action(&mut rng, row, 70) {
+                    Some(action) => Node::Action { id: name, action },
+                    None => continue,
+                }
+            };
+            let mut candidate = body.clone();
+            let place = container(&mut rng, &mut candidate);
+            let at = rng.below(place.len() + 1);
+            place.insert(at, node);
+            let expected = sound(&candidate, &mut HashSet::new());
+            assert_eq!(
+                document(candidate.clone()).is_some(),
+                expected,
+                "{candidate:?}"
+            );
+            if expected {
+                yes += 1;
+                body = candidate;
+            } else {
+                no += 1;
+            }
+        }
+    }
+    println!("accepted {yes} refused {no}");
+    assert!(yes > 2000 && no > 2000);
+}
+
+type Place = (Vec<BranchStep>, Vec<(Id, bool)>);
+fn places(body: &[Node], scope: Vec<BranchStep>, found: &mut Vec<Place>) {
+    for node in body {
+        if let Some((a, b)) = node.if_branches() {
+            for (branch, inner) in [(Branch::Then, a), (Branch::Else, b)] {
+                let mut next = scope.clone();
+                next.push(BranchStep {
+                    parent: node.id().clone(),
+                    branch,
+                });
+                places(inner, next, found);
+            }
+        }
+    }
+    let nodes = body
+        .iter()
+        .map(|n| (n.id().clone(), n.if_branches().is_some()))
+        .collect();
+    found.push((scope, nodes));
+}
+fn gap(rng: &mut Rng, doc: &WorkflowDocument, place: &Place) -> InsertionSlot {
+    let at = rng.below(place.1.len() + 1);
+    InsertionSlot {
+        workflow: doc.id().clone(),
+        revision: doc.revision(),
+        scope: place.0.clone(),
+        left: at.checked_sub(1).map(|n| place.1[n].0.clone()),
+        right: place.1.get(at).map(|(id, _)| id.clone()),
+    }
+}
+
+#[test]
+fn accepted_edits_stay_sound_and_reopen_and_refused_edits_change_nothing() {
+    let mut rng = Rng(0xE703_7ED1_A0B4_28DB);
+    let mut counts: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
+    for _ in 0..250 {
+        let doc = document(vec![]).unwrap();
+        let mut draft = WorkflowDraft::new("Flow", EditorSession::new(doc));
+        let mut undo: Vec<Vec<Node>> = Vec::new();
+        for n in 0..60 {
+            let doc = draft.editor().document();
+            let mut all = Vec::new();
+            places(doc.body(), vec![], &mut all);
+            let place = rng.pick(&all).clone();
+            let slot = gap(&mut rng, doc, &place);
+            let node_id = id(&format!("n{n}"));
+            let (workflow, revision) = (doc.id().clone(), doc.revision());
+            let picked = (!place.1.is_empty()).then(|| rng.pick(&place.1).clone());
+            let (name, command) = match (rng.below(10), picked) {
+                (0, _) => ("undo", Command::Undo),
+                (1, _) => {
+                    let root = all.last().unwrap().clone();
+                    let slot = gap(&mut rng, doc, &root);
+                    let condition = match source(&mut rng, Scalar::Boolean, 80) {
+                        Input::Boolean(value) => IfV2Condition::Literal(value),
+                        Input::Variable(id) => IfV2Condition::Variable(id),
+                        _ => unreachable!(),
+                    };
+                    (
+                        "insert if",
+                        Command::InsertIfV2 {
+                            slot,
+                            node_id,
+                            condition,
+                        },
+                    )
+                }
+                (2, Some((node_id, true))) => (
+                    "delete if",
+                    Command::DeleteIfV2 {
+                        workflow,
+                        revision,
+                        scope: place.0,
+                        node_id,
+                    },
+                ),
+                (2, Some((node_id, false))) => (
+                    "delete",
+                    Command::DeleteAction {
+                        workflow,
+                        revision,
+                        scope: place.0,
+                        node_id,
+                    },
+                ),
+                (3 | 4, Some((node_id, true))) => ("move if", Command::MoveIfV2 { slot, node_id }),
+                (3 | 4, Some((node_id, false))) => ("move", Command::MoveAction { slot, node_id }),
+                (5, Some((node_id, false))) => {
+                    let mut stack: Vec<&Node> = doc.body().iter().collect();
+                    let mut act = None;
+                    while let Some(node) = stack.pop() {
+                        if *node.id() == node_id {
+                            if let Node::Action {
+                                action: Action::Catalog(found),
+                                ..
+                            } = node
+                            {
+                                act = Some(found);
+                            }
+                        }
+                        if let Some((a, b)) = node.if_branches() {
+                            stack.extend(a.iter().chain(b));
+                        }
+                    }
+                    let bind = act.unwrap().bindings().clone();
+                    let (action, version) = {
+                        let row = ROWS.iter().find(|row| {
+                            row.0 == action_name_in(doc.body(), &node_id)
+                                && row.2.iter().all(|(key, _)| bind.inputs.contains_key(*key))
+                                && row.4.iter().all(|(key, _)| bind.outputs.contains_key(*key))
+                        });
+                        let row = row.unwrap();
+                        (row.0.to_string(), row.1)
+                    };
+                    let ty = *rng.pick(&KINDS.map(|(ty, _)| ty));
+                    let change = if rng.below(2) == 0 {
+                        let key = bind.outputs.keys().next().unwrap().clone();
+                        Change::Output {
+                            key,
+                            value: Some(target(&mut rng, ty)),
+                        }
+                    } else {
+                        let Some(key) = bind.inputs.keys().next().cloned() else {
+                            continue;
+                        };
+                        Change::Input {
+                            key,
+                            value: Some(source(&mut rng, ty, 70)),
+                        }
+                    };
+                    (
+                        "rebind",
+                        Command::SetBinding {
+                            workflow,
+                            revision,
+                            node_id,
+                            binding: Binding::Field {
+                                action,
+                                version,
+                                change,
+                            },
+                        },
+                    )
+                }
+                _ => {
+                    let row = rng.pick(ROWS);
+                    let Some(action) = action(&mut rng, row, 60) else {
+                        continue;
+                    };
+                    (
+                        "insert",
+                        Command::InsertAction {
+                            slot,
+                            node_id,
+                            action,
+                        },
+                    )
+                }
+            };
+            let before = draft.to_bytes().unwrap();
+            let body = doc.body().to_vec();
+            let accepted = draft.dispatch(command.clone()).is_ok();
+            let after = draft.to_bytes().unwrap();
+            let count = counts.entry(name).or_default();
+            if !accepted {
+                count.1 += 1;
+                assert_eq!(after, before, "refused {command:?}");
+                continue;
+            }
+            count.0 += 1;
+            let now = draft.editor().document().body();
+            if matches!(command, Command::Undo) {
+                assert_eq!(now, undo.pop().unwrap(), "undo restores the body");
+            } else if after != before {
+                undo.push(body);
+            }
+            assert!(sound(now, &mut HashSet::new()), "{command:?}\n{now:?}");
+            let OpenedWorkflow::Editable(again) = decode(&after).unwrap() else {
+                panic!("{command:?}")
+            };
+            assert_eq!(again.to_bytes().unwrap(), after, "{command:?}");
+            assert_eq!(again.editor().document().body(), now);
+        }
+    }
+    println!("{counts:?}");
+    assert!(
+        counts.len() == 8 && counts.values().all(|(ok, _)| *ok > 20),
+        "{counts:?}"
+    );
+}
+fn action_name_in(body: &[Node], wanted: &Id) -> &'static str {
+    let mut stack: Vec<&Node> = body.iter().collect();
+    while let Some(node) = stack.pop() {
+        if node.id() == wanted {
+            return action_name(node);
+        }
+        if let Some((a, b)) = node.if_branches() {
+            stack.extend(a.iter().chain(b));
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn pickers_offer_exactly_the_sources_that_insertion_accepts() {
+    let mut rng = Rng(0x8EBC_6AF0_9C88_C6E3);
+    let (mut offered, mut withheld) = (0, 0);
+    for _ in 0..250 {
+        let doc = generate(&mut rng, ROWS, 20);
+        let draft = WorkflowDraft::new("Flow", EditorSession::new(doc));
+        let doc = draft.editor().document();
+        let mut all = Vec::new();
+        places(doc.body(), vec![], &mut all);
+        let accepts = |command: Command| {
+            let mut copy = WorkflowDraft::new("Flow", EditorSession::new(doc.clone()));
+            copy.dispatch(command).is_ok()
+        };
+        for _ in 0..4 {
+            let place = rng.pick(&all).clone();
+            let slot = gap(&mut rng, doc, &place);
+            for (name, key, ty) in [("number.negate", "value", I), ("boolean.not", "value", B)] {
+                let out = target(&mut rng, ty);
+                let entry = lensweft_catalog::resolve(name, Some(1)).unwrap();
+                let lensweft_catalog::Kind::Action(descriptor) = &entry.kind else {
+                    panic!()
+                };
+                let field = descriptor.fields.iter().find(|entry| matches!(entry, lensweft_catalog::Field { key: found, .. } if *found == key)).unwrap();
+                let found = draft
+                    .editor()
+                    .prior_produced_fixed_scalar_sources(
+                        PriorTextTarget::Insert(&slot),
+                        name,
+                        1,
+                        field,
+                        Some(&out),
+                    )
+                    .unwrap();
+                for v in doc.variables().iter().filter(|v| v.scope != Scope::Input) {
+                    let ok = Action::catalog(
+                        name,
+                        1,
+                        Bindings {
+                            inputs: [(key.into(), Input::Variable(v.id.clone()))].into(),
+                            outputs: [("result".into(), out.clone())].into(),
+                        },
+                    )
+                    .is_ok_and(|action| {
+                        accepts(Command::InsertAction {
+                            slot: slot.clone(),
+                            node_id: id("new"),
+                            action,
+                        })
+                    });
+                    assert_eq!(
+                        found.contains(&&v.id),
+                        ok,
+                        "{name} {v:?} {slot:?} {:?}",
+                        doc.body()
+                    );
+                    if ok {
+                        offered += 1
+                    } else {
+                        withheld += 1
+                    }
+                }
+            }
+            if slot.scope.is_empty() {
+                let found = draft
+                    .editor()
+                    .if_v2_sources(IfV2Target::Insert(&slot))
+                    .unwrap();
+                for v in doc.variables() {
+                    let ok = accepts(Command::InsertIfV2 {
+                        slot: slot.clone(),
+                        node_id: id("new"),
+                        condition: IfV2Condition::Variable(v.id.clone()),
+                    });
+                    assert_eq!(
+                        found.contains(&&v.id),
+                        ok,
+                        "if {v:?} {slot:?} {:?}",
+                        doc.body()
+                    );
+                }
+            }
+        }
+    }
+    println!("offered {offered} withheld {withheld}");
+    assert!(offered > 200 && withheld > 1000);
 }
