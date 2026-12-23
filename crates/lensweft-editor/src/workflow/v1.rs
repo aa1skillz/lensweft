@@ -375,6 +375,18 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                 .map_err(|_| ProjectionError::Unsupported("action fields"))?;
             Ok(Node::Action { id, action })
         }
+        "for_each" => {
+            only(
+                node,
+                &["kind", "id", "label", "disabled", "items", "item", "body"],
+            )?;
+            Ok(Node::ForEach {
+                id,
+                items: self::id(required(node, "items")?)?,
+                item: self::id(required(node, "item")?)?,
+                body: project_body(array(required(node, "body")?)?, metadata)?,
+            })
+        }
         "if" => {
             only(
                 node,
@@ -738,6 +750,9 @@ fn encode_body(
                     }
                     (levels, bytes)
                 }
+                Node::ForEach { items, item, .. } => {
+                    (1, items.as_str().len() + item.as_str().len())
+                }
                 Node::If { .. }
                 | Node::IfV2 {
                     condition: IfV2Condition::Literal(_),
@@ -772,6 +787,17 @@ fn encode_body(
                     wire.insert("version".into(), json!(action.version()));
                     wire.insert("inputs".into(), inputs);
                     wire.insert("outputs".into(), outputs);
+                }
+                Node::ForEach {
+                    items, item, body, ..
+                } => {
+                    wire.insert("kind".into(), json!("for_each"));
+                    wire.insert("items".into(), json!(items.as_str()));
+                    wire.insert("item".into(), json!(item.as_str()));
+                    wire.insert(
+                        "body".into(),
+                        Value::Array(encode_body(body, metadata, depth + 2, budget, depth_check)?),
+                    );
                 }
                 Node::If { condition, .. } => {
                     wire.insert("kind".into(), json!("if"));

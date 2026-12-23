@@ -108,6 +108,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                     .any(|(key, raw)| key == expected_key && raw.get() == expected)
             };
             let v1_root = context == Context::Root && member_is_number("schema_version", "1");
+            let loop_node = context == Context::Node && string_is("kind", "for_each");
             let if_node = context == Context::Node && string_is("kind", "if");
             let extract = context == Context::Node
                 && string_is("kind", "action")
@@ -158,6 +159,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 let child = match (context, key.as_str()) {
                     (Context::Literal, _) => Context::Literal,
                     (Context::Root, "body") if v1_root => Context::Body,
+                    (Context::Node, "body") if loop_node => Context::Body,
                     (Context::Node, "then" | "else") if if_node => Context::Body,
                     (Context::Node, "inputs") if extract => Context::ExtractInputs,
                     (Context::ExtractInputs, "value") => Context::ExtractBinding,

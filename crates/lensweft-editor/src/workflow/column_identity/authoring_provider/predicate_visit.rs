@@ -15,7 +15,7 @@ use crate::workflow::{
     },
     v1, DraftEditError, WorkflowDraft, WorkflowError,
 };
-use crate::{Action, Bindings, Branch, CatalogAction, EditError, Id, InsertionSlot, Node};
+use crate::{Action, Bindings, CatalogAction, EditError, Id, InsertionSlot, Node};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePredicateOperation {
@@ -315,17 +315,11 @@ pub(super) fn check_gap(
     }
     let mut body = document.body();
     for step in &slot.scope {
-        let Some((then_body, else_body)) = body
+        body = body
             .iter()
             .find(|node| node.id() == &step.parent)
-            .and_then(Node::if_branches)
-        else {
-            return Err(EditError::InvalidScope);
-        };
-        body = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
-        };
+            .and_then(|node| node.branch(step.branch))
+            .ok_or(EditError::InvalidScope)?;
     }
     slot.index_in(body)?;
     Ok(())

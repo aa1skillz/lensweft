@@ -1,6 +1,6 @@
 //! Headless slice of the R3 structural editing, binding and undo contract.
 //!
-//! Models ordered root and if/else sequences, with catalog-checked action bindings.
+//! Models ordered root, if/else and loop sequences, with catalog-checked action bindings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -101,6 +101,13 @@ pub enum Node {
         then_body: Vec<Node>,
         else_body: Vec<Node>,
     },
+    /// The loop owns the Local Text declaration identified by `item`.
+    ForEach {
+        id: Id,
+        items: Id,
+        item: Id,
+        body: Vec<Node>,
+    },
     IfV2 {
         id: Id,
         condition: IfV2Condition,
@@ -112,7 +119,10 @@ pub enum Node {
 impl Node {
     pub fn id(&self) -> &Id {
         match self {
-            Self::Action { id, .. } | Self::If { id, .. } | Self::IfV2 { id, .. } => id,
+            Self::Action { id, .. }
+            | Self::If { id, .. }
+            | Self::IfV2 { id, .. }
+            | Self::ForEach { id, .. } => id,
         }
     }
 
@@ -120,7 +130,7 @@ impl Node {
     /// Callers that evaluate conditions must still distinguish the versions.
     pub fn if_branches(&self) -> Option<(&[Node], &[Node])> {
         match self {
-            Self::Action { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -136,7 +146,7 @@ impl Node {
 
     fn if_branches_mut(&mut self) -> Option<(&mut Vec<Node>, &mut Vec<Node>)> {
         match self {
-            Self::Action { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -150,14 +160,27 @@ impl Node {
         }
     }
 
+    /// Resolve one exact structural role. Loop bodies have no Then/Else arms.
+    pub fn branch(&self, branch: Branch) -> Option<&[Node]> {
+        match (self, branch) {
+            (Self::ForEach { body, .. }, Branch::Body) => Some(body),
+            (_, Branch::Then) => Some(self.if_branches()?.0),
+            (_, Branch::Else) => Some(self.if_branches()?.1),
+            _ => None,
+        }
+    }
+
     fn children(&self) -> impl Iterator<Item = &Node> {
-        let (then_body, else_body) = self.if_branches().unwrap_or((&[], &[]));
+        let (then_body, else_body) = self
+            .if_branches()
+            .unwrap_or((self.branch(Branch::Body).unwrap_or_default(), &[]));
         then_body.iter().chain(else_body)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Branch {
+    Body,
     Then,
     Else,
 }
@@ -254,7 +277,14 @@ pub enum Command {
         node_id: Id,
         condition: bool,
     },
-    /// Insert a typed If at a pinned root-body gap. Both branches start empty.
+    /// Atomically declare a fresh Local Text and insert an empty loop.
+    InsertForEach {
+        slot: InsertionSlot,
+        node_id: Id,
+        items: Id,
+        item: Variable,
+    },
+    /// Insert a typed If at a pinned root or loop gap. Both branches start empty.
     InsertIfV2 {
         slot: InsertionSlot,
         node_id: Id,
@@ -463,6 +493,7 @@ enum UndoEntry {
         scope: Vec<BranchStep>,
         index: usize,
         node: Node,
+        locals: Vec<(usize, Variable)>,
     },
     Move {
         scope: Vec<BranchStep>,
@@ -833,6 +864,7 @@ impl EditorSession {
         // Keep the old fast path and wire checks for unrelated work.
         let guarded_text = !matches!(&command, Command::Undo | Command::SetOrientation(_))
             && (prior_text::has_reads(&self.document)
+                || matches!(&command, Command::InsertForEach { .. })
                 || prior_text::introduces_read(&self.document, &command));
         let guarded_if = !matches!(&command, Command::Undo | Command::SetOrientation(_))
             && (if_v2::is_present(&self.document)
@@ -923,7 +955,7 @@ impl EditorSession {
                 slot,
                 node_id,
                 condition,
-            } => self.insert_if(
+            } => self.insert_container(
                 slot,
                 Node::If {
                     id: node_id,
@@ -931,12 +963,13 @@ impl EditorSession {
                     then_body: Vec::new(),
                     else_body: Vec::new(),
                 },
+                None,
             ),
             Command::InsertIfV2 {
                 slot,
                 node_id,
                 condition,
-            } => self.insert_if(
+            } => self.insert_container(
                 slot,
                 Node::IfV2 {
                     id: node_id,
@@ -944,6 +977,22 @@ impl EditorSession {
                     then_body: Vec::new(),
                     else_body: Vec::new(),
                 },
+                None,
+            ),
+            Command::InsertForEach {
+                slot,
+                node_id,
+                items,
+                item,
+            } => self.insert_container(
+                slot,
+                Node::ForEach {
+                    id: node_id,
+                    items,
+                    item: item.id.clone(),
+                    body: Vec::new(),
+                },
+                Some(item),
             ),
             Command::InsertActionWithLocal {
                 slot,
@@ -1043,7 +1092,16 @@ impl EditorSession {
                 let revision = next?;
                 let state = self.last_issued.next()?;
                 let node = body.remove(index);
-                self.record_edit(revision, state, UndoEntry::Deletion { scope, index, node });
+                self.record_edit(
+                    revision,
+                    state,
+                    UndoEntry::Deletion {
+                        scope,
+                        index,
+                        node,
+                        locals: Vec::new(),
+                    },
+                );
                 Ok(())
             }
             Command::DeleteIfV2 {
@@ -1180,25 +1238,42 @@ impl EditorSession {
         Ok(())
     }
 
-    fn insert_if(&mut self, slot: InsertionSlot, node: Node) -> Result<(), EditError> {
+    fn insert_container(
+        &mut self,
+        slot: InsertionSlot,
+        node: Node,
+        local: Option<Variable>,
+    ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
-        if !slot.scope.is_empty() {
+        if !slot.scope.is_empty()
+            && !matches!(node, Node::ForEach { .. })
+            && !(matches!(node, Node::IfV2 { .. })
+                && slot.scope.iter().any(|step| step.branch == Branch::Body))
+        {
             return Err(EditError::InvalidScope);
+        }
+        if let Some(item) = &local {
+            self.validate_new_local(item)?;
         }
         if all_nodes(&self.document.body).any(|existing| existing.id() == node.id()) {
             return Err(EditError::DuplicateNode(node.id().clone()));
         }
-        let index = slot.index_in(&self.document.body)?;
         let revision = self.next_revision()?;
+        let body = body_at(&mut self.document.body, &slot.scope)?;
+        let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
-        self.document.body.insert(index, node);
+        body.insert(index, node);
+        let added_local = local.is_some();
+        if let Some(item) = local {
+            self.push_local(item);
+        }
         self.record_edit(
             revision,
             state,
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
-                added_local: false,
+                added_local,
             },
         );
         Ok(())
@@ -1331,8 +1406,16 @@ impl EditorSession {
                     self.pop_local()?;
                 }
             }
-            UndoEntry::Deletion { scope, index, node } => {
+            UndoEntry::Deletion {
+                scope,
+                index,
+                node,
+                locals,
+            } => {
                 body_at(&mut self.document.body, scope)?.insert(*index, node.clone());
+                if !locals.is_empty() {
+                    self.document.variables.restore_loop_locals(locals);
+                }
             }
             UndoEntry::Move { scope, from, to } => {
                 move_sibling(body_at(&mut self.document.body, scope)?, *to, *from);
@@ -1498,7 +1581,9 @@ fn node_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Node, Edit
         if node.id() == node_id {
             return Ok(node);
         }
-        if let Some((then_body, else_body)) = node.if_branches_mut() {
+        if let Node::ForEach { body, .. } = node {
+            pending.extend(body);
+        } else if let Some((then_body, else_body)) = node.if_branches_mut() {
             pending.extend(then_body);
             pending.extend(else_body);
         }
@@ -1520,16 +1605,15 @@ fn body_at<'a>(
     scope: &[BranchStep],
 ) -> Result<&'a mut Vec<Node>, EditError> {
     for step in scope {
-        let Some((then_body, else_body)) = body
+        let parent = body
             .iter_mut()
             .find(|node| node.id() == &step.parent)
-            .and_then(Node::if_branches_mut)
-        else {
-            return Err(EditError::InvalidScope);
-        };
-        body = match step.branch {
-            Branch::Then => then_body,
-            Branch::Else => else_body,
+            .ok_or(EditError::InvalidScope)?;
+        body = match (parent, step.branch) {
+            (Node::ForEach { body, .. }, Branch::Body) => body,
+            (node, Branch::Then) => node.if_branches_mut().ok_or(EditError::InvalidScope)?.0,
+            (node, Branch::Else) => node.if_branches_mut().ok_or(EditError::InvalidScope)?.1,
+            _ => return Err(EditError::InvalidScope),
         };
     }
     Ok(body)

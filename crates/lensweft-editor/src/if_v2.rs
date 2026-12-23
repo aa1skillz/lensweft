@@ -32,7 +32,9 @@ impl EditorSession {
         let (cursor, self_id) = match target {
             IfV2Target::Insert(slot) => {
                 self.check_target(&slot.workflow, slot.revision)?;
-                if !slot.scope.is_empty() {
+                if !slot.scope.is_empty()
+                    && !slot.scope.iter().any(|step| step.branch == Branch::Body)
+                {
                     return Err(EditError::InvalidScope);
                 }
                 (slot_cursor(document, slot)?, None)
@@ -203,6 +205,21 @@ fn validate_sequence<'a>(
             {
                 return Err(EditError::InvalidScope);
             }
+        }
+        if let Node::ForEach { id, body, .. } = node {
+            let mut inside = available.clone();
+            validate_sequence(
+                document,
+                body,
+                &mut inside,
+                Sequence::Branch {
+                    parent: id,
+                    branch: Branch::Body,
+                },
+                depth + 1,
+                observe,
+            )?;
+            available.retain(|id| inside.contains(id));
         }
         if let Some((then_body, else_body)) = node.if_branches() {
             let mut then_available = available.clone();
