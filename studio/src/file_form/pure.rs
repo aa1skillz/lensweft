@@ -196,6 +196,9 @@ impl BindingForm {
         locale: Locale,
         cx: &App,
     ) -> Result<Change, &'static str> {
+        if !row.options.is_empty() && row.index == 0 {
+            return Err(locale.label(Msg::Source("Select a value.", "Chọn một giá trị.")));
+        }
         if row.field.ty == FieldType::Any
             && row.field.role == FieldRole::Output
             && row.selected().is_none()

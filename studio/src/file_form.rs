@@ -7536,7 +7536,10 @@ impl Studio {
         } else {
             row.choices.len()
         };
-        row.index = if file_list_insert && file_list_output_field(row.field) {
+        row.index = if !row.options.is_empty() {
+            // A required token starts unset, then cycles only through valid choices.
+            row.index % choices + 1
+        } else if file_list_insert && file_list_output_field(row.field) {
             if row.choices.is_empty() {
                 return;
             }
