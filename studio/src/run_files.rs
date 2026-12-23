@@ -449,13 +449,21 @@ impl Studio {
         let next = files
             .rows
             .iter()
-            .find(|row| !matches!(row.choice, Choice::Ready(_)))
-            .map(|row| row.first_focus().clone());
+            .enumerate()
+            .find(|(_, row)| !matches!(row.choice, Choice::Ready(_)))
+            .map(|(index, row)| (index, row.first_focus().clone()));
         if ready && held {
             let panel = self.in_memory.as_ref().expect("current run setup");
-            // An Input field that comes first may still need its value.
-            let launch = panel.launch.clone();
-            w.focus(&next.unwrap_or(launch), c);
+            if let Some((row, focus)) = next {
+                // In a short window the next row can be below the fold.
+                panel
+                    .setup_scroll
+                    .scroll_to_item(panel.inputs.len() + 1 + row);
+                w.focus(&focus, c);
+            } else {
+                // An Input field that comes first may still need its value.
+                w.focus(&panel.launch.clone(), c);
+            }
         }
         c.notify();
     }
