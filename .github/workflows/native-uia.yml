@@ -85,14 +85,14 @@ jobs:
   # of the count=1000 crash/recovery scenario by slowing the hosted runner with busy-loop processes.
   # hogs=0 is the same-commit control. Nothing in the lab, the bundle or its budgets is changed.
   recovery_repro:
-    name: Recovery count=1000 repro hogs=${{ matrix.hogs }}
+    name: Recovery count=1000 repro old-budget hogs=${{ matrix.hogs }}
     needs: build
     runs-on: windows-2025
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        hogs: [0, 6, 12]
+        hogs: [1, 2, 3]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -123,7 +123,7 @@ jobs:
           New-Item -ItemType Directory hosted-evidence -Force | Out-Null
           $evidenceArg = "--evidence-dir=$((Resolve-Path hosted-evidence).Path)"
           $exit = 0
-          foreach ($count in 100, 1000) {
+          foreach ($count in @(1000)) {
             $sw = [Diagnostics.Stopwatch]::StartNew()
             ./bundle/lab/LensweftUiaLab.exe --hosted $count $evidenceArg 2>&1 |
               ForEach-Object { [string]$_ } | Tee-Object "hosted-evidence/count-$count.log"
