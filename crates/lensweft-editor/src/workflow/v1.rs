@@ -324,11 +324,27 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                             let folder = text(literal(value, "FolderPath")?)?;
                             return Ok((key.clone(), Input::FolderPath(folder.to_owned())));
                         }
-                        let allow_json =
-                            (action == "data.extract_json" && version == 1 && key == "value")
-                                || (request_input_v2 && key == "schema");
-                        let allow_date_add_amount =
-                            (action, version, key.as_str()) == ("date.add", 1, "amount");
+                        let allow_json = (action == "data.extract_json"
+                            && matches!(version, 1 | 2)
+                            && key == "value")
+                            || (request_input_v2 && key == "schema");
+                        let allow_integer = (action, version, key.as_str())
+                            == ("date.add", 1, "amount")
+                            || crate::text_index::Operation::resolve(action, version).is_some_and(
+                                |op| op.input_type(key) == Some(crate::Scalar::Integer),
+                            )
+                            || crate::scalar_ops::ScalarOperation::from_identity(action, version)
+                                .is_some_and(|operation| operation.integer_input(key))
+                            || crate::list_text::ListTextOperation::from_identity(action, version)
+                                .is_some_and(|operation| {
+                                    operation.input_type(key) == Some(Scalar::Integer)
+                                })
+                            || (action, version, key.as_str())
+                                == (
+                                    "var.set",
+                                    lensweft_catalog::SET_VARIABLE_SCALAR_VERSION,
+                                    "value",
+                                );
                         let wait_duration_version = (action == lensweft_catalog::SYSTEM_WAIT_ID
                             && key == "duration")
                             .then_some(version);
@@ -345,7 +361,7 @@ fn project_node(value: &Value, metadata: &mut HashMap<Id, Object>) -> Projection
                                 allow_json,
                                 wait_duration_version,
                                 confirm_timeout,
-                                allow_date_add_amount,
+                                allow_integer,
                             )?,
                         ))
                     })
@@ -424,9 +440,7 @@ fn project_variable(value: &Value) -> Projection<Variable> {
         "output" => Scope::Output,
         _ => return Err(unsupported),
     };
-    if (matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local)
-        || (ty == Scalar::Integer && scope != Scope::Input)
-    {
+    if matches!(ty, Scalar::ExcelSession | Scalar::WordSession) && scope != Scope::Local {
         return Err(unsupported);
     }
     Ok(Variable {
@@ -442,7 +456,7 @@ fn project_action_input(
     allow_json: bool,
     wait_duration_version: Option<u32>,
     confirm_timeout: bool,
-    allow_date_add_amount: bool,
+    allow_integer: bool,
 ) -> Projection<Input> {
     let binding = object(value)?;
     match text(required(binding, "kind")?)? {
@@ -466,7 +480,7 @@ fn project_action_input(
                     .map(Input::Date)
                     .ok_or(ProjectionError::Unsupported("date literal")),
                 "Boolean" => boolean_literal(value).map(Input::Boolean),
-                "Integer" if allow_date_add_amount => literal(value, "Integer")?
+                "Integer" if allow_integer => literal(value, "Integer")?
                     .as_i64()
                     .map(Input::Integer)
                     .ok_or(ProjectionError::Invalid(

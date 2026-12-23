@@ -109,13 +109,27 @@ fn declared<'a>(document: &'a WorkflowDocument, id: &Id) -> Option<&'a Variable>
 
 /// Recognize only authored outputs that already have an exact Boolean Catalog
 /// contract. No new callable action, file access, prompt, or execution permission.
-fn approved_boolean_destination(action: &super::CatalogAction) -> Option<&Id> {
+fn approved_boolean_destination<'a>(
+    document: &WorkflowDocument,
+    action: &'a super::CatalogAction,
+) -> Option<&'a Id> {
     let key = match (action.id, action.version) {
         (catalog::TEXT_COMPARE_ID, 1) => {
             // Construction and the separate prior Text guard already proved
             // the canonical input contract. Only this exact output is new.
             let [_, _, _, result] = catalog::text_compare_fields()?;
             return action.bindings().outputs.get(result.key);
+        }
+        (crate::SET_VARIABLE_ID, crate::SET_VARIABLE_SCALAR_VERSION) => {
+            // Shape and same-type destination are proved at document admission.
+            let id = action.bindings().outputs.get("value")?;
+            return (declared(document, id)?.ty == Scalar::Boolean).then_some(id);
+        }
+        (id, version)
+            if super::prior_text::structured_producer_type(id, version, "result")
+                == Some(Scalar::Boolean) =>
+        {
+            "result"
         }
         ("file.exists", 1) => {
             // A loaded blank opaque path remains editable, but cannot prove
@@ -162,7 +176,7 @@ fn validate_sequence<'a>(
             ..
         } = node
         {
-            let approved = approved_boolean_destination(action);
+            let approved = approved_boolean_destination(document, action);
             for id in action.bindings().outputs.values() {
                 // Any unrelated write revokes earlier evidence for that ID.
                 available.remove(id);

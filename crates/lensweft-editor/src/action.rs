@@ -9,7 +9,6 @@ use EditError::InvalidBinding;
 pub enum Scalar {
     Text,
     Boolean,
-    /// Canonical signed Integer Workflow Input declaration only.
     Integer,
     FilePath,
     /// Existing typed declaration for the exact admitted inert folder fields.
@@ -37,6 +36,7 @@ impl Scalar {
             (self, ty),
             (Self::Text, FieldType::Text)
                 | (Self::Boolean, FieldType::Boolean)
+                | (Self::Integer, FieldType::Integer)
                 | (Self::FilePath, FieldType::FilePath)
                 | (Self::Date, FieldType::Date)
                 | (Self::DataTable, FieldType::DataTable)
@@ -415,7 +415,8 @@ const EXTRACT_JSON_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("value", Role::Output, FieldType::JSON, true),
 ];
 
-pub const SET_VARIABLE_ID: &str = "var.set";
+pub const SET_VARIABLE_ID: &str = catalog::SET_VARIABLE_ID;
+pub const SET_VARIABLE_SCALAR_VERSION: u32 = catalog::SET_VARIABLE_SCALAR_VERSION;
 
 const SET_VARIABLE_FIELDS: &[(&str, Role, FieldType, bool)] = &[
     ("value", Role::Input, FieldType::Any, true),
@@ -439,6 +440,76 @@ pub fn set_variable_text_fields() -> Option<[&'static catalog::Field; 2]> {
             .iter()
             .find(|field| field.role == Role::Output)?,
     ])
+}
+
+/// The exact two directed rows of Set v2. Any remains catalog metadata; it
+/// is never interpreted by generic field validation or a stored variable.
+pub fn set_variable_scalar_fields() -> Option<[&'static catalog::Field; 2]> {
+    let (_, action) = descriptor(SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION).ok()?;
+    if !exact_pure_fields(action, SET_VARIABLE_FIELDS) {
+        return None;
+    }
+    Some([
+        action
+            .fields
+            .iter()
+            .find(|field| field.role == Role::Input)?,
+        action
+            .fields
+            .iter()
+            .find(|field| field.role == Role::Output)?,
+    ])
+}
+
+/// Shape only; the document and runtime separately revalidate declaration
+/// identity, type, scope and definite assignment at the actual node.
+fn set_variable_scalar_shape(bindings: &Bindings) -> Result<(&Input, &Id), EditError> {
+    let [input, output] = set_variable_scalar_fields().ok_or(InvalidBinding)?;
+    if bindings.inputs.len() != 1 || bindings.outputs.len() != 1 {
+        return Err(InvalidBinding);
+    }
+    let value = bindings.inputs.get(input.key).ok_or(InvalidBinding)?;
+    let destination = bindings.outputs.get(output.key).ok_or(InvalidBinding)?;
+    match value {
+        Input::Text(_) | Input::Boolean(_) | Input::Integer(_) => {}
+        Input::Variable(source) if source != destination => {}
+        _ => return Err(InvalidBinding),
+    }
+    Ok((value, destination))
+}
+
+/// Exact Set v2 declaration proof. Only a declared writable Local/Output
+/// of the same closed type is eligible. Produced references are still just
+/// shape-valid here: the enclosing workflow proves the earlier assignment.
+pub fn set_variable_scalar_type(
+    bindings: &Bindings,
+    variables: &[Variable],
+) -> Result<Scalar, EditError> {
+    fn unique<'a>(variables: &'a [Variable], id: &Id) -> Result<&'a Variable, EditError> {
+        let mut found = variables.iter().filter(|variable| &variable.id == id);
+        let variable = found.next().ok_or(EditError::InvalidScope)?;
+        if found.next().is_some() {
+            return Err(EditError::InvalidScope);
+        }
+        Ok(variable)
+    }
+
+    let (value, destination) = set_variable_scalar_shape(bindings)?;
+    let target = unique(variables, destination)?;
+    if !matches!(target.scope, Scope::Local | Scope::Output) {
+        return Err(EditError::InvalidScope);
+    }
+    let kind = match value {
+        Input::Text(_) => Scalar::Text,
+        Input::Boolean(_) => Scalar::Boolean,
+        Input::Integer(_) => Scalar::Integer,
+        Input::Variable(source) => unique(variables, source)?.ty,
+        _ => return Err(InvalidBinding),
+    };
+    if !matches!(kind, Scalar::Text | Scalar::Boolean | Scalar::Integer) || target.ty != kind {
+        return Err(InvalidBinding);
+    }
+    Ok(kind)
 }
 
 pub const FILE_WRITE_TEXT_ID: &str = "file.write_text";
@@ -1682,7 +1753,7 @@ impl Action {
     /// Validate descriptor fields now. Variable visibility is checked at document admission.
     pub fn catalog(id: &str, version: u32, mut bindings: Bindings) -> Result<Self, EditError> {
         let (id, action) = descriptor(id, version)?;
-        if id == "text.case" {
+        if matches!(id, "text.length" | "text.case") {
             let [source, setting, output] =
                 catalog::text_transform_fields(id, version).ok_or(InvalidBinding)?;
             if bindings.inputs.len() != 2 || bindings.outputs.len() != 1 {
@@ -1721,8 +1792,76 @@ impl Action {
         {
             return Err(InvalidBinding);
         }
+        if let Some(operation) = crate::text_index::Operation::resolve(id, version) {
+            operation.validate_bindings(id, version, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if let Some(operation) = crate::list_text::ListTextOperation::from_identity(id, version) {
+            operation.validate_bindings(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if id == catalog::TEXT_JOIN_ID {
+            let expected = [
+                ("parts", Role::VariableInput, FieldType::List, true),
+                ("delimiter", Role::Input, FieldType::Text, true),
+                ("text", Role::Output, FieldType::Text, true),
+            ];
+            if version != 1
+                || !exact_pure_fields(action, &expected)
+                || bindings.inputs.len() != 2
+                || bindings.outputs.len() != 1
+            {
+                return Err(InvalidBinding);
+            }
+            let Some(Input::Variable(parts)) = bindings.inputs.get("parts") else {
+                return Err(InvalidBinding);
+            };
+            let destination = bindings.outputs.get("text").ok_or(InvalidBinding)?;
+            if parts == destination {
+                return Err(InvalidBinding);
+            }
+            match bindings.inputs.get("delimiter") {
+                Some(Input::Text(delimiter)) if delimiter.len() <= 8192 => {}
+                Some(Input::Variable(source)) if source != destination => {}
+                _ => return Err(InvalidBinding),
+            }
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
         if crate::workflow::tabular_successor_requires_active_route(id, version) {
             return Err(InvalidBinding);
+        }
+        if let Some(operation) = crate::date_ops::DateOperation::from_identity(id, version) {
+            operation.validate_bindings(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if let Some(operation) = crate::scalar_ops::ScalarOperation::from_identity(id, version) {
+            operation.validate_bindings(action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
         }
         if id == crate::workflow::sort_binding::SORT_ID {
             return Err(InvalidBinding);
@@ -1830,6 +1969,15 @@ impl Action {
         }
         if let Some(profile) = FileCollectionInsert::for_action(id, version) {
             validate_file_collection_insert(profile, action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if (id, version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) {
+            set_variable_scalar_shape(&bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,
@@ -1948,6 +2096,25 @@ impl Action {
         let text_format = id == "text.format";
         let map_columns = id == "data.map_columns";
         let extract_json = id == "data.extract_json";
+        let extract_json_pointer = (id, version)
+            == (
+                catalog::DATA_EXTRACT_JSON_ID,
+                catalog::DATA_EXTRACT_JSON_POINTER_VERSION,
+            );
+        if extract_json_pointer {
+            use crate::workflow::json_pointer::JsonPointer;
+            let Some(Input::Text(pointer)) = bindings.inputs.get("path") else {
+                return Err(InvalidBinding);
+            };
+            JsonPointer::parse(pointer).map_err(|_| InvalidBinding)?;
+            match bindings.inputs.get("value") {
+                Some(Input::Json(value)) => {
+                    JsonPointer::check_literal(value).map_err(|_| InvalidBinding)?
+                }
+                Some(Input::Variable(source)) if bindings.outputs.get("value") != Some(source) => {}
+                _ => return Err(InvalidBinding),
+            }
+        }
         let file_info = id == "file.info";
         let excel_read_file = id == EXCEL_READ_FILE_ID;
         if excel_read_file
@@ -1984,7 +2151,8 @@ impl Action {
                 catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
             );
         if exact_fields.is_some_and(|fields| {
-            (version != 1 && !wait_milliseconds) || !exact_pure_fields(action, fields)
+            (version != 1 && !wait_milliseconds && !extract_json_pointer)
+                || !exact_pure_fields(action, fields)
         }) {
             return Err(InvalidBinding);
         }
@@ -2104,6 +2272,14 @@ impl Action {
                         Some(catalog::Binding::Literal)
                     }
                     Some(Input::Variable(_))
+                        if extract_json_pointer
+                            && field.role == Role::Input
+                            && field.key == "value"
+                            && field.ty == FieldType::JSON =>
+                    {
+                        Some(catalog::Binding::Variable)
+                    }
+                    Some(Input::Variable(_))
                         if !extract_json
                             && field.choices == Choices::Unspecified
                             && (matches!(field.ty, FieldType::Text | FieldType::Boolean)
@@ -2217,6 +2393,12 @@ impl Action {
                 available,
             );
         }
+        if (node.id, node.version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) {
+            if local.is_some() {
+                return Err(EditError::InvalidScope);
+            }
+            return set_variable_scalar_type(&node.bindings, &variables.ordered).map(|_| ());
+        }
         if (node.id, node.version) == (SET_VARIABLE_ID, 1) {
             let [_, output] = set_variable_text_fields().ok_or(InvalidBinding)?;
             let id = node
@@ -2244,10 +2426,17 @@ impl Action {
         {
             return Err(EditError::InvalidScope);
         }
-        // Date Add, Text Case and Text Compare target already declared writable variables.
+        if local.is_some() && crate::text_index::Operation::resolve(node.id, node.version).is_some()
+        {
+            return Err(EditError::InvalidScope);
+        }
+        // Date Add and Text Compare target already declared writable variables.
         if matches!(
             (node.id, node.version),
-            ("date.add" | "text.case" | catalog::TEXT_COMPARE_ID, 1)
+            (
+                "date.add" | catalog::TEXT_COMPARE_ID | "text.length" | "text.case",
+                1
+            )
         ) && local.is_some()
         {
             return Err(EditError::InvalidScope);
@@ -2289,14 +2478,51 @@ impl Action {
                     })
                     .ok_or(EditError::InvalidScope)?;
                 // Context-free shape only: the enclosing document/transaction
-                // proves definite assignment before admitting a produced Text
+                // proves definite assignment before admitting a produced
                 // reference. Every other field retains the original scope rules.
-                if crate::prior_text::consumer_field(node.id, node.version, field.key)
-                    && field.role == Role::Input
-                    && field.ty == FieldType::Text
-                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                if ((node.id, node.version, field.key) == (catalog::TEXT_JOIN_ID, 1, "parts")
+                    || crate::list_text::ListTextOperation::from_identity(node.id, node.version)
+                        .is_some_and(|op| op.input_type(field.key) == Some(Scalar::List)))
+                    && field.role == Role::VariableInput
+                    && field.ty == FieldType::List
                 {
-                    if variable.ty != Scalar::Text {
+                    if variable.ty != Scalar::List {
+                        return Err(InvalidBinding);
+                    }
+                    if !matches!(variable.scope, Scope::Local | Scope::Output) {
+                        return Err(EditError::InvalidScope);
+                    }
+                } else if (node.id, node.version, field.key)
+                    == (
+                        catalog::DATA_EXTRACT_JSON_ID,
+                        catalog::DATA_EXTRACT_JSON_POINTER_VERSION,
+                        "value",
+                    )
+                    && field.role == Role::Input
+                    && field.ty == FieldType::JSON
+                {
+                    if variable.ty != Scalar::Json {
+                        return Err(InvalidBinding);
+                    }
+                    if !matches!(variable.scope, Scope::Local | Scope::Output) {
+                        return Err(EditError::InvalidScope);
+                    }
+                } else if field.role == Role::Input
+                    && matches!(variable.scope, Scope::Local | Scope::Output)
+                    && crate::prior_text::flow_consumer_type(node.id, node.version, field.key)
+                        .is_some_and(|ty| {
+                            matches!(
+                                (ty, &field.ty),
+                                (Scalar::Text, FieldType::Text)
+                                    | (Scalar::Integer, FieldType::Integer)
+                                    | (Scalar::Boolean, FieldType::Boolean)
+                                    | (Scalar::Date, FieldType::Date)
+                            )
+                        })
+                {
+                    if crate::prior_text::flow_consumer_type(node.id, node.version, field.key)
+                        != Some(variable.ty)
+                    {
                         return Err(InvalidBinding);
                     }
                 } else {

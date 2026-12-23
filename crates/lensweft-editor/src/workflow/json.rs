@@ -112,7 +112,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
             let extract = context == Context::Node
                 && string_is("kind", "action")
                 && string_is("action", "data.extract_json")
-                && member_is_number("version", "1");
+                && (member_is_number("version", "1") || member_is_number("version", "2"));
             let wait = context == Context::Node
                 && string_is("kind", "action")
                 && string_is("action", "system.wait")
