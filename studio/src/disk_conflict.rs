@@ -85,7 +85,7 @@ impl Studio {
                     .id("readonly-location")
                     .debug_selector(|| "readonly-location".into())
                     .aria_label(location.clone())
-                    .tooltip(tip(theme, &location))
+                    .tooltip(commands::tip(theme, &location))
                     .w_full()
                     .text_ellipsis()
                     .text_color(rgb(theme.muted))

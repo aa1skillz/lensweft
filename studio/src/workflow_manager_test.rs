@@ -132,7 +132,7 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
         assert!(draft.document().body().is_empty() && draft.path().is_none() && draft.is_dirty());
     });
     manager(cx);
-    cx.simulate_keystrokes("tab tab tab tab enter");
+    cx.simulate_keystrokes("tab tab enter");
     cx.simulate_prompt_answer("Discard");
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
@@ -222,7 +222,7 @@ fn recent_files_are_bounded_and_revalidated_before_replacing_a_draft(cx: &mut Te
         } else {
             fs::write(&recent, b"not a workflow").unwrap();
         }
-        cx.simulate_keystrokes("tab tab tab tab enter");
+        cx.simulate_keystrokes("tab tab enter");
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Discard");
         repaint_workspace_visit(cx);
@@ -6255,5 +6255,51 @@ fn manager_browse_saves_exact_current_workflow_without_losing_parked_find(cx: &m
         assert!(
             !cx.has_pending_prompt() && !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path()
         );
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn manager_shows_missing_recent_before_templates_with_stable_focus(app: &mut TestAppContext) {
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::En, true, 640., 430.),
+        (Locale::Vi, false, 640., 430.),
+    ] {
+        let (studio, cx) = workspace(app);
+        cx.simulate_resize(size(px(width), px(height)));
+        let dir = tempfile::tempdir().unwrap();
+        let recent = dir.path().join("prior.lwflow");
+        let active = dir.path().join("current.lwflow");
+        Draft::sample().save_as(&recent).unwrap();
+        Draft::sample().save_as(&active).unwrap();
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(dark, c);
+            w.activate_window();
+            s.load_file(recent.clone(), w, c);
+            s.load_file(active.clone(), w, c);
+        });
+        fs::remove_file(&recent).unwrap();
+        manager(cx);
+        cx.simulate_keystrokes("tab tab");
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            assert!(state.controls[2].is_focused(w));
+            assert!(state.rows[2].intent == Intent::Recent(recent.clone()));
+            assert!(state.rows[3].intent == Intent::Templates);
+            assert!(state.rows[4].intent == Intent::Settings);
+            assert!(s.recent_history.opened.contains_key(&recent));
+            assert!(s.recent_history.missing.contains(&recent));
+        });
+        assert!(cx.debug_bounds("manager-recent-time-2").is_some());
+        cx.simulate_keystrokes("tab enter");
+        repaint_workspace_visit(cx);
+        studio.read_with(cx, |s, _| {
+            assert!(s.settings.as_ref().unwrap().back_target() == Some(Page::Manager))
+        });
     }
 }

@@ -425,6 +425,7 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     recent_workflows: Vec<PathBuf>,
+    recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
@@ -795,6 +796,7 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             recent_workflows: Vec::new(),
+            recent_history: Default::default(),
             file_busy: false,
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -1209,6 +1211,8 @@ impl Studio {
                 };
                 self.replace_document(document, status, window, cx);
                 self.remember_workflow();
+                self.recent_history
+                    .opened_now(self.document.path().unwrap());
                 true
             }
             Err(error) => {

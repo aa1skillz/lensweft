@@ -604,6 +604,7 @@ impl Studio {
             dark: self.dark,
             comfortable: self.comfortable,
         });
+        self.check_recents(window, cx);
         cx.notify();
     }
 
@@ -837,6 +838,7 @@ impl Studio {
         // GPUI still minimally reveals the exact opener and clamps the
         // scroll during paint, including after a narrower-window reflow.
         settings.reveal_setting_row(window);
+        self.check_recents(window, cx);
         cx.notify();
     }
 
