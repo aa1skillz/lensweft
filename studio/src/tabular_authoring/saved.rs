@@ -37,22 +37,21 @@ impl Picker {
         session: &Rc<()>,
     ) -> Vec<&'a Id> {
         let document = draft.document();
-        let input = |id: &Id| {
-            document
-                .variables()
-                .iter()
-                .any(|variable| &variable.id == id && variable.scope == Scope::Input)
-        };
+        let input = document
+            .variables()
+            .iter()
+            .find(|variable| variable.id == attached.table && variable.scope == Scope::Input)
+            .map(|variable| &variable.id);
         let mut sources = draft
             .editor()
             .prior_tables(&self.target.slot)
             .unwrap_or_default();
+        sources.extend(input);
         sources.retain(|id| {
-            (!input(id) || **id == attached.table)
-                && attached
-                    .attachment
-                    .describe_schema(document, session, id)
-                    .is_ok()
+            attached
+                .attachment
+                .describe_schema(document, session, id)
+                .is_ok()
         });
         sources
     }

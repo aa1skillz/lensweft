@@ -30,7 +30,10 @@ use lensweft_editor::{
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
-pub use reads::{file_needs, FileHost, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, RunKey};
+pub use reads::{
+    file_needs, Access, FileClaim, FileHost, FileInfo, FileNeed, FileRead, NeededPath, NoFiles,
+    ReadCheck, RunKey,
+};
 pub use registry::{is_supported, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -51,6 +54,8 @@ pub enum Value {
     Text(String),
     /// Text that names a file. Never permission to open it.
     FilePath(String),
+    /// Text that names a folder. Never permission to look into it.
+    FolderPath(String),
     Boolean(bool),
     Integer(i64),
     Date(Date),
@@ -60,6 +65,8 @@ pub enum Value {
     ListText(Vec<String>),
     /// A whole table read or produced by a step.
     Table(DataTable),
+    /// Named facts about a file, in a fixed order.
+    Record(Vec<(&'static str, Value)>),
 }
 
 impl Value {
@@ -67,23 +74,25 @@ impl Value {
         match self {
             Self::Text(_) => Scalar::Text,
             Self::FilePath(_) => Scalar::FilePath,
+            Self::FolderPath(_) => Scalar::FolderPath,
             Self::Boolean(_) => Scalar::Boolean,
             Self::Integer(_) => Scalar::Integer,
             Self::Date(_) => Scalar::Date,
             Self::Json(_) => Scalar::Json,
             Self::ListText(_) => Scalar::List,
             Self::Table(_) => Scalar::DataTable,
+            Self::Record(_) => Scalar::Record,
         }
     }
 
     /// Structured values are produced, never admitted by the host as inputs.
     fn host_bytes(&self) -> Option<usize> {
         match self {
-            Self::Text(text) | Self::FilePath(text) => Some(text.len()),
+            Self::Text(text) | Self::FilePath(text) | Self::FolderPath(text) => Some(text.len()),
             Self::Boolean(_) => Some(1),
             Self::Integer(_) => Some(8),
             Self::Date(_) => Some(Date::WIRE_LEN),
-            Self::Json(_) | Self::ListText(_) | Self::Table(_) => None,
+            Self::Json(_) | Self::ListText(_) | Self::Table(_) | Self::Record(_) => None,
         }
     }
 }
@@ -304,7 +313,10 @@ impl<'a> Planner<'a, '_> {
             return Err(Failure::InvalidBinding);
         }
         if variable.scope == Scope::Input {
-            if matches!(kind, Scalar::Json | Scalar::List | Scalar::DataTable) {
+            if matches!(
+                kind,
+                Scalar::Json | Scalar::List | Scalar::DataTable | Scalar::Record
+            ) {
                 return Err(Failure::InvalidBinding);
             }
             self.host_refs.insert(source.clone());
@@ -493,7 +505,7 @@ fn execute(
                         if matches!(error, Failure::File(_)) {
                             trace.refused_file = operation
                                 .read()
-                                .and_then(|read| read.path(host).ok())
+                                .and_then(|read| read.path(host, values).ok())
                                 .map(str::to_owned);
                         }
                     })?;
@@ -594,14 +606,14 @@ fn ungranted<'a>(
     run: &RunKey,
     inputs: &'a HashMap<Id, Value>,
     files: &dyn FileHost,
-) -> Result<Option<(&'a Id, &'a str)>, Failure> {
+) -> Result<Option<FileClaim<'a>>, Failure> {
     for step in steps {
         let bodies: [&[Step<'_>]; 2] = match step {
             Step::Action { id, operation } => {
                 if let Some(read) = operation.read() {
-                    let path = read.path(inputs)?;
-                    if !files.grants(run, FileRead { node: id, path }) {
-                        return Ok(Some((id, path)));
+                    let claim = read.claim(id, inputs)?;
+                    if !files.grants(run, claim) {
+                        return Ok(Some(claim));
                     }
                 }
                 [&[], &[]]
@@ -768,9 +780,9 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             revision_hash: request.revision_hash,
             generation: request.generation,
         };
-        if let Some((node, path)) = ungranted(&plan, &run, request.inputs, host.files)? {
-            report.rejected_node = Some(node.clone());
-            report.refused_file = Some(path.to_owned());
+        if let Some(claim) = ungranted(&plan, &run, request.inputs, host.files)? {
+            report.rejected_node = Some(claim.node.clone());
+            report.refused_file = claim.path.map(str::to_owned);
             return Err(Failure::File(ReadError::Denied));
         }
         let mut values = HashMap::new();

@@ -451,7 +451,7 @@ impl<'a> Operation<'a> {
             Self::Read(a) => {
                 let read = FileRead {
                     node,
-                    path: a.path(host)?,
+                    path: a.path(host, values)?,
                 };
                 return single(a.evaluate(read, files, budget)?);
             }

@@ -1164,6 +1164,8 @@ fn output_type(value: &Value) -> &'static str {
         Value::Json(_) => "JSON",
         Value::ListText(_) => "List<Text>",
         Value::FilePath(_) => "FilePath",
+        Value::FolderPath(_) => "FolderPath",
+        Value::Record(_) => "Record",
         Value::Table(_) => "DataTable",
     }
 }

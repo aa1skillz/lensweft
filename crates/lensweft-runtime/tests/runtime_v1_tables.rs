@@ -14,8 +14,8 @@ use tables::*;
 struct Memory(Vec<(&'static str, String)>);
 
 impl FileHost for Memory {
-    fn grants(&self, _: &RunKey, read: FileRead<'_>) -> bool {
-        self.0.iter().any(|(path, _)| *path == read.path)
+    fn grants(&self, _: &RunKey, claim: FileClaim<'_>) -> bool {
+        self.0.iter().any(|(path, _)| Some(*path) == claim.path)
     }
 
     fn content(

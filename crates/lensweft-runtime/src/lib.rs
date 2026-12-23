@@ -4,6 +4,7 @@
 pub mod csv;
 pub mod debugger_observation;
 pub mod file_grants;
+pub mod folder;
 pub mod live_observation;
 mod local;
 pub mod observation_handoff;
@@ -31,7 +32,11 @@ use lensweft_wait::{Deadline, WaitControl, WaitError};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::SystemTime,
 };
 
 pub const MAX_BYTES: usize = 4096;
@@ -48,6 +53,8 @@ pub enum ReadError {
     InvalidUtf8,
     InvalidCsv,
     Occupied,
+    /// The path is not inside the folder that was granted.
+    OutsideFolder,
     Wait(WaitError),
 }
 
@@ -78,8 +85,9 @@ pub struct SelectedFile {
     scope: String,
     stamp: local::Stamp,
     len: usize,
-    control: std::sync::Arc<WaitControl>,
-    deadline: Deadline,
+    /// What bounds `capture`. A file held inside a granted folder has none and
+    /// is only read under the checks of its run.
+    own: Option<(Arc<WaitControl>, Deadline)>,
 }
 
 fn check_budget(control: &WaitControl, deadline: Deadline) -> Result<(), ReadError> {
@@ -94,30 +102,52 @@ impl SelectedFile {
     /// Only use the trusted picker's result, never workflow data.
     pub fn hold(
         scope: String,
-        control: std::sync::Arc<WaitControl>,
+        control: Arc<WaitControl>,
+        deadline: Deadline,
+    ) -> Result<Self, ReadError> {
+        Self::hold_up_to(scope, MAX_BYTES as u64, control, deadline)
+    }
+
+    /// `hold` for a step that reads files up to another size, or only their
+    /// name, size and time.
+    pub fn hold_up_to(
+        scope: String,
+        limit: u64,
+        control: Arc<WaitControl>,
         deadline: Deadline,
     ) -> Result<Self, ReadError> {
         let check = || check_budget(&control, deadline);
         check()?;
         let file = local::acquire(&scope, &check);
         check()?;
-        let file = file?;
+        let held = Self::held(file?, scope, limit, &check)?;
+        Ok(Self {
+            own: Some((control, deadline)),
+            ..held
+        })
+    }
+
+    pub(crate) fn held(
+        file: File,
+        scope: String,
+        limit: u64,
+        check: &Check<'_>,
+    ) -> Result<Self, ReadError> {
         let meta = file.metadata();
         check()?;
         let len = meta.map_err(|_| ReadError::UnverifiedPath)?.len();
-        if len > MAX_BYTES as u64 {
+        if len > limit {
             return Err(ReadError::TooLarge);
         }
-        let len = len as usize;
-        let stamp = local::verify_selection(&file, &scope, len, &check);
+        let len = usize::try_from(len).map_err(|_| ReadError::TooLarge)?;
+        let stamp = local::verify_selection(&file, &scope, len, check);
         check()?;
         Ok(Self {
             file,
             scope,
             stamp: stamp?,
             len,
-            control,
-            deadline,
+            own: None,
         })
     }
 
@@ -139,15 +169,28 @@ impl SelectedFile {
             scope: self.scope.clone(),
             stamp: self.stamp.clone(),
             len: self.len,
-            control: self.control.clone(),
-            deadline: self.deadline,
+            own: self.own.clone(),
         })
+    }
+
+    /// When the file was last changed, if it is still exactly the held one.
+    pub(crate) fn modified(&self, check: &Check<'_>) -> Result<SystemTime, ReadError> {
+        check()?;
+        let now = local::verify_selection(&self.file, &self.scope, self.len, check);
+        check()?;
+        if now? != self.stamp {
+            return Err(ReadError::Changed);
+        }
+        Ok(self.stamp.modified)
     }
 
     /// Consume this exact selection only after independent snapshot consent.
     pub fn capture(self) -> Result<PinnedFile, ReadError> {
-        let (control, deadline) = (self.control.clone(), self.deadline);
-        self.capture_with(&|| check_budget(&control, deadline))
+        let own = self.own.clone();
+        self.capture_with(&|| match &own {
+            Some((control, deadline)) => check_budget(control, *deadline),
+            None => Ok(()),
+        })
     }
 
     /// Capture under the checks of the run that reads the file, which starts

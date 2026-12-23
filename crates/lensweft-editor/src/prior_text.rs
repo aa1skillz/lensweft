@@ -238,7 +238,7 @@ impl EditorSession {
             || !matches!(field.role, Role::Input | Role::VariableInput)
             || !matches!(
                 (ty, &field.ty),
-                (Scalar::Text, FieldType::Text)
+                (Scalar::Text, FieldType::Text | FieldType::FilePath)
                     | (Scalar::Json, FieldType::JSON)
                     | (Scalar::List, FieldType::List)
                     | (Scalar::Integer, FieldType::Integer)
@@ -563,6 +563,10 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
     match (action, version, key) {
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
+        // A computed path is Text. The run refuses it outside a granted folder.
+        ("csv.read" | "file.read_text" | "file.exists" | "file.info", 1, "path") => {
+            Some(Scalar::Text)
+        }
         (
             "data.filter" | "data.validate" | "data.sort" | "data.group" | "data.deduplicate",
             1,
@@ -605,7 +609,10 @@ pub(super) fn structured_producer_type(
     match (action, version, output_key) {
         ("data.parse_json", 1, "value") | ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("date.add" | "date.boundary" | "date.parse", 1, "date") => Some(Scalar::Date),
-        ("text.split", 1, "parts") | ("text.regex", 1, "matches") => Some(Scalar::List),
+        ("text.split", 1, "parts") | ("text.regex", 1, "matches") | ("file.list", 1, "files") => {
+            Some(Scalar::List)
+        }
+        ("file.exists", 1, "exists") => Some(Scalar::Boolean),
         (catalog::TEXT_COMPARE_ID, 1, "result") => Some(Scalar::Boolean),
         ("text.length", 1, "length") => Some(Scalar::Integer),
         (
@@ -635,6 +642,9 @@ pub(super) fn structured_producer_type(
 fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
     if (action, version) == ("text.format", 1) {
         return false;
+    }
+    if (action, version, output_key) == ("file.read_text", 1, "text") {
+        return true;
     }
     let Ok(entry) = catalog::resolve(action, Some(version)) else {
         return false;

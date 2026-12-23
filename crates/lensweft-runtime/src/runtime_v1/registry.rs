@@ -75,6 +75,10 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("data.deduplicate", 1, Table),
     ("data.join", 1, Table),
     ("csv.read", 1, Read),
+    ("file.read_text", 1, Read),
+    ("file.info", 1, Read),
+    ("file.exists", 1, Read),
+    ("file.list", 1, Read),
 ];
 
 pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
@@ -92,8 +96,7 @@ pub fn is_supported(id: &str, version: u32) -> bool {
 }
 
 /// Whether a run of this profile also needs something only the host can give:
-/// a file the user
-/// confirmed, or the column names behind saved identities. `run_with` accepts them.
+/// a file or folder the user confirmed, or the column names behind saved identities. `run_with` accepts them.
 pub fn needs_host(id: &str, version: u32) -> bool {
     matches!(resolve(id, version), Some(Table | Read))
 }

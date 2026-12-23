@@ -1,5 +1,5 @@
 //! Strict DOS drive paths only. Never follow a reparse point to verify a name.
-use super::{File, ReadError, Stamp};
+use super::{File, Folder, FolderStamp, ReadError, Stamp};
 use std::{
     fs::OpenOptions,
     os::windows::{
@@ -49,7 +49,7 @@ fn final_name(file: &File, flags: u32) -> Result<Vec<u16>, ReadError> {
     Ok(buf)
 }
 
-fn ordinary(part: &str) -> bool {
+pub(crate) fn ordinary(part: &str) -> bool {
     let stem = part
         .split('.')
         .next()
@@ -155,7 +155,16 @@ fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<File, ReadErr
     Ok(unsafe { File::from_raw_handle(raw) })
 }
 
-fn walk(scope: &str, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
+#[derive(Clone, Copy, PartialEq)]
+enum Last {
+    File,
+    Folder,
+}
+
+/// Handles of every part of `scope`, from the drive to the last one. Folders
+/// are opened without sharing deletes, so none can be renamed or replaced
+/// while its handle lives.
+fn walk(scope: &str, last: Last, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
     if scope.encode_utf16().count() >= 260
         || !matches!(scope.as_bytes(), [b'A'..=b'Z', b':', b'\\', ..])
         || !scope[3..].split('\\').all(ordinary)
@@ -186,7 +195,7 @@ fn walk(scope: &str, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
     let mut parts = scope[3..].split('\\').peekable();
     while let Some(part) = parts.next() {
         check()?;
-        let parent = parts.peek().is_some();
+        let parent = parts.peek().is_some() || last == Last::Folder;
         let request = if parent {
             RelativeOpen::Parent(part)
         } else {
@@ -214,7 +223,78 @@ fn walk(scope: &str, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
 }
 
 pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, ReadError> {
-    walk(scope, check)?.pop().ok_or(DENY)
+    walk(scope, Last::File, check)?.pop().ok_or(DENY)
+}
+
+pub(crate) fn acquire_folder(scope: &str, check: &crate::Check<'_>) -> Result<Folder, ReadError> {
+    let guards = walk(scope, Last::Folder, check)?;
+    let held = guards.last().ok_or(DENY)?;
+    // Refuse another spelling of the name, such as a short 8.3 one.
+    let expected = format!("\\\\?\\{scope}");
+    if !final_name(held, VOLUME_NAME_DOS)?
+        .into_iter()
+        .eq(expected.encode_utf16())
+    {
+        return Err(DENY);
+    }
+    Ok(Folder { guards })
+}
+
+pub(crate) fn verify_folder(
+    folder: &Folder,
+    scope: &str,
+    check: &crate::Check<'_>,
+) -> Result<FolderStamp, ReadError> {
+    let named = walk(scope, Last::Folder, check)?;
+    let held = folder.guards.last().ok_or(DENY)?;
+    let id = identity(held)?;
+    if identity(named.last().ok_or(DENY)?)? != id {
+        return Err(DENY);
+    }
+    Ok(FolderStamp {
+        identity: id,
+        modified: held
+            .metadata()
+            .and_then(|m| m.modified())
+            .map_err(|_| DENY)?,
+    })
+}
+
+// The guards of `folder` hold every part of its name in place, so the full
+// path can only lead into it.
+pub(crate) fn acquire_in(
+    _: &Folder,
+    path: &str,
+    _: &str,
+    check: &crate::Check<'_>,
+) -> Result<File, ReadError> {
+    acquire(path, check)
+}
+
+pub(crate) fn presence(
+    _: &Folder,
+    path: &str,
+    _: &str,
+    check: &crate::Check<'_>,
+) -> Result<bool, ReadError> {
+    let (parent, _) = path.rsplit_once('\\').ok_or(DENY)?;
+    // A folder on the way must be there and be no link. Only the last name
+    // may be missing.
+    let _guards = walk(parent, Last::Folder, check)?;
+    check()?;
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Ok(meta)
+            if meta.is_file() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0 =>
+        {
+            Ok(true)
+        }
+        _ => Err(DENY),
+    }
+}
+
+pub(crate) fn folder_path(_: &Folder, scope: &str) -> std::path::PathBuf {
+    scope.into()
 }
 
 // Upgrade only the verified object after consent. Never reopen by path.
@@ -234,7 +314,7 @@ pub(crate) fn verify(
     len: usize,
     check: &crate::Check<'_>,
 ) -> Result<Stamp, ReadError> {
-    let guards = walk(scope, check)?;
+    let guards = walk(scope, Last::File, check)?;
     // SAFETY: file owns the borrowed handle.
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
         return Err(DENY);
@@ -306,7 +386,7 @@ fn metadata_walk_requires_directories_before_the_regular_leaf() {
     let path = path.canonicalize().unwrap();
     let scope = path.to_str().unwrap().trim_start_matches(r"\\?\");
     let check = || Ok(());
-    let guards = walk(scope, &check).expect("nested metadata walk");
+    let guards = walk(scope, Last::File, &check).expect("nested metadata walk");
     let (leaf, parents) = guards.split_last().unwrap();
     assert!(leaf.metadata().unwrap().is_file());
     assert!(parents.iter().all(|f| f.metadata().unwrap().is_dir()));
@@ -315,13 +395,17 @@ fn metadata_walk_requires_directories_before_the_regular_leaf() {
         identity(&File::open(&path).unwrap()).unwrap()
     );
     assert!(matches!(
-        walk(&format!(r"{scope}\child"), &check),
+        walk(&format!(r"{scope}\child"), Last::File, &check),
         Err(DENY)
     ));
     assert!(matches!(
-        walk(scope.rsplit_once('\\').unwrap().0, &check),
+        walk(scope.rsplit_once('\\').unwrap().0, Last::File, &check),
         Err(DENY)
     ));
+    let folder = scope.rsplit_once('\\').unwrap().0;
+    let guards = walk(folder, Last::Folder, &check).expect("folder walk");
+    assert!(guards.iter().all(|f| f.metadata().unwrap().is_dir()));
+    assert!(matches!(walk(scope, Last::Folder, &check), Err(DENY)));
 }
 
 #[test]

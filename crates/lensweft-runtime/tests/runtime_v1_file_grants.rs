@@ -155,6 +155,7 @@ fn an_untaken_branch_still_needs_its_grant_and_is_listed() {
         [FileNeed {
             node: id("read"),
             action: "csv.read",
+            access: Access::Content { limit: MAX_BYTES },
             path: NeededPath::Literal(path.into()),
         }]
     );
@@ -199,8 +200,8 @@ struct Between<'a> {
 }
 
 impl FileHost for Between<'_> {
-    fn grants(&self, run: &RunKey, read: FileRead<'_>) -> bool {
-        self.inner.grants(run, read)
+    fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool {
+        self.inner.grants(run, claim)
     }
 
     fn content(
