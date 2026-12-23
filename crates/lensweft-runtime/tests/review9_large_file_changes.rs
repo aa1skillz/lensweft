@@ -73,7 +73,9 @@ fn a_large_file_that_changes_at_any_point_of_its_read_is_never_mixed() {
                 Ok(bytes) => assert!(bytes == old, "{how} at check {at}"),
                 Err(error) => {
                     refused += 1;
-                    assert_eq!(error, ReadError::Changed, "{how} at check {at}");
+                    // Another file under the same name fails the check of the path.
+                    let named = [ReadError::Changed, ReadError::UnverifiedPath];
+                    assert!(named.contains(&error), "{how} at check {at}: {error:?}");
                 }
             }
             // Changed by now in any case: no later read of this run succeeds.

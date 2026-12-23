@@ -78,6 +78,14 @@ fn open_sheets(sheets: u32, records: usize) -> Vec<u8> {
 
 #[test]
 fn stop_ends_the_reading_of_sheets_inside_one_another() {
+    // The same amount of data in few sheets is read well within the wait below.
+    let started = Instant::now();
+    let few = read_data(open_sheets(2, 1_050_000), &StopSignal::default()).terminal;
+    assert_eq!(
+        few,
+        Terminal::Failed(Failure::File(ReadError::InvalidHeader))
+    );
+    assert!(started.elapsed() < Duration::from_millis(1500));
     let bytes = open_sheets(4000, 1_000_000);
     println!("{} bytes", bytes.len());
     let stop = StopSignal::default();
