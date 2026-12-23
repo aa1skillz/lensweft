@@ -205,6 +205,10 @@ const FIND: Msg = Msg::Source("Find workflows", "Tìm quy trình");
 const MANAGER_BROWSE_ALL: Msg = Msg::Source("Browse workflows", "Duyệt quy trình");
 const MANAGER_BROWSE_SHORT: Msg = Msg::Source("Browse", "Duyệt");
 const MANAGER_RESUME_FIND: Msg = Msg::Source("Resume Find", "Tiếp tục tìm");
+const MANAGER_LOCATE_RECENT: Msg = Msg::Source(
+    "Ctrl+Shift+L: locate in Browse",
+    "Ctrl+Shift+L: định vị trong danh sách duyệt",
+);
 const MANAGER_RETURN_DESIGNER: Msg = Msg::Source("Return to Designer", "Về trình thiết kế");
 const MANAGER_DESIGNER_SHORT: Msg = Msg::Source("Designer", "Thiết kế");
 const NO_MATCH: Msg = Msg::Source("No matching workflows", "Không tìm thấy quy trình");
@@ -1936,6 +1940,17 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.switch_manager_find_with_location(mode, painted, false, window, cx);
+    }
+
+    fn switch_manager_find_with_location(
+        &mut self,
+        mode: FindSwitch,
+        painted: &FocusHandle,
+        locate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(state) = self.settings.as_ref() else {
             return;
         };
@@ -1971,6 +1986,10 @@ impl Studio {
                             && matches!(&row.intent, Intent::Close | Intent::Recent(_))
                     })
                     .map(|(_, row)| row.intent.clone());
+                if locate && !matches!(target, Some(Intent::Recent(_))) {
+                    return;
+                }
+                let location = if locate { target.clone() } else { None };
                 let Some(search) = self
                     .settings
                     .as_mut()
@@ -1986,8 +2005,17 @@ impl Studio {
                     dark: self.dark,
                 });
                 self.restore_manager_browse(window, cx);
-                if let Some(view) = self.settings.as_mut().and_then(Settings::manager_view_mut) {
+                if let Some(state) = self.settings.as_mut()
+                    && let Some(view) = state.manager_view_mut()
+                {
                     view.parked_find = parked;
+                    if let Some(identity) = location
+                        && let Some(index) =
+                            state.rows.iter().position(|row| row.intent == identity)
+                    {
+                        window.focus(&state.controls[index], cx);
+                        state.reveal_setting_row(window);
+                    }
                 }
             }
             FindSwitch::Resume => {
@@ -2358,6 +2386,40 @@ impl Studio {
                 })
         {
             self.start_manager_search(origin, window, cx);
+        } else if key.key == "l"
+            && key.modifiers
+                == (Modifiers {
+                    control: true,
+                    shift: true,
+                    ..Default::default()
+                })
+        {
+            let Some(paint) = state
+                .manager_find_switch_origin(self, FindSwitch::Browse, cx)
+                .filter(|_| {
+                    state
+                        .manager_view()
+                        .and_then(|view| view.search.as_ref())
+                        .is_some_and(|search| !search.query.trim().is_empty())
+                        && state.rows.iter().zip(&state.controls).any(|(row, focus)| {
+                            matches!(row.intent, Intent::Recent(_))
+                                && focus.is_focused(window)
+                                && focus.is_rendered(window)
+                        })
+                })
+                .cloned()
+            else {
+                return;
+            };
+            if !event.is_held {
+                self.switch_manager_find_with_location(
+                    FindSwitch::Browse,
+                    &paint,
+                    true,
+                    window,
+                    cx,
+                );
+            }
         } else if key.key == "f"
             && key.modifiers
                 == (Modifiers {
@@ -2820,6 +2882,8 @@ impl Studio {
         let manager_browse = state
             .manager_find_switch_origin(self, FindSwitch::Browse, cx)
             .cloned();
+        let manager_locate = manager_browse.is_some()
+            && search.is_some_and(|search| !search.query.trim().is_empty());
         let manager_resume = state
             .manager_find_switch_origin(self, FindSwitch::Resume, cx)
             .cloned();
@@ -3272,6 +3336,12 @@ impl Studio {
                             accessible.push_str(id);
                         }
                         let recent = matches!(&intent, Intent::Recent(_));
+                        let locate = (recent && manager_locate)
+                            .then(|| self.locale.label(MANAGER_LOCATE_RECENT));
+                        if let Some(locate) = locate {
+                            summary.push_str(" · ");
+                            summary.push_str(locate);
+                        }
                         let failed = matches!(&intent, Intent::Recent(path) if Some(path.as_path()) == failed_recent);
                         let id = if (page == Page::Manager && recent) || identity.is_some() {
                             gpui::ElementId::from(&painted)
@@ -3283,6 +3353,9 @@ impl Studio {
                             .track_focus(&state.controls[i])
                             .tooltip(tip(theme, &summary))
                             .aria_label(accessible)
+                            .when_some(locate, |row, hint| {
+                                row.aria_description(hint).aria_keyshortcuts("Control+Shift+L")
+                            })
                             .when(
                                 page == Page::Manager
                                     && matches!(&intent, Intent::Close | Intent::Recent(_)),

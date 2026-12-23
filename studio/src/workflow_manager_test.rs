@@ -6298,3 +6298,144 @@ fn manager_shows_missing_recent_before_templates_with_stable_focus(app: &mut Tes
         });
     }
 }
+
+#[cfg(all(target_os = "linux", debug_assertions))]
+#[gpui::test]
+fn manager_locates_the_exact_filtered_recent_in_browse_and_resumes_find(cx: &mut TestAppContext) {
+    cx.update(crate::ui::init_studio_kit);
+    let (studio, cx) = workspace(cx);
+    cx.update(|w, _| w.activate_window());
+    cx.simulate_accessibility_activation();
+    let first = PathBuf::from("/fixtures/north/shared-name.lwflow");
+    let exact = PathBuf::from("/fixtures/south/shared-name.lwflow");
+    let snapshot = |s: &Studio, _: &gpui::App| {
+        let draft = s.document.editable().unwrap();
+        (
+            draft.workflow_bytes(),
+            draft.editor().history_state(),
+            draft.selected.clone(),
+            draft.is_dirty(),
+            s.recent_workflows.clone(),
+        )
+    };
+    for (locale, width, height) in [
+        (Locale::En, 1440., 900.),
+        (Locale::Vi, 1024., 768.),
+        (Locale::En, 640., 430.),
+        (Locale::Vi, 640., 430.),
+    ] {
+        cx.simulate_resize(size(px(width), px(height)));
+        studio.update_in(cx, |s, w, c| {
+            s.locale = locale;
+            s.apply_theme(locale == Locale::Vi, c);
+            s.recent_workflows = std::iter::once(first.clone())
+                .chain((0..4).map(|index| {
+                    PathBuf::from(format!("/fixtures/other-{index}/unrelated.lwflow"))
+                }))
+                .chain(std::iter::once(exact.clone()))
+                .collect();
+            w.focus(&s.view_trigger, c);
+            c.notify();
+        });
+        repaint_workspace_visit(cx);
+        let before = studio.read_with(cx, snapshot);
+        let session = studio.read_with(cx, |s, _| s.document_session.clone());
+        manager_from_workbench(&studio, cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("shared-name");
+        repaint_workspace_visit(cx);
+        cx.simulate_keystrokes("ctrl-shift-l");
+        cx.update(|w, c| {
+            let state = studio.read(c).settings.as_ref().unwrap();
+            assert!(state.manager_view().unwrap().search.is_some());
+            assert!(
+                state.controls[0].is_focused(w),
+                "Locate must leave editable query focus alone"
+            );
+        });
+        cx.simulate_keystrokes("enter down");
+        repaint_workspace_visit(cx);
+        let field = cx.update(|w, c| {
+            let state = studio.read(c).settings.as_ref().unwrap();
+            assert!(state.rows[1].intent == Intent::Recent(first.clone()));
+            assert!(state.rows[2].intent == Intent::Recent(exact.clone()));
+            assert!(state.controls[2].is_focused(w) && state.controls[2].is_rendered(w));
+            state
+                .manager_view()
+                .unwrap()
+                .search
+                .as_ref()
+                .unwrap()
+                .input
+                .clone()
+        });
+        let shortcut = gpui::Keystroke::parse("ctrl-shift-l").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: shortcut.clone(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: shortcut,
+        });
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let state = studio.read(c).settings.as_ref().unwrap();
+            assert!(state.manager_view().unwrap().search.is_some());
+            assert!(state.controls[2].is_focused(w));
+        });
+        cx.simulate_keystrokes("ctrl-shift-l");
+        repaint_workspace_visit(cx);
+        let (list, row) = cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            let view = state.manager_view().unwrap();
+            assert!(
+                view.search.is_none(),
+                "R3_MANAGER_LOCATE_RECENT_DID_NOT_ENTER_BROWSE"
+            );
+            let parked = view.parked_find.as_ref().unwrap();
+            assert!(parked.target == Some(Intent::Recent(exact.clone())));
+            assert!(parked.search.input == field);
+            let index = state
+                .rows
+                .iter()
+                .position(|row| row.intent == Intent::Recent(exact.clone()))
+                .unwrap();
+            assert!(state.controls[index].is_focused(w) && state.controls[index].is_rendered(w));
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(snapshot(s, c), before);
+            (state.scroll.bounds(), format!("workspace-row-{index}"))
+        });
+        assert_eq!(row, "workspace-row-7");
+        assert!(list.contains(&cx.debug_bounds("workspace-row-7").unwrap().center()));
+        assert!(
+            !cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path() && !cx.has_pending_prompt()
+        );
+        cx.simulate_click(
+            cx.debug_bounds("manager-resume-find").unwrap().center(),
+            Modifiers::default(),
+        );
+        repaint_workspace_visit(cx);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            let state = s.settings.as_ref().unwrap();
+            let find = state.manager_view().unwrap().search.as_ref().unwrap();
+            assert!(find.input == field);
+            assert_eq!(find.query, "shared-name");
+            assert!(state.rows[2].intent == Intent::Recent(exact.clone()));
+            assert!(state.controls[2].is_focused(w) && state.controls[2].is_rendered(w));
+            let ax = w.debug_a11y_tree_json().unwrap();
+            assert!(ax.contains(if locale == Locale::En {
+                "Ctrl+Shift+L: locate in Browse"
+            } else {
+                "Ctrl+Shift+L: định vị trong danh sách duyệt"
+            }));
+            assert!(Rc::ptr_eq(&s.document_session, &session));
+            assert_eq!(snapshot(s, c), before);
+        });
+        cx.simulate_keystrokes("escape");
+        repaint_workspace_visit(cx);
+        assert!(studio.read_with(cx, |s, _| s.settings.is_none()));
+    }
+}
