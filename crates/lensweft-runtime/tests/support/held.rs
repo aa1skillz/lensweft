@@ -32,10 +32,8 @@ pub fn fill(name: &str, make: &dyn Fn(&str) -> Json) {
         .map(|(table, name)| (column(table, name), name.to_owned()))
         .into();
     let limit = (MAX_RUN_DATA / (1024 * 1024)) as u64;
-    // Without the code of the program, which is loaded while it runs. Memory
-    // that is free again after one run is used by the next.
+    // Without the code of the program, which is loaded while it runs.
     let before = review9::memory("RssAnon:");
-
     let mut variables: Vec<_> = names
         .iter()
         .map(|to| (to.as_str(), "DataTable", "local"))
