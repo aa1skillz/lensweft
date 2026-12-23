@@ -1374,14 +1374,25 @@ impl Studio {
                 return;
             }
         };
-        for (id, name, path) in chosen {
+        for input in chosen {
             sent_inputs.push(run_results::SentInput::capture(
-                id.clone(),
-                &name,
-                "FilePath",
-                &path,
+                input.id.clone(),
+                &input.name,
+                if input.folder {
+                    "FolderPath"
+                } else {
+                    "FilePath"
+                },
+                &input.path,
             ));
-            inputs.insert(id, Value::FilePath(path));
+            inputs.insert(
+                input.id,
+                if input.folder {
+                    Value::FolderPath(input.path)
+                } else {
+                    Value::FilePath(input.path)
+                },
+            );
         }
         let columns = self.run_columns();
         panel.inputs.clear();
@@ -2855,7 +2866,7 @@ impl Studio {
                             })
                     }))
                     .when(file_count > 0, |body| {
-                        body.child(self.run_file_heading(theme))
+                        body.child(self.run_file_heading(&panel.files, theme))
                             .children(self.run_file_rows(&panel.files, theme, c))
                     })
                     .when(!info.is_empty(), |body| {

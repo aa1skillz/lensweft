@@ -335,7 +335,7 @@ impl<'a> ReadOperation<'a> {
             access: self.access(),
             path: match self.path {
                 PathSource::Computed(_) => None,
-                _ => Some(self.path(host, &HashMap::new())?),
+                _ => Some(self.path(host, host)?),
             },
         })
     }

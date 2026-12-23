@@ -5,7 +5,7 @@ use lensweft_editor::{
     workflow::WorkflowDraft, Action, Bindings, Date, EditorSession, Id, Input, Node, Scalar, Scope,
     Variable, WorkflowDocument,
 };
-use lensweft_runtime::runtime_v1::{is_supported, run, Request, Terminal, Value};
+use lensweft_runtime::runtime_v1::{is_supported, needs_host, run, Request, Terminal, Value};
 use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, time::Duration};
@@ -127,7 +127,11 @@ fn text_from_every_supported_step_feeds_a_later_text_step() {
     let mut covered = Vec::new();
     for entry in ENTRIES {
         for version in 1..=3 {
-            if !is_supported(entry.id, version) || !makes_text(entry.id, version) {
+            // A read step needs a host and has its own tests with one.
+            if !is_supported(entry.id, version)
+                || needs_host(entry.id, version)
+                || !makes_text(entry.id, version)
+            {
                 continue;
             }
             let label = format!("{}@{version}", entry.id);

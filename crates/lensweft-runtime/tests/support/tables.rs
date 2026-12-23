@@ -45,6 +45,35 @@ pub fn read(node: &str, path: &str, to: &str) -> Json {
     )
 }
 
+/// A read step whose path, or folder, comes from `input`.
+pub fn read_from(node: &str, action: &str, input: Json, to: &str) -> Json {
+    let (key, output) = match action {
+        "csv.read" => return with_path(read(node, "", to), input),
+        "file.read_text" => ("path", "text"),
+        "file.info" => ("path", "info"),
+        "file.exists" => ("path", "exists"),
+        "file.list" => ("folder", "files"),
+        _ => panic!("no read step {action}"),
+    };
+    let mut inputs = json!({});
+    inputs[key] = input;
+    if action == "file.read_text" {
+        inputs["encoding"] = literal("Text", json!("utf-8"));
+    }
+    let mut outputs = json!({});
+    outputs[output] = json!(to);
+    step(node, action, inputs, outputs)
+}
+
+fn with_path(mut step: Json, input: Json) -> Json {
+    step["inputs"]["path"] = input;
+    step
+}
+
+pub fn each(node: &str, items: &str, item: &str, body: Vec<Json>) -> Json {
+    json!({"id":node,"kind":"for_each","items":items,"item":item,"body":body})
+}
+
 pub fn rules(table: &str, rules: &[(&str, &str, &str)]) -> Json {
     let all: Vec<_> = rules
         .iter()

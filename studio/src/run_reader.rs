@@ -120,6 +120,20 @@ pub(super) fn structured(value: &Value) -> Option<String> {
     let text = match value {
         Value::Json(json) => serde_json::to_string_pretty(json.as_value()).expect("JSON value"),
         Value::ListText(parts) => serde_json::to_string_pretty(parts).expect("Text list"),
+        Value::Record(facts) => {
+            let facts: serde_json::Map<_, _> = facts
+                .iter()
+                .map(|(name, value)| {
+                    let value = match value {
+                        Value::Integer(number) => (*number).into(),
+                        Value::Text(text) | Value::FilePath(text) => text.as_str().into(),
+                        _ => serde_json::Value::Null,
+                    };
+                    ((*name).to_owned(), value)
+                })
+                .collect();
+            serde_json::to_string_pretty(&facts).expect("file facts")
+        }
         _ => return None,
     };
     Some(text)

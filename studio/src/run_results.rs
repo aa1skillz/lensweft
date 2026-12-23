@@ -1199,8 +1199,13 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
         ),
         ReadError::TooLarge => label(
             locale,
-            "The file is over 4,096 bytes, the limit of this version.",
-            "Tệp vượt quá 4.096 byte, giới hạn của phiên bản này.",
+            "Over the limit of this version: 4,096 bytes for a text or CSV file, 256 names and 8,192 bytes of paths for a list of files.",
+            "Vượt giới hạn của phiên bản này: 4.096 byte cho tệp văn bản hoặc CSV, 256 tên và 8.192 byte đường dẫn cho danh sách tệp.",
+        ),
+        ReadError::OutsideFolder => label(
+            locale,
+            "The path is outside the folder you chose for this step. Nothing was read. Choose a folder that contains it, or correct the path.",
+            "Đường dẫn nằm ngoài thư mục bạn đã chọn cho bước này. Chưa đọc gì. Hãy chọn thư mục chứa nó hoặc sửa lại đường dẫn.",
         ),
         ReadError::InvalidUtf8 => label(
             locale,
@@ -1222,8 +1227,8 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
         | ReadError::Unsupported
         | ReadError::Occupied => label(
             locale,
-            "The file cannot be opened safely. Choose an existing file on a local disk, not a link or a network path.",
-            "Không thể mở tệp một cách an toàn. Hãy chọn tệp có sẵn trên ổ đĩa cục bộ, không phải liên kết hay đường dẫn mạng.",
+            "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive or a network path.",
+            "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa hay đường dẫn mạng.",
         ),
     }
 }

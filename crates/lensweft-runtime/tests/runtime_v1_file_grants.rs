@@ -1,55 +1,21 @@
 //! csv.read in a run: who may read which file, and what one read promises.
 #![cfg(any(target_os = "linux", windows))]
 #[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/folder.rs"]
+mod folder;
+#[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
 
+use folder::*;
 use lensweft_editor::{workflow::decode, workflow::OpenedWorkflow, Id};
-use lensweft_runtime::{
-    file_grants::FileGrants, runtime_v1::*, ReadError, SelectedFile, MAX_BYTES,
-};
-use lensweft_wait::{Deadline, StopSignal};
+use lensweft_runtime::{file_grants::FileGrants, runtime_v1::*, ReadError, MAX_BYTES};
+use lensweft_wait::StopSignal;
 use serde_json::json;
-use std::{
-    cell::Cell,
-    collections::HashMap,
-    fs,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+#[cfg(target_os = "linux")]
+use std::fs;
+use std::{cell::Cell, collections::HashMap, time::Duration};
 use tables::*;
-
-struct Folder {
-    _temp: tempfile::TempDir,
-    root: PathBuf,
-}
-
-impl Folder {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        Self { _temp: temp, root }
-    }
-
-    fn file(&self, name: &str, bytes: &[u8]) -> String {
-        let path = self.root.join(name);
-        fs::write(&path, bytes).unwrap();
-        plain(&path)
-    }
-}
-
-fn plain(path: &Path) -> String {
-    path.to_str().unwrap().trim_start_matches(r"\\?\").into()
-}
-
-fn pick(path: &str) -> Result<SelectedFile, ReadError> {
-    SelectedFile::hold(
-        path.into(),
-        Arc::new(StopSignal::default().control()),
-        Deadline::after(Duration::from_secs(20)).unwrap(),
-    )
-}
 
 fn one_read(path: &str) -> Vec<u8> {
     wire(
@@ -323,6 +289,40 @@ fn a_link_cannot_be_granted() {
     fs::remove_file(&link).unwrap();
     fs::hard_link(&path, &link).unwrap();
     assert_eq!(pick(&plain(&link)).err(), Some(ReadError::UnverifiedPath));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_steps_can_share_one_choice_and_both_notice_a_change() {
+    let folder = Folder::new();
+    let path = folder.file("a.csv", b"a\n1\n");
+    let wire = wire(
+        &[
+            ("one", "DataTable", "output"),
+            ("two", "DataTable", "output"),
+        ],
+        vec![read("first", &path, "one"), read("read", &path, "two")],
+    );
+    let grants = || {
+        let file = pick(&path).unwrap();
+        let mut grants = FileGrants::for_run(run_key(&wire));
+        grants.grant(id("first"), path.clone(), file.share().unwrap());
+        grants.grant(id("read"), path.clone(), file);
+        grants
+    };
+    let both = report(&wire, &grants(), &StopSignal::default());
+    assert_eq!(output(&both, "one"), ["a", "1"]);
+    assert_eq!(output(&both, "two"), ["a", "1"]);
+
+    let stale = grants();
+    std::thread::sleep(Duration::from_millis(12));
+    fs::write(&path, b"a\n2\n").unwrap();
+    let changed = report(&wire, &stale, &StopSignal::default());
+    assert_eq!(
+        changed.terminal,
+        Terminal::Failed(Failure::File(ReadError::Changed))
+    );
+    assert_eq!(changed.rejected_node, Some(id("first")));
 }
 
 #[test]
