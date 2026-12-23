@@ -3396,6 +3396,8 @@ impl Studio {
                     )
                 }
             };
+            // Below the supported height the step's control matters more than its title.
+            let low = self.last_height < 430;
             div()
                 .flex()
                 .flex_col()
@@ -3420,7 +3422,7 @@ impl Studio {
                                         .items_center()
                                         .justify_center()
                                         .flex_none()
-                                        .size(px(28.))
+                                        .size(px(if low { 16. } else { 28. }))
                                         .rounded(px(metrics::CONTROL_RADIUS))
                                         .bg(rgb(theme.selection))
                                         .child(node_icon(node).glyph(theme.accent)),
@@ -3429,7 +3431,11 @@ impl Studio {
                                     div()
                                         .min_w_0()
                                         .flex_1()
-                                        .text_size(px(metrics::TITLE))
+                                        .text_size(px(if low {
+                                            metrics::BODY
+                                        } else {
+                                            metrics::TITLE
+                                        }))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .child(draft.localized_title(node, locale).to_owned()),
                                 ),
