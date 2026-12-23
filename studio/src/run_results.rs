@@ -1207,6 +1207,16 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
             "The path is outside the folder you chose for this step. Nothing was read. Choose a folder that contains it, or correct the path.",
             "Đường dẫn nằm ngoài thư mục bạn đã chọn cho bước này. Chưa đọc gì. Hãy chọn thư mục chứa nó hoặc sửa lại đường dẫn.",
         ),
+        ReadError::InUse => label(
+            locale,
+            "Another program has the file open. Close it there, then try again.",
+            "Tệp đang mở trong chương trình khác. Hãy đóng tệp ở đó rồi thử lại.",
+        ),
+        ReadError::InvalidName => label(
+            locale,
+            "A file in this folder has a name that is not valid text, so the list would be incomplete. Rename that file, then try again.",
+            "Một tệp trong thư mục có tên không phải văn bản hợp lệ nên danh sách sẽ bị thiếu. Hãy đổi tên tệp đó rồi thử lại.",
+        ),
         ReadError::InvalidUtf8 => label(
             locale,
             "The file is not UTF-8 text. Save it as UTF-8, then try again.",

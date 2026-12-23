@@ -239,6 +239,21 @@ fn list_returns_the_files_directly_in_the_folder_in_order() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_name_that_is_not_text_refuses_the_list_by_its_own_reason() {
+    use std::os::unix::ffi::OsStrExt;
+    let folder = Folder::new();
+    folder.file("good.txt", b"");
+    std::fs::write(
+        folder.root.join(std::ffi::OsStr::from_bytes(b"\xff.txt")),
+        "",
+    )
+    .unwrap();
+    let path = plain(&folder.root);
+    failed(&accepted("file.list", &path), ReadError::InvalidName, &path);
+}
+
 #[test]
 fn a_list_over_the_limit_is_refused_and_never_cut_short() {
     let folder = Folder::new();
@@ -426,7 +441,7 @@ fn inside(wire: &[u8], folder: &str) -> FileGrants {
 }
 
 #[test]
-fn a_computed_path_outside_the_folder_is_refused_and_named() {
+fn a_computed_path_outside_the_folder_is_refused_and_only_the_step_is_named() {
     let outer = Folder::new();
     let granted = outer.folder("granted");
     let good = outer.file("granted/good.txt", b"good");
@@ -454,7 +469,13 @@ fn a_computed_path_outside_the_folder_is_refused_and_named() {
                 contents: RefCell::default(),
             };
             let report = run(&wire, &watching, &StopSignal::default());
-            failed(&report, ReadError::OutsideFolder, path);
+            assert_eq!(
+                report.terminal,
+                Terminal::Failed(Failure::File(ReadError::OutsideFolder))
+            );
+            assert_eq!(report.rejected_node, Some(id("read")));
+            assert_eq!(report.refused_file, None);
+            assert!(report.outputs.is_empty());
             assert!(watching
                 .contents
                 .borrow()
@@ -650,7 +671,7 @@ fn stop_at_any_point_of_any_read_ends_the_run_without_output() {
     );
 }
 
-// Windows holds a file without sharing writes, so nobody can change it.
+// Windows lets nobody write to a file while its content is open.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_in_the_folder_that_changes_during_the_read_is_named() {

@@ -238,8 +238,8 @@ impl Files {
                 NeededPath::Computed(id) => format!(
                     "{} {}",
                     locale.label(Msg::Source(
-                        "Folder for the paths in",
-                        "Thư mục chứa các đường dẫn trong",
+                        "Folder (with its subfolders) for the paths in",
+                        "Thư mục (gồm cả thư mục con) chứa các đường dẫn trong",
                     )),
                     variable(id)
                 ),

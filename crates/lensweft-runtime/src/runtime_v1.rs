@@ -228,7 +228,8 @@ pub struct RunReport {
     /// a table step that could not use the data it was given.
     pub rejected_node: Option<Id>,
     /// The path that `rejected_node` asked for, when a file is the reason.
-    /// Never any content of it.
+    /// None when the step computed it and it names nothing inside the granted
+    /// folder: such text can be the content of another file.
     pub refused_file: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
@@ -502,9 +503,10 @@ fn execute(
                 let (batch, bytes) = operation
                     .evaluate(id, host, values, files, budget)
                     .inspect_err(|error| {
-                        if matches!(error, Failure::File(_)) {
+                        if let Failure::File(error) = error {
                             trace.refused_file = operation
                                 .read()
+                                .filter(|read| read.may_show_path(*error))
                                 .and_then(|read| read.path(host, values).ok())
                                 .map(str::to_owned);
                         }

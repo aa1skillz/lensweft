@@ -81,7 +81,8 @@ enum RelativeOpen<'a> {
     HeldContent,
 }
 
-fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<File, ReadError> {
+/// `None` when nothing has this name.
+fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<Option<File>, ReadError> {
     use windows_sys::{
         Wdk::{
             Foundation::OBJECT_ATTRIBUTES,
@@ -91,7 +92,10 @@ fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<File, ReadErr
             },
         },
         Win32::{
-            Foundation::{OBJ_DONT_REPARSE, UNICODE_STRING},
+            Foundation::{
+                OBJ_DONT_REPARSE, STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
+                STATUS_SHARING_VIOLATION, UNICODE_STRING,
+            },
             System::IO::IO_STATUS_BLOCK,
         },
     };
@@ -100,7 +104,14 @@ fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<File, ReadErr
     // before it can become the next RootDirectory.
     let metadata = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     let (part, access, share, mode) = match request {
-        RelativeOpen::Parent(part) => (part, metadata, FILE_SHARE_READ | FILE_SHARE_WRITE, 0),
+        // Windows compares sharing only for handles with read, write or delete
+        // access. Without traverse, not sharing deletes would hold nothing.
+        RelativeOpen::Parent(part) => (
+            part,
+            metadata | FILE_TRAVERSE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            0,
+        ),
         RelativeOpen::Leaf(part) => (part, metadata, FILE_SHARE_READ, FILE_NON_DIRECTORY_FILE),
         RelativeOpen::HeldContent => (
             "",
@@ -149,10 +160,14 @@ fn open_relative(root: &File, request: RelativeOpen<'_>) -> Result<File, ReadErr
     if result < 0 || raw.is_null() {
         #[cfg(test)]
         eprintln!("relative open failed (access={access:#x}, NTSTATUS={result:#x})");
-        return Err(DENY);
+        return match result {
+            STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND => Ok(None),
+            STATUS_SHARING_VIOLATION => Err(ReadError::InUse),
+            _ => Err(DENY),
+        };
     }
     // SAFETY: successful open returned a new owned file handle.
-    Ok(unsafe { File::from_raw_handle(raw) })
+    Ok(Some(unsafe { File::from_raw_handle(raw) }))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -165,6 +180,15 @@ enum Last {
 /// are opened without sharing deletes, so none can be renamed or replaced
 /// while its handle lives.
 fn walk(scope: &str, last: Last, check: &crate::Check<'_>) -> Result<Vec<File>, ReadError> {
+    walk_existing(scope, last, check)?.ok_or(DENY)
+}
+
+/// `walk`, or `None` when a part of `scope` does not exist.
+fn walk_existing(
+    scope: &str,
+    last: Last,
+    check: &crate::Check<'_>,
+) -> Result<Option<Vec<File>>, ReadError> {
     if scope.encode_utf16().count() >= 260
         || !matches!(scope.as_bytes(), [b'A'..=b'Z', b':', b'\\', ..])
         || !scope[3..].split('\\').all(ordinary)
@@ -203,7 +227,9 @@ fn walk(scope: &str, last: Last, check: &crate::Check<'_>) -> Result<Vec<File>, 
         };
         let guard = open_relative(guards.last().ok_or(DENY)?, request);
         check()?;
-        let guard = guard?;
+        let Some(guard) = guard? else {
+            return Ok(None);
+        };
         let metadata = guard.metadata().map_err(|_| DENY)?;
         if metadata.is_dir() != parent
             || metadata.file_attributes()
@@ -219,7 +245,7 @@ fn walk(scope: &str, last: Last, check: &crate::Check<'_>) -> Result<Vec<File>, 
         }
         guards.push(guard);
     }
-    Ok(guards)
+    Ok(Some(guards))
 }
 
 pub(crate) fn acquire(scope: &str, check: &crate::Check<'_>) -> Result<File, ReadError> {
@@ -278,9 +304,10 @@ pub(crate) fn presence(
     check: &crate::Check<'_>,
 ) -> Result<bool, ReadError> {
     let (parent, _) = path.rsplit_once('\\').ok_or(DENY)?;
-    // A folder on the way must be there and be no link. Only the last name
-    // may be missing.
-    let _guards = walk(parent, Last::Folder, check)?;
+    // Without a folder on the way there is no file. A link there is refused.
+    let Some(_guards) = walk_existing(parent, Last::Folder, check)? else {
+        return Ok(false);
+    };
     check()?;
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -301,7 +328,7 @@ pub(crate) fn folder_path(_: &Folder, scope: &str) -> std::path::PathBuf {
 pub(crate) fn open_content(file: &File) -> Result<File, ReadError> {
     // Selection used NtCreateFile. Reopen with an empty relative name on
     // that same leaf, retaining the NT no-recall and no-reparse options.
-    let opened = open_relative(file, RelativeOpen::HeldContent)?;
+    let opened = open_relative(file, RelativeOpen::HeldContent)?.ok_or(DENY)?;
     if identity(file)? != identity(&opened)? {
         return Err(DENY);
     }

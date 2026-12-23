@@ -133,7 +133,7 @@ impl SelectedFolder {
             }
             // Leaving an unreadable name out would be a wrong list.
             let name = entry.file_name();
-            let name = name.to_str().ok_or(ReadError::InvalidUtf8)?;
+            let name = name.to_str().ok_or(ReadError::InvalidName)?;
             if keep(name) {
                 names.push(format!("{}{MAIN_SEPARATOR}{name}", self.scope));
             }

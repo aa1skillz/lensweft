@@ -62,6 +62,10 @@ pub enum ReadError {
     Occupied,
     /// The path is not inside the folder that was granted.
     OutsideFolder,
+    /// Another program has the file open and does not let others read it.
+    InUse,
+    /// A file in the folder has a name that is not valid text.
+    InvalidName,
     Wait(WaitError),
 }
 

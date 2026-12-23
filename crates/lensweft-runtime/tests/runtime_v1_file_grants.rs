@@ -213,7 +213,7 @@ fn stop_at_any_point_of_a_read_ends_the_run_without_a_table() {
     assert!(stopped > 6, "the read has too few checks: {stopped}");
 }
 
-// Windows holds the file without sharing writes, so nobody can change it.
+// Windows lets nobody write to the file while its content is open.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_that_changes_during_a_read_is_named_and_never_mixed() {

@@ -361,6 +361,12 @@ impl<'a> ReadOperation<'a> {
         })
     }
 
+    /// Computed text is a path only once it was found inside the folder.
+    pub(super) fn may_show_path(&self, error: ReadError) -> bool {
+        !matches!(self.path, PathSource::Computed(_))
+            || !matches!(error, ReadError::OutsideFolder | ReadError::Denied)
+    }
+
     pub(super) fn path<'v>(
         &self,
         host: &'v HashMap<Id, Value>,

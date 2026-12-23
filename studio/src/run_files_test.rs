@@ -513,8 +513,8 @@ mod run_files_journey {
                 assert!(says(
                     cx,
                     locale.label(Msg::Source(
-                        "Folder for the paths in one",
-                        "Thư mục chứa các đường dẫn trong one",
+                        "Folder (with its subfolders) for the paths in one",
+                        "Thư mục (gồm cả thư mục con) chứa các đường dẫn trong one",
                     ))
                 ));
                 // The keyboard confirms the written folder, then moves on.
