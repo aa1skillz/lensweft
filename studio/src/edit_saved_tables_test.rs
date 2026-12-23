@@ -622,3 +622,77 @@ fn a_file_that_is_still_read_is_not_called_an_open_dialog(app: &mut TestAppConte
         assert!(cx.debug_bounds("schema-from-file-state").is_none());
     }
 }
+
+/// Only one step names these columns of a Join result. A key that is dropped
+/// there can be chosen again, and the columns keep their identities.
+#[gpui::test]
+fn a_dropped_key_of_a_join_result_can_be_chosen_again(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    let mut wire = saved_flow("data.join");
+    let last = wire["body"].as_array().unwrap().len() - 1;
+    wire["body"][last - 1]["id"] = json!("joined");
+    wire["body"][last - 1]["outputs"]["table"] = json!("aside");
+    wire["body"][last] = sort_step("step", "aside", &[(7, "Town"), (8, "Zip")], "result");
+    save_flow(&file, &wire);
+    let (studio, cx) = reopen(app, &file, (Locale::En, false));
+    resize(cx, (1440., 900.));
+    open_form(&studio, cx, true);
+    let zip = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let attached = s.tabular_metadata.as_ref().expect("live columns");
+            let columns = attached.attachment.column_captions();
+            let zip: Vec<_> = columns.into_iter().filter(|(_, n)| n == "Zip").collect();
+            // The table of the Join and what the step itself writes.
+            assert_eq!(zip.len(), 2);
+            zip
+        })
+    };
+    let before = zip(cx);
+    for control in [
+        "sort-picker-remove-key",
+        "sort-picker-submit",
+        "sort-picker-submit",
+    ] {
+        click(cx, control);
+    }
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
+    open_form(&studio, cx, true);
+    let after = zip(cx);
+    for (column, _) in &after {
+        assert!(before.iter().any(|(old, _)| old.same_identity(column)));
+    }
+    let mut offered = false;
+    for _ in 0..6 {
+        click(cx, "sort-picker-column");
+        offered |= says(cx, "4 · Zip");
+    }
+    assert!(offered, "Zip is offered");
+}
+
+/// Apply without a change makes the names of the workflow the definition of
+/// the user. A form that is cancelled later does not take them back.
+#[gpui::test]
+fn accepted_names_outlive_a_cancelled_form(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    save_flow(&file, &saved_flow("data.sort"));
+    let (studio, cx) = reopen(app, &file, (Locale::En, false));
+    resize(cx, (1440., 900.));
+    open_columns(&studio, cx, "define-columns-raw");
+    click(cx, "schema-apply");
+    keys(cx, "escape");
+    let raw = lensweft_editor::Id::new("raw").unwrap();
+    let accepted = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let attached = s.tabular_metadata.as_ref().expect("live columns");
+            assert!(!attached.attachment.told_by_steps(&raw));
+        });
+    };
+    accepted(cx);
+    open_form(&studio, cx, true);
+    keys(cx, "escape");
+    accepted(cx);
+    open_columns(&studio, cx, "define-columns-raw");
+    assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
+}

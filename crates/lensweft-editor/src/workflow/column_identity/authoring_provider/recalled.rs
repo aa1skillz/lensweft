@@ -301,11 +301,12 @@ impl NativeSortSchemaAttachment {
             return false;
         }
         self.learned.learn(document);
-        if let Some(id) = edited.filter(|id| self.lacks_names_of(document, id)) {
-            let step = step(document, id).and_then(saved::references);
-            for column in step.iter().flatten().rev() {
+        let step = edited.and_then(|id| step(document, id));
+        for column in step.and_then(saved::references).iter().flatten().rev() {
+            let table = &column.table_id;
+            if self.learned.get(table).len() > MAX_COLUMNS {
                 if let Some(name) = column.saved_name() {
-                    self.learned.put_first(&column.table_id, name);
+                    self.learned.put_first(table, name);
                 }
             }
         }
