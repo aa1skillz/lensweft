@@ -480,16 +480,22 @@ fn project_action_input(
                     .map(Input::Date)
                     .ok_or(ProjectionError::Unsupported("date literal")),
                 "Boolean" => boolean_literal(value).map(Input::Boolean),
-                "Integer" if allow_integer => literal(value, "Integer")?
-                    .as_i64()
+                // Saving writes the i64, so any other spelling (`-0`) stays read-only.
+                "Integer" if allow_integer => literal(value, "Integer")
+                    .ok()
+                    .and_then(Value::as_number)
+                    .and_then(|number| {
+                        number
+                            .as_i64()
+                            .filter(|amount| amount.to_string() == number.as_str())
+                    })
                     .map(Input::Integer)
-                    .ok_or(ProjectionError::Invalid(
-                        "expected a signed Integer literal",
-                    )),
+                    .ok_or(ProjectionError::Unsupported("Integer literal")),
                 "Duration" if wait_duration_version == Some(1) => {
                     unsigned_integer(literal(value, "Duration")?)
                         .map(super::DurationLiteral::from_validated_unsigned)
                         .map(Input::Duration)
+                        .map_err(|_| ProjectionError::Unsupported("Wait duration literal"))
                 }
                 "Duration"
                     if wait_duration_version

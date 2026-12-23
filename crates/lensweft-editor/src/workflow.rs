@@ -517,7 +517,11 @@ pub fn decode(bytes: &[u8]) -> Result<OpenedWorkflow, WorkflowError> {
 }
 
 fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow, WorkflowError> {
-    let document = json::parse_workflow(&bytes)?;
+    let (document, respelled) = match json::parse_workflow(&bytes) {
+        // A sound file with a typed number that Save would respell (`1E3`).
+        Err(json::ParseError::InexactNumberSpelling) => (json::parse(&bytes)?, true),
+        parsed => (parsed.map_err(json::ParseError::into_workflow)?, false),
+    };
     let version = document
         .get("schema_version")
         .and_then(Value::as_number)
@@ -528,6 +532,7 @@ fn decode_owned(bytes: Vec<u8>, path: Option<PathBuf>) -> Result<OpenedWorkflow,
 
     let reason = if version.as_u64() == Some(SCHEMA_VERSION) {
         match v1::project(&document) {
+            Ok(_) if respelled => ReadOnlyReason::UnsupportedV1("number literal spelling"),
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {
                     editor,
