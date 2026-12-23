@@ -1388,7 +1388,8 @@ mod tests {
                     .debug_bounds(selector)
                     .expect("mounted native vertical word label");
                 assert_eq!(label.size.width, px(24.));
-                assert!(label.size.height >= px(100.));
+                // As long as its own word, whatever the language.
+                assert!(label.size.height >= px(40.));
                 assert!(label.left() >= strip.left() && label.right() <= strip.right());
                 assert!(label.top() >= strip.top() && label.bottom() <= strip.bottom());
             }

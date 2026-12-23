@@ -2604,20 +2604,33 @@ impl Studio {
                         .flex_col()
                         .justify_start()
                         .items_center()
-                        .py_2()
+                        .py_1()
                         .gap_1()
                         .overflow_hidden()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(chevron))
-                        .when(selected, |d| {
-                            d.child(
-                                div()
-                                    .id("r4-properties-selected-dot")
-                                    .debug_selector(|| "r4-properties-selected-dot".into())
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.accent)),
-                            )
-                        })
+                        // The dot sits beside the chevron, not above the name:
+                        // an open run pane leaves this strip barely 110 DIP.
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .w_full()
+                                .text_center()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(chevron)
+                                .when(selected, |d| {
+                                    d.child(
+                                        div()
+                                            .id("r4-properties-selected-dot")
+                                            .debug_selector(|| "r4-properties-selected-dot".into())
+                                            .absolute()
+                                            .top_1()
+                                            .right_1()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .bg(rgb(theme.accent)),
+                                    )
+                                }),
+                        )
                         .child(panel_strip_label::vertical_name(
                             side,
                             name,

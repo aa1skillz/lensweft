@@ -439,7 +439,7 @@ impl Studio {
                 .aria_label(label)
                 .aria_description(reason)
                 .tooltip(commands::tip(theme, reason))
-                .child(Icon::Layout.glyph(theme.muted))
+                .child(Icon::PreviewLayout.glyph(theme.muted))
                 .when(show_label, |status| status.child(label));
         }
         button(theme, "smart-layout-preview")
@@ -453,7 +453,7 @@ impl Studio {
             .gap_1()
             .aria_label(label)
             .tooltip(commands::tip(theme, label))
-            .child(Icon::Layout.glyph(theme.accent))
+            .child(Icon::PreviewLayout.glyph(theme.accent))
             .when(show_label, |button| button.child(label))
             .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
                 if studio.smart_layout_trigger.is_focused(window)
@@ -1456,7 +1456,7 @@ impl Studio {
                                     .justify_center()
                                     .aria_label(rotate)
                                     .tooltip(commands::tip(theme, rotate))
-                                    .child(Icon::Layout.glyph(theme.accent))
+                                    .child(Icon::PreviewLayout.glyph(theme.accent))
                                     .on_action(cx.listener(
                                         move |studio, _: &ActivateChoice, window, cx| {
                                             if studio
