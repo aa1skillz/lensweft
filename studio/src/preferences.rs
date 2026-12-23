@@ -1,4 +1,4 @@
-//! Per-user presentation and local workflow history, outside the workflow. Only a compatible snapshot
+//! Per-user presentation, outside the workflow. Only a compatible snapshot
 //! may be edited. A stable sibling lock serializes cooperating Studio writers.
 use super::run_presentation::PresentationPreference;
 use super::*;
@@ -72,19 +72,48 @@ pub(crate) struct Store {
     pub(super) initial: Option<gpui::WindowBounds>,
 }
 
+#[path = "preferences_recents.rs"]
+mod history;
+pub(super) use history::{RecentEdit, RecentStore, Recents};
+
+fn writer_lock(dir: &Path, name: &str) -> Result<File, Access> {
+    use Access::{Conflict, Failed};
+    fs::create_dir_all(dir).map_err(|_| Failed)?;
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(Failed);
+    }
+    let lock_path = dir.join(name);
+    if lock_path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(Failed);
+    }
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|_| Failed)?;
+    lock.try_lock().map_err(|_| Conflict)?;
+    Ok(lock)
+}
+
 fn read(path: &Path) -> Result<(Option<Vec<u8>>, bool), ()> {
+    read_bounded(path, LIMIT)
+}
+
+fn read_bounded(path: &Path, limit: u64) -> Result<(Option<Vec<u8>>, bool), ()> {
     let meta = match path.symlink_metadata() {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok((None, false)),
         result => result.map_err(|_| ())?,
     };
-    if !meta.is_file() || meta.len() > LIMIT {
+    if !meta.is_file() || meta.len() > limit {
         return Err(());
     }
     let mut bytes = Vec::new();
     File::open(path)
-        .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
         .map_err(|_| ())?;
-    if bytes.len() as u64 > LIMIT {
+    if bytes.len() as u64 > limit {
         return Err(());
     }
     Ok((Some(bytes), meta.permissions().readonly()))
@@ -181,51 +210,7 @@ fn decode(bytes: &[u8]) -> Result<Value, Access> {
     if data.get("window").is_some() && placement::saved(&data).is_none() {
         return Err(Corrupt);
     }
-    recents(&data)?;
     Ok(data)
-}
-
-pub(super) type Recents = Vec<(PathBuf, u64)>;
-
-fn recents(data: &Value) -> Result<Recents, Access> {
-    let Some(value) = data.get("recents") else {
-        return Ok(Vec::new());
-    };
-    let entries: Recents = serde_json::from_value(value.clone()).map_err(|_| Access::Corrupt)?;
-    if entries.len() > workflow_manager::RECENT_LIMIT
-        || entries.iter().enumerate().any(|(i, (path, time))| {
-            !path.is_absolute() || path.file_name().is_none()
-                || path.to_string_lossy().contains('\0')
-                || *time >= 253_402_300_800_000_000 // year 10000 in Unix microseconds
-                || entries[..i].iter().any(|(other, stamp)| other == path || stamp < time)
-        })
-    {
-        return Err(Access::Corrupt);
-    }
-    Ok(entries)
-}
-
-pub(super) enum RecentEdit<'a> {
-    Visit(&'a Path, u64, Option<&'a Path>),
-    Forget(&'a [PathBuf]),
-}
-
-impl RecentEdit<'_> {
-    pub(super) fn apply(&self, entries: &mut Recents) {
-        match self {
-            Self::Visit(path, time, relocated_from) => {
-                let newest = entries
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map_or(*time, |(_, old)| (*old).max(*time));
-                entries.retain(|(p, _)| p != path && Some(p.as_path()) != *relocated_from);
-                entries.insert(0, (path.to_path_buf(), newest));
-                entries.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
-                entries.truncate(workflow_manager::RECENT_LIMIT);
-            }
-            Self::Forget(paths) => entries.retain(|(p, _)| !paths.contains(p)),
-        }
-    }
 }
 
 impl Store {
@@ -236,6 +221,11 @@ impl Store {
 
     #[cfg(not(test))]
     pub(crate) fn local() -> Result<Self, ()> {
+        Self::load(Self::local_dir()?)
+    }
+
+    #[cfg(not(test))]
+    fn local_dir() -> Result<PathBuf, ()> {
         #[cfg(windows)]
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         #[cfg(not(windows))]
@@ -250,7 +240,7 @@ impl Store {
         {
             return Err(());
         }
-        Self::load(base.join("Lensweft"))
+        Ok(base.join("Lensweft"))
     }
 
     #[cfg(test)]
@@ -300,9 +290,6 @@ impl Store {
     }
 
     fn restore(&self, studio: &mut Studio, cx: &mut App) {
-        if let Ok(entries) = recents(&self.data) {
-            studio.install_recents(entries);
-        }
         for (side, key) in DOCKS {
             let pref = &mut studio.workbench.prefs[side as usize];
             if let Some(value) = self.data["docks"][key]["open"].as_bool() {
@@ -414,99 +401,6 @@ impl Store {
 
     fn commit(
         &mut self,
-        mut data: Value,
-        write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
-    ) -> Result<(), Access> {
-        let _lock = self.writer_lock()?;
-        // A visit from another window must not disable layout persistence.
-        // Rebase only the recents field, never a conflicting preference.
-        if self.access == Access::Writable
-            && let Ok(latest) = Self::load(self.dir.clone())
-            && latest.access == Access::Writable
-            && latest.baseline != self.baseline
-            && let Some(history) = latest.data.get("recents")
-        {
-            let mut previous = self
-                .baseline
-                .as_deref()
-                .map(decode)
-                .transpose()?
-                .unwrap_or_else(|| json!({"version":1}));
-            if previous.get("recents") != Some(history) {
-                previous["recents"] = history.clone();
-                if previous == latest.data {
-                    data["recents"] = history.clone();
-                    self.baseline = latest.baseline;
-                    self.data["recents"] = history.clone();
-                }
-            }
-        }
-        self.commit_locked(data, write)
-    }
-
-    fn writer_lock(&self) -> Result<File, Access> {
-        use Access::{Conflict, Failed};
-        fs::create_dir_all(&self.dir).map_err(|_| Failed)?;
-        if !self.dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-            return Err(Failed);
-        }
-        let lock_path = self.dir.join("ui-prefs.lock");
-        if lock_path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
-            return Err(Failed);
-        }
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(lock_path)
-            .map_err(|_| Failed)?;
-        lock.try_lock().map_err(|_| Conflict)?;
-        Ok(lock)
-    }
-
-    // Apply only the user's operation to the latest snapshot while holding
-    // the same lock as layout saves. Never replay a stale window's list.
-    pub(super) fn edit_recents(&mut self, edit: &RecentEdit<'_>) -> Result<Recents, Access> {
-        if self.access != Access::Writable {
-            return Err(self.access);
-        }
-        // A competing publication holds the lock through file and directory
-        // sync. Back off between attempts and report persistent contention.
-        let mut lock = self.writer_lock();
-        for delay in [1, 2, 4, 8, 16, 32, 64, 128] {
-            if !matches!(lock, Err(Access::Conflict)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(delay));
-            lock = self.writer_lock();
-        }
-        let _lock = lock?;
-        let mut latest = Self::load(self.dir.clone()).map_err(|_| Access::Unavailable)?;
-        if latest.access != Access::Writable {
-            return Err(latest.access);
-        }
-        let mut entries = recents(&latest.data)?;
-        edit.apply(&mut entries);
-        let mut data = latest.data.clone();
-        data["recents"] = serde_json::to_value(&entries).map_err(|_| Access::Failed)?;
-        recents(&data).map_err(|_| Access::Failed)?;
-        let mut comparable = self.data.clone();
-        if let Some(history) = latest.data.get("recents") {
-            comparable["recents"] = history.clone();
-        }
-        let unchanged = comparable == latest.data;
-        latest.commit_locked(data, |stage, bytes| stage.write_all(bytes))?;
-        // Keep optimistic conflict detection for unrelated preference edits.
-        if unchanged {
-            self.baseline = latest.baseline;
-            self.data = latest.data;
-        }
-        Ok(entries)
-    }
-
-    fn commit_locked(
-        &mut self,
         data: Value,
         write: impl FnOnce(&mut NamedTempFile, &[u8]) -> std::io::Result<()>,
     ) -> Result<(), Access> {
@@ -515,6 +409,7 @@ impl Store {
         if bytes.len() as u64 > LIMIT {
             return Err(Failed);
         }
+        let _lock = writer_lock(&self.dir, "ui-prefs.lock")?;
         let path = self.dir.join(FILE);
         let check = || {
             let (current, readonly) = read(&path).map_err(|_| Failed)?;
@@ -589,6 +484,12 @@ impl Studio {
     }
 
     pub(super) fn attach_preferences(&mut self, source: Result<Store, ()>, cx: &mut App) {
+        let directory = source.as_ref().ok().map(|store| store.dir.clone());
+        #[cfg(not(test))]
+        let directory = directory.or_else(|| Store::local_dir().ok());
+        if let Some(dir) = directory {
+            self.attach_recents(RecentStore::load(dir));
+        }
         self.preferences = source.ok().inspect(|store| store.restore(self, cx));
         let access = self.preference_access();
         if access != Access::Writable {
@@ -650,7 +551,6 @@ impl Studio {
             self.set_notice(reason.notice(), true);
             return;
         }
-        self.install_recents(Vec::new());
         self.workbench.prefs = State::default().prefs;
         self.comfortable = false;
         self.locale = Locale::En;

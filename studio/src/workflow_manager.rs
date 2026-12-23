@@ -5,7 +5,7 @@ use super::{
     Tab, button_base,
     commands::tip,
     onboarding::Example,
-    preferences::{RecentEdit, Recents},
+    preferences::{Access, RecentEdit, RecentStore, Recents},
     settings::{Settings, TEMPLATE_DETAILS_KEY_CONTEXT, WorkspaceBackTarget, dialog_shell},
 };
 use crate::{
@@ -60,6 +60,9 @@ impl RecentAction {
 
 #[derive(Default)]
 pub(super) struct RecentHistory {
+    store: Option<RecentStore>,
+    warning: Option<Access>,
+    warned: bool,
     opened: std::collections::HashMap<PathBuf, u64>,
     missing: std::collections::HashSet<PathBuf>,
     check: Rc<()>,
@@ -269,6 +272,7 @@ const FAILED_RECENT: Msg = Msg::Source(
 );
 
 struct ManagerView {
+    history_warning: Option<Access>,
     session: Rc<()>,
     draft: Option<DraftPin>,
     current: Option<PathBuf>,
@@ -708,7 +712,13 @@ impl Studio {
         ));
     }
 
-    pub(super) fn install_recents(&mut self, entries: Recents) {
+    pub(super) fn attach_recents(&mut self, store: RecentStore) {
+        self.recent_history.warning = (store.access != Access::Writable).then_some(store.access);
+        self.install_recents(store.entries.clone());
+        self.recent_history.store = Some(store);
+    }
+
+    fn install_recents(&mut self, entries: Recents) {
         self.recent_workflows = entries.iter().map(|(path, _)| path.clone()).collect();
         self.recent_history.opened = entries.into_iter().collect();
         self.recent_history
@@ -717,11 +727,13 @@ impl Studio {
     }
 
     fn change_recents(&mut self, edit: RecentEdit<'_>) {
-        if let Some(store) = &mut self.preferences {
-            match store.edit_recents(&edit) {
-                Ok(entries) => return self.install_recents(entries),
-                Err(reason) => self.set_notice(reason.notice(), true),
+        if let Some(store) = &mut self.recent_history.store {
+            if let Err(reason) = store.edit(&edit) {
+                self.recent_history.warning = Some(reason);
             }
+            let entries = store.entries.clone();
+            self.install_recents(entries);
+            return;
         }
         // Session navigation remains usable without a writable device store.
         let mut entries = self
@@ -743,13 +755,14 @@ impl Studio {
     }
 
     pub(super) fn check_recents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .settings
-            .as_ref()
-            .and_then(Settings::manager_view)
-            .is_none()
-        {
+        let Some(view) = self.settings.as_mut().and_then(Settings::manager_view_mut) else {
             return;
+        };
+        if !self.recent_history.warned
+            && let Some(reason) = self.recent_history.warning.take()
+        {
+            view.history_warning = Some(reason);
+            self.recent_history.warned = true;
         }
         self.recent_history.check = Rc::new(());
         self.recent_history.missing.clear();
@@ -842,6 +855,7 @@ impl Studio {
                     }
                 }
                 rows[0].manager = Some(Box::new(ManagerView {
+                    history_warning: None,
                     session: self.document_session.clone(),
                     draft: DraftPin::current(self),
                     current: self.document.path().map(PathBuf::from),
@@ -3432,6 +3446,17 @@ impl Studio {
                                 )
                             }),
                     )
+                    .when_some(current_manager.and_then(|v| v.history_warning), |d, reason| {
+                        let warning = self.locale.label(match reason {
+                            Access::Corrupt => Msg::Source("Recent history is damaged. Changes are session-only.", "Lịch sử mở bị hỏng. Thay đổi chỉ lưu trong phiên này."),
+                            Access::Unsupported => Msg::Source("Recent history uses an unsupported format. Changes are session-only.", "Định dạng lịch sử mở chưa được hỗ trợ. Thay đổi chỉ lưu trong phiên này."),
+                            _ => Msg::Source("Some recent workflows could not be saved on this device.", "Không thể lưu một số mục gần đây trên thiết bị này."),
+                        });
+                        d.child(div().id("manager-history-warning")
+                            .debug_selector(|| "manager-history-warning".into())
+                            .role(gpui::Role::Alert).aria_label(warning)
+                            .text_color(rgb(theme.warning)).child(warning))
+                    })
                     .when_some(hint, |d, hint| {
                         d.child(
                             div()

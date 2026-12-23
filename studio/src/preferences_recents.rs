@@ -1,0 +1,317 @@
+//! Device-local history has independent validation, capacity and publication.
+use super::*;
+use std::time::{Duration, Instant};
+
+const FILE: &str = "recent-workflows.json";
+const LOCK: &str = "recent-workflows.lock";
+const PATH_UNITS: usize = 32_767;
+// JSON escapes need at most six bytes per UTF-16 unit (e.g. \u0001).
+// Allow another KiB for six timestamps, delimiters and version metadata.
+const LIMIT: u64 = (workflow_manager::RECENT_LIMIT * PATH_UNITS * 6 + 1024) as u64;
+
+pub(in crate::studio) type Recents = Vec<(PathBuf, u64)>;
+
+fn storable(path: &Path) -> bool {
+    path.is_absolute()
+        && path.file_name().is_some()
+        && path
+            .to_str()
+            .is_some_and(|s| !s.contains('\0') && s.encode_utf16().count() <= PATH_UNITS)
+}
+
+fn decode(bytes: &[u8]) -> Result<Recents, Access> {
+    let data: Value = serde_json::from_slice(bytes).map_err(|_| Access::Corrupt)?;
+    if data["version"] != 1 {
+        return Err(Access::Unsupported);
+    }
+    if members(bytes) != 2 {
+        return Err(Access::Unsupported);
+    }
+    let entries: Recents =
+        serde_json::from_value(data["recents"].clone()).map_err(|_| Access::Corrupt)?;
+    if entries.len() > workflow_manager::RECENT_LIMIT
+        || entries.iter().enumerate().any(|(i, (path, time))| {
+            !storable(path)
+                || *time >= 253_402_300_800_000_000
+                || entries[..i]
+                    .iter()
+                    .any(|(other, stamp)| other == path || stamp < time)
+        })
+    {
+        return Err(Access::Corrupt);
+    }
+    Ok(entries)
+}
+
+pub(in crate::studio) enum RecentEdit<'a> {
+    Visit(&'a Path, u64, Option<&'a Path>),
+    Forget(&'a [PathBuf]),
+}
+
+impl RecentEdit<'_> {
+    pub(in crate::studio) fn apply(&self, entries: &mut Recents) {
+        match self {
+            Self::Visit(path, time, relocated_from) => {
+                let newest = entries
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map_or(*time, |(_, old)| (*old).max(*time));
+                entries.retain(|(p, _)| p != path && Some(p.as_path()) != *relocated_from);
+                entries.insert(0, (path.to_path_buf(), newest));
+                entries.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+                entries.truncate(workflow_manager::RECENT_LIMIT);
+            }
+            Self::Forget(paths) => entries.retain(|(p, _)| !paths.contains(p)),
+        }
+    }
+}
+
+pub(in crate::studio) struct RecentStore {
+    dir: PathBuf,
+    pub(in crate::studio) entries: Recents,
+    pub(in crate::studio) access: Access,
+    session_only: Recents,
+}
+
+impl RecentStore {
+    pub(in crate::studio) fn load(dir: PathBuf) -> Self {
+        let (entries, access) = match Self::snapshot(&dir) {
+            Ok((entries, _, access)) => (entries, access),
+            Err(reason) => (Vec::new(), reason),
+        };
+        Self {
+            dir,
+            entries,
+            access,
+            session_only: Vec::new(),
+        }
+    }
+
+    fn snapshot(dir: &Path) -> Result<(Recents, Option<Vec<u8>>, Access), Access> {
+        match dir.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            _ => return Err(Access::Unavailable),
+        }
+        let (bytes, readonly) =
+            read_bounded(&dir.join(FILE), LIMIT).map_err(|_| Access::Unavailable)?;
+        let entries = bytes
+            .as_deref()
+            .map(decode)
+            .transpose()?
+            .unwrap_or_default();
+        Ok((
+            entries,
+            bytes,
+            if readonly {
+                Access::ReadOnly
+            } else {
+                Access::Writable
+            },
+        ))
+    }
+
+    pub(in crate::studio) fn edit(&mut self, edit: &RecentEdit<'_>) -> Result<(), Access> {
+        if let RecentEdit::Visit(path, ..) = edit
+            && !storable(path)
+        {
+            edit.apply(&mut self.session_only);
+            edit.apply(&mut self.entries);
+            return Err(Access::Failed);
+        }
+        match self.publish_edit(edit) {
+            Ok(mut latest) => {
+                if let RecentEdit::Forget(paths) = edit {
+                    RecentEdit::Forget(paths).apply(&mut self.session_only);
+                } else if let RecentEdit::Visit(_, _, Some(old)) = edit {
+                    self.session_only.retain(|(p, _)| p != old);
+                }
+                // Only unrepresentable paths are local overlays. Replaying a
+                // previous disk snapshot would resurrect other windows' removals.
+                for (path, time) in &self.session_only {
+                    RecentEdit::Visit(path, *time, None).apply(&mut latest);
+                }
+                self.entries = latest;
+                Ok(())
+            }
+            Err(reason) => {
+                edit.apply(&mut self.entries);
+                Err(reason)
+            }
+        }
+    }
+
+    fn publish_edit(&self, edit: &RecentEdit<'_>) -> Result<Recents, Access> {
+        use Access::{Conflict, Failed};
+        if self.access != Access::Writable {
+            return Err(self.access);
+        }
+        let deadline = Instant::now() + Duration::from_millis(40);
+        let _lock = loop {
+            match writer_lock(&self.dir, LOCK) {
+                Err(Conflict) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(2))
+                }
+                result => break result?,
+            }
+        };
+        let (mut entries, baseline, access) = Self::snapshot(&self.dir)?;
+        if access != Access::Writable {
+            return Err(access);
+        }
+        edit.apply(&mut entries);
+        let bytes =
+            serde_json::to_vec(&json!({"version":1,"recents":entries})).map_err(|_| Failed)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(Failed);
+        }
+        let mut stage = NamedTempFile::new_in(&self.dir).map_err(|_| Failed)?;
+        stage.write_all(&bytes).map_err(|_| Failed)?;
+        let path = self.dir.join(FILE);
+        let (current, readonly) = read_bounded(&path, LIMIT).map_err(|_| Failed)?;
+        if current != baseline || readonly {
+            return Err(Conflict);
+        }
+        let mode = if baseline.is_some() {
+            Mode::Replace
+        } else {
+            Mode::CreateNew
+        };
+        publish(stage, &path, mode).map_err(|err| match err {
+            PublicationError::VisibleDurabilityUncertain(_) => Access::Uncertain,
+            PublicationError::BeforePublication(_) => Failed,
+        })?;
+        Ok(entries)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recent_store_refuses_invalid_future_oversized_and_unreadable_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE);
+        let visit = dir.path().join("visit.lwflow");
+        for (bytes, expected) in [
+            (
+                br#"{"version":1,"recents":[["relative",-1]]}"#.to_vec(),
+                Access::Corrupt,
+            ),
+            (
+                br#"{"version":2,"recents":[]}"#.to_vec(),
+                Access::Unsupported,
+            ),
+            (
+                br#"{"version":1,"version":1,"recents":[]}"#.to_vec(),
+                Access::Unsupported,
+            ),
+            (vec![0; LIMIT as usize + 1], Access::Unavailable),
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            let mut store = RecentStore::load(dir.path().into());
+            assert_eq!(store.access, expected);
+            assert_eq!(
+                store.edit(&RecentEdit::Visit(&visit, 1, None)),
+                Err(expected)
+            );
+            assert_eq!(fs::read(&file).unwrap(), bytes);
+        }
+        fs::remove_file(&file).unwrap();
+        fs::create_dir(&file).unwrap();
+        let mut store = RecentStore::load(dir.path().into());
+        assert_eq!(
+            store.edit(&RecentEdit::Visit(&visit, 2, None)),
+            Err(Access::Unavailable)
+        );
+        assert!(file.is_dir());
+    }
+
+    #[test]
+    fn concurrent_recent_writers_merge_latest_time_and_do_not_resurrect_removed_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || RecentStore::load(dir.path().into());
+        let north = dir.path().join("north/same.lwflow");
+        let south = dir.path().join("south/same.lwflow");
+        let mut a = open();
+        let mut b = open();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                a.edit(&RecentEdit::Visit(&north, 30, None)).unwrap();
+            });
+            barrier.wait();
+            b.edit(&RecentEdit::Visit(&south, 20, None)).unwrap();
+        });
+        let both = vec![(north.clone(), 30), (south.clone(), 20)];
+        assert_eq!(open().entries, both);
+        b.edit(&RecentEdit::Visit(&north, 10, None)).unwrap();
+        assert_eq!(b.entries, both);
+        a.edit(&RecentEdit::Forget(std::slice::from_ref(&north)))
+            .unwrap();
+        b.edit(&RecentEdit::Visit(&south, 40, None)).unwrap();
+        assert_eq!(open().entries, [(south, 40)]);
+    }
+
+    #[test]
+    fn six_maximum_paths_round_trip_and_an_unstorable_path_stays_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || RecentStore::load(dir.path().into());
+        let mut store = open();
+        let mut expected = Vec::new();
+        for i in 0..6 {
+            let prefix = dir.path().join(format!("{i}-Đơn-hàng-📁"));
+            let n = prefix.to_str().unwrap().encode_utf16().count();
+            let mut path = prefix.into_os_string();
+            path.push("\u{1}".repeat(PATH_UNITS - n));
+            let path = PathBuf::from(path);
+            assert_eq!(path.to_str().unwrap().encode_utf16().count(), PATH_UNITS);
+            store.edit(&RecentEdit::Visit(&path, i, None)).unwrap();
+            expected.insert(0, (path, i));
+        }
+        assert_eq!(open().entries, expected);
+        let mut too_long = expected[0].0.clone().into_os_string();
+        too_long.push("x");
+        let too_long = PathBuf::from(too_long);
+        assert_eq!(
+            store.edit(&RecentEdit::Visit(&too_long, 7, None)),
+            Err(Access::Failed)
+        );
+        assert_eq!(open().entries, expected);
+        store
+            .edit(&RecentEdit::Visit(&expected[0].0, 8, None))
+            .unwrap();
+        assert_eq!(store.entries[1].0, too_long);
+        expected[0].1 = 8;
+        assert_eq!(open().entries, expected);
+        let mut layout = Store::load(dir.path().into()).unwrap();
+        layout.save(&State::default()).unwrap();
+        assert_eq!(open().entries, expected);
+    }
+
+    #[test]
+    fn layout_and_history_writers_preserve_each_others_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join(super::super::FILE);
+        let history = dir.path().join(FILE);
+        let path = dir.path().join("prior.lwflow");
+        let mut layout = Store::load(dir.path().into()).unwrap();
+        let mut store = RecentStore::load(dir.path().into());
+        store.edit(&RecentEdit::Visit(&path, 1, None)).unwrap();
+        layout.save(&State::default()).unwrap();
+        let before = fs::read(&prefs).unwrap();
+        store.edit(&RecentEdit::Visit(&path, 2, None)).unwrap();
+        assert_eq!(fs::read(&prefs).unwrap(), before);
+        fs::write(&prefs, b"{").unwrap();
+        let mut corrupt = Store::load(dir.path().into()).unwrap();
+        assert_eq!(corrupt.access, Access::Corrupt);
+        store.edit(&RecentEdit::Visit(&path, 3, None)).unwrap();
+        assert_eq!(fs::read(&prefs).unwrap(), b"{");
+        let before = fs::read(&history).unwrap();
+        corrupt.reset().unwrap();
+        assert_eq!(fs::read(&history).unwrap(), before);
+        assert_eq!(RecentStore::load(dir.path().into()).entries, [(path, 3)]);
+    }
+}
