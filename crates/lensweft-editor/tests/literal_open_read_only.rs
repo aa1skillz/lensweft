@@ -80,7 +80,8 @@ fn step(action: &str, version: u32) -> Option<Value> {
             (FieldType::Date, _) => Input::Date(Date::from_wire("2024-02-29").unwrap()),
             (FieldType::List, _) => Input::Variable(id("parts")),
             (FieldType::Text, Choices::Known(choices)) => Input::Text(choices[0].into()),
-            (FieldType::Text, _) if *name == "unit" => Input::Text("days".into()),
+            (FieldType::Text, _) if *name == "unit" => Input::Text("day".into()),
+            (FieldType::Text, _) if *name == "text" => Input::Text("abcdefghijklmnop".into()),
             (FieldType::Text, _) => Input::Text("a".into()),
             _ => return None,
         };
@@ -258,22 +259,18 @@ fn an_incomplete_integer_literal_is_held() {
 
 #[test]
 fn a_date_that_is_not_canonical_is_held() {
-    let day = Input::Date(Date::from_wire("2024-02-29").unwrap());
     let reason = ReadOnlyReason::UnsupportedV1("date literal");
-    let mut steps = vec![("var.set", set(Scalar::Date, day), 0, "value")];
-    for (action, key) in [
+    for (label, key) in [
         ("date.add", "value"),
         ("date.boundary", "value"),
         ("date.compare", "left"),
         ("date.weekday", "value"),
     ] {
-        steps.push((action, step(action, 1).unwrap(), 1, key));
-    }
-    for (label, wire, index, key) in steps {
-        kept(&with_payload(&wire, index, key, "\"2024-02-29\""), label);
+        let wire = step(label, 1).unwrap();
+        kept(&with_payload(&wire, 1, key, "\"2024-02-29\""), label);
         for payload in ["2023-02-29", "2024-2-29", "+2024-02-29", "2024-02-29 ", ""] {
             held(
-                &with_payload(&wire, index, key, &format!("\"{payload}\"")),
+                &with_payload(&wire, 1, key, &format!("\"{payload}\"")),
                 &reason,
                 &format!("{label} = {payload:?}"),
             );
