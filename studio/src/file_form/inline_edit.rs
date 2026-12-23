@@ -571,7 +571,7 @@ impl Studio {
                     .zip(&visit.options)
                     .map(|((_, label), focus)| (label.into(), focus.clone()))
                     .collect();
-                self.inline_choices(slot, name, options, current, None, theme, cx)
+                self.inline_choices((slot, name), options, current, None, theme, cx)
             }
         };
         let mut line = div().flex().items_start().gap_1().min_w_0().child(control);
@@ -694,8 +694,7 @@ impl Studio {
     /// `scroll`. Arrows stage, Enter saves.
     pub(in crate::studio) fn inline_choices(
         &self,
-        slot: usize,
-        name: &'static str,
+        (slot, name): (usize, &'static str),
         options: Vec<(SharedString, FocusHandle)>,
         current: Option<usize>,
         scroll: Option<&ScrollHandle>,

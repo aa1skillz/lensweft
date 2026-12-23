@@ -353,7 +353,14 @@ impl Studio {
                     .lists
                     .iter()
                     .position(|(id, ..)| form.selected.as_ref() == Some(id));
-                self.inline_choices(slot, name, options, current, Some(&form.scroll), theme, cx)
+                self.inline_choices(
+                    (slot, name),
+                    options,
+                    current,
+                    Some(&form.scroll),
+                    theme,
+                    cx,
+                )
             }
         };
         self.inline_frame(slot, name, control, theme, cx)
