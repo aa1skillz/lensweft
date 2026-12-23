@@ -109,6 +109,7 @@ fn a_mark_is_never_shown_as_the_text_of_a_cell() {
 
 #[test]
 fn a_text_that_fits_is_read_however_it_is_written() {
+    let mut wrong = Vec::new();
     for (name, raw, text) in [
         ("entities", "&amp;".repeat(7 * MIB), "&".repeat(7 * MIB)),
         (
@@ -124,9 +125,13 @@ fn a_text_that_fits_is_read_however_it_is_written() {
     ] {
         let book = workbook::xlsx(&[("Data", &column_of([0, 1]))], &["Name", &raw]);
         let report = read_data(&book);
-        assert_eq!(report.terminal, Terminal::Succeeded, "{name}");
+        if report.terminal != Terminal::Succeeded {
+            wrong.push((name, text.len(), report.terminal));
+            continue;
+        }
         assert!(output(&report, "out")[1] == text, "{name}");
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The same small texts with and without a long one elsewhere in the file.

@@ -418,6 +418,14 @@ fn generated_workbooks_give_the_tables_of_the_library() {
     assert!(ours(&bytes) == Ok(expected), "the large workbook");
 }
 
+/// Whether the library only has empty cells where the run has a value.
+fn emptied(ours: &Shown, library: &Shown) -> bool {
+    let same = |(a, b): (&String, &String)| a == b || b.is_empty();
+    let row =
+        |(a, b): (&Vec<String>, &Vec<String>)| a.len() == b.len() && a.iter().zip(b).all(same);
+    ours.len() == library.len() && ours.iter().zip(library).all(row)
+}
+
 /// Where this crate's own reader panicked. The run turns that into a refusal,
 /// so it is only seen here.
 static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -426,16 +434,21 @@ static PANICS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 fn damaged_workbooks_end_in_the_same_table_or_a_refusal() {
     std::panic::set_hook(Box::new(|info| {
         let place = info.location().map(ToString::to_string).unwrap_or_default();
-        if !place.contains("calamine") {
+        if place.contains("lensweft-runtime/src/") {
             PANICS.lock().unwrap().push(format!("{info}"));
+        } else if place.contains("/tests/") {
+            // Other tests of this file run at the same time.
+            eprintln!("{info}");
         }
     }));
     let mut random = Random(0x5EED_0002_5EED_0002);
-    let (mut same, mut refused, mut different) = (0, 0, Vec::new());
+    let (mut same, mut refused, mut over, mut different) = (0, 0, 0, Vec::new());
     let mut compare = |stream: &[u8], what: String| {
         let bytes = compound("Workbook", stream);
         match (ours(&bytes), library(&bytes)) {
             (Ok(a), Some(b)) if a == b => same += 1,
+            // An empty text over a value has a test of its own below.
+            (Ok(a), Some(b)) if emptied(&a, &b) => over += 1,
             (Ok(a), Some(b)) => different.push((what, a, b)),
             (Err(Terminal::Failed(Failure::File(_))), _) => refused += 1,
             (Err(other), _) => panic!("{what}: {other:?}"),
@@ -457,7 +470,7 @@ fn damaged_workbooks_end_in_the_same_table_or_a_refusal() {
     }
     let _ = std::panic::take_hook();
     println!(
-        "same {same}, refused {refused}, different {}",
+        "same {same}, refused {refused}, emptied by the library {over}, different {}",
         different.len()
     );
     for (what, a, b) in different.iter().take(6) {
