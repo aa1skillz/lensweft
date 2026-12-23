@@ -1,0 +1,161 @@
+//! Review of the marks that stand for very long texts of an .xlsx file: a user
+//! can write the same characters, and a mark must never become a value.
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/tables.rs"]
+mod tables;
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/workbook.rs"]
+mod workbook;
+
+use lensweft_runtime::{limits::*, runtime_v1::*, ReadError};
+use lensweft_wait::StopSignal;
+use serde_json::json;
+use std::collections::HashMap;
+use tables::*;
+
+const MIB: usize = 1024 * 1024;
+
+struct One<'a>(&'a [u8]);
+
+impl FileHost for One<'_> {
+    fn grants(&self, _: &RunKey, _: FileClaim<'_>) -> bool {
+        true
+    }
+
+    fn content(&self, _: FileRead<'_>, _: usize, _: &ReadCheck<'_>) -> Result<Vec<u8>, ReadError> {
+        Ok(self.0.to_vec())
+    }
+}
+
+fn read_data(bytes: &[u8]) -> RunReport {
+    let path = literal("FilePath", json!("a.xlsx"));
+    Run {
+        wire: &wire(
+            &[("out", "DataTable", "output")],
+            vec![read_from("read", "excel.read_file", path, "out")],
+        ),
+        columns: &[],
+        files: &One(bytes),
+        stop: &StopSignal::default(),
+        inputs: HashMap::new(),
+    }
+    .report()
+}
+
+/// One column that shows these shared strings from the top.
+fn column_of(strings: impl IntoIterator<Item = usize>) -> String {
+    let cell = |n| format!(r#"<row><c t="s"><v>{n}</v></c></row>"#);
+    strings.into_iter().map(cell).collect()
+}
+
+fn too_much_text(report: &RunReport) -> Option<u64> {
+    match report.terminal {
+        Terminal::Failed(Failure::File(ReadError::OverLimit(excess)))
+            if excess.what == Quantity::TableText =>
+        {
+            Some(excess.found)
+        }
+        _ => None,
+    }
+}
+
+/// The start of the cells of a table, for a message.
+fn starts(report: &RunReport) -> Vec<String> {
+    match report.outputs.first() {
+        Some((_, Value::Table(table))) => table
+            .rows()
+            .iter()
+            .take(3)
+            .map(|row| row.cells()[0].chars().take(20).collect())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn text_that_looks_like_a_mark_is_counted_as_it_is() {
+    // The first long text is on no sheet. It only turns the marks on.
+    let long = "y".repeat(MAX_TABLE_TEXT + 1);
+    let zeros = format!("\u{F8FF}{}\u{F8FF}", "0".repeat(8 * MIB));
+    let book = workbook::xlsx(
+        &[("Data", &column_of([0].into_iter().chain([2; 20])))],
+        &["Name", &long, &zeros],
+    );
+    let report = read_data(&book);
+    let found = too_much_text(&report);
+    assert_eq!(
+        found,
+        Some((4 + 20 * zeros.len()) as u64),
+        "160 MiB of text ended in {:?}, {:?}",
+        report.terminal,
+        starts(&report)
+    );
+}
+
+#[test]
+fn a_mark_is_never_shown_as_the_text_of_a_cell() {
+    let long = "y".repeat(MAX_TABLE_TEXT + 1);
+    // One text in two pieces with their own format; the first is one character.
+    let rich = format!("Name</t></si><si><r><t>\u{F8FF}</t></r><r><t>{long}</t></r></si><si><t>");
+    let book = workbook::xlsx(&[("Data", &column_of([0, 1]))], &[&rich]);
+    let report = read_data(&book);
+    assert!(
+        too_much_text(&report).is_some(),
+        "{:?} with the cell {:?}",
+        report.terminal,
+        starts(&report)
+    );
+}
+
+#[test]
+fn a_text_that_fits_is_read_however_it_is_written() {
+    for (name, raw, text) in [
+        ("entities", "&amp;".repeat(7 * MIB), "&".repeat(7 * MIB)),
+        (
+            "comment",
+            format!("ab<!--{}-->c", "-x".repeat(17 * MIB)),
+            "abc".to_owned(),
+        ),
+        (
+            "space",
+            format!("{}abc", " ".repeat(33 * MIB)),
+            "abc".to_owned(),
+        ),
+    ] {
+        let book = workbook::xlsx(&[("Data", &column_of([0, 1]))], &["Name", &raw]);
+        let report = read_data(&book);
+        assert_eq!(report.terminal, Terminal::Succeeded, "{name}");
+        assert!(output(&report, "out")[1] == text, "{name}");
+    }
+}
+
+/// The same small texts with and without a long one elsewhere in the file.
+#[test]
+fn a_long_text_elsewhere_changes_no_other_text() {
+    let strings = [
+        "Name",
+        "a &lt;b&gt; &amp; &#x1EBF;&#128039;",
+        "<![CDATA[<c> & ]]>d<!-- > <x> -->e",
+        "  trimmed  ",
+        "x</t></si><si><t xml:space=\"preserve\">  kept \n </t></si><si><t>y",
+        "_x000D_ _x005F_x0041_",
+        "z</t></si><si><r><rPr><b/></rPr><t>rich</t></r><r><t xml:space=\"preserve\"> text</t></r><rPh><t>no</t></rPh></si><si><t>w",
+        "v</t></si><p:si><p:t>other prefix</p:t></p:si><si><t>u",
+        "\u{F8FF}12\u{F8FF}",
+        "\u{F8FF}",
+    ];
+    let texts = |strings: &[&str]| {
+        let book = workbook::xlsx(&[("Data", &column_of(0..16))], strings);
+        let report = read_data(&book);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        output(&report, "out")
+    };
+    let plain = texts(&strings);
+    assert_eq!(plain[1], "a <b> & ế🐧");
+    assert_eq!(plain[2], "<c> & de");
+    assert_eq!(plain[3], "trimmed");
+    let long = "y".repeat(MAX_TABLE_TEXT + 1);
+    let mut with_long = strings.to_vec();
+    with_long.push(&long);
+    assert_eq!(texts(&with_long), plain);
+}

@@ -76,32 +76,71 @@ fn open_sheets(sheets: u32, records: usize) -> Vec<u8> {
     compound("Workbook", &stream)
 }
 
-#[test]
-fn stop_ends_the_reading_of_sheets_inside_one_another() {
-    // The same amount of data in few sheets is read well within the wait below.
-    let started = Instant::now();
-    let few = read_data(open_sheets(2, 1_050_000), &StopSignal::default()).terminal;
-    assert_eq!(
-        few,
-        Terminal::Failed(Failure::File(ReadError::InvalidHeader))
-    );
-    assert!(started.elapsed() < Duration::from_millis(1500));
-    let bytes = open_sheets(4000, 1_000_000);
-    println!("{} bytes", bytes.len());
+/// Starts the read on a thread that is not joined, so that a read without end
+/// fails the test and does not hang it. Stop comes `wait` after the start.
+fn stopped_after(bytes: Vec<u8>, wait: Duration) -> (Option<Terminal>, Duration) {
     let stop = StopSignal::default();
     let (ended, end) = mpsc::channel();
     let signal = stop.clone();
-    // Not joined: without Stop this work takes far longer than the test.
     std::thread::spawn(move || {
         let _ = ended.send(read_data(bytes, &signal).terminal);
     });
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(end.try_recv().is_err(), "the read is still running");
+    std::thread::sleep(wait);
     stop.stop();
     let stopped = Instant::now();
-    let terminal = end.recv_timeout(Duration::from_secs(10));
-    println!("{terminal:?} {:?} after Stop", stopped.elapsed());
-    assert_eq!(terminal, Ok(Terminal::Stopped), "10 s after Stop");
+    let terminal = end.recv_timeout(Duration::from_secs(10)).ok();
+    (terminal, stopped.elapsed())
+}
+
+#[test]
+fn stop_ends_the_reading_of_sheets_inside_one_another() {
+    let bytes = open_sheets(4000, 1_000_000);
+    println!("{} bytes", bytes.len());
+    // The same amount of data in few sheets says how long linear work takes.
+    let time = |bytes: Vec<u8>| {
+        let started = Instant::now();
+        let (terminal, _) = stopped_after(bytes, Duration::from_secs(8));
+        let empty = Terminal::Failed(Failure::File(ReadError::InvalidHeader));
+        assert_eq!(terminal, Some(empty), "a sheet without cells");
+        started.elapsed()
+    };
+    // `stopped_after` waits its time out, so measure the reads themselves.
+    let direct = |bytes: Vec<u8>| {
+        let started = Instant::now();
+        read_data(bytes, &StopSignal::default());
+        started.elapsed()
+    };
+    time(bytes.clone());
+    let (few, many) = (direct(open_sheets(2, 1_050_000)), direct(bytes.clone()));
+    println!("2 sheets {few:?}, 4000 sheets {many:?}");
+    assert!(many < few * 3 + Duration::from_millis(200));
+    // Stop in the middle of it, which can also come too late.
+    let (terminal, took) = stopped_after(bytes, many / 3);
+    println!("{terminal:?} {took:?} after Stop");
+    assert!(took < Duration::from_secs(1));
+}
+
+/// A full sheet, which takes seconds. Stop comes long before the end.
+#[test]
+fn stop_ends_a_long_read_of_an_old_workbook() {
+    let mut cells = Vec::new();
+    for row in 0..=u16::MAX {
+        for column in 0..27 {
+            let value = f64::from(row) * 100.0 + f64::from(column);
+            cells.extend(number(row, column, 0, value));
+        }
+    }
+    let bytes = xls(&[("Data", cells)], &[]);
+    let started = Instant::now();
+    let whole = read_data(bytes.clone(), &StopSignal::default()).terminal;
+    let whole = (whole, started.elapsed());
+    assert_eq!(whole.0, Terminal::Succeeded);
+    for part in [10, 4, 2] {
+        let (terminal, took) = stopped_after(bytes.clone(), whole.1 / part);
+        println!("whole {:?}, stopped after 1/{part}: {took:?}", whole.1);
+        assert_eq!(terminal, Some(Terminal::Stopped));
+        assert!(took < whole.1 / 4, "{took:?} of {:?}", whole.1);
+    }
 }
 
 #[test]

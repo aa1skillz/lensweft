@@ -26,7 +26,9 @@ fn a_run_that_the_budget_accepts_holds_no_more_than_the_budget() {
     let steps = names.iter().map(|name| read(name, "a.csv", name)).collect();
     let wire = wire(&variables, steps);
     let files = review9::Keeping::new(vec![("a.csv", csv.as_bytes())]);
-    let before = review9::memory("VmRSS:");
+    // Anonymous pages are all that the run allocates. The code of this program,
+    // which is loaded on first use, is not part of the claim.
+    let before = review9::memory("RssAnon:");
     review9::reset_peak();
     let report = Run {
         wire: &wire,
@@ -36,10 +38,10 @@ fn a_run_that_the_budget_accepts_holds_no_more_than_the_budget() {
         inputs: HashMap::new(),
     }
     .report();
-    let (peak, held) = (review9::memory("VmHWM:"), review9::memory("VmRSS:"));
+    let (peak, held) = (review9::memory("VmHWM:"), review9::memory("RssAnon:"));
     assert_eq!(report.terminal, Terminal::Succeeded);
     let (peak, held) = (peak - before, held - before);
-    println!("held after the run {held} MiB, peak {peak} MiB");
+    println!("held after the run {held} MiB, process peak {peak} MiB");
     let limit = MAX_RUN_DATA as u64 / (1024 * 1024);
     assert!(
         held <= limit,
