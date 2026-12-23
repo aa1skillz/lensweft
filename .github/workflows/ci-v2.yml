@@ -1,5 +1,5 @@
 name: Lensweft CI V2 qualification
-# Shadow observes the production gate. Repository protection continues to use ci.yml.
+# Production CI. Branch protection on main requires `CI V2 Qualification Evidence`. Legacy ci.yml is on demand.
 on:
   pull_request:
   push:

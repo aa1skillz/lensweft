@@ -1,6 +1,6 @@
 # CI Architecture V2 qualification
 
-The **Required CI Gate** in `.github/workflows/ci.yml` remains the sole production check. **CI V2 Qualification Evidence** is independently named. PR shadow always runs the full applicable matrix and a full root Cargo baseline on the same merge commit. The report records the hypothetical Fast PR, affected or full decision separately. Selective enforcement requires an Owner-approved cutover.
+Since 2026-12-23, **CI V2 Qualification Evidence** is the sole required production check on `main` (Owner approval). The Legacy **Required CI Gate** in `.github/workflows/ci.yml` runs on demand only (`workflow_dispatch`) and is the rollback: restore its `pull_request`/`push` triggers and require it again. PR profile comes from `vars.CI_V2_QUALIFICATION_PROFILE` (default shadow); with `vars.CI_STUDIO_ONLY_CUTOVER == 'true'` PRs to main use the studio-only plan when eligible, otherwise shadow. Main pushes always run shadow. The report records the hypothetical Fast PR, affected or full decision separately.
 
 ## Planning and qualification
 
