@@ -3,6 +3,7 @@
 #![cfg(target_os = "linux")]
 #[path = "support/held.rs"]
 mod held;
+#[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/review9.rs"]
 mod review9;
 #[allow(dead_code, reason = "shared by several test files")]
