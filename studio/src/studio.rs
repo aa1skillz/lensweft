@@ -429,6 +429,7 @@ pub struct Studio {
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
+    read_only_controls: [FocusHandle; 3],
     disk_check: Rc<()>,
     disk_conflict: Option<disk_conflict::DiskConflict>,
     /// Height of the "Check again" notices in the current frame.
@@ -796,6 +797,7 @@ impl Studio {
             recent_workflows: Vec::new(),
             file_busy: false,
             open_file_request: None,
+            read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),
             disk_conflict: None,
             recheck_height: std::cell::Cell::default(),
@@ -2348,52 +2350,15 @@ impl Studio {
                         Document::Editable(draft) => {
                             self.designer(draft, shell, theme, cx).into_any_element()
                         }
-                        Document::ReadOnly { workflow, .. } => {
-                            let session = self.document_session.clone();
-                            let keyboard_session = session.clone();
-                            let open = self
-                                .locale
-                                .label(Msg::Source("Open another workflow", "Mở quy trình khác"));
-                            div()
-                                .relative()
-                                .child(self.canvas_layout(None, shell, theme, cx))
-                                .flex_1()
-                                .min_w_0()
-                                .p_6()
-                                .bg(rgb(theme.canvas))
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(self.locale.label(Msg::WorkflowReadOnly)),
-                                )
-                                .child(div().mt_2().child(read_only_message(workflow, self.locale)))
-                                .child(
-                                    button(
-                                        theme,
-                                        ("readonly-open-another", Rc::as_ptr(&session) as usize),
-                                    )
-                                    .debug_selector(|| "readonly-open-another".into())
-                                    .key_context("ActivateChoice")
-                                    .aria_label(open)
-                                    .aria_keyshortcuts("Control+O")
-                                    .mt_3()
-                                    .px_2()
-                                    .child(open)
-                                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                                        if Rc::ptr_eq(&keyboard_session, &s.document_session) {
-                                            s.execute(palette::Command::Open, w, c);
-                                        }
-                                    }))
-                                    .on_click(cx.listener(
-                                        move |s, _, w, c| {
-                                            if Rc::ptr_eq(&session, &s.document_session) {
-                                                s.execute(palette::Command::Open, w, c);
-                                            }
-                                        },
-                                    )),
-                                )
-                                .into_any_element()
-                        }
+                        Document::ReadOnly { path, workflow } => self
+                            .read_only_view(
+                                path,
+                                read_only_message(workflow, self.locale),
+                                shell,
+                                theme,
+                                cx,
+                            )
+                            .into_any_element(),
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Properties, layout, theme, cx))

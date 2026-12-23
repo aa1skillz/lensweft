@@ -27,7 +27,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use lensweft_publication::{Mode, PublicationError, publish};
+use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
@@ -217,6 +217,20 @@ pub struct ReadOnlyWorkflow {
 impl ReadOnlyWorkflow {
     pub fn reason(&self) -> &ReadOnlyReason {
         &self.reason
+    }
+
+    /// Preserve unsupported content verbatim without adopting a new source.
+    pub fn save_copy(&self, path: &Path) -> Result<(), WorkflowError> {
+        let path = absolute_destination(path)?;
+        let staged = stage(&path, self.original_bytes())?;
+        record_publication(publish(staged, &path, Mode::CreateNew), || {}).map_err(|error| {
+            match error {
+                WorkflowError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    WorkflowError::DestinationExists
+                }
+                other => other,
+            }
+        })
     }
 
     pub fn original_bytes(&self) -> &[u8] {

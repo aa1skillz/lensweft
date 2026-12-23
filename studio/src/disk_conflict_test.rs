@@ -348,3 +348,48 @@ fn reactivation_checks_source_without_reloading_or_writing(app: &mut TestAppCont
         }
     }
 }
+
+#[gpui::test]
+fn read_only_keyboard_copies_original_and_retries_the_source(app: &mut TestAppContext) {
+    let future = include_bytes!("../../crates/lensweft-editor/tests/fixtures/future.lwflow");
+    for (locale, dark, width, height) in [
+        (Locale::En, false, 1440., 900.),
+        (Locale::Vi, true, 1024., 768.),
+        (Locale::En, true, 640., 430.),
+        (Locale::Vi, false, 640., 430.),
+    ] {
+        let (studio, cx, dir, path, repaired) = opened(app, locale, size(px(width), px(height)));
+        std::fs::write(&path, future).unwrap();
+        studio.update_in(cx, |s, w, c| {
+            s.apply_theme(dark, c);
+            s.load_file(path.clone(), w, c);
+        });
+        frame(cx);
+        for id in [
+            "readonly-copy",
+            "readonly-retry",
+            "readonly-location",
+            "readonly-open-another",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            assert!(bounds.right() <= px(width) && bounds.bottom() <= px(height));
+        }
+        let copy = dir.path().join("copy.lwflow");
+        std::fs::write(&path, &repaired).unwrap();
+        for destination in [&path, &copy] {
+            studio.update_in(cx, |s, w, c| w.focus(&s.read_only_controls[0], c));
+            cx.simulate_keystrokes("enter");
+            assert!(cx.did_prompt_for_new_path());
+            cx.simulate_new_path_selection(|_| Some(destination.clone()));
+            frame(cx);
+            assert_eq!(std::fs::read(&path).unwrap(), repaired);
+            assert!(studio.read_with(cx, |s, _| s.document.editable().is_none()));
+        }
+        assert_eq!(std::fs::read(copy).unwrap(), future);
+        cx.simulate_keystrokes("tab");
+        cx.update(|w, c| assert!(studio.read(c).read_only_controls[1].is_focused(w)));
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        assert_eq!(bytes(&studio, cx), repaired);
+    }
+}
