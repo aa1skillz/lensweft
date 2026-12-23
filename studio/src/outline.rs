@@ -187,10 +187,7 @@ fn outline_branch_start(sequence: Sequence<'_>, condition: &Id, arm: Branch) -> 
         let id = node.id();
         let (then_body, else_body) = node.if_branches()?;
         if id == condition {
-            let body = match arm {
-                Branch::Then => then_body,
-                Branch::Else => else_body,
-            };
+            let body = node.branch(arm)?;
             return Some(sequence.branch(id, arm, body).target(0));
         }
         outline_branch_start(sequence.branch(id, Branch::Then, then_body), condition, arm).or_else(
@@ -825,6 +822,7 @@ impl Studio {
         let mut scope = draft.sequence_edge(&source.node, false)?.scope;
         let controlling = scope.last_mut()?;
         controlling.branch = match controlling.branch {
+            Branch::Body => return None,
             Branch::Then => Branch::Else,
             Branch::Else => Branch::Then,
         };
@@ -1087,7 +1085,7 @@ impl Studio {
             if let Some(arm) = enter_arm {
                 if !e.is_held
                     && let Some(node) = current.and_then(|index| rows[index].node())
-                    && let Some((then_body, else_body)) = node.if_branches()
+                    && let Some(body) = node.branch(arm)
                 {
                     let id = node.id();
                     let target = TargetNode {
@@ -1096,11 +1094,7 @@ impl Studio {
                         revision: draft.document().revision(),
                         node: id.clone(),
                     };
-                    let first = match arm {
-                        Branch::Then => then_body.first(),
-                        Branch::Else => else_body.first(),
-                    }
-                    .map(|node| node.id().clone());
+                    let first = body.first().map(|node| node.id().clone());
                     self.visit_outline_branch(&target, arm, first.as_ref(), true, w, cx);
                 }
                 w.prevent_default();
@@ -1254,6 +1248,7 @@ impl Studio {
                 let first = first.cloned();
                 let empty = first.is_none();
                 let (slug, element_name) = match (arm, empty) {
+                    (Branch::Body, _) => ("body", "outline-loop-body"),
                     (Branch::Then, false) => ("then", "outline-enter-then"),
                     (Branch::Else, false) => ("else", "outline-enter-else"),
                     (Branch::Then, true) => ("then", "outline-add-first-then"),
@@ -1286,6 +1281,7 @@ impl Studio {
                     .tab_stop(false)
                     .aria_label(format!("{prefix} · {label}"))
                     .aria_keyshortcuts(match arm {
+                        Branch::Body => "Enter",
                         Branch::Then => "Control+ArrowRight",
                         Branch::Else => "Control+Shift+ArrowRight",
                     })
@@ -1543,6 +1539,7 @@ impl Studio {
                 };
                 let label = locale.label(label);
                 let arm = locale.label(match peer.arm {
+                    Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
                     Branch::Then => Msg::ThenBranch,
                     Branch::Else => Msg::ElseBranch,
                 });

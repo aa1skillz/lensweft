@@ -127,7 +127,7 @@ impl Summary {
         for event in &report.events {
             let entry = facts.entry(event.node.clone()).or_default();
             match event.phase {
-                Phase::Started => entry.started = true,
+                Phase::Iteration { .. } | Phase::Started => entry.started = true,
                 Phase::Completed => entry.completed = true,
                 Phase::Selected(branch) => entry.selected = Some(branch),
             }
@@ -279,6 +279,7 @@ impl Summary {
             if let Some(branch) = step.selected {
                 caption.push_str(" · ");
                 caption.push_str(match branch {
+                    Branch::Body => msg("Loop body", "Thân vòng lặp"),
                     Branch::Then => msg("Then selected", "Đã chọn nhánh Thì"),
                     Branch::Else => msg("Else selected", "Đã chọn nhánh Khác"),
                 });
@@ -314,6 +315,7 @@ impl Summary {
                     row.child(run_rows::badge(
                         theme,
                         match branch {
+                            Branch::Body => msg("Loop body", "Thân vòng lặp"),
                             Branch::Then => msg("Then", "Thì"),
                             Branch::Else => msg("Else", "Khác"),
                         },

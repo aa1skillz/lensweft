@@ -311,6 +311,9 @@ impl NodeObservationMark {
                 "Last observed: step completed",
                 "Ghi nhận gần nhất: bước hoàn tất",
             ),
+            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
+                ("Loop iteration", "Lượt lặp")
+            }
             Phase::Selected(lensweft_editor::Branch::Then) => (
                 "Last observed: Then selected",
                 "Ghi nhận gần nhất: đã chọn nhánh Thì",
@@ -326,7 +329,7 @@ impl NodeObservationMark {
         match self.0 {
             Phase::Completed => (Icon::Check, theme.success),
             Phase::Started => (Icon::Start, theme.accent),
-            Phase::Selected(_) => (Icon::Right, theme.accent),
+            Phase::Iteration { .. } | Phase::Selected(_) => (Icon::Right, theme.accent),
         }
     }
 }
@@ -2577,6 +2580,7 @@ impl Studio {
                         let phase = match update.event.phase {
                             Phase::Started => msg("Executing", "Đang chạy"),
                             Phase::Completed => msg("Step completed", "Đã xong bước"),
+                            Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
                             Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
                         };
                         body.child(
