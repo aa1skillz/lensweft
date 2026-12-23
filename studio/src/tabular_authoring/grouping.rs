@@ -285,9 +285,10 @@ impl Studio {
             .as_ref()
             .filter(|a| a.pin.matches(self))?;
         // This is an eligible offer only; no descriptive schema becomes a capability.
+        let source = picker.table_source(draft, &attached.table)?;
         let schema = attached
             .attachment
-            .schema(draft.document(), &self.document_session, &attached.table)
+            .describe_schema(draft.document(), &self.document_session, source)
             .ok()?;
         if !schema.columns().iter().any(|column| {
             let spec = column.spec();
@@ -295,13 +296,13 @@ impl Studio {
         }) {
             return None;
         }
-        destinations(draft, &attached.table, operation)?;
+        destinations(draft, source, operation)?;
         Some(Rc::new(Offer {
             operation,
             pin: DraftPin::current(self)?,
             slot: picker.target.slot.clone(),
             lease: attached.lease.clone(),
-            source: attached.table.clone(),
+            source: source.clone(),
             picker: picker.cancel.clone(),
             search: picker.phase.focus_handle(cx),
             query: query.to_owned(),
@@ -543,7 +544,7 @@ impl Studio {
             && self.table_selection_current()
             && state.offer.pin.matches(self)
             && attached.pin.matches(self)
-            && attached.table == state.offer.source
+            && picker.table_source(draft, &attached.table) == Some(&state.offer.source)
             && Rc::ptr_eq(&attached.lease, &state.offer.lease)
             && attached
                 .attachment

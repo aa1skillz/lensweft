@@ -340,9 +340,10 @@ impl Studio {
             .filter(|a| a.pin.matches(self))?;
         // Present an offer only for the actual attached authored Input. This
         // read does not issue proof and cannot use a same-caption sibling.
+        let source = picker.table_source(draft, &attached.table)?;
         let schema = attached
             .attachment
-            .schema(draft.document(), &self.document_session, &attached.table)
+            .describe_schema(draft.document(), &self.document_session, source)
             .ok()?;
         if !schema.columns().iter().any(|column| {
             let spec = column.spec();
@@ -350,12 +351,12 @@ impl Studio {
         }) {
             return None;
         }
-        eligible_destinations(draft, &attached.table, operation)?;
+        eligible_destinations(draft, source, operation)?;
         Some(Rc::new(Offer {
             pin: DraftPin::current(self)?,
             slot: picker.target.slot.clone(),
             lease: attached.lease.clone(),
-            table: attached.table.clone(),
+            table: source.clone(),
             operation,
             picker: picker.cancel.clone(),
             search: picker.phase.focus_handle(cx),
@@ -615,18 +616,21 @@ impl Studio {
             && state.offer.pin.matches(self)
             && self.tabular_metadata.as_ref().is_some_and(|attached| {
                 attached.pin.matches(self)
-                    && attached.table == state.offer.table
                     && Rc::ptr_eq(&attached.lease, &state.offer.lease)
                     && self.document.editable().is_some_and(|d| {
-                        attached
-                            .attachment
-                            .predicate_schema(
-                                d.workflow_draft(),
-                                &self.document_session,
-                                &state.visit,
-                                &state.lease,
-                            )
-                            .is_ok()
+                        self.picker
+                            .as_ref()
+                            .and_then(|p| p.table_source(d, &attached.table))
+                            == Some(&state.offer.table)
+                            && attached
+                                .attachment
+                                .predicate_schema(
+                                    d.workflow_draft(),
+                                    &self.document_session,
+                                    &state.visit,
+                                    &state.lease,
+                                )
+                                .is_ok()
                     })
             })
     }

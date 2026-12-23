@@ -17,6 +17,31 @@ const DEFINE: Msg = Msg::Source(
     "Khai báo cột nguồn trong Biến → Đầu vào trước khi sửa bước này.",
 );
 
+impl Picker {
+    // A saved operation is directed by its exact table binding. Insert keeps
+    // using the original Define. Sort has its own, narrower lender.
+    pub(in crate::studio) fn table_source<'a>(
+        &self,
+        draft: &'a Draft,
+        original: &'a Id,
+    ) -> Option<&'a Id> {
+        let Some(target) = &self.saved_table else {
+            return Some(original);
+        };
+        let Node::Action {
+            id,
+            action: Action::Catalog(node),
+        } = draft.selected_node()?
+        else {
+            return None;
+        };
+        let Input::Variable(source) = node.bindings().inputs.get("table")? else {
+            return None;
+        };
+        (id == &target.node_id).then_some(source)
+    }
+}
+
 impl Studio {
     pub(in crate::studio) fn saved_table_properties(
         &self,
@@ -57,19 +82,40 @@ impl Studio {
             "Chỉ soạn thảo. Không chạy dữ liệu.",
         ));
         let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
-        let Some(active) = self.tabular_metadata.as_ref().filter(|a| {
-            a.pin.matches(self)
-                && sources.iter().all(|key| {
-                    let Some(Input::Variable(id)) = node.bindings().inputs.get(*key) else {
-                        return false;
-                    };
-                    (join || &a.table == id)
-                        && a.attachment
-                            .describe_schema(draft.document(), &self.document_session, id)
-                            .is_ok()
-                })
-        }) else {
-            return Some(panel.child(self.locale.label(DEFINE)).into_any_element());
+        let vars = draft.document().variables();
+        let names = file_form::name_counts(vars);
+        let mut active = self
+            .tabular_metadata
+            .as_ref()
+            .filter(|a| a.pin.matches(self));
+        for key in sources {
+            let Some(Input::Variable(id)) = node.bindings().inputs.get(*key) else {
+                return None;
+            };
+            let var = vars.iter().find(|v| &v.id == id)?;
+            panel = panel.child(file_form::variable_label(var, &names));
+            active = active.filter(|a| {
+                (action.id() != "data.sort" || &a.table == id)
+                    && a.attachment
+                        .describe_schema(draft.document(), &self.document_session, id)
+                        .is_ok()
+            });
+        }
+        let Some(active) = active else {
+            let message = if action.id() == "data.sort"
+                && self
+                    .tabular_metadata
+                    .as_ref()
+                    .is_some_and(|a| a.pin.matches(self))
+            {
+                Msg::Source(
+                    "Sort needs this input to be the first table defined in the session. Reopen the saved file and define its columns first.",
+                    "Sort cần bảng đầu vào này được khai báo đầu tiên trong phiên. Hãy mở lại tệp đã lưu và khai báo cột của bảng này trước.",
+                )
+            } else {
+                DEFINE
+            };
+            return Some(panel.child(self.locale.label(message)).into_any_element());
         };
         let receipt = active.lease.clone();
         let bounds = self.edit_all_bounds.clone();

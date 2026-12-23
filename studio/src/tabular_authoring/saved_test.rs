@@ -373,3 +373,85 @@ fn join(app: &mut TestAppContext) {
         );
     }
 }
+
+#[gpui::test]
+fn cold_saved_steps_use_the_bound_input_even_when_its_namesake_was_defined_first(
+    app: &mut TestAppContext,
+) {
+    for filter in [true, false] {
+        let mut wire = join_wire();
+        let right =
+            wire["body"][0]["inputs"]["keys"]["value"]["value"][0]["value"]["right"].clone();
+        let table = json!({"kind":"variable","id":"right"});
+        wire["body"][0] = if filter {
+            let rule = json!({"column":{"table_id":"right","provider_id":"prior","schema_id":"right",
+                "schema_revision":"old","column_id":"old_column"},"op":"eq","text":"old"});
+            json!({"kind":"action","id":"saved","action":"data.filter","version":1,
+                "inputs":{"table":table,"condition":{"kind":"literal","value":{"type":"JSON","value":{"all":[rule]}}}},
+                "outputs":{"table":"valid"}})
+        } else {
+            json!({"kind":"action","id":"saved","action":"data.deduplicate","version":1,
+                "inputs":{"table":table,"keys":{"kind":"literal","value":{"type":"List","value":[right]}},
+                "policy":{"kind":"literal","value":{"type":"Text","value":"keep_first"}}},
+                "outputs":{"table":"valid","duplicates":"errors"}})
+        };
+        let (studio, cx) = fixture(app, Locale::En);
+        exit(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secondary.lwflow");
+        std::fs::write(&path, serde_json::to_vec(&wire).unwrap()).unwrap();
+        let mut doc = Document::open(path).unwrap();
+        doc.editable_mut().unwrap().selected = Some(Id::new("saved").unwrap());
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(doc, "Secondary input", w, c);
+            s.open_variables(w, c);
+        });
+        settle(cx);
+        cx.simulate_keystrokes("alt-i");
+        settle(cx);
+        for selector in ["define-columns-source", "define-columns-right"] {
+            click(cx, selector);
+            click(cx, "schema-add");
+            cx.simulate_input("Same");
+            settle(cx);
+            click(cx, "schema-apply");
+        }
+        let expected = studio.read_with(cx, |s, _| {
+            s.begin_define_columns(&Id::new("right").unwrap())
+                .unwrap()
+                .columns[0]
+                .0
+                .clone()
+        });
+        exit(cx);
+        properties(cx);
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                s.picker.as_ref().unwrap().error,
+                Some(s.locale.label(tabular_authoring::saved::RESELECT))
+            )
+        });
+        let submit = if filter {
+            click(cx, "native-predicate-remove-rule");
+            add_rule(&studio, cx, FIRST_TEXT);
+            SUBMIT
+        } else {
+            click(cx, "native-grouping-remove-key");
+            click(cx, "native-grouping-add-key");
+            "native-grouping-submit"
+        };
+        click(cx, submit);
+        click(cx, submit);
+        let after = studio.read_with(cx, |s, _| snapshot(s));
+        assert_eq!(after.2, 1);
+        let updated: Value = serde_json::from_slice(&after.0).unwrap();
+        let inputs = &updated["body"][0]["inputs"];
+        assert_eq!(inputs["table"]["id"], "right");
+        let id = if filter {
+            &inputs["condition"]["value"]["value"]["all"][0]["column"]["column_id"]
+        } else {
+            &inputs["keys"]["value"]["value"][0]["value"]["column_id"]["value"]
+        };
+        assert_eq!(id, expected.as_str());
+    }
+}
