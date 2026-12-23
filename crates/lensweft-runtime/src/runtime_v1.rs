@@ -683,6 +683,7 @@ fn run_inner(request: Request<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunRepo
 
 #[cfg(test)]
 mod tests {
+    mod for_each;
     use super::*;
     use lensweft_editor::{workflow::WorkflowDraft, Action, Bindings, EditorSession, Input};
     use lensweft_wait::StopSignal;
