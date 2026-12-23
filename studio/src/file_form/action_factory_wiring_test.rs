@@ -1,5 +1,4 @@
-#[cfg(debug_assertions)]
-use super::tests::inline_edit_test::full_form;
+use super::tests::full_form;
 use super::{factory_rows::factory_fields, *};
 use crate::catalog::action_factory::{ActionIdentity, FieldIdentity};
 use gpui::{TestAppContext, VisualTestContext};
@@ -152,7 +151,6 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
     // These tests cover the full form, which takes over a field from its row.
-    #[cfg(debug_assertions)]
     full_form(cx);
 }
 

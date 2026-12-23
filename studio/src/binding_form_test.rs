@@ -14,6 +14,16 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
     (studio, cx)
 }
 
+/// For tests about the full form: Properties opens a plain value in its row,
+/// and the dialog takes over the same staged field. Nothing else changes.
+pub(in crate::studio) fn full_form(cx: &mut VisualTestContext) {
+    cx.update(|w, app| {
+        let studio = w.root::<Studio>().flatten().expect("Studio window");
+        studio.update(app, |s, c| s.continue_inline_in_dialog(w, c));
+    });
+    cx.run_until_parked();
+}
+
 fn snapshot(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (Vec<u8>, usize, Option<Id>) {
     studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
@@ -789,8 +799,7 @@ fn missing_optional_field_noop_must_still_match_its_editor_target(cx: &mut TestA
         let focus = studio.read_with(cx, |s, _| s.file_focus[1].clone());
         cx.update(|w, app| w.focus(&focus, app));
         cx.simulate_keystrokes("enter");
-        #[cfg(debug_assertions)]
-        inline_edit_test::full_form(cx);
+        full_form(cx);
         studio.read_with(cx, |s, _| {
             let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
                 panic!("expected an encoding field");
@@ -1813,7 +1822,7 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
     };
     let open = |cx: &mut VisualTestContext| {
         click(cx, "file-edit-0");
-        inline_edit_test::full_form(cx);
+        full_form(cx);
     };
     let mode = |cx: &mut VisualTestContext| click(cx, "ea-text-mode-0");
     let select = |cx: &mut VisualTestContext| click(cx, "ea-text-variable-0");
@@ -1990,8 +1999,7 @@ fn dv21_click(cx: &mut VisualTestContext, selector: &'static str) {
     cx.simulate_click(bounds.center(), Default::default());
     cx.run_until_parked();
     // These tests cover the full form, which takes over a field from its row.
-    #[cfg(debug_assertions)]
-    inline_edit_test::full_form(cx);
+    full_form(cx);
 }
 
 fn dv21_check_focus(
@@ -4500,7 +4508,7 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
 
 #[cfg(debug_assertions)]
 #[path = "file_form/inline_edit_test.rs"]
-pub(super) mod inline_edit_test;
+mod inline_edit_test;
 #[cfg(debug_assertions)]
 #[path = "file_form/shared_field_test.rs"]
 mod shared_field_test;
