@@ -294,10 +294,71 @@ fn bounded_wait_catches_a_short_reader_and_no_wait_stays_fast_under_a_long_one()
     // The bound may already have run inside the admission (S5) before the thread started;
     // then the explicit call finds the -wal small and does nothing.
     match rep {
-        Some(r) => assert!(!r.busy, "the bounded wait outlasted the short reader"),
+        Some(r) => {
+            assert!(!r.busy, "the bounded wait outlasted the short reader");
+            // The bounded wait is a wall-clock budget on step 0 only. The durable steps
+            // that follow a caught reader (A to D: commits, checkpoints, fsyncs) are
+            // storage-bound and are not part of this budget; their cost is reported
+            // (`steps_us`) and gated by the Format 5 performance suite, not here.
+            let wait_ms = r.step0_wait_us as f64 / 1e3;
+            assert!(
+                wait_ms < 40.0,
+                "the short reader was not caught before the budget ran out: waited {wait_ms} ms, \
+                 whole call {waited_ms} ms, steps {:?}",
+                r.steps_us
+            );
+        }
         None => assert!(l2.wal_len() * 100 <= main_len(&l2) * 5),
     }
-    assert!(waited_ms < 45.0 + 20.0, "{waited_ms} ms");
+}
+
+/// Negative control for the bounded wait: a reader that outlives the 40 ms budget. Step 0
+/// must give up (busy, no durable step runs) once the budget has elapsed in wall-clock
+/// time, however the OS rounds short sleeps. The busy path does no storage work, so its
+/// whole duration is bounded too: budget + one 16 ms timer tick + 10 ms for the fence
+/// read and the single checkpoint attempt.
+#[test]
+fn bounded_wait_gives_up_on_a_long_reader_within_its_wall_clock_budget() {
+    let _env = lensweft_queue::format5::testkit::env_lock();
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    set_wal_hard_for_tests(None);
+    set_wal_retry_for_tests(Some(0));
+    let mut l = lab(1);
+    for i in 0..5 {
+        l.admit(&format!("G{i}"), 20);
+    }
+    let r = reader(&l);
+    l.admit("G5", 20);
+    set_wal_retry_for_tests(Some(40));
+    let t = std::time::Instant::now();
+    let rep = enforce_wal_bound(&mut l.db).unwrap();
+    let whole_ms = t.elapsed().as_secs_f64() * 1e3;
+    set_wal_retry_for_tests(Some(0));
+    r.execute_batch("COMMIT").unwrap();
+    drop(r);
+    let rep = rep.expect("the reader pins the -wal past the bound");
+    let wait_ms = rep.step0_wait_us as f64 / 1e3;
+    out(&format!(
+        "giveup,whole_ms={whole_ms:.2},wait_ms={wait_ms:.2},busy={},steps_us={:?}",
+        rep.busy, rep.steps_us
+    ));
+    assert!(
+        rep.busy,
+        "a reader that outlives the budget leaves the rotation busy"
+    );
+    assert!(!rep.rotated);
+    assert!(
+        wait_ms >= 40.0 - 1.0,
+        "gave up before the budget: {wait_ms} ms"
+    );
+    assert!(
+        wait_ms <= 40.0 + 16.0,
+        "waited past the budget: {wait_ms} ms"
+    );
+    assert!(
+        whole_ms < 40.0 + 16.0 + 10.0,
+        "{whole_ms} ms (wait {wait_ms} ms)"
+    );
 }
 
 #[test]
