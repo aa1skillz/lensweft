@@ -337,6 +337,20 @@ impl WorkflowDocument {
         body: Vec<Node>,
         variables: Vec<Variable>,
     ) -> Result<Self, EditError> {
+        if all_nodes(&body).any(|node| matches!(node, Node::Action { action, .. } if action.id() == workflow::sort_binding::SORT_ID || workflow::tabular_successor_requires_active_route(action.id(),action.version()))) {
+            return Err(EditError::InvalidBinding);
+        }
+        Self::from_projected(id, revision, body, variables)
+    }
+
+    // The private v1 projection has already checked every action profile,
+    // including closed, inert table forms. Scope and lifecycle still apply.
+    fn from_projected(
+        id: Id,
+        revision: u64,
+        body: Vec<Node>,
+        variables: Vec<Variable>,
+    ) -> Result<Self, EditError> {
         let by_id: HashMap<_, _> = variables
             .iter()
             .enumerate()
@@ -359,15 +373,6 @@ impl WorkflowDocument {
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
             if let Node::Action { action, .. } = node {
-                // Proof-gated tabular nodes enter only through their exact native draft transaction.
-                if action.id() == workflow::sort_binding::SORT_ID
-                    || workflow::tabular_successor_requires_active_route(
-                        action.id(),
-                        action.version(),
-                    )
-                {
-                    return Err(EditError::InvalidBinding);
-                }
                 action.validate_scope(&variables)?;
             }
             if !seen.insert(node.id()) {

@@ -153,13 +153,19 @@ static NEXT_NAMESPACE: AtomicU64 = AtomicU64::new(1);
 
 impl AuthoringMetadataProvider {
     fn new(document: &WorkflowDocument, session: Rc<()>) -> Result<Self, MetadataError> {
-        let serial = NEXT_NAMESPACE
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                value.checked_add(1)
-            })
-            .map_err(|_| MetadataError::IssuerExhausted)?;
-        let provider_id = Id::new(&format!("studio_variables_schema_{serial}"))
-            .map_err(|_| MetadataError::InvalidIdentity)?;
+        let reserved = super::saved::reserved_providers(document);
+        let provider_id = loop {
+            let serial = NEXT_NAMESPACE
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .map_err(|_| MetadataError::IssuerExhausted)?;
+            let provider_id = Id::new(&format!("studio_variables_schema_{serial}"))
+                .map_err(|_| MetadataError::InvalidIdentity)?;
+            if !reserved.contains(provider_id.as_str()) {
+                break provider_id;
+            }
+        };
         Ok(Self {
             provider_id,
             document,
