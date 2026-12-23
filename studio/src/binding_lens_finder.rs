@@ -556,8 +556,8 @@ impl Studio {
         let count = if empty.is_some() {
             locale
                 .label(Msg::Source(
-                    "No matching authored uses in this scope",
-                    "Không tìm thấy nơi sử dụng trong phạm vi này",
+                    "No matching uses here",
+                    "Không có nơi dùng phù hợp ở đây",
                 ))
                 .to_owned()
         } else if let Some(matches) = &results {
@@ -669,9 +669,7 @@ impl Studio {
                     .id("binding-lens-find-results")
                     .role(Role::ListBox)
                     .aria_size_of_set(available)
-                    .aria_label(
-                        locale.label(Msg::Source("Matching occurrences", "Các nơi dùng phù hợp")),
-                    )
+                    .aria_label(locale.label(Msg::Source("Matching uses", "Các nơi dùng phù hợp")))
                     .aria_keyshortcuts("Up Down Home End PageUp PageDown Enter")
                     .track_focus(&finder.list)
                     .track_scroll(&finder.scroll)

@@ -30,8 +30,8 @@ impl State {
                 "Đã bắt đầu bước này; lượt chạy thất bại trước khi hoàn tất",
             ),
             Self::Started => (
-                "Observed start; no completion reported",
-                "Đã ghi nhận bắt đầu; chưa ghi nhận hoàn tất",
+                "Started; not known to have finished",
+                "Đã bắt đầu; chưa biết đã xong hay chưa",
             ),
             Self::SelectedOnly => (
                 "Branch selection reported; no completion reported",
@@ -369,7 +369,7 @@ impl Summary {
         let locale = studio.locale;
         let theme = studio.theme();
         let msg = |en, vi| locale.label(Msg::Source(en, vi));
-        let title = msg("Authored step states", "Trạng thái các bước đã soạn");
+        let title = msg("Steps", "Các bước");
         let mut rows = div()
             .id("run-summary-step-rows")
             .debug_selector(|| "run-summary-step-rows".into())
@@ -513,7 +513,7 @@ impl Summary {
             }
         }
         if self.steps.is_empty() {
-            rows = rows.child(div().child(msg("No authored steps", "Không có bước đã soạn")));
+            rows = rows.child(div().child(msg("No steps", "Không có bước")));
         }
         div()
             .id("run-summary-steps")
@@ -521,16 +521,9 @@ impl Summary {
             .flex()
             .flex_col()
             .min_w_0()
-            .child(run_rows::heading(
-                theme,
-                msg("Steps", "Các bước"),
-                Some(msg("no timing reported", "không có thời gian")),
-            ))
+            .child(run_rows::heading(theme, msg("Steps", "Các bước"), None))
             .when(self.truncated, |group| {
-                group.child(msg(
-                    "Showing 256 authored steps",
-                    "Hiển thị 256 bước đã soạn",
-                ))
+                group.child(msg("Showing the first 256 steps", "Hiện 256 bước đầu tiên"))
             })
             .child(rows)
             .into_any_element()

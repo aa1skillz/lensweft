@@ -399,8 +399,8 @@ impl Studio {
                         .key_context("ActivateChoice")
                         .aria_label(label)
                         .aria_description(offer.locale.label(Msg::Source(
-                            "Configure rules on the live authored schema. No rows will run.",
-                            "Cấu hình quy tắc trên lược đồ đang soạn. Không chạy dữ liệu.",
+                            "Set rules for the columns of this table. Nothing runs while you edit.",
+                            "Đặt quy tắc cho các cột của bảng này. Không chạy gì khi bạn sửa.",
                         )))
                         .px_2()
                         .child(label)

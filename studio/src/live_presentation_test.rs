@@ -70,15 +70,15 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
     for (locale, unobserved, requested, observed) in [
         (
             Locale::En,
-            "No action result observed",
+            "No result received yet",
             "Stop requested",
-            "Action observed Stop",
+            "The action stopped as asked",
         ),
         (
             Locale::Vi,
-            "Chưa ghi nhận kết quả thao tác",
+            "Chưa nhận được kết quả",
             "Đã yêu cầu dừng",
-            "Thao tác đã ghi nhận lệnh dừng",
+            "Thao tác đã dừng theo yêu cầu",
         ),
     ] {
         let stop = StopSignal::default();
@@ -135,7 +135,10 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
     }
     .labels(Locale::En);
     assert!(labels.needs_review);
-    assert_eq!(labels.outcome, Some("Effect unknown. Review required."));
+    assert_eq!(
+        labels.outcome,
+        Some("The result is not known. Please check it.")
+    );
     for (outcome, en, vi) in [
         (
             Outcome::DiagnosticAccepted,
@@ -149,8 +152,8 @@ fn wave_j_fixture_keeps_request_outcome_and_hidden_scope_distinct() {
         ),
         (
             Outcome::DiagnosticObservedStop,
-            "Diagnostic observed Stop",
-            "Bộ ghi thử đã ghi nhận lệnh dừng",
+            "The test log stopped as asked",
+            "Bộ ghi thử đã dừng theo yêu cầu",
         ),
     ] {
         let observation = Evidence::Observed {

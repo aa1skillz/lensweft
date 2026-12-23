@@ -470,13 +470,20 @@ impl Studio {
         );
         let detail = match finding.target().issue {
             Issue::EmptyFind => label(
-                "The authored Find value is empty. Set a non-empty value, apply, then Check Run again.",
-                "Giá trị Tìm chuỗi đã soạn đang trống. Nhập giá trị không trống, áp dụng rồi kiểm tra lại."
-            ).to_owned(),
-            Issue::LiteralTooLarge { bytes } => format!("{} {} / {} {}. {}",
-                label("Authored value:", "Giá trị đã soạn:"), l.quantity(bytes), l.quantity(MAX_TEXT_BYTES),
+                "Find is empty. Enter a value, apply it, then check again.",
+                "Ô Tìm chuỗi đang trống. Nhập giá trị, áp dụng rồi kiểm tra lại.",
+            )
+            .to_owned(),
+            Issue::LiteralTooLarge { bytes } => format!(
+                "{} {} / {} {}. {}",
+                label("Authored value:", "Giá trị đã soạn:"),
+                l.quantity(bytes),
+                l.quantity(MAX_TEXT_BYTES),
                 label("UTF-8 bytes", "byte UTF-8"),
-                label("Reduce the value, apply, then Check Run again.", "Rút ngắn giá trị, áp dụng rồi kiểm tra lại.")
+                label(
+                    "Reduce the value, apply, then Check Run again.",
+                    "Rút ngắn giá trị, áp dụng rồi kiểm tra lại."
+                )
             ),
         };
         let container = div()
@@ -544,10 +551,7 @@ impl Studio {
                                     .role(Role::Status)
                                     .child(format!(
                                         "{} · {count}",
-                                        label(
-                                            "Known authored checks",
-                                            "Các kiểm tra trường đã biết"
-                                        )
+                                        label("Field checks", "Kiểm tra các trường")
                                     )),
                             )
                             .when(has_previous, |row| {

@@ -48,7 +48,7 @@ impl Header<'_> {
                 head.tooltip(super::super::commands::tip(theme, &tip))
             })
             .flex()
-            .items_start()
+            .items_center()
             .gap_2()
             .min_w_0()
             .flex_none()
@@ -74,6 +74,12 @@ impl Header<'_> {
                     .child(
                         div()
                             .debug_selector(move || format!("{surface}-action-title"))
+                            .text_size(px(if compact {
+                                metrics::BODY
+                            } else {
+                                metrics::TITLE
+                            }))
+                            .line_height(px(if compact { 18. } else { 20. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .line_clamp(2)
                             .child(position.map_or_else(

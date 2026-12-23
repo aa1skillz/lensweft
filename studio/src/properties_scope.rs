@@ -39,6 +39,10 @@ pub(super) fn caption(
     theme: Theme,
 ) -> Option<Stateful<Div>> {
     let selected = draft.selected.as_ref()?;
+    // Main is where every step starts; only a nested step has a place to name.
+    if draft.sequence_edge(selected, false)?.scope.is_empty() {
+        return None;
+    }
     let label = selected_scope(draft, selected, locale)?;
     // A repainted selection/locale/document must not retain the old hovered
     // tooltip. Its GPUI owner unmounts, including on a same-ID document reopen.
@@ -549,7 +553,13 @@ mod tests {
                     Some(expected(depth, locale))
                 );
                 draft.selected = Some(id);
-                let mut view = caption(&draft, &Rc::new(()), locale, Theme::DARK).unwrap();
+                let view = caption(&draft, &Rc::new(()), locale, Theme::DARK);
+                if depth == 0 {
+                    // Main needs no line of its own.
+                    assert!(view.is_none());
+                    continue;
+                }
+                let mut view = view.unwrap();
                 assert!(matches!(
                     view.style().text.text_overflow.as_ref(),
                     Some(gpui::TextOverflow::TruncateStart(_))
@@ -692,7 +702,7 @@ mod tests {
                 c.notify();
             });
             draw(cx);
-            assert!(cx.debug_bounds("properties-scope-caption").is_some());
+            assert!(cx.debug_bounds("properties-scope-caption").is_none());
             assert!(cx.debug_bounds("properties-scope-disclosure").is_none());
         }
     }

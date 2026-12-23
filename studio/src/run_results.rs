@@ -222,7 +222,7 @@ fn label(locale: Locale, en: &'static str, vi: &'static str) -> &'static str {
 fn terminal_label(locale: Locale, kind: TerminalKind) -> &'static str {
     match kind {
         TerminalKind::Completed => label(locale, "Completed", "Đã hoàn tất"),
-        TerminalKind::ObservedStop => label(locale, "Stop observed", "Đã ghi nhận dừng"),
+        TerminalKind::ObservedStop => label(locale, "Stopped", "Đã dừng"),
         TerminalKind::Cancelled => label(locale, "Cancelled", "Đã hủy"),
         TerminalKind::TimedOut => label(locale, "Timed out", "Đã hết thời gian"),
         TerminalKind::Refused => label(locale, "Refused", "Bị từ chối"),
@@ -238,8 +238,8 @@ fn status_label(locale: Locale, report: &Report<'_>) -> &'static str {
         if report.gate == Gate::Refused && terminal.kind == TerminalKind::Completed {
             return label(
                 locale,
-                "Run evidence inconsistent; outcome withheld",
-                "Bằng chứng không nhất quán; đã ẩn kết quả",
+                "The run reports disagree, so the result is hidden",
+                "Các báo cáo của lượt chạy không khớp nên kết quả được ẩn",
             );
         }
         return terminal_label(locale, terminal.kind);
@@ -247,28 +247,28 @@ fn status_label(locale: Locale, report: &Report<'_>) -> &'static str {
     match (report.status.connection, report.progress, report.gate) {
         (Connection::Disconnected, _, _) => label(
             locale,
-            "Disconnected; final outcome unreported",
-            "Mất kết nối; chưa có kết quả cuối",
+            "Connection lost; the result is not known",
+            "Mất kết nối; chưa biết kết quả",
         ),
-        (_, _, Gate::Refused) => label(locale, "Preflight refused", "Kiểm tra trước chạy từ chối"),
+        (_, _, Gate::Refused) => label(locale, "Cannot run yet", "Chưa chạy được"),
         #[cfg(test)]
         (_, Progress::Running, Gate::Ready) => label(locale, "Running", "Đang chạy"),
         (_, _, Gate::Ready) => label(
             locale,
-            "Preflight ready; run start unreported",
-            "Đã kiểm tra; chưa ghi nhận bắt đầu chạy",
+            "Checked; the run has not started",
+            "Đã kiểm tra; chưa bắt đầu chạy",
         ),
-        _ => label(
-            locale,
-            "Run progress unreported",
-            "Chưa ghi nhận tiến độ chạy",
-        ),
+        _ => label(locale, "No progress yet", "Chưa có tiến độ"),
     }
 }
 
 fn diagnostic_label(locale: Locale, diagnostic: Diagnostic) -> &'static str {
     match diagnostic {
-        Diagnostic::NoReport => label(locale, "No diagnostic reported", "Chưa ghi nhận chẩn đoán"),
+        Diagnostic::NoReport => label(
+            locale,
+            "No problems reported",
+            "Không có vấn đề nào được báo",
+        ),
         Diagnostic::Protected => label(
             locale,
             "Diagnostic details withheld",
@@ -276,13 +276,13 @@ fn diagnostic_label(locale: Locale, diagnostic: Diagnostic) -> &'static str {
         ),
         Diagnostic::PreflightRefused => label(
             locale,
-            "The run did not pass preflight",
-            "Lượt chạy không qua kiểm tra trước",
+            "The check before the run found a problem",
+            "Kiểm tra trước khi chạy phát hiện vấn đề",
         ),
         Diagnostic::UnsupportedAction => label(
             locale,
-            "An action is outside the admitted scope",
-            "Một thao tác nằm ngoài phạm vi cho phép",
+            "This version cannot run one of the actions",
+            "Phiên bản này chưa chạy được một hành động",
         ),
         Diagnostic::InputsUnavailable => label(
             locale,
@@ -316,7 +316,7 @@ fn output_label(locale: Locale, output: Output, has_final: bool) -> &'static str
 fn milestone_label(locale: Locale, milestone: Milestone) -> &'static str {
     match milestone {
         #[cfg(test)]
-        Milestone::Running => label(locale, "Run observed", "Đã ghi nhận lượt chạy"),
+        Milestone::Running => label(locale, "Running", "Đang chạy"),
         #[cfg(test)]
         Milestone::Terminal(kind) => terminal_label(locale, kind),
     }
@@ -580,8 +580,8 @@ pub(super) fn render_sent_inputs(
     );
     let boundary = label(
         locale,
-        "Sent to coordinator · not outputs or proof of execution.",
-        "Đã gửi bộ điều phối · không phải đầu ra hay bằng chứng đã chạy.",
+        "What you entered for this run. These are not results.",
+        "Giá trị bạn nhập cho lượt chạy này. Đây không phải kết quả.",
     );
     let mut group = div()
         .id("run-results-sent-inputs")
@@ -716,8 +716,8 @@ impl RunHistory {
     pub(super) fn to_view(archive: Option<&Self>, locale: Locale, theme: Theme) -> Stateful<Div> {
         let title = label(
             locale,
-            "Recent attempts · this document session",
-            "Các lượt gần đây · phiên tài liệu này",
+            "Recent runs · since this workflow was opened",
+            "Các lượt gần đây · từ khi mở quy trình",
         );
         let mut group = div()
             .id("run-session-history")
@@ -726,8 +726,8 @@ impl RunHistory {
             .aria_label(title)
             .aria_description(label(
                 locale,
-                "Observed terminal outcomes only · no elapsed time or prior values retained.",
-                "Chỉ kết quả cuối đã ghi nhận · không lưu thời gian hoặc giá trị cũ.",
+                "Only how each run ended is kept, not its time or values.",
+                "Chỉ giữ cách mỗi lượt kết thúc, không giữ thời gian hay giá trị.",
             ))
             .flex()
             .flex_col()
@@ -735,7 +735,11 @@ impl RunHistory {
             .child(run_rows::heading(
                 theme,
                 label(locale, "Recent attempts", "Các lượt gần đây"),
-                Some(label(locale, "this document session", "phiên tài liệu này")),
+                Some(label(
+                    locale,
+                    "since this workflow was opened",
+                    "từ khi mở quy trình",
+                )),
             ));
         let entries = archive.map_or(&[][..], |a| a.entries.as_slice());
         if entries.is_empty() {
@@ -745,8 +749,8 @@ impl RunHistory {
                     .role(Role::Status)
                     .child(label(
                         locale,
-                        "No terminal attempt in this session",
-                        "Chưa có lượt chạy kết thúc trong phiên này",
+                        "No finished runs yet",
+                        "Chưa có lượt chạy nào kết thúc",
                     )),
             );
         }
@@ -782,14 +786,9 @@ impl RunHistory {
             }
             let selector = format!("run-history-attempt-{}", entry.generation);
             group = group.child(
-                run_rows::row(
-                    theme,
-                    selector.clone(),
-                    selector,
-                    format!("{caption} · {outcome}"),
-                )
-                .child(div().flex_1().min_w_0().whitespace_normal().child(caption))
-                .child(run_rows::badge(theme, outcome, tone)),
+                run_rows::row(selector.clone(), selector, format!("{caption} · {outcome}"))
+                    .child(div().flex_1().min_w_0().whitespace_normal().child(caption))
+                    .child(run_rows::badge(theme, outcome, tone)),
             );
         }
         group
@@ -1082,8 +1081,8 @@ pub(super) fn render_native_report(
 fn unavailable_debugger_controls(locale: Locale, theme: Theme) -> Stateful<Div> {
     let reason = label(
         locale,
-        "Not available in Runtime V1",
-        "Chưa có trong Runtime V1",
+        "Not available in this version",
+        "Chưa có ở phiên bản này",
     );
     let actions = [
         ("run-debug-pause", label(locale, "Pause", "Tạm dừng")),
@@ -1109,12 +1108,12 @@ fn unavailable_debugger_controls(locale: Locale, theme: Theme) -> Stateful<Div> 
                 .a11y_synthetic_children(|builder| builder.parent_node().set_disabled())
                 .aria_label(format!("{title} · {reason}")).aria_description(reason)
                 .text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION))
-                .border_1().border_color(rgb(theme.control_outline)).rounded(px(metrics::CONTROL_RADIUS))
+                .bg(rgb(theme.hover)).rounded(px(metrics::CONTROL_RADIUS)).cursor_not_allowed()
                 .min_h(px(24.)).px_2().flex().items_center().child(title)
         })))
         .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(label(locale,
-            "Runtime V1 runs to the end or until stopped. Pause and stepping are not available.",
-            "Runtime V1 chạy đến hết hoặc khi bị dừng. Chưa hỗ trợ tạm dừng và chạy từng bước.")))
+            "This version runs to the end or until you stop it. Pause and stepping are not available yet.",
+            "Phiên bản này chạy đến hết hoặc khi bạn dừng. Chưa có tạm dừng và chạy từng bước.")))
 }
 
 /// List exact adapter profiles, never infer availability from Studio authoring.
@@ -1429,14 +1428,14 @@ fn native_report_details(
         .child(run_rows::heading(
             theme,
             label(locale, "Outputs", "Đầu ra"),
-            Some(label(locale, "declaration order", "thứ tự khai báo")),
+            None,
         ));
     if report.terminal == NativeTerminal::Succeeded && !report.outputs.is_empty() {
         let reveal = native.outputs_visible && native.stop == StopProgress::Unrequested;
         for (index, (id, value)) in report.outputs.iter().enumerate() {
             let kind = output_type(value);
             let state = if reveal {
-                (label(locale, "Published", "Đã công bố"), theme.success)
+                (label(locale, "Available", "Có sẵn"), theme.success)
             } else {
                 (label(locale, "Withheld", "Đã ẩn"), theme.muted)
             };
@@ -1532,26 +1531,22 @@ fn native_report_details(
     } else {
         outputs = outputs.child(div().px_2().text_color(rgb(theme.muted)).child(label(
             locale,
-            "No workflow outputs published",
-            "Chưa công bố đầu ra quy trình",
+            "No results yet",
+            "Chưa có kết quả",
         )));
     }
     let full_trace = tab == NativeTab::Debugger;
     let text = if full_trace {
         format!(
             "{} · {}",
-            label(
-                locale,
-                "Observed terminal event trace",
-                "Dấu vết sự kiện cuối đã ghi nhận"
-            ),
+            label(locale, "What each step did", "Diễn biến từng bước"),
             locale.quantity(report.events.len())
         )
     } else {
         label(
             locale,
-            "Recent steps in observed order",
-            "Các bước gần đây theo thứ tự ghi nhận",
+            "Recent steps in order",
+            "Các bước gần đây theo thứ tự",
         )
         .to_owned()
     };
@@ -1569,8 +1564,8 @@ fn native_report_details(
             full_trace.then(|| {
                 label(
                     locale,
-                    "no event values or step timing",
-                    "không có giá trị hay thời gian từng bước",
+                    "without values or timing",
+                    "không có giá trị hay thời gian",
                 )
             }),
         ));
@@ -1614,32 +1609,27 @@ fn native_report_details(
         );
         let selector = format!("run-trace-event-{}", index + 1);
         history = history.child(
-            run_rows::row(
-                theme,
-                ("run-results-native-history-row", index),
-                selector,
-                detail,
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(24.))
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(locale.quantity(index + 1)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(title))
-            .child(
-                div()
-                    .flex_none()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(if event.phase == Phase::Completed {
-                        theme.success
-                    } else {
-                        theme.muted
-                    }))
-                    .child(phase.to_owned()),
-            ),
+            run_rows::row(("run-results-native-history-row", index), selector, detail)
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(24.))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.quantity(index + 1)),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(if event.phase == Phase::Completed {
+                            theme.success
+                        } else {
+                            theme.muted
+                        }))
+                        .child(phase.to_owned()),
+                ),
         );
     }
     match tab {
@@ -1661,8 +1651,8 @@ fn native_report_details(
                     .role(Role::Group)
                     .aria_label(label(
                         locale,
-                        "Locals · not published",
-                        "Biến cục bộ · không công bố",
+                        "Local variables · not shown",
+                        "Biến cục bộ · không hiện",
                     ))
                     .flex()
                     .flex_col()
@@ -1677,8 +1667,8 @@ fn native_report_details(
                             theme,
                             label(
                                 locale,
-                                "Runtime V1 keeps local values inside the run.",
-                                "Runtime V1 giữ giá trị cục bộ bên trong lượt chạy.",
+                                "Local values stay inside the run and are not shown.",
+                                "Giá trị cục bộ ở lại trong lượt chạy và không hiện ra.",
                             ),
                         )
                         .px_2(),
@@ -1693,8 +1683,8 @@ fn native_report_details(
                 theme,
                 label(
                     locale,
-                    "Event trace below is for the current run only.",
-                    "Dấu vết sự kiện bên dưới chỉ thuộc lượt chạy hiện tại.",
+                    "The steps below are from the current run only.",
+                    "Các bước bên dưới chỉ thuộc lượt chạy hiện tại.",
                 ),
             ))
             .child(history),
@@ -1822,13 +1812,9 @@ fn render_impl(
     } else if let Some(report) = projection.report {
         let (intermediate, final_value) = report.displayable_text();
         let preflight = match report.gate {
-            Gate::Unreported => label(
-                locale,
-                "Preflight not reported",
-                "Chưa ghi nhận kiểm tra trước chạy",
-            ),
-            Gate::Ready => label(locale, "Preflight ready", "Đã kiểm tra trước chạy"),
-            Gate::Refused => label(locale, "Preflight refused", "Kiểm tra trước chạy từ chối"),
+            Gate::Unreported => label(locale, "Not checked yet", "Chưa kiểm tra"),
+            Gate::Ready => label(locale, "Passed the checks", "Đã qua kiểm tra"),
+            Gate::Refused => label(locale, "Cannot run yet", "Chưa chạy được"),
         };
         list = list
             .when(!dock, |list| {
@@ -1848,8 +1834,8 @@ fn render_impl(
                 |list| {
                     list.child(div().text_color(rgb(theme.muted)).child(label(
                         locale,
-                        "Connection unavailable; showing previously observed status",
-                        "Mất kết nối; đang hiển thị trạng thái đã ghi nhận",
+                        "Connection lost; showing the last known status",
+                        "Mất kết nối; đang hiện trạng thái gần nhất",
                     )))
                 },
             )
@@ -1861,13 +1847,13 @@ fn render_impl(
                     let stop = match report.status.stop {
                         StopProgress::Accepted => label(
                             locale,
-                            "Stop acknowledged; end not observed",
-                            "Đã tiếp nhận yêu cầu dừng; chưa ghi nhận kết thúc",
+                            "Stopping; the run has not ended yet",
+                            "Đang dừng; lượt chạy chưa kết thúc",
                         ),
                         _ => label(
                             locale,
-                            "Stop requested; end not observed",
-                            "Đã yêu cầu dừng; chưa ghi nhận kết thúc",
+                            "Stop requested; the run has not ended yet",
+                            "Đã yêu cầu dừng; lượt chạy chưa kết thúc",
                         ),
                     };
                     list.child(
@@ -1997,11 +1983,7 @@ fn render_impl(
                 "Selection changed; no result shown",
                 "Đã đổi lựa chọn; không hiển thị kết quả",
             ),
-            _ => label(
-                locale,
-                "No Runtime receipt connected",
-                "Chưa có biên nhận thực thi được kết nối",
-            ),
+            _ => label(locale, "No run to show", "Chưa có lượt chạy để hiện"),
         };
         list = list.child(
             div()
@@ -2297,7 +2279,7 @@ mod tests {
         receipt.status.connection = Connection::Disconnected;
         assert_eq!(receipt.displayable_text(), (None, None));
         let status = status_label(Locale::En, &receipt);
-        assert_eq!(status, "Disconnected; final outcome unreported");
+        assert_eq!(status, "Connection lost; the result is not known");
     }
 
     #[test]

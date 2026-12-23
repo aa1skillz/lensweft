@@ -3,6 +3,8 @@
 
 const WIRE_DIPS: f32 = 2.;
 const MIN_JOIN_DIPS: f32 = 6.;
+const SELECTION_RING: f32 = 2.;
+pub(super) const CARD_RADIUS: f32 = super::metrics::CARD_RADIUS;
 
 // R4 supported native L1/L2 presentation. Camera extent and hit targets
 // never depend on these screen-size choices.
@@ -122,24 +124,24 @@ pub(super) fn grid(width: f32, height: f32, theme: super::Theme) -> gpui::Statef
         }))
 }
 
-/// Keep the outer border available for run status. In detail mode the
-/// selected rule replaces the hairline between title and data.
-pub(super) fn card_rule(
-    theme: super::Theme,
-    identity: &str,
-    selected: bool,
-    zoom: f32,
-) -> gpui::Div {
+/// Selection is a ring outside the card, so the card's own border stays free
+/// for the run state and nothing inside the card moves.
+pub(super) fn selection_ring(theme: super::Theme, identity: &str, zoom: f32) -> gpui::Div {
     use gpui::{InteractiveElement, Styled, div, px, rgb};
-    let selector = format!("r4-card-rule-{selected}-{identity}");
+    let selector = format!("flowchart-selection-{identity}");
     div()
         .debug_selector(move || selector)
         .absolute()
-        .left(px(1.))
-        .right(px(1.))
-        .bottom(px(if show_detail(zoom) { 21. * zoom } else { 1. }))
-        .h(px(if selected { 2. } else { 1. }))
-        .bg(rgb(if selected { theme.accent } else { theme.border }))
+        .inset(px(-SELECTION_RING - 1.))
+        .rounded(px(CARD_RADIUS * zoom + SELECTION_RING))
+        .border_2()
+        .border_color(rgb(theme.accent))
+}
+
+/// Lifts a card off the dotted canvas without a heavier border.
+pub(super) fn card_shadow(zoom: f32) -> Vec<gpui::BoxShadow> {
+    use gpui::{BoxShadow, hsla, px};
+    vec![BoxShadow::new(px(0.), px(1. * zoom), hsla(0., 0., 0., 0.08)).blur_radius(px(3. * zoom))]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

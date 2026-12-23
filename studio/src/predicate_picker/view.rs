@@ -49,8 +49,8 @@ impl Studio {
                         locale.label(Msg::Source("Text column", "Cột văn bản"))
                     ),
                     Msg::Source(
-                        "Choose the next authored text column.",
-                        "Chọn cột văn bản đã khai báo tiếp theo.",
+                        "Choose the next text column.",
+                        "Chọn cột văn bản tiếp theo.",
                     ),
                     Msg::Source(
                         "No other text column is available.",
@@ -76,7 +76,7 @@ impl Studio {
                         .label(Msg::Source("Add rule", "Thêm quy tắc"))
                         .to_owned(),
                     Msg::Source(
-                        "Keep this comparison as an authored rule.",
+                        "Keep this comparison as a rule.",
                         "Giữ phép so sánh này làm quy tắc.",
                     ),
                     if state.rule_drafts.len() >= 32 {
@@ -97,13 +97,10 @@ impl Studio {
                         .label(Msg::Source("Remove last rule", "Bỏ quy tắc cuối"))
                         .to_owned(),
                     Msg::Source(
-                        "Remove the last authored rule without changing the workflow.",
+                        "Remove the last rule without changing the workflow.",
                         "Bỏ quy tắc cuối mà không thay đổi quy trình.",
                     ),
-                    Msg::Source(
-                        "There are no authored rules to remove.",
-                        "Chưa có quy tắc để bỏ.",
-                    ),
+                    Msg::Source("There are no rules to remove.", "Chưa có quy tắc để bỏ."),
                 ),
                 Adjust::Destination => (
                     "native-predicate-destination",

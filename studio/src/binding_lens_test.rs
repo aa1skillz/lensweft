@@ -278,11 +278,11 @@ fn extract_json_declaration_in_data_lens_is_passive_and_uses_exact_id(cx: &mut T
     for (locale, copy) in [
         (
             Locale::En,
-            "Extract JSON value declares this variable as its output. No value was inspected.",
+            "Extract JSON value saves its result here. The value is not shown.",
         ),
         (
             Locale::Vi,
-            "Biến này được khai báo là đầu ra của bước Trích xuất giá trị JSON. Không đọc giá trị của biến.",
+            "Bước Trích xuất giá trị JSON lưu kết quả vào đây. Giá trị không được hiện.",
         ),
     ] {
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
@@ -411,11 +411,11 @@ fn imported_json_declaration_is_read_only_localized_and_current(cx: &mut TestApp
     for (locale, copy) in [
         (
             Locale::En,
-            "Parse JSON declares this variable as its output. No value was inspected.",
+            "Parse JSON saves its result here. The value is not shown.",
         ),
         (
             Locale::Vi,
-            "Biến này được khai báo là đầu ra của bước Phân tích JSON. Không đọc giá trị của biến.",
+            "Bước Phân tích JSON lưu kết quả vào đây. Giá trị không được hiện.",
         ),
     ] {
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));

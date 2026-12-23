@@ -197,7 +197,7 @@ impl Grid {
         };
         let heading = self
             .locale
-            .label(Msg::Source("Selected use", "Nơi sử dụng đã chọn"));
+            .label(Msg::Source("Selected use", "Nơi dùng đã chọn"));
         Some(format!("{heading} #{step} · {role} · {field}"))
     }
 

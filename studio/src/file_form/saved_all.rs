@@ -429,7 +429,7 @@ impl Studio {
                 .key_context("ActivateChoice")
                 .aria_label(binding_choice_label(name, &value, scope.as_deref()))
                 .child(div().flex_1().min_w_0().line_clamp(2).child(value))
-                .child(Icon::Right.glyph(theme.accent))
+                .child(field_anatomy::value_mark(scope.is_some(), theme))
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
                 .on_click(cx.listener(move |this, _, w, c| open(this, w, c)));
             panel = panel.child(

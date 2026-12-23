@@ -653,7 +653,7 @@ impl Studio {
                     .whitespace_nowrap()
                     .child(summary),
             )
-            .child(Icon::Right.glyph(theme.accent))
+            .child(file_form::field_anatomy::value_mark(false, theme))
             .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                 s.open_typed_condition(&pin, &target, w, c)
             }))

@@ -264,6 +264,38 @@ impl Studio {
                 }))
                 .on_click(c.listener(move |s, _, w, c| s.choose_run_tool(identity, tool, w, c)))
         });
+        // The report has its own Return to editing. The other views need one too.
+        let way_back = (panel.tools.chosen != Tool::Run).then(|| {
+            let back = panel.controls.back.clone();
+            let click = back.clone();
+            let key = back.clone();
+            let name = locale.label(Msg::Source("Return to editing", "Quay lại chỉnh sửa"));
+            button(theme, (ElementId::from(&back), "run-tool-back"))
+                .debug_selector(|| "run-tool-back".into())
+                .track_focus(&back)
+                .aria_label(name)
+                .ml_auto()
+                .px_2()
+                .text_color(rgb(theme.accent))
+                .child(name)
+                .on_click(c.listener(move |s, _, w, c| s.invoke_in_memory_back(&click, true, w, c)))
+                .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
+                    if event.keystroke.modifiers.modified() {
+                        return;
+                    }
+                    match event.keystroke.key.as_str() {
+                        "enter" | "space" if !event.is_held => {
+                            s.invoke_in_memory_back(&key, true, w, c);
+                        }
+                        "escape" if !event.is_held => {
+                            s.choose_run_tool(identity, Tool::Run, w, c);
+                        }
+                        _ => return,
+                    }
+                    w.prevent_default();
+                    c.stop_propagation();
+                }))
+        });
         Some(
             div()
                 .id("run-dock-tools")
@@ -279,6 +311,7 @@ impl Studio {
                 .border_b_1()
                 .border_color(rgb(theme.border))
                 .children(tabs)
+                .children(way_back)
                 .into_any_element(),
         )
     }
@@ -347,6 +380,7 @@ impl Studio {
             .child(body);
         let mut order = vec![panel.controls.reading.clone()];
         order.extend(links.iter().map(|(_, focus)| focus.clone()));
+        order.push(panel.controls.back.clone());
         let mut navigation = DockNavigation::new(order);
         navigation.rows = Some((panel.tools.scroll.clone(), links));
         Some((host.into_any_element(), navigation))
@@ -449,12 +483,7 @@ impl Studio {
                             }
                         }))
                 } else {
-                    run_rows::row(
-                        theme,
-                        ("run-problem", index),
-                        format!("run-problem-{index}"),
-                        name,
-                    )
+                    run_rows::row(("run-problem", index), format!("run-problem-{index}"), name)
                 };
                 row.child(Icon::Warning.glyph(tone))
                     .children(step.map(|step| {
@@ -517,11 +546,11 @@ impl Studio {
                 .unwrap_or_default()
         };
         let note = locale.label(if lenses.is_empty() {
-            Msg::Source("No variables are declared.", "Chưa khai báo biến nào.")
+            Msg::Source("No variables yet.", "Chưa có biến nào.")
         } else {
             Msg::Source(
-                "Authored bindings. Run values are under Run.",
-                "Liên kết đã soạn. Giá trị lượt chạy nằm ở tab Chạy.",
+                "Where the workflow uses each value. Results of a run are under Run.",
+                "Nơi quy trình dùng từng giá trị. Kết quả chạy nằm ở tab Chạy.",
             )
         });
         let mut rows = vec![run_rows::heading(theme, title, Some(note)).into_any_element()];
@@ -548,38 +577,33 @@ impl Studio {
                     .flatten()
                     .collect::<Vec<_>>()
                     .join(" · ");
-                    run_rows::row(
-                        theme,
-                        ("run-lens", index),
-                        format!("run-lens-{index}"),
-                        name,
-                    )
-                    .children(field.map(|field| {
-                        div()
-                            .flex_none()
-                            .w(px(140.))
-                            .truncate()
-                            .text_color(rgb(theme.muted))
-                            .child(field)
-                    }))
-                    .child(Icon::Variable.glyph(theme.muted))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(variable.name.clone()),
-                    )
-                    .child(run_rows::badge(theme, kind, theme.muted))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(uses),
-                    )
-                    .into_any_element()
+                    run_rows::row(("run-lens", index), format!("run-lens-{index}"), name)
+                        .children(field.map(|field| {
+                            div()
+                                .flex_none()
+                                .w(px(140.))
+                                .truncate()
+                                .text_color(rgb(theme.muted))
+                                .child(field)
+                        }))
+                        .child(Icon::Variable.glyph(theme.muted))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(variable.name.clone()),
+                        )
+                        .child(run_rows::badge(theme, kind, theme.muted))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(uses),
+                        )
+                        .into_any_element()
                 }),
         );
         rows.extend(more);

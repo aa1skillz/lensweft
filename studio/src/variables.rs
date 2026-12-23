@@ -2238,8 +2238,8 @@ impl Studio {
                                 .debug_selector(|| "variables-find-empty".into())
                                 .p_2()
                                 .child(locale.label(Msg::Source(
-                                    "No matching declaration",
-                                    "Không có khai báo phù hợp",
+                                    "No matching variable",
+                                    "Không có biến phù hợp",
                                 ))),
                         )
                     }),
@@ -2832,8 +2832,8 @@ impl Studio {
                             .aria_label(format!("{caption} · {}", variable.name))
                             .when(live_count.is_some(), |button| {
                                 button.aria_description(locale.label(Msg::Source(
-                                    "Columns are available only in this authoring session. No rows are read.",
-                                    "Các cột chỉ dùng trong phiên soạn thảo này. Không đọc hàng dữ liệu.",
+                                    "Columns are kept until you close this workflow. No rows are read.",
+                                    "Các cột được giữ đến khi bạn đóng quy trình này. Không đọc hàng dữ liệu.",
                                 )))
                             })
                             .text_size(px(metrics::CAPTION))
@@ -2909,8 +2909,8 @@ impl Studio {
                 })
                 .when(workflow_input && kind == Scalar::Integer, |item| {
                     item.aria_description(locale.label(Msg::Source(
-                        "Signed 64-bit Workflow Input declaration. No implicit conversion.",
-                        "Khai báo đầu vào quy trình số nguyên 64 bit có dấu. Không tự chuyển kiểu.",
+                        "A whole number given when the workflow runs. Text is not converted.",
+                        "Số nguyên được nhập khi chạy quy trình. Không tự đổi từ văn bản.",
                     )))
                 })
                 .when(kind == Scalar::List, |item| {
@@ -3032,8 +3032,8 @@ impl Studio {
                         div()
                             .text_size(px(metrics::CAPTION))
                             .child(locale.label(Msg::Source(
-                                "Review the authored declaration. No value is read or changed.",
-                                "Xem khai báo đã tạo. Không đọc hoặc thay đổi giá trị.",
+                                "Review this variable. No value is read or changed.",
+                                "Xem biến này. Không đọc hoặc thay đổi giá trị.",
                             ))),
                     )
             })
@@ -5394,10 +5394,7 @@ mod tests {
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     tree["gpui_focus"].as_str().is_some_and(|focused| {
                         tree["nodes"][focused]["aria"]["label"]
-                            == locale.label(Msg::Source(
-                                "Return to variable declaration",
-                                "Quay lại khai báo biến",
-                            ))
+                            == locale.label(Msg::Source("Back to the variable", "Quay lại biến"))
                     })
                 })
             };

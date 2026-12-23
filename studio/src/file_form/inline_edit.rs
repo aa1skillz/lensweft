@@ -192,6 +192,9 @@ impl Studio {
         };
         window.focus(&visit.focus(row, cx), cx);
         form.inline = Some(Box::new(visit));
+        // The last field's place says nothing about this one.
+        self.inline_bounds.set(None);
+        self.reveal_inline(window, cx);
         cx.notify();
     }
 
@@ -325,8 +328,13 @@ impl Studio {
 
     fn scroll_to_inline(&self, window: &mut Window) {
         if self.editing_inline()
-            && let Some(target) = self.inline_bounds.get()
+            && let Some(mut target) = self.inline_bounds.get()
         {
+            // The name above the field comes along, or a short window shows a
+            // value nobody can place.
+            let name = px(field_anatomy::HEADING_REACH);
+            target.origin.y -= name;
+            target.size.height += name;
             self.scroll_properties_to(target, window);
         }
     }

@@ -458,7 +458,10 @@ impl Studio {
         let revision = draft.document().revision();
         let source = draft.selected.clone()?;
         let pin = Rc::new(DraftPin::current(self)?);
-        let label = format!("Data Lens · {field_label}");
+        let label = format!(
+            "{} · {field_label}",
+            self.locale.label(Msg::Source("Where used", "Nơi sử dụng"))
+        );
         let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
             if !pin.matches(this)
                 || this.blocked(c)
@@ -647,10 +650,9 @@ impl Studio {
         let focus = offer.focus.clone();
         let click_focus = focus.clone();
         let click_paint = Rc::clone(&paint);
-        let back = self.locale.label(Msg::Source(
-            "Return to variable declaration",
-            "Quay lại khai báo biến",
-        ));
+        let back = self
+            .locale
+            .label(Msg::Source("Back to the variable", "Quay lại biến"));
         Some(
             button(theme, &offer.focus)
                 .debug_selector(|| "binding-lens-return-declaration".into())
@@ -1480,13 +1482,13 @@ impl Studio {
         let (selector, label, glyph) = if next {
             (
                 "binding-use-table-next-segment",
-                Msg::Source("Next authored uses", "Nơi sử dụng tiếp theo"),
+                Msg::Source("Next uses", "Nơi dùng tiếp theo"),
                 "›",
             )
         } else {
             (
                 "binding-use-table-previous-segment",
-                Msg::Source("Previous authored uses", "Nơi sử dụng trước"),
+                Msg::Source("Previous uses", "Nơi dùng trước"),
                 "‹",
             )
         };
@@ -1516,10 +1518,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let title = self.locale.label(Msg::Source(
-            "Authored binding-use table",
-            "Bảng nơi sử dụng đã khai báo",
-        ));
+        let title = self
+            .locale
+            .label(Msg::Source("Where the value is used", "Nơi dùng giá trị"));
         let back = self.locale.label(Msg::Back);
         let usable = self.binding_lens_table_ready(panel, cx);
         let may_navigate = usable && !self.variables_find_uses_is_open(&panel.lens);
@@ -1564,8 +1565,8 @@ impl Studio {
                 let mut subtitle = format!(
                     "{} · {}/{}",
                     self.locale.label(Msg::Source(
-                        "Read-only authored uses",
-                        "Chỉ xem nơi sử dụng đã khai báo"
+                        "Uses in this workflow, read only",
+                        "Nơi dùng trong quy trình, chỉ xem"
                     )),
                     table.shown,
                     panel.lens.total,
@@ -1623,7 +1624,7 @@ impl Studio {
                     })
                     .when(table.show_source, |dialog| {
                         let variable = &panel.lens.variable;
-                        let label = self.locale.label(Msg::Source("Declaration", "Khai báo"));
+                        let label = self.locale.label(Msg::Source("Variable details", "Chi tiết biến"));
                         let scope = self.locale.label(match variable.scope {
                             Scope::Local => Msg::Source("Local", "Cục bộ"),
                             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
@@ -1666,8 +1667,8 @@ impl Studio {
                                 .when_some(source_selected, |card, (index, row)| {
                                     let usage = &panel.lens.uses[index];
                                     let label = self.locale.label(Msg::Source(
-                                        "Selected authored use",
-                                        "Nơi sử dụng đã chọn",
+                                        "Selected use",
+                                        "Nơi dùng đã chọn",
                                     ));
                                     let location = usage.branch.map_or_else(
                                         || self.locale.label(Msg::DraftMain).to_owned(),
@@ -1693,8 +1694,8 @@ impl Studio {
                                     )
                                 })
                                 .child(self.locale.label(Msg::Source(
-                                    "Authored workflow metadata only. No runtime values.",
-                                    "Chỉ là siêu dữ liệu đã khai báo. Không có giá trị thực thi.",
+                                    "Shows how the workflow is set up, not values from a run.",
+                                    "Cho biết quy trình được thiết lập ra sao, không phải giá trị khi chạy.",
                                 ))),
                         )
                     })
@@ -2432,7 +2433,7 @@ impl Studio {
             .role(Role::Group)
             .aria_label(
                 self.locale
-                    .label(Msg::Source("Authored binding", "Liên kết đã khai báo")),
+                    .label(Msg::Source("Set in the workflow", "Đặt trong quy trình")),
             )
             .flex()
             .flex_col()
@@ -2528,8 +2529,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let title = self.locale.label(Msg::Source(
-            "Authored declaration",
-            "Khai báo trong quy trình",
+            "Variable in the workflow",
+            "Biến trong quy trình",
         ));
         let back_label = self
             .locale
@@ -2541,9 +2542,7 @@ impl Studio {
             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
             Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
         });
-        let field = self
-            .locale
-            .label(Msg::Source("Declaration ID", "ID khai báo"));
+        let field = self.locale.label(Msg::Source("Variable ID", "ID biến"));
         let back = &details.uses;
         let origin = &details.origin;
         let back_click = back.clone();
@@ -2767,8 +2766,8 @@ impl Studio {
             Msg::Source("Data Lens · Selected field", "Data Lens · Trường đã chọn")
         } else if expanded {
             Msg::Source(
-                "Data Lens · Authored uses",
-                "Data Lens · Nơi sử dụng đã khai báo",
+                "Data Lens · Everywhere it is used",
+                "Data Lens · Mọi nơi sử dụng",
             )
         } else {
             Msg::Source("Data Lens · Where used", "Data Lens · Nơi sử dụng")
@@ -2812,13 +2811,13 @@ impl Studio {
         );
         let caption = self.locale.label(if lens.branch_only() {
             Msg::Source(
-                "Supported draft fields · This branch",
-                "Trường hỗ trợ · Nhánh này",
+                "Fields that use it · This branch",
+                "Trường đang dùng · Nhánh này",
             )
         } else {
             Msg::Source(
-                "Supported draft fields · All branches",
-                "Trường hỗ trợ · Mọi nhánh",
+                "Fields that use it · All branches",
+                "Trường đang dùng · Mọi nhánh",
             )
         });
         let paged = panel.has_usage_pages();
@@ -2886,13 +2885,13 @@ impl Studio {
                     .aria_label(aria)
                     .aria_description(self.locale.label(if passive_find {
                         Msg::Source(
-                            "Use arrow keys to browse authored occurrences.",
+                            "Use the arrow keys to move through the list.",
                             "Dùng phím mũi tên để duyệt nơi sử dụng.",
                         )
                     } else {
                         Msg::Source(
-                            "Enter opens this exact authored field.",
-                            "Enter mở đúng trường đã khai báo này.",
+                            "Press Enter to open this field.",
+                            "Nhấn Enter để mở trường này.",
                         )
                     }))
                     .track_focus(&panel.rows[i])
@@ -2975,7 +2974,7 @@ impl Studio {
                             (Msg::Source("Dock Data Lens to selected field", "Gắn Data Lens vào trường đã chọn"),
                              Msg::Source("Dock", "Gắn"))
                         } else {
-                            (Msg::Source("Open full Data Lens for authored uses", "Mở Data Lens đầy đủ cho nơi sử dụng đã khai báo"),
+                            (Msg::Source("Open the full Data Lens", "Mở Data Lens đầy đủ"),
                              Msg::Source("Expand", "Mở rộng"))
                         };
                         let painted = panel.presentation_button.clone();
@@ -3126,8 +3125,8 @@ impl Studio {
             })
             .when(declared_extract, |dialog| {
                 let label = self.locale.label(Msg::Source(
-                    "Extract JSON value declares this variable as its output. No value was inspected.",
-                    "Biến này được khai báo là đầu ra của bước Trích xuất giá trị JSON. Không đọc giá trị của biến.",
+                    "Extract JSON value saves its result here. The value is not shown.",
+                    "Bước Trích xuất giá trị JSON lưu kết quả vào đây. Giá trị không được hiện.",
                 ));
                 dialog.child(
                     div()
@@ -3271,7 +3270,7 @@ impl Studio {
                         )
                     })
                     .when(current && panel.field_visit.is_some(), |footer| {
-                        let label = self.locale.label(Msg::Source("Declaration", "Khai báo"));
+                        let label = self.locale.label(Msg::Source("Variable details", "Chi tiết biến"));
                         let painted = panel.declaration_button.clone();
                         footer.child(
                             button(theme, &panel.declaration_button)
@@ -3300,8 +3299,8 @@ impl Studio {
                     )
                     .when_some(self.paired_field_for_panel(panel), |footer, offered| {
                         let label = self.locale.label(Msg::Source(
-                            "Paired field uses",
-                            "Nơi dùng trường ghép",
+                            "Other field",
+                            "Trường còn lại",
                         ));
                         let painted = panel.pair_button.clone();
                         footer.child(
@@ -3530,12 +3529,8 @@ mod use_table_tests {
             )
         };
         for (locale, viewport, next_label) in [
-            (Locale::En, size(px(1100.), px(780.)), "Next authored uses"),
-            (
-                Locale::Vi,
-                size(px(352.), px(320.)),
-                "Nơi sử dụng tiếp theo",
-            ),
+            (Locale::En, size(px(1100.), px(780.)), "Next uses"),
+            (Locale::Vi, size(px(352.), px(320.)), "Nơi dùng tiếp theo"),
         ] {
             let (studio, test) =
                 cx.add_window_view(|w, app| Studio::with_preferences(w, app, Err(())));
@@ -3942,7 +3937,7 @@ mod use_table_tests {
                     let rows = authored_use_table_rows(&panel.lens, locale, 0).unwrap();
                     let row = &rows[index];
                     assert_eq!(table.table.selected_id(app), Some(row.id));
-                    let heading = locale.label(Msg::Source("Selected use", "Nơi sử dụng đã chọn"));
+                    let heading = locale.label(Msg::Source("Selected use", "Nơi dùng đã chọn"));
                     format!(
                         "{heading} #{} · {:?} · {:?}",
                         row.ordinal, row.role, row.field
@@ -6045,8 +6040,8 @@ mod lens_branch_scope_test {
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 let label = locale.label(Msg::Source(
-                    "No matching authored uses in this scope",
-                    "Không tìm thấy nơi sử dụng trong phạm vi này",
+                    "No matching uses here",
+                    "Không có nơi dùng phù hợp ở đây",
                 ));
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                     node["aria"]["role"] == "Status" && node["aria"]["label"] == label
@@ -6885,8 +6880,7 @@ mod lens_branch_scope_test {
                 test.update(|w, app| {
                     let s = studio.read(app);
                     assert!(s.binding_lens.as_ref().unwrap().finder.is_some());
-                    let label =
-                        locale.label(Msg::Source("Matching occurrences", "Các nơi dùng phù hợp"));
+                    let label = locale.label(Msg::Source("Matching uses", "Các nơi dùng phù hợp"));
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     let nodes = tree["nodes"].as_object().unwrap();

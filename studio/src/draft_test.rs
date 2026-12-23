@@ -1705,19 +1705,13 @@ impl Studio {
                 (
                     "test-observed-next",
                     locale.label(Msg::Source("Next", "Tiếp")),
-                    locale.label(Msg::Source(
-                        "Next observed result",
-                        "Kết quả quan sát tiếp theo",
-                    )),
+                    locale.label(Msg::Source("Next result", "Kết quả tiếp theo")),
                 )
             } else {
                 (
                     "test-observed-previous",
                     locale.label(Msg::Source("Previous", "Trước")),
-                    locale.label(Msg::Source(
-                        "Previous observed result",
-                        "Kết quả quan sát trước",
-                    )),
+                    locale.label(Msg::Source("Previous result", "Kết quả trước")),
                 )
             };
             button(
