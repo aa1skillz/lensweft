@@ -680,10 +680,18 @@ impl Studio {
     }
 
     pub(super) fn remember_workflow(&mut self) {
+        self.remember_opened(None);
+    }
+
+    pub(super) fn remember_opened(&mut self, relocated_from: Option<&Path>) {
         let Some(path) = self.document.path() else {
             return;
         };
-        self.change_recents(RecentEdit::Visit(&path.to_owned(), RecentHistory::now()));
+        self.change_recents(RecentEdit::Visit(
+            &path.to_owned(),
+            RecentHistory::now(),
+            relocated_from,
+        ));
     }
 
     pub(super) fn install_recents(&mut self, entries: Recents) {
@@ -1471,7 +1479,8 @@ impl Studio {
                             let Some(held) = visit.borrow_mut().take() else {
                                 return;
                             };
-                            if !this.load_file_with_outcome(path, w, c) {
+                            let old = if relocate { failed.as_deref() } else { None };
+                            if !this.load_recent_or_file(path, old, w, c) {
                                 this.restore_manager_open_visit(
                                     held,
                                     &caller,
@@ -1480,11 +1489,6 @@ impl Studio {
                                     w,
                                     c,
                                 );
-                            } else if relocate
-                                && let Some(old) = failed
-                                && this.document.path() != Some(old.as_path())
-                            {
-                                this.change_recents(RecentEdit::Forget(&[old]));
                             }
                         },
                         ReplacementRecovery::PromptOrSaveAsNoCommit(Box::new(
@@ -3752,8 +3756,7 @@ impl Studio {
                             )
                             .on_click(cx.listener(move |this, _, w, c| {
                                 this.choose_workspace_control(i, &painted, Some(&intent), w, c)
-                            }))
-                            ;
+                            }));
                         if !recent && !clear { return row.into_any_element(); }
                         let button = |action| self.recent_button(action, state.controls[i].clone(), i, theme, cx);
                         div().w_full().flex().flex_none().items_center().gap_2()

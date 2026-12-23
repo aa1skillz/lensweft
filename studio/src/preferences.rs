@@ -206,19 +206,19 @@ fn recents(data: &Value) -> Result<Recents, Access> {
 }
 
 pub(super) enum RecentEdit<'a> {
-    Visit(&'a Path, u64),
+    Visit(&'a Path, u64, Option<&'a Path>),
     Forget(&'a [PathBuf]),
 }
 
 impl RecentEdit<'_> {
     pub(super) fn apply(&self, entries: &mut Recents) {
         match self {
-            Self::Visit(path, time) => {
+            Self::Visit(path, time, relocated_from) => {
                 let newest = entries
                     .iter()
                     .find(|(p, _)| p == path)
                     .map_or(*time, |(_, old)| (*old).max(*time));
-                entries.retain(|(p, _)| p != path);
+                entries.retain(|(p, _)| p != path && Some(p.as_path()) != *relocated_from);
                 entries.insert(0, (path.to_path_buf(), newest));
                 entries.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
                 entries.truncate(workflow_manager::RECENT_LIMIT);
@@ -469,7 +469,11 @@ impl Store {
         let mut data = latest.data.clone();
         data["recents"] = serde_json::to_value(&entries).map_err(|_| Access::Failed)?;
         recents(&data).map_err(|_| Access::Failed)?;
-        let unchanged = self.baseline == latest.baseline;
+        let mut comparable = self.data.clone();
+        if let Some(history) = latest.data.get("recents") {
+            comparable["recents"] = history.clone();
+        }
+        let unchanged = comparable == latest.data;
         latest.commit_locked(data, |stage, bytes| stage.write_all(bytes))?;
         // Keep optimistic conflict detection for unrelated preference edits.
         if unchanged {

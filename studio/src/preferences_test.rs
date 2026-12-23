@@ -897,7 +897,7 @@ fn recent_store_refuses_invalid_future_oversized_and_unreadable_snapshots() {
             Ok(mut store) => {
                 assert_eq!(store.access, expected);
                 assert_eq!(
-                    store.edit_recents(&RecentEdit::Visit(&visit, 1)),
+                    store.edit_recents(&RecentEdit::Visit(&visit, 1, None)),
                     Err(expected)
                 );
             }
@@ -923,19 +923,23 @@ fn concurrent_recent_writers_merge_latest_time_and_do_not_resurrect_removed_path
     std::thread::scope(|scope| {
         scope.spawn(|| {
             barrier.wait();
-            a.edit_recents(&RecentEdit::Visit(&north, 30)).unwrap();
+            a.edit_recents(&RecentEdit::Visit(&north, 30, None))
+                .unwrap();
         });
         barrier.wait();
-        b.edit_recents(&RecentEdit::Visit(&south, 20)).unwrap();
+        b.edit_recents(&RecentEdit::Visit(&south, 20, None))
+            .unwrap();
     });
     let both = vec![(north.clone(), 30), (south.clone(), 20)];
     assert_eq!(recents(&open().data).unwrap(), both);
     assert_eq!(
-        b.edit_recents(&RecentEdit::Visit(&north, 10)).unwrap(),
+        b.edit_recents(&RecentEdit::Visit(&north, 10, None))
+            .unwrap(),
         both
     );
     a.edit_recents(&RecentEdit::Forget(std::slice::from_ref(&north)))
         .unwrap();
-    b.edit_recents(&RecentEdit::Visit(&south, 40)).unwrap();
+    b.edit_recents(&RecentEdit::Visit(&south, 40, None))
+        .unwrap();
     assert_eq!(recents(&open().data).unwrap(), [(south, 40)]);
 }

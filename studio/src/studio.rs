@@ -1209,6 +1209,16 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.load_recent_or_file(path, None, window, cx)
+    }
+
+    fn load_recent_or_file(
+        &mut self,
+        path: PathBuf,
+        relocated_from: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match Document::open(path) {
             Ok(document) => {
                 let title = document.title();
@@ -1219,7 +1229,7 @@ impl Studio {
                     }
                 };
                 self.replace_document(document, status, window, cx);
-                self.remember_workflow();
+                self.remember_opened(relocated_from);
                 true
             }
             Err(error) => {

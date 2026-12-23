@@ -6449,7 +6449,7 @@ fn manager_restart_remove_and_clear_only_change_device_history(app: &mut TestApp
         let mut store = Store::load(prefs.clone()).unwrap();
         for (i, path) in paths.iter().enumerate() {
             store
-                .edit_recents(&RecentEdit::Visit(path, (60 + i as u64) * 60_000_000))
+                .edit_recents(&RecentEdit::Visit(path, (60 + i as u64) * 60_000_000, None))
                 .unwrap();
         }
         drop(store);
