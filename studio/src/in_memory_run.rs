@@ -26,6 +26,8 @@ struct DockNavigation {
     additional_focus: Vec<FocusHandle>,
     /// Focusable children of a scrolled view, by child index.
     rows: Option<(ScrollHandle, Vec<(usize, FocusHandle)>)>,
+    /// Controls at any depth of a scrolled view, by painted place.
+    placed: Option<(ScrollHandle, Vec<run_results::Placed>)>,
 }
 
 impl DockNavigation {
@@ -34,6 +36,7 @@ impl DockNavigation {
             order,
             additional_focus: Vec::new(),
             rows: None,
+            placed: None,
         }
     }
 }
@@ -1200,6 +1203,42 @@ impl Studio {
         c.notify();
     }
 
+    /// Open, turn or close a page of this exact report. Reads nothing new:
+    /// the values were already published to this visit.
+    fn invoke_in_memory_page(
+        &mut self,
+        identity: RunIdentity,
+        step: run_results::PageStep,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        if !w.is_window_active()
+            || !painted.is_rendered(w)
+            || !self
+                .in_memory
+                .as_ref()
+                .is_some_and(|panel| panel.current(self) && !panel.compact(w))
+        {
+            return;
+        }
+        let Some(panel) = self.in_memory.as_mut() else {
+            return;
+        };
+        let Some(report) = panel
+            .active
+            .as_ref()
+            .filter(|active| active.identity == identity && !active.requested_stop)
+            .and_then(|active| active.report.as_ref())
+        else {
+            return;
+        };
+        if let Some(focus) = panel.controls.turn(step, painted, report) {
+            w.focus(&focus, c);
+            c.notify();
+        }
+    }
+
     /// Callers prove the painted control first: the setup's own Run, or Run
     /// again on the report this visit just replaced.
     fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
@@ -1416,6 +1455,7 @@ impl Studio {
                 .document
                 .editable()
                 .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
+            panel.controls.offer_outputs(&finished.outputs, c);
             active.report = Some(finished);
             w.focus(
                 if compact {
@@ -1814,6 +1854,7 @@ impl Studio {
             mut order,
             mut additional_focus,
             rows,
+            placed,
         } = navigation;
         let tools_shown = panel.tools_shown(window);
         if tools_shown {
@@ -1836,6 +1877,7 @@ impl Studio {
             .and_then(|active| Some((active, active.summary.as_ref()?, active.report.as_ref()?)))
             .filter(|_| {
                 panel.controls.section == run_results::NativeTab::Summary
+                    && !panel.controls.reading_output()
                     && panel.tool(window) == tools::Tool::Run
             })
             .map(|(active, summary, report)| {
@@ -2268,6 +2310,11 @@ impl Studio {
                     {
                         scroll.scroll_to_item(*index);
                     }
+                    if let Some((scroll, places)) = &placed
+                        && let Some(place) = places.iter().find(|place| &place.focus == focus)
+                    {
+                        place.reveal(scroll, w);
+                    }
                     w.focus(focus, c);
                     w.prevent_default();
                     c.stop_propagation();
@@ -2411,12 +2458,14 @@ impl Studio {
             let back = panel.controls.back.clone();
             let tab = panel.controls.tab_focus(panel.controls.section).clone();
             let all_tabs = panel.controls.sections.clone();
+            let placed = panel.controls.placed();
             let tab_owner = c.entity().downgrade();
             let report_identity = active.identity;
-            let summary = active
-                .summary
-                .as_ref()
-                .filter(|_| panel.controls.section == run_results::NativeTab::Summary);
+            let reading_output = panel.controls.reading_output();
+            let page_owner = c.entity().downgrade();
+            let summary = active.summary.as_ref().filter(|_| {
+                !reading_output && panel.controls.section == run_results::NativeTab::Summary
+            });
             let summary_focus: Vec<_> = summary
                 .into_iter()
                 .flat_map(|summary| summary.steps.iter())
@@ -2459,6 +2508,11 @@ impl Studio {
                         .map(run_summary::Summary::titles)
                         .unwrap_or_default(),
                     inline_back: f32::from(window.viewport_size().width) >= 620.,
+                    on_page: Rc::new(move |step, painted, w, c| {
+                        let _ = page_owner.update(c, |s, c| {
+                            s.invoke_in_memory_page(report_identity, step, painted, w, c)
+                        });
+                    }),
                 },
                 &panel.controls,
                 (l, theme),
@@ -2480,13 +2534,21 @@ impl Studio {
                 panel,
                 report_view.into_any_element(),
                 DockNavigation {
-                    order: vec![tab, reading]
-                        .into_iter()
-                        .chain(summary_focus)
-                        .chain(Some(back))
-                        .collect(),
+                    order: if reading_output {
+                        panel.controls.reader_order()
+                    } else {
+                        vec![tab, reading]
+                            .into_iter()
+                            .chain(summary_focus)
+                            .chain(placed.iter().map(|place| place.focus.clone()))
+                            .collect()
+                    }
+                    .into_iter()
+                    .chain(Some(back))
+                    .collect(),
                     additional_focus: all_tabs.to_vec(),
                     rows: None,
+                    placed: Some((panel.controls.scroll.clone(), placed)),
                 },
                 None,
             );
@@ -2799,6 +2861,7 @@ mod tests {
 
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
+    include!("in_memory_run_reader_test.rs");
 
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
