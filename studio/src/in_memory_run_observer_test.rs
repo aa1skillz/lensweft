@@ -34,12 +34,12 @@ fn trims(count: usize, source: Input) -> Draft {
 }
 
 #[cfg(test)]
-fn open_setup<'a>(
-    app: &'a mut TestAppContext,
+fn open_setup(
+    app: &mut TestAppContext,
     draft: Draft,
     locale: Locale,
     (width, height): (f32, f32),
-) -> (Entity<Studio>, &'a mut VisualTestContext) {
+) -> (Entity<Studio>, &mut VisualTestContext) {
     let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     test.simulate_resize(size(px(width), px(height)));
     test.simulate_accessibility_activation();

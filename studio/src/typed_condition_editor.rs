@@ -981,7 +981,7 @@ mod tests {
                     return;
                 }
                 let step = if target.y < view.top() { 24. } else { -24. };
-                test.simulate_event(gpui::ScrollWheelEvent {
+                test.simulate_event(gpui::ScrollEvent {
                     position: view.center(),
                     delta: gpui::ScrollDelta::Pixels(point(px(0.), px(step))),
                     ..Default::default()

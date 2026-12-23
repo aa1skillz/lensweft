@@ -1,11 +1,11 @@
 /// Open a window on `draft` and run it to its report.
 #[cfg(test)]
-fn run_draft<'a>(
-    app: &'a mut TestAppContext,
+fn run_draft(
+    app: &mut TestAppContext,
     draft: Draft,
     (locale, dark): (Locale, bool),
     (width, height): (f32, f32),
-) -> (Entity<Studio>, &'a mut VisualTestContext) {
+) -> (Entity<Studio>, &mut VisualTestContext) {
     let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
     test.simulate_resize(size(px(width), px(height)));
     test.simulate_accessibility_activation();
@@ -48,7 +48,9 @@ fn long_outputs_open_in_a_paged_keyboard_reader(app: &mut TestAppContext) {
     let long_text = format!("đầu tiên\n{}cuối cùng", "Đơn hàng số 2026 ".repeat(200));
     let long_json = format!(
         "[{}\"json_tail\"]",
-        (0..70).map(|i| format!("{{\"row\":{i}}},")).collect::<String>()
+        (0..70)
+            .map(|i| format!("{{\"row\":{i}}},"))
+            .collect::<String>()
     );
     for (locale, dark, bounds) in [
         (Locale::En, false, (1440., 900.)),
