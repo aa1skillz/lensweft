@@ -122,7 +122,7 @@ mod run_files_journey {
         settle(cx);
     }
 
-    fn author(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
+    fn author_read(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
         keys(cx, "a");
         cx.simulate_input("csv.read");
         settle(cx);
@@ -139,7 +139,10 @@ mod run_files_journey {
             assert!(s.picker.is_none(), "Read CSV is added");
             assert_eq!(s.document.editable().unwrap().document().body().len(), 1);
         });
+    }
 
+    fn author(studio: &Entity<Studio>, cx: &mut VisualTestContext, path: &str) {
+        author_read(studio, cx, path);
         studio.update_in(cx, |s, w, c| s.open_variables(w, c));
         settle(cx);
         click(cx, "define-columns-raw");
@@ -150,29 +153,7 @@ mod run_files_journey {
         }
         click(cx, "schema-apply");
         keys(cx, "escape");
-
-        offer(cx, "data.filter", "picker-filter-authorized");
-        click(cx, "native-predicate-operator");
-        type_into(cx, "native-predicate-text", "South");
-        for control in [
-            "native-predicate-add-rule",
-            "native-predicate-destination",
-            "native-predicate-submit",
-            "native-predicate-submit",
-        ] {
-            click(cx, control);
-        }
-
-        offer(cx, "data.sort", "picker-sort-authorized");
-        for control in [
-            "sort-picker-add-key",
-            "sort-picker-destination",
-            "sort-picker-destination",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            click(cx, control);
-        }
+        author_filter_and_sort(cx);
 
         offer(cx, "data.group", "picker-group-authorized");
         click(cx, "native-grouping-add-key");
@@ -208,6 +189,33 @@ mod run_files_journey {
             ],
             "each new step reads the table of the step before it"
         );
+    }
+
+    /// Rows whose Region is not South, by Region. Needs `Region` as the first
+    /// defined column of `raw`.
+    fn author_filter_and_sort(cx: &mut VisualTestContext) {
+        offer(cx, "data.filter", "picker-filter-authorized");
+        click(cx, "native-predicate-operator");
+        type_into(cx, "native-predicate-text", "South");
+        for control in [
+            "native-predicate-add-rule",
+            "native-predicate-destination",
+            "native-predicate-submit",
+            "native-predicate-submit",
+        ] {
+            click(cx, control);
+        }
+
+        offer(cx, "data.sort", "picker-sort-authorized");
+        for control in [
+            "sort-picker-add-key",
+            "sort-picker-destination",
+            "sort-picker-destination",
+            "sort-picker-submit",
+            "sort-picker-submit",
+        ] {
+            click(cx, control);
+        }
     }
 
     fn setup(cx: &mut VisualTestContext) {
@@ -632,4 +640,6 @@ mod run_files_journey {
             }
         }
     }
+
+    include!("saved_columns_test.rs");
 }

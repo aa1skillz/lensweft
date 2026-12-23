@@ -556,6 +556,7 @@ mod tests {
             terminal: Terminal::Succeeded,
             rejected_node: None,
             refused_file: None,
+            refused_column: None,
             events: vec![
                 Event {
                     node: condition.clone(),

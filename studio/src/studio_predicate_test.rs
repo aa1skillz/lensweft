@@ -6,7 +6,9 @@ use lensweft_editor::{
     HistoryStateId,
     workflow::{
         OpenedWorkflow,
-        column_identity::authoring_provider::{MetadataError, NativePredicateOperation},
+        column_identity::authoring_provider::{
+            ColumnId, ColumnSpec, MetadataError, NativePredicateOperation,
+        },
         decode,
     },
 };
@@ -106,6 +108,11 @@ fn fixture(cx: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut Vis
     cx.simulate_keystrokes("alt-i");
     settle(cx);
     (studio, cx)
+}
+
+/// What a step saves for one defined column: its identity, then its name.
+fn saved_token((id, spec): &(ColumnId, ColumnSpec)) -> String {
+    format!("{}:{}", id.as_str(), spec.caption)
 }
 
 fn define(cx: &mut VisualTestContext) {
@@ -282,12 +289,12 @@ fn native_filter_and_validate_define_stage_save_undo_and_cold_open_exact_wire(
                 let rules = binding["value"]["value"]["all"].as_array().unwrap();
                 assert_eq!(rules.len(), 2);
                 for (rule, (column, op, text)) in rules.iter().zip([
-                    (&second.0, "starts_with", FIRST_TEXT),
-                    (&first.0, "contains", SECOND_TEXT),
+                    (second, "starts_with", FIRST_TEXT),
+                    (first, "contains", SECOND_TEXT),
                 ]) {
                     assert_eq!(rule["column"]["table_id"], "source");
                     assert_eq!(rule["column"]["schema_revision"], schema_revision);
-                    assert_eq!(rule["column"]["column_id"], column.as_str());
+                    assert_eq!(rule["column"]["column_id"], saved_token(column));
                     assert_eq!(rule["op"], op);
                     assert_eq!(rule["text"], text);
                 }
@@ -726,7 +733,7 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
         let seed = studio.read_with(cx, |s, _| {
             s.begin_define_columns(&Id::new("source").unwrap()).unwrap()
         });
-        let order = [seed.columns[1].0.as_str(), seed.columns[0].0.as_str()];
+        let order = [1, 0].map(|index| saved_token(&seed.columns[index]));
         exit(cx);
 
         let open = |cx: &mut VisualTestContext| {

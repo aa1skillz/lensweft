@@ -11,7 +11,7 @@ use std::{collections::HashSet, rc::Rc};
 
 #[path = "variables/schema_columns.rs"]
 mod schema_columns;
-use schema_columns::{DEFINE_COLUMNS, SchemaColumns};
+use schema_columns::{DEFINE_COLUMNS, SAVED_WITH_STEPS, SchemaColumns};
 
 use super::{
     ActivateChoice, DraftPin, Phase, Picker, Studio,
@@ -2765,7 +2765,10 @@ impl Studio {
             let id = variable.id.clone();
             let title = format!("{} · {}", variable.name, type_label(variable.ty));
             let selected = form.selected == i;
-            let schema_table = parked.is_none().then(|| self.variable_schema_target(form, i).cloned()).flatten();
+            let schema_table = parked
+                .is_none()
+                .then(|| self.variable_schema_target(form, i).cloned())
+                .flatten();
             div()
                 .id(format!("local-variable-{}", id.as_str()))
                 .debug_selector(move || format!("variable-lens-{i}"))
@@ -2819,10 +2822,8 @@ impl Studio {
                     let live_count = selected
                         .then(|| self.live_input_schema_column_count(&table))
                         .flatten();
-                    let caption = live_count.map_or_else(
-                        || define.to_owned(),
-                        |count| format!("{review} · {count}"),
-                    );
+                    let caption = live_count
+                        .map_or_else(|| define.to_owned(), |count| format!("{review} · {count}"));
                     let control = format!("define-columns-{}", table.as_str());
                     let painted = form.schema_trigger.clone();
                     row.child(
@@ -2831,17 +2832,16 @@ impl Studio {
                             .when(selected, |button| button.track_focus(&form.schema_trigger))
                             .aria_label(format!("{caption} · {}", variable.name))
                             .when(live_count.is_some(), |button| {
-                                button.aria_description(locale.label(Msg::Source(
-                                    "Columns are available only in this authoring session. No rows are read.",
-                                    "Các cột chỉ dùng trong phiên soạn thảo này. Không đọc hàng dữ liệu.",
-                                )))
+                                button.aria_description(locale.label(SAVED_WITH_STEPS))
                             })
                             .text_size(px(metrics::CAPTION))
                             .px_2()
                             .child(
                                 div()
                                     .when(live_count.is_some(), |status| {
-                                        status.debug_selector(|| "variables-schema-defined-count".into())
+                                        status.debug_selector(|| {
+                                            "variables-schema-defined-count".into()
+                                        })
                                     })
                                     .child(caption),
                             )
@@ -2851,9 +2851,11 @@ impl Studio {
                             })),
                     )
                 })
-                .when(parked.is_none(), |row| row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.inspect_variable_row(i, Some(&id), window, cx);
-                })))
+                .when(parked.is_none(), |row| {
+                    row.on_click(cx.listener(move |this, _, window, cx| {
+                        this.inspect_variable_row(i, Some(&id), window, cx);
+                    }))
+                })
         });
         let scopes = SCOPES.into_iter().enumerate().map(|(i, scope)| {
             let (id, label) = if scope == Scope::Input {

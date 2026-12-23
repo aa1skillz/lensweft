@@ -14,6 +14,10 @@ use super::super::{
 };
 use super::*;
 
+#[path = "schema_columns/from_file.rs"]
+mod from_file;
+use from_file::{FROM_FILE, FROM_FILE_HINT, FromFile};
+
 pub(super) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
 const CAPTION: Msg = Msg::Source("Column name", "Tên cột");
 const ADD: Msg = Msg::Source("Add column", "Thêm cột");
@@ -23,13 +27,17 @@ const DOWN: Msg = Msg::Source("Move column down", "Đưa cột xuống");
 const NULLABLE: Msg = Msg::Source("Allow null", "Cho phép null");
 const RESET_FIELDS: Msg = Msg::Source("Reset fields", "Đặt lại thuộc tính");
 const UNDO: Msg = Msg::Source("Undo column change", "Hoàn tác thay đổi cột");
-const UNSAVED: Msg = Msg::Source(
-    "Columns are available only in this authoring session; no rows are read.",
-    "Các cột chỉ dùng được trong phiên soạn thảo này; không đọc hàng dữ liệu.",
+pub(super) const SAVED_WITH_STEPS: Msg = Msg::Source(
+    "Each step saves the names of the columns it uses. No rows are kept.",
+    "Mỗi bước lưu tên các cột mà nó dùng. Không giữ hàng dữ liệu.",
 );
 const KEEP_ONE_COLUMN: Msg = Msg::Source(
-    "Keep at least one column. Session only; no rows are read.",
-    "Giữ ít nhất một cột. Chỉ dùng trong phiên; không đọc hàng dữ liệu.",
+    "Keep at least one column. No rows are kept.",
+    "Giữ ít nhất một cột. Không giữ hàng dữ liệu.",
+);
+const LONG_NAME: Msg = Msg::Source(
+    "A name over 80 bytes is not saved with its steps. Define the columns again after reopening.",
+    "Tên dài quá 80 byte không được lưu cùng bước. Sau khi mở lại, hãy khai báo lại cột.",
 );
 
 struct ColumnDraft {
@@ -98,6 +106,9 @@ pub(super) struct SchemaColumns {
     undo: FocusHandle,
     apply: FocusHandle,
     cancel: FocusHandle,
+    header: Option<lensweft_runtime::runtime_v1::TableHeader>,
+    from_file_focus: FocusHandle,
+    from_file: FromFile,
     can_undo: bool,
     scroll: ScrollHandle,
     _bounds_watch: Subscription,
@@ -107,6 +118,7 @@ pub(super) struct SchemaColumns {
 impl SchemaColumns {
     fn new(
         seed: DefineColumnsSeed,
+        header: Option<lensweft_runtime::runtime_v1::TableHeader>,
         title: String,
         theme: Theme,
         locale: crate::catalog::Locale,
@@ -153,6 +165,9 @@ impl SchemaColumns {
             undo: focus(),
             apply: focus(),
             cancel: focus(),
+            header,
+            from_file_focus: focus(),
+            from_file: FromFile::Idle,
             can_undo: seed.can_undo,
             scroll: ScrollHandle::new(),
             _bounds_watch: bounds_watch,
@@ -241,6 +256,7 @@ enum SchemaAction {
     Remove(Rc<()>),
     ResetFields(Rc<()>, ColumnSpec),
     Add,
+    FromFile,
     Undo,
     Apply,
     Cancel,
@@ -271,6 +287,7 @@ impl Studio {
             .map(|variable| variable.name.clone());
         let Some(title) = title else { return };
         let seed = self.begin_define_columns(table);
+        let header = self.header_of(table);
         let theme = self.theme();
         let locale = self.locale;
         let form = self.variables.as_mut().expect("checked Variables");
@@ -282,7 +299,7 @@ impl Studio {
                 return;
             }
         };
-        let editor = SchemaColumns::new(seed, title, theme, locale, window, cx);
+        let editor = SchemaColumns::new(seed, header, title, theme, locale, window, cx);
         form.selected = index;
         form.scroll.scroll_to_item(index);
         form.error = None;
@@ -392,6 +409,7 @@ impl Studio {
         };
         match action {
             SchemaAction::Cancel => return self.close_schema_columns(token, window, cx),
+            SchemaAction::FromFile => return self.choose_header_file(token, window, cx),
             SchemaAction::Apply | SchemaAction::Undo => {
                 let request = Rc::clone(&editor.request);
                 let result = match action {
@@ -429,6 +447,8 @@ impl Studio {
             .and_then(|f| f.schema_columns.as_mut())
             .expect("checked schema draft");
         editor.error = None;
+        // An edit also drops the answer of a file dialog that is still open.
+        editor.from_file = FromFile::Idle;
         match action {
             SchemaAction::Select(token) => {
                 let Some(i) = editor
@@ -621,6 +641,9 @@ impl Studio {
             if form.rows.len() < MAX_SESSION_SCHEMA_COLUMNS {
                 controls.push(form.add.clone());
             }
+            if form.header.is_some() {
+                controls.push(form.from_file_focus.clone());
+            }
             if form.can_undo && !form.dirty(cx) {
                 controls.push(form.undo.clone());
             }
@@ -756,10 +779,12 @@ impl Studio {
                     .when(keep_one_column, |notice| {
                         notice.debug_selector(|| "schema-keep-one-column".into())
                     })
-                    .child(locale.label(if keep_one_column {
+                    .child(locale.label(if editor.has_unsaved_name(cx) {
+                        LONG_NAME
+                    } else if keep_one_column {
                         KEEP_ONE_COLUMN
                     } else {
-                        UNSAVED
+                        SAVED_WITH_STEPS
                     })),
             )
             .child(
@@ -856,6 +881,7 @@ impl Studio {
                         ),
                 )
             })
+            .children(self.header_file_state(editor, theme, px(54.)))
             .when_some(editor.error, |body, error| {
                 let error = locale.label(error);
                 body.child(
@@ -871,6 +897,17 @@ impl Studio {
                 crate::ui::dialog::footer()
                     .when(editor.rows.len() < MAX_SESSION_SCHEMA_COLUMNS, |row| {
                         row.child(footer("schema-add", ADD, &editor.add, SchemaAction::Add))
+                    })
+                    .when(editor.header.is_some(), |row| {
+                        row.child(
+                            footer(
+                                "schema-from-file",
+                                FROM_FILE,
+                                &editor.from_file_focus,
+                                SchemaAction::FromFile,
+                            )
+                            .aria_description(locale.label(FROM_FILE_HINT)),
+                        )
                     })
                     .when(editor.can_undo && !editor.dirty(cx), |row| {
                         row.child(footer(

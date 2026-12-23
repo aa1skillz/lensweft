@@ -1264,13 +1264,13 @@ fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
         Failure::File(error) => file_message(error, locale),
         Failure::UnknownColumn => label(
             locale,
-            "This step uses columns that this session does not know. Define the columns of its table, then choose them in the step again.",
-            "Bước này dùng các cột mà phiên hiện tại không biết. Hãy khai báo cột của bảng rồi chọn lại cột trong bước.",
+            "This step was saved without the names of its columns. Define the columns of its table, then choose them in the step again.",
+            "Bước này được lưu mà không có tên cột. Hãy khai báo cột của bảng rồi chọn lại cột trong bước.",
         ),
         Failure::MissingColumn => label(
             locale,
-            "The table has no text column with the name this step uses. Compare the header of the file with the defined columns.",
-            "Bảng không có cột văn bản mang tên mà bước này dùng. Hãy so tiêu đề của tệp với các cột đã khai báo.",
+            "The table has no text column with exactly the name this step uses. Choose the right file, correct its header, or change the column in the step.",
+            "Bảng không có cột văn bản mang đúng tên mà bước này dùng. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
         ),
         Failure::ColumnCollision => label(
             locale,
@@ -1406,12 +1406,24 @@ fn native_report_details(
             node.as_str()
         ));
     }
-    if let Some(path) = &report.refused_file {
-        let text = format!("{}: {}", label(locale, "File", "Tệp"), readable(path));
+    for (key, name, refused) in [
+        (
+            "run-results-refused-file",
+            label(locale, "File", "Tệp"),
+            &report.refused_file,
+        ),
+        (
+            "run-results-refused-column",
+            label(locale, "Column", "Cột"),
+            &report.refused_column,
+        ),
+    ] {
+        let Some(refused) = refused else { continue };
+        let text = format!("{name}: {}", readable(refused));
         details = details.child(
             div()
-                .id("run-results-refused-file")
-                .debug_selector(|| "run-results-refused-file".into())
+                .id(key)
+                .debug_selector(move || key.into())
                 .role(Role::Label)
                 .aria_label(text.clone())
                 .whitespace_normal()
@@ -2148,6 +2160,7 @@ mod tests {
                     terminal,
                     rejected_node: None,
                     refused_file: None,
+                    refused_column: None,
                     events: vec![],
                     outputs: vec![],
                 },
