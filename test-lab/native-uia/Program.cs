@@ -406,6 +406,10 @@ sealed partial class Lab
         foreach (var row in employees)
         {
             item++;
+            // QUALIFICATION ONLY: simulate a uniformly slower hosted runner. The delay runs before the
+            // per-item action clock starts, so it consumes only the whole-run budget.
+            if (int.TryParse(Environment.GetEnvironmentVariable("QUAL_SLOW_ITEM_MS"), out int qualSlowMs) && qualSlowMs > 0)
+                System.Threading.Thread.Sleep(qualSlowMs);
             action.Restart();
             long started = Stopwatch.GetTimestamp();
             Admit(hwnd);
