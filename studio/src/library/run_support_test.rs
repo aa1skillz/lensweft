@@ -145,7 +145,7 @@ fn u1_runs_filter_lists_exactly_what_the_runtime_admits(app: &mut TestAppContext
         studio.update_in(cx, |s, w, c| {
             w.focus(&s.library_search.focus_handle(c), c);
         });
-        cx.simulate_input("csv.read");
+        cx.simulate_input("csv.write");
         settle(cx);
         assert_eq!(listed(&studio, cx).0, 0);
         click(cx, "library-show-view-only");
@@ -161,7 +161,8 @@ fn u1_library_rows_say_whether_they_run(app: &mut TestAppContext) {
         let locale = case.0;
         for (query, support) in [
             ("text.trim", RunSupport::Runs),
-            ("csv.read", RunSupport::EditOnly),
+            ("csv.read", RunSupport::Runs),
+            ("csv.write", RunSupport::EditOnly),
         ] {
             let (studio, cx) = mount(app, case);
             if !cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {

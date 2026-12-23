@@ -141,6 +141,7 @@ impl LoopForm {
 
     pub(super) fn choose_at(&mut self, at: usize) -> Option<FocusHandle> {
         let (id, _, focus) = self.lists.get(at)?;
+        self.scroll.scroll_to_item(at);
         self.selected = Some(id.clone());
         Some(focus.clone())
     }
@@ -352,7 +353,7 @@ impl Studio {
                     .lists
                     .iter()
                     .position(|(id, ..)| form.selected.as_ref() == Some(id));
-                self.inline_choices(slot, name, options, current, theme, cx)
+                self.inline_choices(slot, name, options, current, Some(&form.scroll), theme, cx)
             }
         };
         self.inline_frame(slot, name, control, theme, cx)

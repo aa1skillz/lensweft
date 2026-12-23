@@ -544,7 +544,7 @@ impl Studio {
                     .zip(&visit.options)
                     .map(|((_, label), focus)| (label.into(), focus.clone()))
                     .collect();
-                self.inline_choices(slot, name, options, current, theme, cx)
+                self.inline_choices(slot, name, options, current, None, theme, cx)
             }
         };
         let mut line = div().flex().items_start().gap_1().min_w_0().child(control);
@@ -653,13 +653,15 @@ impl Studio {
         )
     }
 
-    /// A small closed set, all of it visible. Arrows stage, Enter saves.
+    /// A small closed set, all of it visible, or a list that scrolls with
+    /// `scroll`. Arrows stage, Enter saves.
     pub(in crate::studio) fn inline_choices(
         &self,
         slot: usize,
         name: &'static str,
         options: Vec<(SharedString, FocusHandle)>,
         current: Option<usize>,
+        scroll: Option<&ScrollHandle>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -677,6 +679,11 @@ impl Studio {
                 .border_1()
                 .border_color(rgb(theme.control_outline))
                 .bg(rgb(theme.canvas))
+                .when_some(scroll, |list, scroll| {
+                    list.max_h(px(5. * metrics::BUTTON))
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                })
                 .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                     if event.keystroke.modifiers != gpui::Modifiers::none() || count == 0 {
                         return;
@@ -714,6 +721,7 @@ impl Studio {
                         .items_center()
                         .gap_2()
                         .min_w_0()
+                        .flex_none()
                         .h(px(metrics::BUTTON))
                         .px_2()
                         .rounded(px(metrics::CONTROL_RADIUS))
