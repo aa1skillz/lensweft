@@ -14,6 +14,8 @@ struct Facts {
 enum State {
     Completed,
     Failed,
+    /// It failed inside a Try, which decides what comes next.
+    Caught,
     /// Raised the business exception that ended the run.
     Raised,
     Started,
@@ -31,6 +33,7 @@ impl State {
                 "Started here; run failed before completion",
                 "Đã bắt đầu bước này; lượt chạy thất bại trước khi hoàn tất",
             ),
+            Self::Caught => ("Failed inside a Try", "Bị lỗi bên trong bước Thử"),
             Self::Raised => (
                 "Ended the run with a business exception",
                 "Kết thúc lượt chạy bằng ngoại lệ nghiệp vụ",
@@ -60,6 +63,7 @@ impl State {
         let (en, vi) = match self {
             Self::Completed => ("Completed", "Hoàn tất"),
             Self::Failed => ("Failed", "Thất bại"),
+            Self::Caught => ("Failed in Try", "Lỗi trong Thử"),
             Self::Raised => ("Business exception", "Ngoại lệ nghiệp vụ"),
             Self::Started => ("Not finished", "Chưa xong"),
             Self::SelectedOnly => ("Branch reported", "Đã ghi nhận nhánh"),
@@ -74,6 +78,7 @@ impl State {
         match self {
             Self::Completed => TerminalMark::Completed.glyph(theme),
             Self::Failed => TerminalMark::Failed.glyph(theme),
+            Self::Caught => TerminalMark::Caught.glyph(theme),
             Self::Raised => TerminalMark::Raised.glyph(theme),
             Self::Rejected => TerminalMark::Rejected.glyph(theme),
             Self::NotTaken => TerminalMark::NotTaken.glyph(theme),
@@ -91,6 +96,8 @@ impl State {
 pub(in crate::studio) enum TerminalMark {
     Completed,
     Failed,
+    /// It failed inside a Try, which decides what comes next.
+    Caught,
     Raised,
     Rejected,
     NotTaken,
@@ -101,6 +108,7 @@ impl TerminalMark {
         match self {
             Self::Completed => State::Completed,
             Self::Failed => State::Failed,
+            Self::Caught => State::Caught,
             Self::Raised => State::Raised,
             Self::Rejected => State::Rejected,
             Self::NotTaken => State::NotTaken,
@@ -117,6 +125,7 @@ impl TerminalMark {
         match self {
             Self::Completed => (Icon::Check, theme.success),
             Self::Failed => (Icon::Close, theme.danger),
+            Self::Caught => (Icon::Warning, theme.warning),
             Self::Raised => (Icon::Warning, theme.warning),
             Self::Rejected => (Icon::CannotRun, theme.danger),
             Self::NotTaken => (Icon::Stop, theme.muted),
@@ -184,7 +193,7 @@ impl Summary {
                     entry.started = true;
                     entry.completed = false;
                 }
-                Phase::Iteration { .. } => entry.started = true,
+                Phase::Iteration { .. } | Phase::Attempt { .. } => entry.started = true,
                 Phase::Completed => entry.completed = true,
                 Phase::Selected(branch) => entry.selected = Some(branch),
             }
@@ -250,6 +259,10 @@ impl Summary {
                         State::Failed
                     } else if facts.completed {
                         State::Completed
+                    } else if facts.started
+                        && self.report.caught.iter().any(|one| &one.step == node.id())
+                    {
+                        State::Caught
                     } else if facts.started {
                         State::Started
                     } else if facts.selected.is_some() {
@@ -293,8 +306,15 @@ impl Summary {
                     if let Some((then_body, else_body)) = node.if_branches() {
                         self.nodes(then_body, not_taken || facts.selected == Some(Branch::Else));
                         self.nodes(else_body, not_taken || facts.selected == Some(Branch::Then));
-                    } else if let Some(body) = node.branch(Branch::Body) {
-                        self.nodes(body, not_taken);
+                    } else {
+                        for (branch, body) in node.arms() {
+                            // Nothing failed for the last time, so the catch did
+                            // not run.
+                            let passed = branch == Branch::Catch
+                                && facts.completed
+                                && facts.selected.is_none();
+                            self.nodes(body, not_taken || passed);
+                        }
                     }
                 }
             }
@@ -380,6 +400,7 @@ impl Summary {
         match self.steps.iter().find(|step| &step.id == node)?.state {
             State::Completed => Some(TerminalMark::Completed),
             State::Failed => Some(TerminalMark::Failed),
+            State::Caught => Some(TerminalMark::Caught),
             State::Raised => Some(TerminalMark::Raised),
             State::Rejected => Some(TerminalMark::Rejected),
             State::NotTaken => Some(TerminalMark::NotTaken),
@@ -430,6 +451,8 @@ impl Summary {
                     Branch::Body => msg("Loop body", "Thân vòng lặp"),
                     Branch::Then => msg("Took Yes", "Đã chọn nhánh Thì"),
                     Branch::Else => msg("Took No", "Đã chọn nhánh Khác"),
+                    Branch::Try => locale.label(crate::model::TRY_ARM),
+                    Branch::Catch => msg("Went on after an error", "Đã đi tiếp sau lỗi"),
                 });
             }
             let progress = step.progress(locale);
@@ -471,6 +494,8 @@ impl Summary {
                             Branch::Body => msg("Loop body", "Thân vòng lặp"),
                             Branch::Then => msg("Yes", "Thì"),
                             Branch::Else => msg("No", "Khác"),
+                            Branch::Try => locale.label(crate::model::TRY_ARM),
+                            Branch::Catch => msg("After an error", "Sau lỗi"),
                         },
                         theme.muted,
                     ))
@@ -598,6 +623,7 @@ mod tests {
             ],
             log: Default::default(),
             business_reason: None,
+            caught: Vec::new(),
             cells: Vec::new(),
             tables: Vec::new(),
             first_rows: Default::default(),

@@ -81,6 +81,8 @@ struct Problem {
     step: Option<Id>,
     text: String,
     run: bool,
+    /// It did not end the run.
+    passed: bool,
 }
 
 impl Panel {
@@ -150,8 +152,15 @@ impl Studio {
                 step,
                 text,
                 run: true,
+                passed: false,
             });
         }
+        problems.extend(report.caught.iter().map(|caught| Problem {
+            step: Some(caught.step.clone()),
+            text: run_results::caught_outcome(report.terminal, caught, self.locale).to_owned(),
+            run: true,
+            passed: true,
+        }));
         if let Some(draft) = self.document.editable() {
             problems.extend(
                 draft_test::setup_issues(draft, self.locale)
@@ -160,6 +169,7 @@ impl Studio {
                         step,
                         text,
                         run: false,
+                        passed: false,
                     }),
             );
         }
@@ -438,10 +448,15 @@ impl Studio {
                     .step
                     .clone()
                     .filter(|step| self.run_summary_reveal_bounds(step, window).is_some());
-                let (tone, source) = if problem.run {
-                    (theme.danger, Msg::Source("Run", "Chạy"))
+                let source = if problem.run {
+                    Msg::Source("Run", "Chạy")
                 } else {
-                    (theme.warning, Msg::Source("Draft", "Bản nháp"))
+                    Msg::Source("Draft", "Bản nháp")
+                };
+                let tone = if problem.run && !problem.passed {
+                    theme.danger
+                } else {
+                    theme.warning
                 };
                 let source = locale.label(source);
                 let step = problem.step.map(|id| {

@@ -48,6 +48,12 @@ impl Example {
                         }
                     }
                     Node::ForEach { body, .. } => collect(body, actions),
+                    Node::Try {
+                        body, catch_body, ..
+                    } => {
+                        collect(body, actions);
+                        collect(catch_body, actions);
+                    }
                     Node::If {
                         then_body,
                         else_body,
