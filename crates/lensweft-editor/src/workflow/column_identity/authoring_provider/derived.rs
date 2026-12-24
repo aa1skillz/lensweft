@@ -23,9 +23,13 @@ use crate::workflow::{
     group_join::{group, join},
     predicate, sort_binding,
     typed_join::{is_typed_join, saved_typed_join, RowsAlone},
-    typed_table::{is_typed_table, saved_typed_table, Calculation, TypedTableConfig, Work},
+    typed_table::{
+        is_typed_table, saved_typed_table, Calculation, ColumnValue, OtherColumns,
+        TypedTableConfig, Work,
+    },
 };
 use crate::{Action, CatalogAction, Id, Input, Node, Scalar, WorkflowDocument};
+use lensweft_catalog::DATA_MAP_COLUMNS_ID;
 
 /// What an unmatched Join row says about itself.
 const DIAGNOSTIC: [&str; 3] = ["side", "row_id", "reason"];
@@ -391,11 +395,14 @@ impl<'a> Results<'a> {
                     let sources = sources(node).take(if alone { 1 } else { 2 });
                     sources.filter_map(|source| self.known.get(source))
                 };
-                // The step itself says all columns of a Group, and those that a
-                // Join adds when they are chosen.
+                // The step itself says all columns of a Group and of a list, and
+                // those that a Join adds when they are chosen.
                 let chosen = saved_typed_join(node).is_some_and(|join| join.columns.is_some());
                 let unsaid = if chosen { 1 } else { 2 };
-                open |= node.id != group::ID && known().take(unsaid).any(|known| known.open);
+                let listed = matches!(saved_typed_table(node),
+                    Some(TypedTableConfig::Columns(list)) if list.others == OtherColumns::LeaveOut);
+                open |=
+                    node.id != group::ID && !listed && known().take(unsaid).any(|known| known.open);
                 told |= known().any(|known| known.told);
             }
             match (self.written(step, alone, stage), &found) {
@@ -501,6 +508,53 @@ impl<'a> Results<'a> {
                     own(name, ColumnSpec { kind, ..text(name) })
                 }));
                 Some(found)
+            }
+            DATA_MAP_COLUMNS_ID => {
+                let TypedTableConfig::Columns(list) = saved_typed_table(node)? else {
+                    return None;
+                };
+                let source = columns("table")?;
+                let table = variable(node, "table")?;
+                let cells = list
+                    .columns
+                    .iter()
+                    .filter_map(|column| match &column.value {
+                        ColumnValue::Cell(cell) => Some(cell.clone()),
+                        _ => None,
+                    });
+                // Together, so that one name for two of them is noticed.
+                let mut places = self.keys(table, &cells.collect::<Vec<_>>())?.into_iter();
+                let mut kept = source.clone();
+                let mut added = Vec::new();
+                for column in list.columns {
+                    let name = column.name.as_deref();
+                    if !matches!(column.value, ColumnValue::Cell(_)) {
+                        // Of any length, with decimals, or empty.
+                        added.push(own(name?, text(name?)));
+                        continue;
+                    }
+                    let place = places.next()?;
+                    let there = &source[place];
+                    let column = match name {
+                        Some(name) if name != there.spec.caption => own(
+                            name,
+                            ColumnSpec {
+                                caption: name.into(),
+                                ..there.spec.clone()
+                            },
+                        ),
+                        _ => there.clone(),
+                    };
+                    match list.others {
+                        OtherColumns::LeaveOut => added.push(column),
+                        OtherColumns::Keep => kept[place] = column,
+                    }
+                }
+                if list.others == OtherColumns::LeaveOut {
+                    kept.clear();
+                }
+                kept.extend(added);
+                Some(kept)
             }
             group::ID => {
                 let (keys, alias) = grouping_options(node)?;

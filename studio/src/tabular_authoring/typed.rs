@@ -1,4 +1,4 @@
-//! What a saved Sort, Filter, Group or Join of version 2 does, in words. It is shown and not
+//! What a saved Sort, Filter, Group, Join or Map columns of version 2 does, in words. It is shown and not
 //! changed here: the forms for version 2 do not exist yet.
 use super::saved;
 use crate::studio::*;
@@ -8,8 +8,9 @@ use lensweft_editor::workflow::{
     if_rules::IfRules,
     typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_typed_join},
     typed_table::{
-        Calculation, CellCompare, EmptyKeys, MatchingRows, RuleMatch, RuleOperator, RuleValue,
-        Separator, TypedGroup, TypedTableConfig, UnfitCells, Work, saved_typed_table,
+        Calculation, CellCompare, ColumnList, ColumnValue, EmptyKeys, MatchingRows, Operand,
+        Operator, OtherColumns, RuleMatch, RuleOperator, RuleValue, Separator, TextPart,
+        TypedGroup, TypedTableConfig, UnfitCells, UnfitResult, Work, saved_typed_table,
     },
 };
 
@@ -177,6 +178,81 @@ fn group_lines(group: &TypedGroup, locale: Locale) -> Vec<String> {
     lines
 }
 
+fn column_lines(list: &ColumnList, variables: &[Variable], locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let given = |value: &RuleValue| match value {
+        RuleValue::Literal(text) => format!("\"{text}\""),
+        RuleValue::Variable(id) => format!("{} {}", say("variable", "biến"), name(id, variables)),
+    };
+    let head = match list.others {
+        OtherColumns::LeaveOut => say(
+            "The result has only these columns",
+            "Kết quả chỉ có các cột này",
+        ),
+        OtherColumns::Keep => say(
+            "All columns stay, with these changes and new columns",
+            "Giữ mọi cột, với các thay đổi và cột mới sau",
+        ),
+    };
+    let mut lines = vec![head.to_owned()];
+    let mut calculates = false;
+    for (n, column) in list.columns.iter().enumerate() {
+        let value = match &column.value {
+            ColumnValue::Cell(cell) => column_name(cell, locale),
+            ColumnValue::Text(parts) => {
+                let parts = parts.iter().map(|part| match part {
+                    TextPart::Cell(cell) => column_name(cell, locale),
+                    TextPart::Given(value) => given(value),
+                });
+                parts.collect::<Vec<_>>().join(" & ")
+            }
+            ColumnValue::Calculation(one) => {
+                calculates = true;
+                let side = |side: &Operand| match side {
+                    Operand::Cell { column, format } => format!(
+                        "{} ({})",
+                        column_name(column, locale),
+                        compare_label(CellCompare::Number(*format), locale)
+                    ),
+                    Operand::Given(value) => given(value),
+                };
+                let sign = match one.operator {
+                    Operator::Add => "+",
+                    Operator::Subtract => "−",
+                    Operator::Multiply => "×",
+                    Operator::Divide => "÷",
+                };
+                let mut line = format!("{} {sign} {}", side(&one.left), side(&one.right));
+                if let Some(decimals) = one.decimals {
+                    let places = say("decimal places:", "số chữ số thập phân:");
+                    line += &format!(", {places} {decimals}");
+                }
+                line
+            }
+        };
+        lines.push(match &column.name {
+            Some(name) => format!("{}. {name}: {value}", n + 1),
+            None => format!("{}. {value}", n + 1),
+        });
+    }
+    if calculates {
+        lines.push(
+            match list.unfit {
+                UnfitResult::Refuse => say(
+                    "A cell that is no such number, or dividing by zero, stops the run. An empty cell gives an empty result.",
+                    "Ô không phải số theo kiểu đã chọn, hoặc phép chia cho 0, làm lần chạy dừng. Ô trống cho kết quả trống.",
+                ),
+                UnfitResult::Empty => say(
+                    "An empty cell, one that is no such number, or dividing by zero gives an empty result.",
+                    "Ô trống, ô không phải số theo kiểu đã chọn, hoặc phép chia cho 0 cho kết quả trống.",
+                ),
+            }
+            .into(),
+        );
+    }
+    lines
+}
+
 fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
     let mut lines = vec![say("Rows belong together when", "Hai dòng khớp nhau khi").to_owned()];
@@ -321,6 +397,7 @@ fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> V
     let column = |column: &ColumnRef| column_name(column, locale);
     match config {
         TypedTableConfig::Group(group) => group_lines(group, locale),
+        TypedTableConfig::Columns(list) => column_lines(list, variables, locale),
         TypedTableConfig::Sort(keys) => {
             let mut lines: Vec<_> = keys
                 .iter()
@@ -406,8 +483,8 @@ mod tests {
     use super::*;
     use lensweft_editor::workflow::typed_join::JoinPair;
     use lensweft_editor::workflow::typed_table::{
-        DatePattern, GroupKey, NamedCalculation, NumberFormat, TypedCondition, TypedRule,
-        TypedSortKey,
+        DatePattern, GroupKey, ListedColumn, NamedCalculation, NumberFormat, RowCalculation,
+        TypedCondition, TypedRule, TypedSortKey,
     };
     use lensweft_editor::{Scalar, Scope};
 
@@ -455,6 +532,73 @@ mod tests {
                 "Sum: total of Amount (number, decimal sign \".\")",
                 "Mean: average of Amount, decimal places: 2 (number, decimal sign \".\")",
                 "A cell that does not fit stops the run. Empty cells are passed over.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_list_of_columns_is_told_in_words() {
+        let listed = |name: Option<&str>, value| ListedColumn {
+            name: name.map(str::to_owned),
+            value,
+        };
+        let rate = Id::new("rate").unwrap();
+        let mut list = ColumnList {
+            others: OtherColumns::LeaveOut,
+            unfit: UnfitResult::Refuse,
+            columns: vec![
+                listed(None, ColumnValue::Cell(column("Town"))),
+                listed(Some("Name"), ColumnValue::Cell(column("Customer"))),
+                listed(
+                    Some("Label"),
+                    ColumnValue::Text(vec![
+                        TextPart::Cell(column("Town")),
+                        TextPart::Given(RuleValue::Literal(", ".into())),
+                        TextPart::Given(RuleValue::Variable(rate.clone())),
+                    ]),
+                ),
+                listed(
+                    Some("Share"),
+                    ColumnValue::Calculation(RowCalculation {
+                        left: Operand::Cell {
+                            column: column("Amount"),
+                            format: NumberFormat::PLAIN,
+                        },
+                        operator: Operator::Divide,
+                        right: Operand::Given(RuleValue::Variable(rate.clone())),
+                        decimals: Some(2),
+                    }),
+                ),
+            ],
+        };
+        let variables = [Variable {
+            id: rate,
+            name: "Rate".into(),
+            ty: Scalar::Integer,
+            scope: Scope::Input,
+        }];
+        let told = |list: &ColumnList, locale| {
+            lines(&TypedTableConfig::Columns(list.clone()), &variables, locale)
+        };
+        assert_eq!(
+            told(&list, Locale::En),
+            [
+                "The result has only these columns",
+                "1. Town",
+                "2. Name: Customer",
+                "3. Label: Town & \", \" & variable Rate",
+                "4. Share: Amount (number, decimal sign \".\") ÷ variable Rate, decimal places: 2",
+                "A cell that is no such number, or dividing by zero, stops the run. An empty cell gives an empty result.",
+            ]
+        );
+        list.others = OtherColumns::Keep;
+        list.columns.truncate(2);
+        assert_eq!(
+            told(&list, Locale::Vi),
+            [
+                "Giữ mọi cột, với các thay đổi và cột mới sau",
+                "1. Town",
+                "2. Name: Customer",
             ]
         );
     }

@@ -1,4 +1,5 @@
 //! Group version 2: one row for each group, with exact totals and averages.
+use super::decimal::{sign, Decimal, Sum};
 use super::typed::{position, Day, Reader};
 use super::typed_join::text_part;
 use super::{fits, text, Failure};
@@ -6,197 +7,12 @@ use crate::csv::{DataTable, Row};
 use crate::portable_date::runtime_v1::parse_format::Pattern;
 use crate::runtime_v1::KeyCells;
 use lensweft_editor::workflow::typed_table::{
-    Calculation, CellCompare, EmptyKeys, ExactNumber, NumberFormat, Separator, TypedGroup,
-    UnfitCells, Work,
+    Calculation, CellCompare, EmptyKeys, ExactNumber, NumberFormat, TypedGroup, UnfitCells, Work,
 };
 use lensweft_editor::Scalar;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-
-/// A sum of numbers without a sign, one place for each digit. The places are
-/// carried only at the end, so that adding costs no more than reading. There
-/// are far fewer cells than would fill a place.
-#[derive(Default)]
-struct Places {
-    /// From the decimal sign to the left.
-    whole: Vec<u32>,
-    /// From the decimal sign to the right.
-    part: Vec<u32>,
-}
-
-impl Places {
-    fn add(&mut self, whole: impl Iterator<Item = u8>, part: &[u8]) {
-        fn put(places: &mut Vec<u32>, digits: impl Iterator<Item = u8>) {
-            for (at, digit) in digits.enumerate() {
-                if at == places.len() {
-                    places.push(0);
-                }
-                places[at] += u32::from(digit - b'0');
-            }
-        }
-        put(&mut self.whole, whole);
-        put(&mut self.part, part.iter().copied());
-    }
-
-    /// The digits, the last ones first, with `part` places after the sign.
-    fn digits(&self, part: usize) -> Vec<u8> {
-        let after = (0..part).rev().map(|at| self.part.get(at).copied());
-        let places = after.map(Option::unwrap_or_default);
-        let mut carry = 0;
-        let mut digits: Vec<u8> = places
-            .chain(self.whole.iter().copied())
-            .map(|place| {
-                let sum = place + carry;
-                carry = sum / 10;
-                (sum % 10) as u8
-            })
-            .collect();
-        while carry > 0 {
-            digits.push((carry % 10) as u8);
-            carry /= 10;
-        }
-        digits
-    }
-}
-
-/// A sum of numbers with any sign.
-#[derive(Default)]
-struct Sum {
-    plus: Places,
-    minus: Places,
-    cells: u64,
-}
-
-/// An exact number: digits and how many of them stand after the decimal sign.
-struct Decimal {
-    negative: bool,
-    /// The first digit first, without needless zeros at the start.
-    digits: Vec<u8>,
-    part: usize,
-}
-
-impl Sum {
-    fn add(&mut self, number: &ExactNumber<'_>) {
-        let side = if number.is_negative() {
-            &mut self.minus
-        } else {
-            &mut self.plus
-        };
-        side.add(number.whole_digits_from_the_right(), number.fraction());
-        self.cells += 1;
-    }
-
-    fn total(&self) -> Decimal {
-        let part = self.plus.part.len().max(self.minus.part.len());
-        let (plus, minus) = (self.plus.digits(part), self.minus.digits(part));
-        let places = plus.len().max(minus.len());
-        let digit = |digits: &[u8], at: usize| digits.get(at).copied().unwrap_or(0);
-        let order = (0..places)
-            .rev()
-            .map(|at| digit(&plus, at).cmp(&digit(&minus, at)))
-            .find(|order| order.is_ne());
-        let (more, less) = match order {
-            Some(Ordering::Less) => (&minus, &plus),
-            _ => (&plus, &minus),
-        };
-        let mut borrow = 0;
-        let digits = (0..places).map(|at| {
-            let take = digit(less, at) + borrow;
-            let from = digit(more, at);
-            borrow = u8::from(from < take);
-            from + 10 * borrow - take
-        });
-        let mut digits: Vec<u8> = digits.collect();
-        digits.reverse();
-        Decimal::new(order == Some(Ordering::Less), digits, part)
-    }
-
-    /// Rounded half away from zero; none without a cell.
-    fn average(&self, decimals: usize) -> Option<Decimal> {
-        if self.cells == 0 {
-            return None;
-        }
-        let total = self.total();
-        let whole = total.digits.len() - total.part;
-        let count = u128::from(self.cells);
-        let mut rest = 0;
-        // One more place decides how the last one is rounded.
-        let places = (0..whole + decimals + 1).map(|at| {
-            rest = rest * 10 + u128::from(total.digits.get(at).copied().unwrap_or(0));
-            let digit = rest / count;
-            rest %= count;
-            digit as u8
-        });
-        let mut digits: Vec<u8> = places.collect();
-        if digits.pop() >= Some(5) {
-            let mut at = digits.len();
-            loop {
-                if at == 0 {
-                    digits.insert(0, 1);
-                    break;
-                }
-                at -= 1;
-                if digits[at] < 9 {
-                    digits[at] += 1;
-                    break;
-                }
-                digits[at] = 0;
-            }
-        }
-        Some(Decimal::new(total.negative, digits, decimals))
-    }
-}
-
-impl Decimal {
-    fn new(negative: bool, mut digits: Vec<u8>, part: usize) -> Self {
-        // At least one digit stands before the decimal sign.
-        if digits.len() <= part {
-            digits.splice(0..0, std::iter::repeat_n(0, part + 1 - digits.len()));
-        }
-        let most = digits.len() - part - 1;
-        let zeros = digits.iter().take(most).take_while(|digit| **digit == 0);
-        let zeros = zeros.count();
-        digits.drain(..zeros);
-        Self {
-            negative: negative && digits.iter().any(|digit| *digit != 0),
-            digits,
-            part,
-        }
-    }
-
-    /// The length of the text with `part` places after the decimal sign, which
-    /// are not fewer than there are.
-    fn length(&self, part: usize) -> usize {
-        let whole = self.digits.len() - self.part;
-        usize::from(self.negative) + whole + if part > 0 { 1 + part } else { 0 }
-    }
-
-    fn text(&self, part: usize, sign: char) -> String {
-        let mut text = String::with_capacity(self.length(part));
-        if self.negative {
-            text.push('-');
-        }
-        let (whole, rest) = self.digits.split_at(self.digits.len() - self.part);
-        let digits = |digits: &[u8], text: &mut String| {
-            text.extend(digits.iter().map(|digit| char::from(b'0' + digit)));
-        };
-        digits(whole, &mut text);
-        if part > 0 {
-            text.push(sign);
-            digits(rest, &mut text);
-            text.extend(std::iter::repeat_n('0', part - self.part));
-        }
-        text
-    }
-}
-
-fn sign(format: NumberFormat) -> char {
-    match format.decimal() {
-        Separator::Dot => '.',
-        Separator::Comma => ',',
-    }
-}
 
 /// How a column of calculations is read.
 #[derive(Clone, Copy)]
@@ -409,7 +225,7 @@ pub(super) fn group(
                 (State::Sum(sum), Seen::Number(number)) => {
                     // A total and an average of one column share their sum.
                     if plan.sum == Some((*sum, true)) {
-                        group.sums[*sum].add(&number);
+                        group.sums[*sum].add(&number, false);
                         let part = cell.split_once(summed[*sum].1);
                         let part = part.map_or(0, |(_, part)| part.len());
                         places[*sum] = part.max(places[*sum]);

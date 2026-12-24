@@ -151,3 +151,39 @@ pub fn typed_group(
         json!({"table":to}),
     ))
 }
+
+/// A column of Map columns that is there, or a part of a text.
+pub fn cell(table: &str, name: &str) -> Json {
+    json!({"kind":"cell","column":plain(table, name)})
+}
+
+/// A number in a calculation.
+pub fn number_cell(table: &str, name: &str, compare: &Json) -> Json {
+    json!({"kind":"cell","column":plain(table, name),"compare":compare})
+}
+
+pub fn calculation([left, right]: [&Json; 2], operator: &str, decimals: &str) -> Json {
+    json!({"kind":"calculation","left":left,"operator":operator,"right":right,
+        "decimals":decimals})
+}
+
+/// `columns` are a name, or "" to keep the present one, with its value.
+pub fn typed_columns(
+    node: &str,
+    table: &str,
+    [others, unfit]: [&str; 2],
+    columns: &[(&str, Json)],
+    to: &str,
+) -> Json {
+    let columns: Vec<_> = columns
+        .iter()
+        .map(|(name, value)| json!({"name":name,"value":value}))
+        .collect();
+    let options = json!({"others":others,"unfit":unfit,"columns":columns});
+    version_2(step(
+        node,
+        "data.map_columns",
+        json!({"table":from(table),"options":literal("JSON", options)}),
+        json!({"table":to}),
+    ))
+}

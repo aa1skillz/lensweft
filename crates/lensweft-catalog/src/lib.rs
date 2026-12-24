@@ -200,7 +200,9 @@ fn typed_table(id: &str) -> Entry {
 
 pub const DATA_JOIN_ID: &str = "data.join";
 pub const DATA_GROUP_ID: &str = "data.group";
-/// V2 has one setting for the keys and the calculations.
+pub const DATA_MAP_COLUMNS_ID: &str = "data.map_columns";
+/// V2 has one setting: the keys and calculations of a Group, or the list of
+/// columns.
 pub static TYPED_GROUP_FIELDS: [Field; 3] = [
     typed_field("table", Role::Input, FieldType::DataTable),
     typed_field("options", Role::Input, FieldType::JSON),
@@ -262,6 +264,11 @@ static DATA_SORT_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_SORT_ID
 static DATA_FILTER_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_FILTER_ID));
 static DATA_GROUP_V2: LazyLock<Entry> =
     LazyLock::new(|| typed_profile(DATA_GROUP_ID, TYPED_TABLE_VERSION, |_| &TYPED_GROUP_FIELDS));
+static DATA_MAP_COLUMNS_V2: LazyLock<Entry> = LazyLock::new(|| {
+    typed_profile(DATA_MAP_COLUMNS_ID, TYPED_TABLE_VERSION, |_| {
+        &TYPED_GROUP_FIELDS
+    })
+});
 static DATA_JOIN_V2: LazyLock<Entry> =
     LazyLock::new(|| typed_profile(DATA_JOIN_ID, TYPED_JOIN_VERSION, |_| &TYPED_JOIN_FIELDS));
 
@@ -657,6 +664,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == DATA_GROUP_ID && version == Some(TYPED_TABLE_VERSION) {
         return Ok(&DATA_GROUP_V2);
+    }
+    if id == DATA_MAP_COLUMNS_ID && version == Some(TYPED_TABLE_VERSION) {
+        return Ok(&DATA_MAP_COLUMNS_V2);
     }
     if id == DATA_JOIN_ID && version == Some(TYPED_JOIN_VERSION) {
         return Ok(&DATA_JOIN_V2);

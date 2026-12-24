@@ -492,7 +492,8 @@ pub(super) fn verify_typed_columns<'a>(
     table: &Id,
     current: &AuthenticatedSchema<'_>,
     columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
-    accepts: impl Fn(usize, Scalar) -> bool,
+    // The place in `columns`, the kind, and whether it can have empty values.
+    accepts: impl Fn(usize, Scalar, bool) -> bool,
 ) -> Result<(), ColumnIdentityError> {
     find_columns(
         document,
@@ -500,7 +501,7 @@ pub(super) fn verify_typed_columns<'a>(
         Some(current),
         columns,
         false,
-        |index, column| accepts(index, column.kind) && !column.nullable,
+        |index, column| accepts(index, column.kind, column.nullable),
     )
 }
 

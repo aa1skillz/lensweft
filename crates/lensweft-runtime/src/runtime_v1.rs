@@ -181,6 +181,9 @@ pub enum Failure {
     /// A rule of an If reads this value as a number or a date and it is none.
     /// `RunReport::refused_variable` names it.
     UnfitValue,
+    /// A calculation would divide by a variable that is 0.
+    /// `RunReport::refused_variable` names it.
+    ZeroDivisor,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
     /// A Join found a key twice: version 1 on any side, version 2 in the right
@@ -281,6 +284,8 @@ struct StepNotes {
     cells: Vec<KeyCells>,
     /// `StepTable::right_alone`.
     right_alone: Option<usize>,
+    /// The variable of `Failure::ZeroDivisor`.
+    refused_variable: Option<Id>,
 }
 
 /// The counts of one step, added up over all its rounds in a loop.
@@ -860,6 +865,9 @@ fn execute(
                             let column = notes.cells.iter().find(unfit);
                             trace.refused_column = column.map(|key| key.column.clone());
                             StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells));
+                        }
+                        if *error == Failure::ZeroDivisor {
+                            trace.refused_variable = notes.refused_variable.take();
                         }
                         // The contents of a file can be too long for a text step.
                         if *error == Failure::Limit {

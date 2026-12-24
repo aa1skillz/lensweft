@@ -625,7 +625,11 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             1,
             "table",
         )
-        | ("data.filter" | "data.sort" | "data.group", TYPED_TABLE_VERSION, "table")
+        | (
+            "data.filter" | "data.sort" | "data.group" | "data.map_columns",
+            TYPED_TABLE_VERSION,
+            "table",
+        )
         | ("data.join", 1 | TYPED_JOIN_VERSION, "left" | "right") => Some(Scalar::DataTable),
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
@@ -674,7 +678,11 @@ pub(super) fn structured_producer_type(
             1,
             "table",
         )
-        | ("data.filter" | "data.sort" | "data.group", TYPED_TABLE_VERSION, "table")
+        | (
+            "data.filter" | "data.sort" | "data.group" | "data.map_columns",
+            TYPED_TABLE_VERSION,
+            "table",
+        )
         | ("data.validate", 1, "valid" | "errors")
         | ("data.deduplicate", 1, "table" | "duplicates")
         | ("data.join", 1 | TYPED_JOIN_VERSION, "table" | "unmatched") => Some(Scalar::DataTable),

@@ -692,6 +692,239 @@ fn a_refused_group_names_the_place_and_changes_nothing() {
     }
 }
 
+fn as_it_is(name: Option<&str>, column: &ColumnRef) -> ListedColumn {
+    ListedColumn {
+        name: name.map(str::to_owned),
+        value: ColumnValue::Cell(column.clone()),
+    }
+}
+
+fn joined(name: &str, parts: Vec<TextPart>) -> ListedColumn {
+    ListedColumn {
+        name: Some(name.into()),
+        value: ColumnValue::Text(parts),
+    }
+}
+
+fn calculated(name: &str, left: Operand, operator: Operator, right: Operand) -> ListedColumn {
+    ListedColumn {
+        name: Some(name.into()),
+        value: ColumnValue::Calculation(RowCalculation {
+            left,
+            operator,
+            right,
+            decimals: Some(2),
+        }),
+    }
+}
+
+fn number_in(column: &ColumnRef) -> Operand {
+    Operand::Cell {
+        column: column.clone(),
+        format: NumberFormat::PLAIN,
+    }
+}
+
+fn typed_number(text: &str) -> Operand {
+    Operand::Given(RuleValue::Literal(text.into()))
+}
+
+fn list(others: OtherColumns, columns: Vec<ListedColumn>) -> TypedTableConfig {
+    TypedTableConfig::Columns(ColumnList {
+        others,
+        unfit: UnfitResult::Refuse,
+        columns,
+    })
+}
+
+#[test]
+fn a_list_of_columns_is_one_edit_and_its_result_can_be_used() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let most = Operand::Given(RuleValue::Variable(id("most")));
+    let columns = vec![
+        as_it_is(Some("Day"), due),
+        joined(
+            "Label",
+            vec![
+                TextPart::Cell(due.clone()),
+                TextPart::Given(RuleValue::Literal(": ".into())),
+                TextPart::Given(RuleValue::Variable(id("name"))),
+            ],
+        ),
+        calculated("Tax", number_in(amount), Operator::Multiply, most),
+        as_it_is(None, amount),
+    ];
+    let config = list(OtherColumns::LeaveOut, columns.clone());
+    form.put("rows", form.end(), "sorted", config.clone())
+        .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    assert_eq!(saved_typed_table(form.step(0)), Some(config));
+    assert_eq!(keeps_names(form.step(0)), Some(true));
+    assert_eq!(
+        form.step(0).rule_variables(),
+        [(id("name"), Scalar::Text), (id("most"), Scalar::Integer)]
+    );
+    let one = form.bytes();
+    let wire: Value = serde_json::from_slice(&one).unwrap();
+    assert_eq!(wire["body"][0]["action"], "data.map_columns");
+    assert_eq!(wire["body"][0]["version"], 2);
+
+    // The next steps see the new columns under their new names.
+    let captions = |form: &mut Form, table: &str| -> Vec<_> {
+        let choices = form.choices(table);
+        let all = form.columns.column_captions();
+        let name = |column: &ColumnRef| all.iter().find(|(one, _)| one == column).unwrap();
+        choices.iter().map(|one| name(one).1.clone()).collect()
+    };
+    let made = form.choices("sorted");
+    assert_eq!(
+        captions(&mut form, "sorted"),
+        ["Day", "Label", "Tax", "Amount"]
+    );
+    form.put("sorted", form.end(), "counted", by(&made[2], plain()))
+        .unwrap();
+    // The other way, every column stays in its place.
+    let keep = list(OtherColumns::Keep, columns);
+    form.put("rows", form.end(), "kept", keep).unwrap();
+    assert_eq!(form.choices("kept").len(), 4);
+    assert_eq!(
+        captions(&mut form, "kept"),
+        ["Amount", "Day", "Label", "Tax"]
+    );
+
+    let all = form.bytes();
+    let OpenedWorkflow::Editable(open) = decode_for_run(&all).unwrap() else {
+        panic!("a list of columns reopens")
+    };
+    assert_eq!(open.to_bytes().unwrap(), all);
+    for _ in 0..2 {
+        form.draft.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(graph(&form.bytes()), graph(&one));
+}
+
+#[test]
+fn a_refused_list_of_columns_names_the_place_and_changes_nothing() {
+    use TypedTableIssue as E;
+
+    let mut form = Form::new();
+    let before = form.bytes();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let text = |given: &str| TextPart::Given(RuleValue::Literal(given.into()));
+    let variable = |name| Operand::Given(RuleValue::Variable(id(name)));
+    let times = |right| calculated("New", number_in(amount), Operator::Multiply, right);
+    let by = |right| calculated("New", number_in(amount), Operator::Divide, right);
+    let mut no_places = by(typed_number("2"));
+    if let ColumnValue::Calculation(one) = &mut no_places.value {
+        one.decimals = None;
+    }
+    let mut too_many = times(typed_number("2"));
+    if let ColumnValue::Calculation(one) = &mut too_many.value {
+        one.decimals = Some(MAX_CALCULATED_DECIMALS + 1);
+    }
+    let unnamed = ListedColumn {
+        name: None,
+        value: ColumnValue::Text(vec![text("x")]),
+    };
+    let only = |last: ListedColumn| list(OtherColumns::LeaveOut, vec![as_it_is(None, due), last]);
+    let cases = [
+        (list(OtherColumns::Keep, vec![]), E::Count, None),
+        (only(unnamed), E::Name, Some(1)),
+        (only(as_it_is(Some(""), amount)), E::Name, Some(1)),
+        (only(joined("New", vec![])), E::ValueCount, Some(1)),
+        (
+            only(joined("New", vec![text("x"); MAX_TEXT_PARTS + 1])),
+            E::ValueCount,
+            Some(1),
+        ),
+        (only(as_it_is(None, due)), E::DuplicateKey, Some(1)),
+        (only(as_it_is(Some("Due"), amount)), E::SameName, Some(1)),
+        // The other column of the table stays and has this name.
+        (
+            list(OtherColumns::Keep, vec![joined("Due", vec![text("x")])]),
+            E::SameName,
+            Some(0),
+        ),
+        (
+            list(
+                OtherColumns::Keep,
+                vec![as_it_is(Some("A"), due), as_it_is(Some("B"), due)],
+            ),
+            E::DuplicateKey,
+            Some(1),
+        ),
+        (only(times(typed_number("1,5"))), E::Value, Some(1)),
+        (only(by(typed_number("0.0"))), E::Value, Some(1)),
+        (only(no_places), E::Operator, Some(1)),
+        (only(too_many), E::Operator, Some(1)),
+        // A calculation has a column.
+        (
+            only(calculated(
+                "New",
+                typed_number("1"),
+                Operator::Add,
+                typed_number("2"),
+            )),
+            E::Operator,
+            Some(1),
+        ),
+    ];
+    for (config, issue, at) in cases {
+        let end = form.end();
+        let refused = form.put("rows", end, "sorted", config);
+        let error = TypedTableError { issue, at };
+        assert_eq!(refused, Err(TypedTableApplyIssue::Config(error)));
+    }
+    // A variable must have a value there, and the right type.
+    for name in ["later", "name"] {
+        let end = form.end();
+        let refused = form.put("rows", end, "sorted", only(times(variable(name))));
+        assert!(refused.is_err(), "{name}");
+    }
+    assert_eq!(form.bytes(), before);
+
+    // One column can be there twice under two names, or change its name with
+    // another one.
+    let end = form.end();
+    form.put("rows", end, "sorted", only(as_it_is(Some("Again"), due)))
+        .unwrap();
+    let swap = vec![as_it_is(Some("Due"), amount), as_it_is(Some("Amount"), due)];
+    let end = form.end();
+    form.put("rows", end, "counted", list(OtherColumns::Keep, swap))
+        .unwrap();
+
+    // Nothing is guessed from a file with an unknown or a half setting.
+    let end = form.end();
+    form.put("rows", end, "kept", only(times(typed_number("2"))))
+        .unwrap();
+    let wire: Value = serde_json::from_slice(&form.bytes()).unwrap();
+    let understood = |change: &dyn Fn(&mut Value)| {
+        let mut wire = wire.clone();
+        change(&mut wire["body"][2]["inputs"]["options"]["value"]["value"]);
+        let opened = decode_for_run(&serde_json::to_vec(&wire).unwrap());
+        matches!(opened, Ok(OpenedWorkflow::Editable(_)))
+    };
+    assert!(understood(&|_| {}));
+    assert!(understood(&|options| options["unfit"] = json!("empty")));
+    let changes: [&dyn Fn(&mut Value); 9] = [
+        &|options| options["unfit"] = json!("pass_over"),
+        &|options| options["others"] = json!(true),
+        &|options| options["more"] = json!(1),
+        &|options| options["columns"] = json!([]),
+        &|options| options["columns"][1]["name"] = json!(""),
+        &|options| options["columns"][1]["value"]["operator"] = json!("power"),
+        &|options| options["columns"][1]["value"]["decimals"] = json!(2),
+        &|options| options["columns"][1]["value"]["decimals"] = json!("02"),
+        &|options| options["columns"][1]["value"]["left"]["compare"] = json!({"kind": "text"}),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        assert!(!understood(change), "{at}");
+    }
+}
+
 impl Form {
     fn rows(
         &mut self,

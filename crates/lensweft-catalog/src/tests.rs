@@ -33,7 +33,7 @@ fn catalog_is_unique_sorted_and_versioned() {
                             )
                             | (SET_VARIABLE_ID, Some(SET_VARIABLE_SCALAR_VERSION))
                             | (
-                                DATA_SORT_ID | DATA_FILTER_ID | DATA_GROUP_ID,
+                                DATA_SORT_ID | DATA_FILTER_ID | DATA_GROUP_ID | DATA_MAP_COLUMNS_ID,
                                 Some(TYPED_TABLE_VERSION)
                             )
                             | (DATA_JOIN_ID, Some(TYPED_JOIN_VERSION))
