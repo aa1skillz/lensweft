@@ -84,14 +84,15 @@ fn selection(step: &str, zoom: f32, theme: Theme) -> Div {
         .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1.))
         .border(px(RING))
         .border_color(rgb(theme.accent))
-        .shadow(vec![
-            gpui::BoxShadow::new(
-                px(0.),
-                px(0.),
-                gpui::rgba((theme.accent << 8) | 0x24).into(),
-            )
-            .spread_radius(px(SOFT)),
-        ])
+        // A shadow would also tint the card, because this line has no ground.
+        .child(
+            div()
+                .absolute()
+                .inset(px(-RING - SOFT))
+                .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1. + SOFT))
+                .border(px(SOFT))
+                .border_color(gpui::rgba((theme.accent << 8) | 0x24)),
+        )
 }
 
 fn ended(step: &str, tone: u32, zoom: f32) -> Div {
