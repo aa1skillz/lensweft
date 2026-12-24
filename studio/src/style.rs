@@ -72,9 +72,9 @@ pub struct Theme {
 impl Theme {
     pub const DARK: Self = Self {
         ground: 0x0f1112,
-        run: 0xff6a4d,
-        run_hover: 0xff8066,
-        on_run: 0x1a0a06,
+        run: 0x5fd394,
+        run_hover: 0x79dfa9,
+        on_run: 0x07210f,
         workspace: 0x1d2123,
         panel: 0x252a2c,
         titlebar: 0x0f1112,
@@ -88,7 +88,7 @@ impl Theme {
         node: 0x1d2123,
         edge: 0x838d89,
         hover: 0x2c3234,
-        focus: 0xff795e,
+        focus: 0xeef0ec,
         accent_on: 0x151719,
         success: 0x76d6a0,
         warning: 0xf3b967,
@@ -98,8 +98,8 @@ impl Theme {
     };
     pub const LIGHT: Self = Self {
         ground: 0xe9ebe7,
-        run: 0xc82c14,
-        run_hover: 0xae240e,
+        run: 0x157a43,
+        run_hover: 0x106838,
         on_run: 0xffffff,
         workspace: 0xffffff,
         panel: 0xf4f5f2,
@@ -114,7 +114,7 @@ impl Theme {
         node: 0xffffff,
         edge: 0x737b77,
         hover: 0xedefeb,
-        focus: 0xc82c14,
+        focus: 0x151719,
         accent_on: 0xffffff,
         success: 0x106437,
         warning: 0x7a4b0b,
@@ -133,14 +133,13 @@ impl Theme {
 
     pub fn run_pressed(self) -> u32 {
         if self.ink == Self::DARK.ink {
-            0xf0563d
+            0x94ebbc
         } else {
-            0x8d1d0b
+            0x095a30
         }
     }
 
     /// Reserve space outside these parts for a two-pixel gap and outline.
-    /// Existing edge-to-edge controls keep their clipped-safe inset ring.
     pub fn outline(self, style: StyleRefinement) -> StyleRefinement {
         style.shadow(vec![
             BoxShadow::new(px(0.), px(0.), rgb(self.focus).into())
@@ -210,37 +209,18 @@ pub fn interface_font() -> gpui::Font {
     gpui::font(FAMILY)
 }
 
+pub const LOGO: u32 = 0xea361b;
 pub const PRIMARY: u32 = 0x151719;
 pub const PRIMARY_TEXT: u32 = 0xffffff;
 pub const PRIMARY_HOVER: u32 = 0x323638;
 
 impl Theme {
-    // GPUI paints the existing border over inset shadows. Match its color
-    // without changing border widths, padding or the control's hit box.
     pub fn focus_ring(self, style: StyleRefinement) -> StyleRefinement {
-        let color = rgb(self.focus);
-        style.border_color(color).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), color.into())
-                .spread_radius(px(metrics::FOCUS))
-                .inset(),
-        ])
+        self.outline(style)
     }
 
-    // On a light surface, paint a 1 DIP keyline underneath the existing
-    // 2 DIP ring. Both layers stay inside the control, independent of layout.
     pub fn primary_focus_ring(self, style: StyleRefinement) -> StyleRefinement {
-        let mut focused = self.focus_ring(style);
-        if self.focus == Self::LIGHT.focus
-            && let Some(shadows) = &mut focused.box_shadow
-        {
-            shadows.insert(
-                0,
-                BoxShadow::new(px(0.), px(0.), rgb(PRIMARY_TEXT).into())
-                    .spread_radius(px(metrics::FOCUS + 1.))
-                    .inset(),
-            );
-        }
-        focused
+        self.outline(style)
     }
 }
 
@@ -612,7 +592,7 @@ mod tests {
                 assert!(contrast(tone.ink, tone.fill) >= 4.5, "{family:?} tile");
                 assert!(contrast(tone.ink, t.canvas) >= 3., "{family:?} connector");
             }
-            for fill in [t.run, t.run_hover] {
+            for fill in [t.run, t.run_hover, t.run_pressed()] {
                 assert!(contrast(t.on_run, fill) >= 4.5);
                 assert!(contrast(t.canvas, fill) >= 3.);
             }
@@ -693,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_focus_separates_light_fill_without_moving_controls_or_changing_dark() {
+    fn primary_focus_separates_fill_without_moving_controls_in_both_themes() {
         let base = StyleRefinement::default()
             .border_1()
             .px_3()
@@ -707,11 +687,11 @@ mod tests {
         assert_eq!(focused.background, base.background);
         assert_eq!(focused.border_color, normal.border_color);
         let layers = focused.box_shadow.unwrap();
-        assert_eq!(&layers[1..], normal.box_shadow.unwrap());
-        assert!(layers[0].inset);
-        assert_eq!(layers[0].color, rgb(PRIMARY_TEXT).into());
-        assert_eq!(layers[0].spread_radius, px(3.));
-        assert_eq!(layers[0].blur_radius, px(0.));
+        assert_eq!(layers, normal.box_shadow.unwrap());
+        assert!(!layers[1].inset);
+        assert_eq!(layers[1].color, rgb(PRIMARY_TEXT).into());
+        assert_eq!(layers[1].spread_radius, px(2.));
+        assert_eq!(layers[1].blur_radius, px(0.));
         let dark = Theme::DARK.primary_focus_ring(base.clone());
         let normal = Theme::DARK.focus_ring(base);
         assert_eq!(dark.border_color, normal.border_color);
@@ -735,12 +715,12 @@ mod tests {
         for (theme, focus, roles) in [
             (
                 Theme::DARK,
-                0xff795e,
+                0xeef0ec,
                 [0x151719, 0x76d6a0, 0xf3b967, 0x252a2c, 0x828e89, 0x828e89],
             ),
             (
                 Theme::LIGHT,
-                0xc82c14,
+                0x151719,
                 [0xffffff, 0x106437, 0x7a4b0b, 0xdcdfd9, 0x737b77, 0x737b77],
             ),
         ] {
@@ -755,7 +735,7 @@ mod tests {
                 ],
                 roles
             );
-            assert_ne!(theme.focus, theme.accent);
+            assert_eq!(theme.focus, theme.ink);
             let base = StyleRefinement::default()
                 .border_1()
                 .px_2()
@@ -764,12 +744,14 @@ mod tests {
             assert_eq!(focused.border_widths, base.border_widths);
             assert_eq!(focused.padding, base.padding);
             assert_eq!(focused.size, base.size);
-            assert_eq!(focused.border_color, Some(rgb(focus).into()));
+            assert_eq!(focused.border_color, base.border_color);
             let ring = focused.box_shadow.unwrap();
-            assert_eq!(ring.len(), 1);
-            assert!(ring[0].inset);
+            assert_eq!(ring.len(), 2);
+            assert!(!ring[0].inset && !ring[1].inset);
+            assert_eq!(ring[1].color, rgb(theme.workspace).into());
+            assert_eq!(ring[1].spread_radius, px(2.));
             assert_eq!(ring[0].color, rgb(focus).into());
-            assert_eq!(ring[0].spread_radius, px(2.));
+            assert_eq!(ring[0].spread_radius, px(4.));
             assert_eq!(ring[0].blur_radius, px(0.));
         }
         assert_eq!(PRIMARY_TEXT, 0xffffff);

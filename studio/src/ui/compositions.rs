@@ -548,3 +548,46 @@ fn tabular() -> FontFeatures {
         LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
     FEATURES.clone()
 }
+
+impl Parts<'_> {
+    /// Uses the same scroll handle as the list, including keyboard reveals.
+    pub fn scrollbar(self, id: ElementId, scroll: gpui::ScrollHandle) -> impl IntoElement + use<> {
+        herogpui_components::scrollbar::Scrollbar::new(id, scroll)
+            .track(px(8.))
+            .inset(px(1.))
+            .thumb_color(rgb(self.theme.muted))
+            .auto_hide(false)
+    }
+
+    pub fn splitter(
+        self,
+        id: impl Into<ElementId>,
+        name: impl Into<SharedString>,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        self.focus(
+            div()
+                .id(id)
+                .group("splitter")
+                .role(Role::Splitter)
+                .aria_label(name)
+                .aria_orientation(gpui::Orientation::Vertical)
+                .focusable()
+                .tab_stop(true)
+                .cursor_col_resize()
+                .w(px(8.))
+                .h_full()
+                .flex()
+                .justify_center()
+                .rounded(px(4.))
+                .hover(move |s| s.bg(rgb(t.hover)))
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h_full()
+                        .bg(rgb(t.border))
+                        .group_hover("splitter", move |s| s.bg(rgb(t.ink))),
+                ),
+        )
+    }
+}

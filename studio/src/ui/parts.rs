@@ -447,7 +447,7 @@ impl<'a> Parts<'a> {
 
     pub fn section(self, id: impl Into<ElementId>, name: impl Into<SharedString>) -> Stateful<Div> {
         let name = name.into();
-        let item = div()
+        div()
             .id(id)
             .role(Role::Heading)
             .aria_level(2)
@@ -464,8 +464,7 @@ impl<'a> Parts<'a> {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
-            );
-        item
+            )
     }
 
     pub fn surface(
@@ -483,7 +482,7 @@ impl<'a> Parts<'a> {
             Surface::Sheet | Surface::Panel => Role::Group,
         };
         let t = self.theme;
-        let item = div()
+        div()
             .id(id)
             .role(role)
             .aria_label(name)
@@ -516,8 +515,7 @@ impl<'a> Parts<'a> {
             )
             .when(matches!(kind, Surface::Sheet | Surface::Panel), |item| {
                 item.shadow_sm()
-            });
-        item
+            })
     }
 
     pub fn progress(
@@ -528,7 +526,7 @@ impl<'a> Parts<'a> {
     ) -> Stateful<Div> {
         let percent = percent.min(100);
         let t = self.theme;
-        let item = div()
+        div()
             .id(id)
             .role(Role::ProgressIndicator)
             .aria_label(label)
@@ -554,8 +552,7 @@ impl<'a> Parts<'a> {
                             .bg(rgb(t.ink)),
                     ),
             )
-            .child(format!("{percent}%"));
-        item
+            .child(format!("{percent}%"))
     }
 }
 
