@@ -150,9 +150,23 @@ struct Row {
     choice: Choice,
     confirm: FocusHandle,
     browse: FocusHandle,
+    /// The path has a field of its own, so no other file is chosen here.
+    kept: bool,
 }
 
 impl Row {
+    /// The name of the file that a step names itself, without its folder.
+    fn short_name(&self) -> String {
+        let path = self.literal().map(std::path::Path::new);
+        let name = path.and_then(|path| path.file_name()?.to_str());
+        name.map_or_else(|| self.caption.clone(), run_results::readable)
+    }
+
+    fn folder(&self) -> Option<String> {
+        let folder = std::path::Path::new(self.literal()?).parent()?.to_str()?;
+        (!folder.is_empty()).then(|| run_results::readable(folder))
+    }
+
     fn literal(&self) -> Option<&str> {
         match &self.path {
             NeededPath::Literal(path) => Some(path),
@@ -162,7 +176,7 @@ impl Row {
 
     /// A check for a file can be allowed while there is no file to choose.
     fn browses(&self) -> bool {
-        self.literal().is_none() || self.want.file.is_some() || self.want.folder
+        !self.kept && (self.literal().is_none() || self.want.file.is_some() || self.want.folder)
     }
 
     fn first_focus(&self) -> &FocusHandle {
@@ -211,7 +225,14 @@ impl Files {
         for need in file_needs(document) {
             let title = draft
                 .node(&need.node)
-                .map_or(need.action, |node| draft.localized_title(node, locale))
+                .map(|node| draft.localized_title(node, locale))
+                // The step of a form is not in the workflow yet.
+                .or_else(|| {
+                    let entry = |version| crate::catalog::registered_entry(need.action, version);
+                    let newest = (1..=3).rev().find_map(entry);
+                    newest.map(|entry| locale.label(entry.title))
+                })
+                .unwrap_or(need.action)
                 .to_owned();
             let computed = matches!(need.path, NeededPath::Computed(_));
             let folder = computed || need.access == Access::Names;
@@ -260,6 +281,7 @@ impl Files {
                 choice: Choice::Empty,
                 confirm: c.focus_handle().tab_stop(true),
                 browse: c.focus_handle().tab_stop(true),
+                kept: false,
             });
         }
         Self {
@@ -291,6 +313,19 @@ impl Files {
         let rows = self.rows.iter();
         rows.filter(|row| !row.want.folder && row.literal().is_some_and(|p| known.contains(p)))
             .map(|row| row.confirm.clone())
+    }
+
+    /// Every path is in a field beside these rows, and is changed only there.
+    pub(in crate::studio) fn keep_paths(&mut self) {
+        self.rows.iter_mut().for_each(|row| row.kept = true);
+    }
+
+    /// Whether the user has allowed exactly this file, to read what is in it.
+    pub(in crate::studio) fn allows(&self, path: &str) -> bool {
+        self.rows.iter().any(|row| {
+            let ready = matches!(&row.choice, Choice::Ready(chosen) if chosen.path == path);
+            ready && row.want.file.is_some() && row.literal().is_some_and(|own| own == path)
+        })
     }
 
     pub(in crate::studio) fn is_empty(&self) -> bool {
@@ -749,8 +784,16 @@ impl Studio {
                         div()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(row.caption.clone()),
+                            .child(row.short_name()),
                     )
+                    .children(row.folder().map(|folder| {
+                        // All of it, because it is what the user agrees to.
+                        div()
+                            .whitespace_normal()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(folder)
+                    }))
                     .child(
                         div()
                             .truncate()

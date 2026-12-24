@@ -20,6 +20,9 @@ use std::time::Duration;
 
 #[path = "group_tests.rs"]
 mod group_tests;
+#[path = "read_tests.rs"]
+mod read_tests;
+
 #[path = "join_tests.rs"]
 mod join_tests;
 #[path = "sort_tests.rs"]

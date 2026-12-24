@@ -150,12 +150,9 @@ mod run_files_journey {
         keys(cx, "enter");
         cx.simulate_input(path);
         settle(cx);
-        // The missing destination takes the focus; Space picks the first table.
-        keys(cx, "enter");
-        keys(cx, "space");
-        for key in ["tab", "tab", "tab", "enter"] {
-            keys(cx, key);
-        }
+        // Into the first table that is free.
+        presses::choose(studio, cx, table_form::Open::Result(0), 0);
+        assert_eq!(presses::apply(studio, cx), None);
         studio.read_with(cx, |s, _| {
             assert!(s.picker.is_none(), "Read CSV is added");
             assert_eq!(s.document.editable().unwrap().document().body().len(), 1);

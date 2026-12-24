@@ -86,7 +86,7 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
             "alt-3",
         ),
         ("file.exists", "x tab tab space tab tab enter", "alt-1"),
-        ("csv.read", "x tab tab tab tab space tab tab enter", "alt-1"),
+        ("csv.read", "", "alt-1"),
     ] {
         cx.simulate_keystrokes(view);
         if view != "alt-3" {
@@ -102,7 +102,15 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
             assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
         });
-        cx.simulate_keystrokes(keys);
+        if action == "csv.read" {
+            use crate::studio::table_form::presses::SOME_FILE;
+            // The path, Browse, the separator, the letters, the name, the list
+            // of tables, Cancel.
+            cx.simulate_input(SOME_FILE);
+            cx.simulate_keystrokes("tab tab tab tab tab tab tab enter");
+        } else {
+            cx.simulate_keystrokes(keys);
+        }
         studio.read_with(cx, |s, _| {
             assert!(s.picker.is_none(), "{action}");
             let d = s.document.editable().unwrap();
@@ -206,7 +214,7 @@ fn library_drag_from_filtered_drawer_uses_visible_zoomed_gap(cx: &mut TestAppCon
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().unwrap();
         assert_eq!(picker.target.key(), key);
-        assert!(matches!(picker.phase, Phase::Bindings(_)));
+        assert!(picker.table_form.is_some(), "the form of Read CSV");
     });
     cx.simulate_keystrokes("escape");
     studio.read_with(cx, |s, c| {

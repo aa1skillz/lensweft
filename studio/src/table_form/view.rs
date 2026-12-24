@@ -129,7 +129,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let close = locale.label(Msg::Source("Close without changes", "Đóng, không thay đổi"));
         div()
             .flex()
@@ -140,7 +140,12 @@ impl Studio {
             .py_3()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(library::step_tile(form.kind.action(), theme))
+            .child(
+                match (&form.kind, crate::catalog::registered_entry(read::ID, 1)) {
+                    (Kind::Read(_), Some(entry)) => library::action_tile(entry, false, theme),
+                    _ => library::step_tile(form.kind.action(), theme),
+                },
+            )
             .child(
                 div()
                     .flex_1()
@@ -175,7 +180,7 @@ impl Studio {
 
     /// Rules and Rows in place of each other, where both have no room.
     fn form_tabs(&self, form: &TableForm, theme: Theme, cx: &Context<Self>) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let compact = Parts::new(theme, Density::Compact);
         let tab = |id: &'static str, words: Msg, rows: bool, focus: &FocusHandle| {
             let on = form.shows_rows == rows;
@@ -201,7 +206,7 @@ impl Studio {
                     "table-form-rules",
                     match form.kind {
                         Kind::Filter(_) => Msg::Source("Rules", "Quy tắc"),
-                        Kind::Sort(_) | Kind::Group(_) | Kind::Join(_) => {
+                        Kind::Sort(_) | Kind::Group(_) | Kind::Join(_) | Kind::Read(_) => {
                             Msg::Source("Settings", "Cài đặt")
                         }
                     },
@@ -225,7 +230,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let preview = &form.preview;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let note = |words: SharedString| {
@@ -247,7 +252,14 @@ impl Studio {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(note(locale.label(preview::CHOOSE_FILE).into()))
+                    .child(note(
+                        locale
+                            .label(match form.kind {
+                                Kind::Read(_) => preview::ALLOW_FILE,
+                                _ => preview::CHOOSE_FILE,
+                            })
+                            .into(),
+                    ))
                     .children(
                         files
                             .map(|files| self.run_file_rows(files, theme, cx))
@@ -298,7 +310,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let preview = &form.preview;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let compact = Parts::new(theme, Density::Compact);
@@ -389,7 +401,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let label = locale.label(form.kind.gives()[at].label);
         let saved = self
@@ -447,6 +459,7 @@ impl Studio {
             Kind::Sort(sort) => self.sort_settings(form, sort, parts, cx),
             Kind::Group(group) => self.group_settings(form, group, parts, cx),
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
+            Kind::Read(read) => self.read_settings(form, read, parts, cx),
         };
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
         div()
@@ -477,7 +490,11 @@ impl Studio {
     ) -> Stateful<Div> {
         let name = file_form::field_anatomy::bare(source).to_owned();
         let held = file_form::field_anatomy::held(name, Some(Scalar::DataTable), parts.theme);
-        let origin = self.recalled_note([&form.offer.table], form.offer.locale, parts.theme);
+        let origin = self.recalled_note(
+            form.place.known.iter().map(|(table, _)| table),
+            form.place.locale,
+            parts.theme,
+        );
         let field = div()
             .flex()
             .flex_col()
@@ -782,7 +799,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let (cancel, apply) = (locale.label(Msg::Cancel), locale.label(Msg::Apply));
         let problem = form.problem.as_ref().filter(|p| p.at == Spot::Form);
         let note = locale.label(Msg::Source(

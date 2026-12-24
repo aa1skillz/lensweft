@@ -7,7 +7,7 @@ use super::*;
 use crate::catalog::Msg;
 use gpui::Subscription;
 use lensweft_editor::{
-    CatalogAction, Scalar, Scope, Variable,
+    CatalogAction, InsertionSlot, Scalar, Scope, Variable,
     workflow::{
         WorkflowDraft,
         column_identity::{
@@ -35,6 +35,8 @@ mod one_table;
 pub(super) mod presses;
 #[path = "table_form/preview.rs"]
 mod preview;
+#[path = "table_form/read.rs"]
+mod read;
 #[path = "table_form/rules.rs"]
 mod rules;
 #[path = "table_form/sort.rs"]
@@ -50,6 +52,7 @@ use join::Join;
 pub(super) use join::PairPart;
 use one_table::OneTable;
 use preview::Preview;
+use read::Read;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
 use sort::Sort;
@@ -81,6 +84,10 @@ pub(super) enum Open {
     Pair(usize, PairPart),
     /// The first or the second table that comes in.
     Source(usize),
+    /// The variables for the path of the file.
+    File,
+    /// The separator or the encoding of the file.
+    Option(usize),
     /// The table for the first or the second result.
     Result(usize),
 }
@@ -109,6 +116,28 @@ enum Kind {
     Sort(Box<Sort>),
     Group(Box<Group>),
     Join(Box<Join>),
+    Read(Box<Read>),
+}
+
+/// What the form was opened for. Apply does nothing once it is another.
+struct Place {
+    pin: DraftPin,
+    slot: InsertionSlot,
+    locale: Locale,
+    /// The table that comes in, and what is known of its columns. A step that
+    /// reads a file has none.
+    known: Option<(Id, Rc<()>)>,
+}
+
+impl Place {
+    fn of(offer: &Rc<Offer>) -> Self {
+        Self {
+            pin: offer.pin.clone(),
+            slot: offer.slot.clone(),
+            locale: offer.locale,
+            known: Some((offer.table.clone(), offer.lease.clone())),
+        }
+    }
 }
 
 /// One thing that the step gives, and the name it has when nobody names it.
@@ -118,7 +147,7 @@ struct Gives {
 }
 
 pub(super) struct TableForm {
-    offer: Rc<Offer>,
+    place: Place,
     kind: Kind,
     /// The tables that can take a result in place of a new one.
     results: Vec<(Id, String)>,
@@ -136,12 +165,16 @@ pub(super) struct TableForm {
 enum Config {
     Table(lensweft_editor::workflow::typed_table::TypedTableConfig),
     Join(lensweft_editor::workflow::typed_join::TypedJoin),
+    /// The inputs of the step.
+    Read(Vec<(String, lensweft_editor::Input)>),
 }
 
 /// A checked edit that is not made yet.
 enum Staged {
     Table(StagedTypedTable),
     Join(StagedTypedJoin),
+    /// The step, and the table to declare with it.
+    Read(Action, Option<Variable>),
 }
 
 impl Kind {
@@ -151,6 +184,7 @@ impl Kind {
             Self::Sort(_) => "data.sort",
             Self::Group(_) => "data.group",
             Self::Join(_) => "data.join",
+            Self::Read(_) => read::ID,
         }
     }
 
@@ -160,6 +194,7 @@ impl Kind {
             Self::Sort(_) => sort::NAME,
             Self::Group(_) => group::NAME,
             Self::Join(_) => join::NAME,
+            Self::Read(_) => read::NAME,
         }
     }
 
@@ -169,6 +204,7 @@ impl Kind {
             Self::Sort(_) => &sort::GIVES,
             Self::Group(_) => &group::GIVES,
             Self::Join(_) => &join::GIVES,
+            Self::Read(_) => &read::GIVES,
         }
     }
 
@@ -179,6 +215,7 @@ impl Kind {
             Self::Sort(sort) => sort.blocks(),
             Self::Group(group) => group.blocks(cx),
             Self::Join(join) => join.blocks(),
+            Self::Read(read) => read.blocks(cx),
         }
     }
 
@@ -186,6 +223,7 @@ impl Kind {
         match self {
             Self::Filter(filter) => filter.is_composing(cx),
             Self::Group(group) => group.is_composing(cx),
+            Self::Read(read) => read.path.input.read(cx).is_composing(),
             Self::Sort(_) | Self::Join(_) => false,
         }
     }
@@ -197,6 +235,7 @@ impl Kind {
             Self::Sort(sort) => sort.config(locale).map(Config::Table),
             Self::Group(group) => group.config(locale, cx).map(Config::Table),
             Self::Join(join) => join.config(locale).map(Config::Join),
+            Self::Read(read) => read.config(locale, cx).map(Config::Read),
         }
     }
 
@@ -207,6 +246,7 @@ impl Kind {
             Self::Sort(sort) => sort.wrong_part(at),
             Self::Group(group) => group.wrong_part(at, cx),
             Self::Join(join) => join.wrong_part(at),
+            Self::Read(read) => Some(read.first_focus(cx)),
         }
     }
 
@@ -216,7 +256,7 @@ impl Kind {
             Self::Filter(filter) => Some(&filter.table),
             Self::Sort(sort) => Some(&sort.table),
             Self::Group(group) => Some(&group.table),
-            Self::Join(_) => None,
+            Self::Join(_) | Self::Read(_) => None,
         }
     }
 
@@ -226,7 +266,7 @@ impl Kind {
             Self::Filter(filter) => filter.refused(issue, locale),
             Self::Sort(sort) => sort.refused(issue, locale),
             Self::Group(group) => group.refused(issue, locale),
-            Self::Join(_) => Problem::form(STALE, locale),
+            Self::Join(_) | Self::Read(_) => Problem::form(STALE, locale),
         }
     }
 }
@@ -324,7 +364,11 @@ impl TableForm {
                 Kind::Filter(filter) => filter.part_focus(key, part),
                 Kind::Sort(sort) => sort.part_focus(key, part),
                 Kind::Group(group) => group.part_focus(key, part),
-                Kind::Join(_) => None,
+                Kind::Join(_) | Kind::Read(_) => None,
+            },
+            Open::File | Open::Option(_) => match &self.kind {
+                Kind::Read(read) => read.part_focus(place),
+                _ => None,
             },
             Open::Pair(key, part) => self.join()?.part_focus(key, part),
             Open::Source(at) => self.join()?.source_focus(at),
@@ -355,7 +399,7 @@ impl Studio {
     /// or for the saved step that the popup was opened for.
     fn show_table_form(
         &mut self,
-        offer: &Rc<Offer>,
+        place: Place,
         kind: Kind,
         saved: Option<&CatalogAction>,
         window: &mut Window,
@@ -364,10 +408,10 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let locale = offer.locale;
+        let locale = place.locale;
         let sources = match &kind {
             Kind::Join(join) => join.sources().map(Clone::clone).to_vec(),
-            _ => vec![offer.table.clone()],
+            _ => place.known.iter().map(|(table, _)| table.clone()).collect(),
         };
         let results = predicate_picker::result_tables(draft, &sources);
         let names: Vec<_> = kind
@@ -387,7 +431,7 @@ impl Studio {
             ValueField::result(table, name, label, cx)
         });
         let form = TableForm {
-            offer: offer.clone(),
+            place,
             result: result.collect(),
             kind,
             results,
@@ -463,20 +507,22 @@ impl Studio {
             && self.in_memory.is_none()
             && !form.is_composing(cx)
             && picker.cancel.is_rendered(window)
-            && picker.target.slot == form.offer.slot
+            && picker.target.slot == form.place.slot
             && self.table_selection_current()
-            && form.offer.pin.matches(self)
-            && self.tabular_metadata.as_ref().is_some_and(|attached| {
-                attached.pin.matches(self)
-                    && Rc::ptr_eq(&attached.lease, &form.offer.lease)
-                    && self.document.editable().is_some_and(|draft| {
-                        let draft = draft.workflow_draft();
-                        let session = &self.document_session;
-                        let one = form.kind.one_table();
-                        let one = one.is_none_or(|table| table.holds(attached, draft, session));
-                        let two = form.join();
-                        one && two.is_none_or(|join| join.holds(attached, draft, session))
-                    })
+            && form.place.pin.matches(self)
+            && form.place.known.as_ref().is_none_or(|(_, lease)| {
+                self.tabular_metadata.as_ref().is_some_and(|attached| {
+                    attached.pin.matches(self)
+                        && Rc::ptr_eq(&attached.lease, lease)
+                        && self.document.editable().is_some_and(|draft| {
+                            let draft = draft.workflow_draft();
+                            let session = &self.document_session;
+                            let one = form.kind.one_table();
+                            let one = one.is_none_or(|table| table.holds(attached, draft, session));
+                            let two = form.join();
+                            one && two.is_none_or(|join| join.holds(attached, draft, session))
+                        })
+                })
             })
     }
 
@@ -521,7 +567,8 @@ impl Studio {
 
     pub(super) fn retire_table_form(&mut self, form: &TableForm) {
         if let Some(attached) = &mut self.tabular_metadata
-            && Rc::ptr_eq(&attached.lease, &form.offer.lease)
+            && let Some((_, lease)) = &form.place.known
+            && Rc::ptr_eq(&attached.lease, lease)
         {
             if let Some(table) = form.kind.one_table() {
                 table.retire(attached);
@@ -537,9 +584,12 @@ impl Studio {
         let Some(form) = self.table_form() else {
             return;
         };
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let result = if self.table_form_current(window, cx) {
-            self.edit_with_table_form(window, cx)
+            match form.kind {
+                Kind::Read(_) => self.edit_with_read_form(window, cx),
+                _ => self.edit_with_table_form(window, cx),
+            }
         } else if form.is_composing(cx) {
             return;
         } else {
@@ -573,7 +623,7 @@ impl Studio {
         form: &TableForm,
         cx: &App,
     ) -> Result<(Vec<Id>, Vec<Variable>), Problem> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let draft = self
             .document
             .editable()
@@ -617,22 +667,27 @@ impl Studio {
         declare: Vec<Variable>,
         config: Config,
     ) -> Result<(TypedTableTarget, Staged), Problem> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let picker = self.picker.as_ref();
-        let attached = self.tabular_metadata.as_ref();
-        let (Some(draft), Some(picker), Some(attached)) =
-            (self.document.editable(), picker, attached)
-        else {
+        let (Some(draft), Some(picker)) = (self.document.editable(), picker) else {
             return Err(Problem::form(STALE, locale));
         };
-        let prefix = form.kind.action().trim_start_matches("data.");
+        let prefix = form.kind.action().rsplit('.').next().unwrap_or("step");
         let target = picker.saved_table.clone().map_or_else(
             || TypedTableTarget::Insert {
-                slot: form.offer.slot.clone(),
+                slot: form.place.slot.clone(),
                 node_id: draft.fresh_authored_id(prefix, draft.document().revision()),
             },
             TypedTableTarget::Saved,
         );
+        if let Config::Read(inputs) = config {
+            let (action, table) = read::read_action(inputs, tables, declare)
+                .ok_or_else(|| Problem::form(STALE, locale))?;
+            return Ok((target, Staged::Read(action, table)));
+        }
+        let Some(attached) = self.tabular_metadata.as_ref() else {
+            return Err(Problem::form(STALE, locale));
+        };
         let known = &attached.attachment;
         let workflow = draft.workflow_draft();
         let session = &self.document_session;
@@ -695,7 +750,7 @@ impl Studio {
     ) -> Result<(), Problem> {
         let picker = self.picker.as_ref().expect("the form is open");
         let form = picker.table_form.as_ref().expect("the form is open");
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let stale = || Problem::form(STALE, locale);
         let config = form.kind.config(locale, cx)?;
         let (tables, declare) = self.table_form_results(form, cx)?;
@@ -739,7 +794,7 @@ impl Studio {
 
     /// The step of the form in its own words, for the first line of the form.
     fn table_form_heading(&self, picker: &Picker, form: &TableForm) -> (String, String) {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let name = locale.label(form.kind.name());
         let saved = picker.saved_table.as_ref().and_then(|target| {
             let draft = self.document.editable()?;

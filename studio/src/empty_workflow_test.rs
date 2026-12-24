@@ -58,7 +58,9 @@ fn an_empty_canvas_offers_the_first_step_until_there_is_one(app: &mut TestAppCon
             frame(cx);
             studio.read_with(cx, |s, _| {
                 let picker = s.picker.as_ref().expect("its form");
-                assert!(matches!(picker.phase, Phase::Bindings(_)));
+                let form =
+                    matches!(picker.phase, Phase::Bindings(_)) || picker.table_form.is_some();
+                assert!(form, "{id}");
                 assert!(picker.target.ends_workflow());
             });
             cx.simulate_keystrokes("escape");

@@ -310,14 +310,19 @@ fn eligible_destinations(
     }
 }
 
-/// The tables that can take the result of a step that reads `sources`.
+/// The tables that can take the result of a step that reads `sources`, which a
+/// step that reads a file has none of.
 pub(super) fn result_tables(draft: &Draft, sources: &[Id]) -> Vec<(Id, String)> {
-    let first = sources.first();
-    let tables = first
-        .and_then(|first| eligible_destinations(draft, first, NativePredicateOperation::Filter));
-    let mut tables = tables.map(|[tables, _]| tables).unwrap_or_default();
-    tables.retain(|(id, _)| !sources.contains(id));
-    tables
+    let Some([_, _, field]) = filter_authoring_fields() else {
+        return Vec::new();
+    };
+    let variables = draft.document().variables();
+    let names = file_form::name_counts(variables);
+    let tables = variables.iter().filter(|variable| {
+        !sources.contains(&variable.id) && variable.validate_reference(field).is_ok()
+    });
+    let label = |variable: &lensweft_editor::Variable| file_form::variable_label(variable, &names);
+    tables.map(|one| (one.id.clone(), label(one))).collect()
 }
 
 pub(super) fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
