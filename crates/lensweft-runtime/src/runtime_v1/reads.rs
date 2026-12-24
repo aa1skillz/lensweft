@@ -7,7 +7,7 @@ use crate::{
     csv::{self, Delimiter},
     file_encoding::{DecodeInput, FileEncoding},
     limits::{MAX_TABLE_FILE_BYTES, MAX_TEXT_FILE_BYTES},
-    workbook::{self, Area},
+    workbook::{self, Area, SheetName},
     ReadError, SelectedFile,
 };
 use lensweft_editor::{
@@ -539,6 +539,19 @@ impl TableHeader {
             .parse(&file.bytes, &|| check_budget(&control, deadline))?;
         Ok(table.columns)
     }
+}
+
+/// The sheets of the workbook that the user has just chosen, to offer their
+/// names instead of having them typed. Never pass a path from workflow data.
+pub fn chosen_workbook_sheets(
+    path: String,
+    control: Arc<WaitControl>,
+    deadline: Deadline,
+) -> Result<Vec<SheetName>, ReadError> {
+    let limit = MAX_TABLE_FILE_BYTES;
+    let file = SelectedFile::hold_up_to(path, limit as u64, Arc::clone(&control), deadline)?;
+    let file = file.capture()?;
+    workbook::sheet_names(&file.bytes, &|| check_budget(&control, deadline))
 }
 
 /// The reader for the columns of `table`. None unless exactly one step reads a

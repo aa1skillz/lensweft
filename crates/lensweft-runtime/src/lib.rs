@@ -75,6 +75,18 @@ pub enum ReadError {
     /// The selected encoding and the file’s byte-order mark disagree.
     EncodingMark,
     InvalidCsv,
+    /// A CSV row with another number of cells than the first one. The line is
+    /// the one where the row begins, from 1.
+    CsvRow {
+        line: usize,
+        cells: usize,
+        expected: usize,
+    },
+    /// The name of this CSV column, from 1, is empty or the same as an earlier
+    /// one.
+    CsvColumnName {
+        column: usize,
+    },
     /// The current split has one column and another separator fits the sample.
     CsvDelimiter(csv::Delimiter),
     /// Not an .xlsx or .xls workbook that can be read, or one with a password.

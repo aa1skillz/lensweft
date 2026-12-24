@@ -18,6 +18,7 @@ use lensweft_editor::workflow::{
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
 use std::collections::{HashMap, HashSet};
 
+mod alphabet;
 mod columns;
 mod decimal;
 mod filter;

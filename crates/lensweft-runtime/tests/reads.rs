@@ -398,8 +398,15 @@ fn csv_refuses_unsupported_or_ambiguous_bindings_and_partial_results() {
         assert!(slot.is_none());
     }
     for (bytes, reason) in [
-        (&b"id,id\n1,2"[..], ReadError::InvalidCsv),
-        (b"id\n1\n2,3", ReadError::InvalidCsv),
+        (&b"id,id\n1,2"[..], ReadError::CsvColumnName { column: 2 }),
+        (
+            b"id\n1\n2,3",
+            ReadError::CsvRow {
+                line: 3,
+                cells: 2,
+                expected: 1,
+            },
+        ),
         (b"id\n1\n\"open", ReadError::InvalidCsv),
         (b"id\n1\n\xff", ReadError::InvalidUtf8),
     ] {

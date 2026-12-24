@@ -344,7 +344,14 @@ fn size_encoding_and_shape_problems_name_the_step_and_the_file_only() {
     assert_eq!(pick(&big).err(), Some(TOO_BIG));
     for (bytes, expected) in [
         (&b"a\n\xff\n"[..], ReadError::InvalidEncoding { byte: 2 }),
-        (b"a,b\nprivate\n", ReadError::InvalidCsv),
+        (
+            b"a,b\nprivate\n",
+            ReadError::CsvRow {
+                line: 2,
+                cells: 1,
+                expected: 2,
+            },
+        ),
         (b"", ReadError::InvalidCsv),
     ] {
         let path = folder.file("bad.csv", bytes);
@@ -378,8 +385,15 @@ fn a_chosen_file_offers_the_names_that_a_run_would_find() {
     let good = folder.file("đơn.csv", "tỉnh,\"số, lẻ\"\nHuế,1\n".as_bytes());
     assert_eq!(header(&csv, &good).unwrap(), ["tỉnh", "số, lẻ"]);
     for (bytes, expected) in [
-        (&b"a,a\n1,2\n"[..], ReadError::InvalidCsv),
-        (b"a,b\nprivate\n", ReadError::InvalidCsv),
+        (&b"a,a\n1,2\n"[..], ReadError::CsvColumnName { column: 2 }),
+        (
+            b"a,b\nprivate\n",
+            ReadError::CsvRow {
+                line: 2,
+                cells: 1,
+                expected: 2,
+            },
+        ),
         (b"a\n\xff\n", ReadError::InvalidEncoding { byte: 2 }),
         (&vec![b'x'; MAX_TABLE_FILE_BYTES + 1], TOO_BIG),
     ] {

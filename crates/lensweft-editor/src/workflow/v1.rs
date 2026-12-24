@@ -373,7 +373,9 @@ fn project_node(
                             && key == "value")
                             || (request_input_v2 && key == "schema")
                             || crate::recipe::find(action, version)
-                                .is_some_and(|recipe| recipe.composed().any(|one| one == key));
+                                .is_some_and(|recipe| recipe.composed().any(|one| one == key))
+                            || ((action, version) == crate::formula::FORMULA_STEP
+                                && key == "formula");
                         let allow_integer = (action, version, key.as_str())
                             == ("date.add", 1, "amount")
                             || crate::recipe::find(action, version).is_some_and(|recipe| {

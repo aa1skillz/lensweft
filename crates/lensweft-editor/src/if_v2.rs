@@ -135,7 +135,8 @@ fn approved_boolean_destination<'a>(
             let [_, _, _, result] = catalog::text_compare_fields()?;
             return action.bindings().outputs.get(result.key);
         }
-        (crate::SET_VARIABLE_ID, crate::SET_VARIABLE_SCALAR_VERSION) => {
+        (crate::SET_VARIABLE_ID, crate::SET_VARIABLE_SCALAR_VERSION)
+        | crate::formula::FORMULA_STEP => {
             // Shape and same-type destination are proved at document admission.
             let id = action.bindings().outputs.get("value")?;
             return (declared(document, id)?.ty == Scalar::Boolean).then_some(id);

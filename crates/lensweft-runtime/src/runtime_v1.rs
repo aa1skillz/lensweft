@@ -8,6 +8,7 @@ use operation::Operation;
 mod date_derived;
 mod extract_json;
 mod first_rows;
+mod formula;
 mod join_text;
 mod list_text;
 mod preview;
@@ -16,6 +17,7 @@ mod set_scalar;
 mod set_text;
 mod structured;
 pub use first_rows::{FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
+pub use formula::evaluate_formula;
 pub use preview::StepPreview;
 pub use regex_sample::{
     preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
@@ -43,8 +45,8 @@ use lensweft_editor::{
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 pub use reads::{
-    file_needs, table_header, table_path, Access, FileClaim, FileHost, FileInfo, FileNeed,
-    FileRead, NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
+    chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
+    FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
 };
 pub use registry::{is_supported, is_supported_control, needs_host, needs_person};
 use sha2::{Digest, Sha256};
@@ -191,9 +193,11 @@ pub enum Failure {
     /// A rule of an If reads this value as a number or a date and it is none.
     /// `RunReport::refused_variable` names it.
     UnfitValue,
-    /// A calculation would divide by a variable that is 0.
-    /// `RunReport::refused_variable` names it.
+    /// A calculation would divide by 0. `RunReport::refused_variable` names the
+    /// variable, but a formula can have worked the 0 out.
     ZeroDivisor,
+    /// A formula gives a number or a day outside of what a run can hold.
+    OutOfRange,
     /// No row fits the rules of a Lookup that needs one.
     NoRow,
     /// More than one row fits the rules of a Lookup that takes only one.
@@ -437,7 +441,9 @@ pub struct RunReport {
     /// Run-owned workflow data. The host applies its usual publication fence.
     pub log: RunLog,
     pub business_reason: Option<BusinessReason>,
-    /// Declaration order. Only assigned Output IDs, and only on success.
+    /// Declaration order, and only on success: the assigned Output IDs, and each
+    /// Local table that a step gave outside of a loop and no step reads. Those
+    /// tables are what the workflow was made for, whoever declared them.
     pub outputs: Vec<(Id, Value)>,
 }
 
@@ -1434,6 +1440,45 @@ fn last_outputs<'a>(plan: &[Step<'a>], until: &Id) -> Vec<&'a Id> {
     }
 }
 
+/// The tables that no step of the plan reads. A table made in a loop is left
+/// out: it would have the rows of the last round only.
+fn unread_tables<'a>(plan: &'a [Step<'a>]) -> HashSet<&'a Id> {
+    fn walk<'a>(
+        plan: &'a [Step<'a>],
+        looped: bool,
+        made: &mut HashSet<&'a Id>,
+        used: &mut HashSet<&'a Id>,
+    ) {
+        for step in plan {
+            match step {
+                Step::Action { operation, .. } => {
+                    let tables = operation.outputs().into_iter();
+                    let tables = tables.filter(|(_, kind)| *kind == Scalar::DataTable);
+                    let set = if looped { &mut *used } else { &mut *made };
+                    set.extend(tables.map(|(id, _)| id));
+                    used.extend(operation.references().into_iter().map(|(id, _)| id));
+                }
+                Step::ForEach { items, body, .. } => {
+                    used.insert(items);
+                    walk(body, true, made, used);
+                }
+                Step::If {
+                    then_steps,
+                    else_steps,
+                    ..
+                } => {
+                    walk(then_steps, looped, made, used);
+                    walk(else_steps, looped, made, used);
+                }
+            }
+        }
+    }
+    let (mut made, mut used) = (HashSet::new(), HashSet::new());
+    walk(plan, false, &mut made, &mut used);
+    made.retain(|id| !used.contains(id));
+    made
+}
+
 fn run_inner(
     request: Request<'_>,
     host: Host<'_>,
@@ -1522,6 +1567,13 @@ fn run_inner(
             return Err(Failure::File(ReadError::Denied));
         }
         let shown = until.map_or_else(Vec::new, |until| last_outputs(&plan, until));
+        // A run up to a step shows that step, and not what is unread only because
+        // the rest was cut off.
+        let results = if until.is_none() {
+            unread_tables(&plan).into_iter().cloned().collect()
+        } else {
+            HashSet::new()
+        };
         let mut trace = Trace {
             workflow_id: request.workflow_id,
             revision: request.revision,
@@ -1590,7 +1642,11 @@ fn run_inner(
         let pending = document
             .variables()
             .iter()
-            .filter(|var| var.scope == Scope::Output || (reached && shown.contains(&&var.id)))
+            .filter(|var| {
+                var.scope == Scope::Output
+                    || results.contains(&var.id)
+                    || (reached && shown.contains(&&var.id))
+            })
             .filter_map(|var| values.remove(&var.id).map(|value| (var.id.clone(), value)))
             .collect();
         budget.check()?;
