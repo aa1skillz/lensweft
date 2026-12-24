@@ -18,11 +18,22 @@ pub(super) enum Family {
     Transform,
     Table,
     Read,
+    Log,
+    Wait,
+    Business,
 }
 
 use Family::*;
 
 const REGISTRY: &[(&str, u32, Family)] = &[
+    ("system.log", 1, Log),
+    ("system.wait", 1, Wait),
+    (
+        "system.wait",
+        lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
+        Wait,
+    ),
+    ("queue.raise_business", 1, Business),
     ("var.set", 1, SetText),
     ("var.set", 2, SetScalar),
     ("boolean.and", 1, Scalar),
@@ -139,7 +150,14 @@ fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
             assert_eq!(action.effect, Effect::Read);
             assert_eq!(action.capabilities, ["file.read"]);
         } else {
-            assert_eq!(action.effect, Effect::Pure);
+            assert_eq!(
+                action.effect,
+                if matches!(family, Log) {
+                    Effect::Conditional
+                } else {
+                    Effect::Pure
+                }
+            );
             assert!(action.capabilities.is_empty());
         }
         assert!(is_supported(id, version));

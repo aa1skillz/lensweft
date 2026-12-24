@@ -579,6 +579,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
     match (action, version, key) {
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
+        ("system.log", 1, "message") | ("queue.raise_business", 1, "code" | "message") => {
+            Some(Scalar::Text)
+        }
         // A computed path is Text. The run refuses it outside a granted folder.
         (
             "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",

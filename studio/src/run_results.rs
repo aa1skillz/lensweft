@@ -2195,6 +2195,8 @@ mod tests {
                     refused_file: None,
                     refused_column: None,
                     events: vec![],
+                    log: Default::default(),
+                    business_reason: None,
                     outputs: vec![],
                 },
                 locale,

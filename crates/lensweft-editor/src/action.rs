@@ -2358,9 +2358,9 @@ impl Action {
         if supplied != 0 {
             return Err(InvalidBinding);
         }
-        if id == "system.log" {
+        if id == "system.log" && matches!(bindings.inputs.get("message"), Some(Input::Text(_))) {
             let Some(Input::Text(message)) = bindings.inputs.remove("message") else {
-                return Err(InvalidBinding);
+                unreachable!();
             };
             return Ok(Self::Log { message });
         }

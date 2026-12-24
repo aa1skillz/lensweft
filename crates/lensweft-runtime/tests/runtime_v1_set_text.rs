@@ -208,9 +208,19 @@ fn literal_set_exports_even_empty_and_preflight_failure_in_untaken_arm_exports_n
             right: None,
         },
         node_id: id("unlisted"),
-        action: Action::Log {
-            message: "inert".into(),
-        },
+        action: Action::catalog(
+            "system.notify",
+            1,
+            Bindings {
+                inputs: [
+                    ("title".into(), Input::Text("Notice".into())),
+                    ("message".into(), Input::Text("inert".into())),
+                ]
+                .into(),
+                ..Bindings::default()
+            },
+        )
+        .unwrap(),
     })
     .unwrap();
     let before = d.to_bytes().unwrap();
