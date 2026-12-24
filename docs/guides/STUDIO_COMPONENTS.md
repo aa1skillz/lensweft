@@ -33,7 +33,7 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `run_rows::heading` / `note` | `run_rows.rs` | Steps, Inputs, Outputs, Locals, Trace, Attempts | title plus quiet note |
 | `run_rows::row` | `run_rows.rs` | values, trace, attempts | full fact in the accessible name |
 | `run_rows::ValueRow` | `run_rows.rs` | sent inputs, outputs | name, type, value, size, state on one line |
-| `run_rows::strip_tab` | `run_rows.rs` | Actions / Outline, Properties / Variables, Run dock tools | one text tab of a header strip; the caller adds role, name, focus and keys |
+| `run_rows::strip_tab` | `run_rows.rs` | Properties / Variables, Run dock tools | one text tab of a header strip; the caller adds role, name, focus and keys |
 | `run_rows::tab_mark` | `run_rows.rs` | Library, Designer and Run dock tabs | 2 DIP accent line; the tab must be `relative` |
 | `run_rows::badge`, `disc` | `run_rows.rs` | rows, Run head | glyph differs per outcome, never colour alone |
 | `file_form::field_anatomy` | `file_form/` | Properties, Edit all fields | label, requirement and type from the SDK descriptor |
@@ -45,7 +45,8 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `shared_field_edit` | `file_form/` | Edit across steps | one typed field for several selected steps, one undo |
 | `saved_local_ui` | `file_form/` | saved Output fields | creates and binds a Local in one undo |
 | `library::semantic_icon` | `library.rs` | Library, picker, Steps, Flowchart, Properties | the only map from a catalog icon name to a mask |
-| `library/families.rs` | `library/` | Library | family filter and folding; view state, never part of the workflow |
+| `library/panel.rs` | `library/` | Actions panel | rows, headings, plus and the place shown on the canvas; adding goes through `add_library_entry` |
+| `library/families.rs` | `library/` | Actions panel | filter menu and folding; view state, never part of the workflow |
 | `library_key_stops` | `library.rs` | every Library key route | rows plus folded or focused headings, with their scroll slots |
 | `right_panel_tabs`, `variables_tab` | `variables_tab.rs` | right panel | rows open the Variables manager; any other selection returns to Properties |
 | `run_dock_tools.rs` | `in_memory_run.rs` | Run dock from 700 DIP high | Run, Problems, Data Lens; reads the draft and report, edits nothing |

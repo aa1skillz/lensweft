@@ -70,6 +70,7 @@ fn error(failure: Failure) -> Error {
         | Failure::EmptyPattern
         | Failure::NoDate
         | Failure::NoPerson
+        | Failure::OutOfRange
         | Failure::NoRow
         | Failure::SeveralRows
         | Failure::BusinessException

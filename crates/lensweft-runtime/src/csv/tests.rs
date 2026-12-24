@@ -31,24 +31,34 @@ fn text_columns_preserve_snapshot_order_and_duplicate_rows() {
 
 #[test]
 fn bad_header_width_utf8_or_quotes_never_return_a_prefix() {
-    for bytes in [
-        "",
-        "\u{feff}",
-        "id,id\n1,2",
-        "id,\"\"\n1,2",
-        " ,id",
-        "\"id",
-        "id\n1\n\n",
-        "id\n1\n2,3",
-        "a,b\n1,2\n3",
-        "id\n1\n\"open",
-        "id\n1\n\"bad\"x",
+    let row = |line, cells, expected| ReadError::CsvRow {
+        line,
+        cells,
+        expected,
+    };
+    for (bytes, error) in [
+        ("\nid,name\n1,a", ReadError::CsvColumnName { column: 1 }),
+        ("", ReadError::InvalidCsv),
+        ("\u{feff}", ReadError::InvalidCsv),
+        ("id,id\n1,2", ReadError::CsvColumnName { column: 2 }),
+        ("id,\"\"\n1,2", ReadError::CsvColumnName { column: 2 }),
+        (" ,id", ReadError::CsvColumnName { column: 1 }),
+        ("\"id", ReadError::InvalidCsv),
+        ("id\n1\n\n", row(3, 0, 1)),
+        ("id\n1\n2,3", row(3, 2, 1)),
+        ("a,b\n1,2\n3", row(3, 1, 2)),
+        // A row is named by the line where it begins.
+        ("a,\"b\nc\"\n\"1\n2\",3\n\"4\n5\"\n6,7", row(5, 1, 2)),
+        ("id\n1\n\"open", ReadError::InvalidCsv),
+        ("id\n1\n\"bad\"x", ReadError::InvalidCsv),
     ] {
-        assert_eq!(
-            parse(bytes.as_bytes(), &|| Ok(())).unwrap_err(),
-            ReadError::InvalidCsv
-        );
+        assert_eq!(parse(bytes.as_bytes(), &|| Ok(())).unwrap_err(), error);
     }
+    let wide = format!("a,b\n1,2\n{}", ",".repeat(MAX_TABLE_COLUMNS));
+    assert_eq!(
+        table(&wide, Delimiter::Comma, false, &|| Ok(())).unwrap_err(),
+        row(3, MAX_TABLE_COLUMNS + 1, 2)
+    );
     assert_eq!(
         parse(b"id\n1\n\xff", &|| Ok(())).unwrap_err(),
         ReadError::InvalidUtf8

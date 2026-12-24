@@ -1,8 +1,10 @@
 //! Stable, flat authored Steps row projection, independent of GPUI elements.
 //! The native renderer retains all controls until the virtual-list reveal
 //! contract is ready; each row has a canonical identity independent of index.
-use super::{Branch, Node, Sequence, Target, steps_indent::Indent};
+use super::{Branch, Node, Sequence, Target, steps_fold, steps_indent::Indent};
 use crate::catalog::Msg;
+use lensweft_editor::Id;
+use std::collections::HashSet;
 
 pub(super) enum Row<'a> {
     Slot {
@@ -77,9 +79,11 @@ impl Row<'_> {
     }
 }
 
-pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
+/// The steps inside a folded one keep their numbers, only their rows are away.
+pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) -> Vec<Row<'a>> {
     fn collect<'a>(
         sequence: Sequence<'a>,
+        folded: &HashSet<Id>,
         level: Indent,
         passing: &[Indent],
         ordinal: &mut usize,
@@ -90,6 +94,7 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
             above,
             below,
         };
+        let open = |node: &Node| steps_fold::holds_steps(node) && !folded.contains(node.id());
         // Inside a branch the rail keeps the colour of the branch.
         let within = !sequence.scope.is_empty();
         let mut incoming = within.then_some(Carries::Branch);
@@ -98,13 +103,19 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
                 target: sequence.target(gap),
                 level,
                 last: false,
-                below_branch: gap > 0 && sequence.nodes[gap - 1].arms().next().is_some(),
+                below_branch: gap > 0 && open(&sequence.nodes[gap - 1]),
                 rails: rails(incoming, incoming),
             });
             *ordinal += 1;
-            let arms: Vec<_> = node.arms().collect();
+            let number = *ordinal;
+            let arms: Vec<_> = if open(node) {
+                node.arms().collect()
+            } else {
+                *ordinal += steps_fold::steps_inside(node);
+                Vec::new()
+            };
             let followed = gap + 1 < sequence.nodes.len();
-            let leaves = if within || !arms.is_empty() {
+            let leaves = if within || steps_fold::holds_steps(node) {
                 Carries::Branch
             } else {
                 Carries::From(node)
@@ -114,7 +125,7 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
                 scope: sequence.name(),
                 parent: sequence.scope.last().map(|step| step.parent.clone()),
                 level,
-                ordinal: *ordinal,
+                ordinal: number,
                 rails: rails(incoming, (followed || !arms.is_empty()).then_some(leaves)),
             });
             incoming = Some(if arms.is_empty() {
@@ -141,6 +152,7 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
                 passing.extend(on.then_some(level));
                 collect(
                     sequence.branch(node.id(), arm, nodes),
+                    folded,
                     level.child(),
                     &passing,
                     ordinal,
@@ -158,7 +170,7 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
         });
     }
     let mut out = Vec::new();
-    collect(root, level, &[], &mut 0, &mut out);
+    collect(root, folded, level, &[], &mut 0, &mut out);
     out
 }
 
@@ -364,7 +376,7 @@ mod tests {
             test.update(|w, c| w.draw(c).clear(c));
             let before = studio.read_with(test, |s, _| {
                 let d = s.document.editable().unwrap();
-                let projected = rows(d.root(), Indent::root(528));
+                let projected = rows(d.root(), &HashSet::new(), Indent::root(528));
                 let keys: HashSet<_> = projected.iter().map(Row::key).collect();
                 assert_eq!(keys.len(), projected.len());
                 let authored: Vec<_> = projected

@@ -1,7 +1,8 @@
 //! Direct category discovery for the existing Picker Search phase.
+use super::library::{EVERY_ACTION, FilterView, check};
 use super::*;
 use crate::catalog::Group;
-use herogpui_components::{Dropdown, MenuItem, SelectionMode};
+use herogpui_components::{Dropdown, DropdownPlacement, SelectionMode};
 
 pub(super) fn category_id(group: Option<Group>) -> &'static str {
     match group {
@@ -33,22 +34,13 @@ pub(super) fn choices(locale: Locale) -> Vec<(Option<Group>, &'static str)> {
     }
 }
 
-const ONLY_AUTHORABLE: &str = "picker-only-authorable";
-
-fn include_view_only(locale: Locale) -> &'static str {
-    locale.label(Msg::Source(
-        "Include view-only actions",
-        "Hiện cả hành động chỉ xem",
-    ))
-}
-
 struct FamilyOrigin {
     draft: DraftPin,
     caller: FocusHandle,
     search: FocusHandle,
     target: Target,
     group: Option<Group>,
-    authorable_only: bool,
+    show_all: bool,
     locale: Locale,
     query: String,
 }
@@ -67,7 +59,7 @@ impl FamilyOrigin {
             search: input.focus_handle(cx),
             target: picker.target.clone(),
             group: picker.filter.group,
-            authorable_only: picker.authorable_only,
+            show_all: picker.show_all,
             locale: picker.filter.locale,
             query: input.value(cx).to_owned(),
         })
@@ -83,7 +75,7 @@ impl FamilyOrigin {
                     && picker.group == self.caller
                     && picker.target.slot == self.target.slot
                     && picker.filter.group == self.group
-                    && picker.authorable_only == self.authorable_only
+                    && picker.show_all == self.show_all
                     && picker.filter.locale == self.locale
                     && picker.value(cx) == self.query.as_str()
             })
@@ -104,7 +96,7 @@ impl Picker {
             || self.is_composing(cx)
             || self.value(cx).trim().is_empty()
             || !self.search_results(cx).is_empty()
-            || self.view_only_results_hidden(cx)
+            || self.hidden_results(cx) > 0
         {
             return None;
         }
@@ -115,16 +107,24 @@ impl Picker {
         })
     }
 
-    pub(super) fn has_search_recovery(&self, cx: &App) -> bool {
-        self.empty_recovery(cx).is_some()
+    /// The families that have something for these words, before one is chosen.
+    fn families(&self, view: &FilterView<'_>, cx: &App) -> Vec<Option<Group>> {
+        let mut shown = Filter {
+            locale: self.filter.locale,
+            group: None,
+        }
+        .results(self.value(cx));
+        shown.retain(|entry| self.show_all || library::runs(entry));
+        view.families(&shown)
     }
 
-    pub(super) fn view_only_results_hidden(&self, cx: &App) -> bool {
-        if !self.authorable_only || !self.searching() || self.is_composing(cx) {
-            return false;
+    /// How many matches the list leaves out because they cannot run yet.
+    pub(super) fn hidden_results(&self, cx: &App) -> usize {
+        if self.show_all || !self.searching() || self.is_composing(cx) {
+            return 0;
         }
-        let unfiltered = self.filter.results(self.value(cx));
-        !unfiltered.is_empty() && !unfiltered.iter().any(|entry| entry.can_insert())
+        let matches = self.filter.results(self.value(cx));
+        matches.iter().filter(|entry| !library::runs(entry)).count()
     }
 
     pub(super) fn can_widen_picker_results(&self, cx: &App) -> bool {
@@ -139,69 +139,101 @@ impl Picker {
         let query = self.value(cx);
         !query.trim().is_empty()
             && self.filter.results(query).is_empty()
-            && Filter {
+            && !Filter {
                 locale: self.filter.locale,
                 group: None,
             }
             .results(query)
-            .iter()
-            .any(|entry| entry.can_insert())
+            .is_empty()
     }
 }
 
 impl Studio {
-    pub(super) fn picker_search_recovery(
+    /// What the list leaves out, and the one press that shows it: at the end
+    /// of the list, or in its place when nothing else matches.
+    pub(super) fn picker_hidden_results(
         &self,
         picker: &Picker,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !picker.view_only_results_hidden(cx) {
-            return self.empty_picker_recovery(picker, theme, cx);
+        let hidden = picker.hidden_results(cx);
+        if hidden == 0 || picker.family_menu_open {
+            return None;
         }
         let origin = Rc::new(FamilyOrigin::capture(self, picker, cx)?);
         let typed = origin.clone();
-        let label = include_view_only(picker.filter.locale);
-        let reason = picker.filter.locale.label(Msg::Source(
-            "Only view-only actions match.",
-            "Chỉ có hành động chỉ xem phù hợp.",
-        ));
+        let locale = picker.filter.locale;
+        let alone = picker.search_results(cx).is_empty();
+        let words: SharedString = match (locale, alone) {
+            (_, true) if hidden == 1 => {
+                let entry = picker.filter.results(picker.value(cx))[0];
+                let waiting = Msg::Source("can't run yet", "chưa chạy được");
+                format!("{} {}", locale.label(entry.title), locale.label(waiting))
+            }
+            (Locale::En, true) => format!("{hidden} actions can't run yet"),
+            (Locale::Vi, true) => format!("{hidden} hành động chưa chạy được"),
+            (Locale::En, false) => format!("{hidden} more can't run yet"),
+            (Locale::Vi, false) => format!("Còn {hidden} hành động chưa chạy được"),
+        }
+        .into();
+        let label = locale.label(library::SHOW_ANYWAY);
         Some(
             div()
                 .flex()
                 .items_center()
+                .gap_2()
                 .min_w_0()
-                .gap_1()
+                .px_1()
+                .py_2()
+                .map(|row| {
+                    if alone {
+                        return row
+                            .flex_col()
+                            .py_6()
+                            .text_center()
+                            .child(Self::picker_nothing(words.clone()));
+                    }
+                    row.text_color(rgb(theme.muted))
+                        .child(div().flex_1().min_w_0().child(words.clone()))
+                })
                 .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(reason),
-                )
-                .child(
-                    button(theme, "picker-show-view-only")
-                        .debug_selector(|| "picker-show-view-only".into())
-                        .track_focus(&picker.show_view_only)
+                    button(theme, "picker-show-every")
+                        .debug_selector(|| "picker-show-every".into())
+                        .track_focus(&picker.show_every)
                         .key_context("ActivateChoice")
                         .aria_label(label)
-                        .aria_description(reason)
-                        .text_size(px(metrics::CAPTION))
-                        .px_1()
+                        .aria_description(words)
+                        .flex_none()
+                        .px_2()
+                        .text_color(rgb(theme.ink))
+                        .border_color(rgb(theme.control_outline))
                         .child(label)
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                            s.restore_view_only(&typed, w, c)
+                            s.show_every_picker_action(&typed, w, c)
                         }))
                         .on_click(
-                            cx.listener(move |s, _, w, c| s.restore_view_only(&origin, w, c)),
+                            cx.listener(move |s, _, w, c| {
+                                s.show_every_picker_action(&origin, w, c)
+                            }),
                         ),
                 )
                 .into_any_element(),
         )
     }
 
-    fn empty_picker_recovery(
+    /// Why the list is empty. A screen reader hears it when it comes.
+    fn picker_nothing(words: SharedString) -> Stateful<Div> {
+        div()
+            .id("picker-nothing")
+            .role(Role::Status)
+            .aria_label(words.clone())
+            .w_full()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(words)
+    }
+
+    pub(super) fn picker_search_recovery(
         &self,
         picker: &Picker,
         theme: Theme,
@@ -232,16 +264,13 @@ impl Studio {
             div()
                 .flex()
                 .flex_col()
-                .items_start()
+                .items_center()
+                .text_center()
                 .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(reason),
-                )
+                .gap_2()
+                .px_2()
+                .py_6()
+                .child(Self::picker_nothing(reason.into()))
                 .child(
                     button(theme, selector)
                         .debug_selector(move || selector.into())
@@ -249,8 +278,8 @@ impl Studio {
                         .key_context("ActivateChoice")
                         .aria_label(caption)
                         .aria_description(reason)
-                        .text_size(px(metrics::CAPTION))
-                        .px_1()
+                        .px_2()
+                        .border_color(rgb(theme.control_outline))
                         .child(caption)
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                             s.recover_picker_search(&typed, recovery, false, w, c);
@@ -323,7 +352,8 @@ impl Studio {
         true
     }
 
-    fn restore_view_only(
+    /// The switch is one and the same in the Actions panel and here.
+    fn show_every_picker_action(
         &mut self,
         origin: &FamilyOrigin,
         window: &mut Window,
@@ -335,15 +365,16 @@ impl Studio {
         let Some(picker) = self
             .picker
             .as_mut()
-            .filter(|p| !p.family_menu_open && p.view_only_results_hidden(cx))
+            .filter(|p| !p.family_menu_open && p.hidden_results(cx) > 0)
         else {
             return;
         };
-        picker.authorable_only = false;
-        picker.results_scroll.set_offset(point(px(0.), px(0.)));
+        picker.show_all = true;
+        self.library_show_all = true;
         window.focus(&origin.search, cx);
         cx.notify();
     }
+
     pub(super) fn dismiss_picker_family_menu(
         &mut self,
         window: &mut Window,
@@ -370,108 +401,19 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let locale = picker.filter.locale;
-        let label = locale.label(Msg::Source("Choose action family", "Chọn nhóm hành động"));
-        let cycle = button(theme, "picker-group")
-            .track_focus(&picker.group)
-            .min_w_0()
-            .px_2()
-            .aria_label(locale.format(Pattern::NextGroup {
-                name: picker.filter.group_name(),
-            }))
-            .aria_description(locale.label(if picker.authorable_only {
-                Msg::Source(
-                    "Showing actions you can add. Alt+Down opens options.",
-                    "Đang hiện hành động có thể thêm. Alt+Mũi tên xuống mở tùy chọn.",
-                )
-            } else {
-                Msg::Source(
-                    "Alt+Down opens all families. Enter cycles.",
-                    "Alt+Mũi tên xuống mở danh sách nhóm. Enter chuyển nhóm.",
-                )
-            }))
-            .aria_keyshortcuts("Alt+Down")
-            .key_context("PickerGroup")
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("{} →", picker.filter.group_name())),
-            )
-            .when(picker.authorable_only, |button| {
-                button.child(Icon::Check.glyph(theme.accent).size(px(12.)))
-            })
-            .on_click(|_, window, cx| {
-                window.dispatch_action(Box::new(NextGroup), cx);
-                cx.stop_propagation();
-            });
+        let view = FilterView {
+            locale: picker.filter.locale,
+            only: picker.filter.group,
+            show_all: picker.show_all,
+            open: picker.family_menu_open,
+            focus: &picker.group,
+        };
+        let trigger = view.button("picker-filter", theme);
         let Some(origin) = FamilyOrigin::capture(self, picker, cx).map(Rc::new) else {
-            return cycle.into_any_element();
+            return trigger.into_any_element();
         };
-        // Keep the existing group button and Tab order. Its parent is the
-        // stock menu trigger; the fixed-size arrow provides the pointer route.
-        let trigger = div().flex().items_center().min_w_0().child(cycle).child(
-            div()
-                .id("picker-family-menu-trigger")
-                .debug_selector(|| "picker-family-menu-trigger".into())
-                .role(Role::Button)
-                .aria_label(label)
-                .aria_expanded(picker.family_menu_open)
-                // Register AccessKit Click on this exact node; leave GPUI
-                // propagation intact so the stock wrapper opens the menu.
-                .on_click(|_, _, _| {})
-                .size(px(metrics::BUTTON))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(metrics::CONTROL_RADIUS))
-                .hover(move |style| style.bg(rgb(theme.hover)))
-                .child(Icon::Down.glyph(theme.muted).size(px(12.))),
-        );
-        let rows = choices(locale);
-        // Show viable scopes before the user switches away from an exact query.
-        // Start with the canonical all-family projection; the current family
-        // must not hide matches in a different menu choice.
-        let query = picker.value(cx);
-        let matches = (picker.family_menu_open && !query.trim().is_empty()).then(|| {
-            Filter {
-                locale,
-                group: None,
-            }
-            .results(query)
-            .into_iter()
-            .filter(|entry| !picker.authorable_only || entry.can_insert())
-            .collect::<Vec<_>>()
-        });
-        let availability_label = if picker.authorable_only {
-            include_view_only(locale)
-        } else {
-            locale.label(Msg::Source(
-                "Show only actions you can add",
-                "Chỉ hiện hành động có thể thêm",
-            ))
-        };
-        let items = [
-            MenuItem::new(ONLY_AUTHORABLE, availability_label),
-            MenuItem::Separator,
-        ]
-        .into_iter()
-        .chain(rows.iter().map(|(group, title)| {
-            let key = category_id(*group);
-            if let Some(matches) = &matches {
-                let count = matches
-                    .iter()
-                    .filter(|entry| group.is_none_or(|family| entry.group == family))
-                    .count();
-                // Keep the canonical name first for Hero typeahead, and use
-                // the same native row height and action key even at zero.
-                MenuItem::new(key, format!("{title} ({})", locale.quantity(count)))
-            } else {
-                MenuItem::new(key, *title)
-            }
-        }))
-        .collect();
+        let families = picker.families(&view, cx);
+        let items = view.items(&families);
         let open_from = origin.clone();
         let studio = cx.entity().downgrade();
         let toggle_studio = studio.clone();
@@ -483,10 +425,11 @@ impl Studio {
             items,
             picker.family_menu_open,
         )
-        .sx(|shell| shell.min_w_0())
-        .selection_mode(SelectionMode::Single)
-        .selected_keys([category_id(picker.filter.group)])
-        .disallow_empty_selection(true)
+        .placement(DropdownPlacement::BottomEnd)
+        .sx(|shell| shell.flex_none())
+        .selection_mode(SelectionMode::Multiple)
+        .indicator_content(move |_, on, _| check(theme, on))
+        .selected_keys(view.chosen())
         .on_open_change(move |open, window, cx| {
             let open = *open;
             let _ = toggle_studio.update(cx, |studio, cx| {
@@ -518,11 +461,11 @@ impl Studio {
             }) {
                 return;
             }
-            let toggle_filter = key.as_str() == ONLY_AUTHORABLE;
-            let category = rows
+            let toggle_filter = key.as_str() == EVERY_ACTION;
+            let category = families
                 .iter()
-                .find(|(group, _)| category_id(*group) == key.as_str())
-                .map(|(group, _)| *group);
+                .copied()
+                .find(|group| category_id(*group) == key.as_str());
             if !toggle_filter && category.is_none() {
                 return;
             }
@@ -541,7 +484,8 @@ impl Studio {
                     if let Some(category) = category {
                         picker.filter.group = category;
                     } else if toggle_filter {
-                        picker.authorable_only = !from.authorable_only;
+                        picker.show_all = !from.show_all;
+                        studio.library_show_all = picker.show_all;
                     }
                     picker.results_scroll.set_offset(point(px(0.), px(0.)));
                     window.focus(&from.search, cx);
@@ -580,10 +524,45 @@ mod tests {
         frames(cx);
     }
 
+    /// Open the filter menu with the keyboard, go to a row and press it.
+    /// Without a family it is the last row, the switch.
+    fn choose(cx: &mut VisualTestContext, studio: &Entity<Studio>, family: Option<Option<Group>>) {
+        press(cx, "tab");
+        cx.update(|w, c| {
+            let p = studio.read(c).picker.as_ref().unwrap();
+            assert!(p.group.is_focused(w) && !p.family_menu_open);
+        });
+        press(cx, "enter");
+        let down = studio.read_with(cx, |s, c| {
+            let p = s.picker.as_ref().unwrap();
+            assert!(p.family_menu_open);
+            let view = FilterView {
+                locale: p.filter.locale,
+                only: p.filter.group,
+                show_all: p.show_all,
+                open: true,
+                focus: &p.group,
+            };
+            let rows = p.families(&view, c);
+            family.map(|family| rows.iter().position(|row| *row == family).expect("a row"))
+        });
+        match down {
+            Some(rows) => {
+                press(cx, "home");
+                for _ in 0..rows {
+                    press(cx, "down");
+                }
+            }
+            None => press(cx, "end"),
+        }
+        press(cx, "enter");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        frames(cx);
+    }
+
     #[gpui::test]
-    fn r3_picker_widens_only_for_an_authorable_match_and_keeps_exact_search(
-        cx: &mut TestAppContext,
-    ) {
+    fn r3_picker_widens_only_for_a_match_and_keeps_exact_search(cx: &mut TestAppContext) {
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -614,20 +593,17 @@ mod tests {
             });
             frames(cx);
             press(cx, "a");
+            choose(cx, &studio, Some(Some(Group::System)));
             cx.simulate_input("browser.navigate");
-            press(cx, "tab");
-            press(cx, "enter"); // Cycle All families to System.
-            assert!(cx.debug_bounds("picker-widen-search").is_none());
-            press(cx, "alt-down");
-            press(cx, "home");
-            press(cx, "enter"); // Keep the independently selected authorable-only policy.
+            frames(cx);
             cx.update(|w, c| {
                 let p = studio.read(c).picker.as_ref().unwrap();
-                assert!(p.phase.focus_handle(c).is_focused(w) && p.authorable_only);
+                assert!(p.phase.focus_handle(c).is_focused(w) && !p.show_all);
                 assert_eq!(p.filter.group, Some(Group::System));
                 assert!(p.search_results(c).is_empty());
             });
-            assert!(cx.debug_bounds("picker-widen-search").is_none());
+            // It exists in another family, although it cannot run yet.
+            assert!(cx.debug_bounds("picker-widen-search").is_some());
             press(cx, "ctrl-a");
             cx.simulate_input("no-such-action-f629");
             frames(cx);
@@ -654,7 +630,7 @@ mod tests {
                 cx.simulate_click(clear.center(), Default::default());
                 frames(cx);
             } else {
-                for _ in 0..3 {
+                for _ in 0..2 {
                     press(cx, "tab");
                 }
                 cx.update(|w, c| {
@@ -675,7 +651,7 @@ mod tests {
                 let p = s.picker.as_ref().unwrap();
                 assert!(p.searching() && p.action_preview.is_none());
                 assert!(search.is_focused(w) && p.phase.focus_handle(c) == search);
-                assert!(p.value(c).is_empty() && p.authorable_only);
+                assert!(p.value(c).is_empty() && !p.show_all);
                 assert_eq!(p.filter.group, Some(Group::System));
                 assert_eq!(p.target.slot, slot);
                 assert!(p.search_results(c).iter().any(|e| e.can_insert()));
@@ -695,7 +671,7 @@ mod tests {
                 let Phase::Search(input) = &p.phase else {
                     panic!("SETUP: original picker search");
                 };
-                assert!(p.authorable_only && p.search_results(c).is_empty());
+                assert!(!p.show_all && p.search_results(c).is_empty());
                 assert_eq!(p.filter.group, Some(Group::System));
                 assert!(input.focus_handle(c).is_focused(w));
                 assert_eq!(input.selection(c), Some((0, 1)));
@@ -720,7 +696,7 @@ mod tests {
                 cx.simulate_click(hit.center(), Default::default());
                 frames(cx);
             } else {
-                for _ in 0..3 {
+                for _ in 0..2 {
                     press(cx, "tab");
                 }
                 cx.update(|w, c| {
@@ -735,7 +711,7 @@ mod tests {
                 let Phase::Search(input) = &p.phase else {
                     panic!("widening may not stage an action");
                 };
-                assert!(p.authorable_only && p.filter.group.is_none());
+                assert!(!p.show_all && p.filter.group.is_none());
                 assert!(search.is_focused(w));
                 assert_eq!(input.focus_handle(c), search);
                 assert_eq!(input.value(c), "text.trim");
@@ -820,82 +796,63 @@ mod tests {
                 )
             });
             press(cx, "tab");
-            press(cx, "enter"); // Existing control cycles All to System.
             cx.update(|w, c| {
-                let p = studio.read(c).picker.as_ref().unwrap();
-                assert!(p.group.is_focused(w) && !p.family_menu_open);
-                assert_eq!(p.filter.group, Some(Group::System));
-                assert!(p.search_results(c).is_empty());
-            });
-            cx.update(|w, _| {
-                let label =
-                    locale.label(Msg::Source("Choose action family", "Chọn nhóm hành động"));
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 let nodes = tree["nodes"].as_object().unwrap();
-                let arrow = nodes.values().filter(|node| {
-                    node["aria"]["label"] == label && node["aria"]["role"] == "Button"
-                });
-                assert_eq!(
-                    arrow
-                        .filter(|node| node["aria"]["on_action"]
+                let name = locale.label(Msg::Source(
+                    "Filter actions: All actions",
+                    "Lọc hành động: Mọi hành động",
+                ));
+                let filters = nodes
+                    .values()
+                    .filter(|n| n["aria"]["label"] == name && n["aria"]["role"] == "Button")
+                    .filter(|n| {
+                        n["aria"]["on_action"]
                             .as_array()
-                            .is_some_and(|actions| actions.iter().any(|action| action == "Click")))
-                        .count(),
-                    1
-                );
+                            .is_some_and(|actions| actions.iter().any(|action| action == "Click"))
+                    });
+                // The one behind it is the filter of the Actions panel.
+                let panel = studio.read(c).show_panel(Panel::Actions, w);
+                assert_eq!(filters.count(), 1 + usize::from(panel));
             });
-            press(cx, "alt-down");
+            press(cx, "enter");
             assert!(cx.debug_bounds("dropdown-menu").is_some());
             press(cx, "escape");
             cx.update(|w, c| {
                 let p = studio.read(c).picker.as_ref().unwrap();
                 assert!(p.group.is_focused(w) && !p.family_menu_open);
-                assert_eq!(p.filter.group, Some(Group::System));
+                assert_eq!(p.filter.group, None);
             });
             if dark {
-                let trigger = cx.debug_bounds("picker-family-menu-trigger").unwrap();
+                let trigger = cx.debug_bounds("picker-filter").unwrap();
                 cx.simulate_click(trigger.center(), Default::default());
-                frames(cx);
-                press(cx, "down");
             } else {
-                press(cx, "alt-down");
+                press(cx, "enter");
             }
+            frames(cx);
             let menu = cx
                 .debug_bounds("dropdown-menu")
                 .expect("actual pinned Hero menu");
             assert!(menu.origin.x >= px(0.) && menu.origin.y >= px(0.));
             assert!(menu.right() <= px(width) && menu.bottom() <= px(height));
             cx.update(|w, c| {
-                let p = studio.read(c).picker.as_ref().unwrap();
-                assert!(p.family_menu_open && p.search_results(c).is_empty());
+                assert!(studio.read(c).picker.as_ref().unwrap().family_menu_open);
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 let nodes = tree["nodes"].as_object().unwrap();
-                for (group, count) in [(Some(Group::Text), 1), (Some(Group::System), 0)] {
-                    let name = Filter { locale, group }.group_name();
-                    let expected = format!("{name} ({})", locale.quantity(count));
-                    assert!(
-                        nodes.values().any(|row| {
-                            row["aria"]["role"] == "MenuItemRadio"
-                                && row["aria"]["label"] == expected
-                        }),
-                        "the open Hero menu must advertise {expected:?} for the retained Trim query"
-                    );
-                }
+                let offered = |group| {
+                    let name = locale.label(Group::labels(group));
+                    nodes.values().any(|row| {
+                        row["aria"]["role"] == "MenuItemCheckBox" && row["aria"]["label"] == name
+                    })
+                };
+                // Only a family with a match for the kept words is a choice.
+                assert!(offered(Group::Text) && !offered(Group::System));
             });
-            // Hero End selects the last family. Count real menu steps back to
-            // Text; Clipboard now follows Data, so one Up would select Data.
-            let to_text = choices(locale)
-                .iter()
-                .rev()
-                .position(|(group, _)| *group == Some(Group::Text))
-                .expect("native family chooser offers Text");
-            press(cx, "end");
-            for _ in 0..to_text {
-                press(cx, "up");
-            }
-            press(cx, "enter");
+            press(cx, "escape");
+            press(cx, "shift-tab");
+            choose(cx, &studio, Some(Some(Group::Text)));
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let p = s.picker.as_ref().unwrap();
@@ -939,7 +896,7 @@ mod tests {
 }
 
 #[cfg(all(test, debug_assertions, target_os = "linux"))]
-mod authorable_tests {
+mod every_action_tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
@@ -966,9 +923,7 @@ mod authorable_tests {
     }
 
     #[gpui::test]
-    fn r3_picker_can_add_filter_preserves_passive_discovery_and_explicit_trim(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_popup_offers_what_runs_and_shows_the_rest_on_request(cx: &mut TestAppContext) {
         cx.update(|app| {
             crate::ui::init_studio_kit(app);
             bind_keys(app);
@@ -1010,12 +965,9 @@ mod authorable_tests {
                     panic!("SETUP: Picker Search");
                 };
                 assert!(input.focus_handle(c).is_focused(w));
-                assert!(
-                    p.search_results(c)
-                        .iter()
-                        .any(|entry| entry.id == "browser.navigate" && !entry.can_insert())
-                );
-                assert!(!p.authorable_only);
+                // What cannot run is not offered, but the list says so.
+                assert!(!p.show_all && !s.library_show_all);
+                assert!(p.hidden_results(c) == 1 && p.search_results(c).is_empty());
                 let d = s.document.editable().unwrap();
                 (
                     input.focus_handle(c),
@@ -1023,24 +975,8 @@ mod authorable_tests {
                     (d.workflow_bytes(), d.editor().history_state()),
                 )
             });
-            key(cx, "tab");
-            key(cx, "alt-down");
-            key(cx, "home");
-            key(cx, "enter");
-            cx.update(|w, c| {
-                let p = studio.read(c).picker.as_ref().unwrap();
-                let Phase::Search(input) = &p.phase else {
-                    panic!("the menu is not authoring");
-                };
-                assert!(search.is_focused(w) && p.authorable_only);
-                assert!(p.view_only_results_hidden(c) && p.search_results(c).is_empty());
-                assert_eq!(input.value(c), "browser.navigate");
-                assert_eq!(input.selection(c), Some((0, 1)));
-                assert_eq!(p.target.slot, slot);
-                assert!(p.filter.group.is_none());
-            });
             let hit = cx
-                .debug_bounds("picker-show-view-only")
+                .debug_bounds("picker-show-every")
                 .expect("visible recovery control");
             assert!(
                 hit.size.width > px(0.) && hit.right() <= px(width) && hit.bottom() <= px(height)
@@ -1051,7 +987,6 @@ mod authorable_tests {
             } else {
                 key(cx, "tab");
                 key(cx, "tab");
-                key(cx, "tab");
                 cx.update(|w, c| {
                     assert!(
                         studio
@@ -1059,7 +994,7 @@ mod authorable_tests {
                             .picker
                             .as_ref()
                             .unwrap()
-                            .show_view_only
+                            .show_every
                             .is_focused(w)
                     )
                 });
@@ -1070,7 +1005,7 @@ mod authorable_tests {
                 let Phase::Search(input) = &p.phase else {
                     panic!("the recovery is not authoring");
                 };
-                assert!(search.is_focused(w) && !p.authorable_only);
+                assert!(search.is_focused(w) && p.show_all && studio.read(c).library_show_all);
                 assert_eq!(input.value(c), "browser.navigate");
                 assert_eq!(input.selection(c), Some((0, 1)));
                 assert_eq!(p.target.slot, slot);
@@ -1080,16 +1015,22 @@ mod authorable_tests {
                         .any(|entry| entry.id == "browser.navigate" && !entry.can_insert())
                 );
             });
-            // The authorable projection still goes through the normal typed
-            // entry point: neither toggling nor restoring has touched the draft.
-            key(cx, "tab");
-            key(cx, "alt-down");
-            key(cx, "home");
-            key(cx, "enter");
+            // Switching has not touched the workflow, and the switch goes back.
+            for keys in ["tab", "enter", "end", "enter"] {
+                key(cx, keys);
+            }
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(200));
+            settle(cx);
+            cx.update(|w, c| {
+                let s = studio.read(c);
+                assert!(!s.picker.as_ref().unwrap().show_all && !s.library_show_all);
+                assert!(search.is_focused(w));
+            });
             key(cx, "ctrl-a");
             cx.simulate_input("text.trim");
             settle(cx);
-            assert!(cx.debug_bounds("picker-show-view-only").is_none());
+            assert!(cx.debug_bounds("picker-show-every").is_none());
             key(cx, "enter");
             cx.update(|w, c| {
                 let p = studio.read(c).picker.as_ref().unwrap();

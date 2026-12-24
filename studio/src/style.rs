@@ -154,6 +154,19 @@ impl Theme {
         ])
     }
 
+    /// What lies over the workbench: a hairline ring and a soft shadow. The
+    /// ring is drawn around the part, so it takes no room from what is in it.
+    pub fn lifted(self) -> Vec<BoxShadow> {
+        let dark = self.ink == Self::DARK.ink;
+        let ring = if dark { 0xffffff29 } else { 0x1517192e };
+        let (near, far) = if dark { (0x66, 0x80) } else { (0x0d, 0x1f) };
+        vec![
+            BoxShadow::new(px(0.), px(0.), gpui::rgba(ring).into()).spread_radius(px(0.5)),
+            BoxShadow::new(px(0.), px(1.), gpui::rgba(near).into()).blur_radius(px(3.)),
+            BoxShadow::new(px(0.), px(8.), gpui::rgba(far).into()).blur_radius(px(28.)),
+        ]
+    }
+
     pub fn tone(self, family: Family) -> Tone {
         let (ink, fill) = match (self.ink == Self::DARK.ink, family) {
             (false, Family::Table) => (0x07665f, 0xdcf0ec),

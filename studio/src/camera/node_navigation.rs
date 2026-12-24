@@ -2,22 +2,36 @@
 use super::*;
 use gpui::Modifiers;
 use lensweft_editor::Id;
+use std::collections::HashSet;
 
 type Step<'a> = (&'a Id, Option<&'a Id>);
 
-fn collect<'a>(nodes: &'a [Node], parent: Option<&'a Id>, out: &mut Vec<Step<'a>>) {
+fn collect<'a>(
+    nodes: &'a [Node],
+    folded: &HashSet<Id>,
+    parent: Option<&'a Id>,
+    out: &mut Vec<Step<'a>>,
+) {
     for node in nodes {
         out.push((node.id(), parent));
+        if folded.contains(node.id()) {
+            continue;
+        }
         // This is the editor's structural order, not an execution trace.
         for (_, nodes) in node.arms() {
-            collect(nodes, Some(node.id()), out);
+            collect(nodes, folded, Some(node.id()), out);
         }
     }
 }
 
-fn destination<'a>(nodes: &'a [Node], anchor: Option<&Id>, key: &str) -> Option<&'a Id> {
+fn destination<'a>(
+    nodes: &'a [Node],
+    folded: &HashSet<Id>,
+    anchor: Option<&Id>,
+    key: &str,
+) -> Option<&'a Id> {
     let mut steps = Vec::new();
-    collect(nodes, None, &mut steps);
+    collect(nodes, folded, None, &mut steps);
     match (key, anchor) {
         ("home", _) | ("down", None) => Some(steps.first()?.0),
         ("end", _) | ("up", None) => Some(steps.last()?.0),
@@ -38,7 +52,7 @@ fn destination<'a>(nodes: &'a [Node], anchor: Option<&Id>, key: &str) -> Option<
     }
 }
 
-pub(in crate::studio) fn sequence_peer(draft: &Draft, anchor: &Id, forward: bool) -> Option<Id> {
+fn sequence_peer(draft: &Draft, anchor: &Id, forward: bool) -> Option<Id> {
     let scope = draft.sequence_edge(anchor, false)?.scope;
     let seq = if scope.is_empty() {
         draft.root()
@@ -54,6 +68,32 @@ pub(in crate::studio) fn sequence_peer(draft: &Draft, anchor: &Id, forward: bool
     Some(seq.nodes.get(next)?.id().clone())
 }
 
+/// The last step that a screen of the list reaches from this one.
+fn page_away(
+    controls: &HashMap<String, CanvasControl>,
+    anchor: Option<&Id>,
+    screen: Bounds<Pixels>,
+    down: bool,
+) -> Option<Id> {
+    let from = controls
+        .get(&format!("node-{}", anchor?.as_str()))?
+        .bounds
+        .get();
+    // One row stays in view, to go on reading from.
+    let page = (screen.size.height - from.size.height).max(from.size.height);
+    let away = |card: &CanvasControl| {
+        let way = card.bounds.get().top() - from.top();
+        if down { way } else { -way }
+    };
+    controls
+        .values()
+        .filter(|card| card.drawn && card.node.is_some())
+        .filter(|card| away(card) > px(0.) && away(card) <= page)
+        .max_by(|a, b| f32::from(away(a)).total_cmp(&f32::from(away(b))))?
+        .node
+        .clone()
+}
+
 impl Studio {
     pub(super) fn navigate_nodes(
         &mut self,
@@ -66,8 +106,13 @@ impl Studio {
         let edge = matches!(key, "home" | "end")
             && (modifiers == Modifiers::control() || modifiers == Modifiers::alt());
         let peer = matches!(key, "up" | "down") && modifiers == Modifiers::control();
+        let page = matches!(key, "pageup" | "pagedown")
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.view == View::Steps);
         if (!edge && !peer && modifiers != Modifiers::default())
-            || !matches!(key, "up" | "down" | "left" | "right" | "home" | "end")
+            || !(page || matches!(key, "up" | "down" | "left" | "right" | "home" | "end"))
             || self.blocked(cx)
             || self.workbench.drawer.is_some()
             || self.workbench.drag.is_some()
@@ -112,6 +157,17 @@ impl Studio {
             };
             Some(id)
         };
+        if modifiers == Modifiers::default()
+            && let Some(id) = anchor.cloned()
+            && let Some(fold) = draft.folds(&id, key)
+        {
+            drop(controls);
+            // A key held down moves along. It does not fold its way out.
+            if !e.is_held {
+                self.fold_step(&id, fold, window, cx);
+            }
+            return true;
+        }
         // Always resolve from the current document, including after Undo.
         let id = if edge {
             let at_end = key == "end";
@@ -148,6 +204,8 @@ impl Studio {
         } else if peer {
             window.prevent_default();
             anchor.and_then(|id| sequence_peer(draft, id, key == "down"))
+        } else if page {
+            page_away(&controls, anchor, self.scroll.bounds(), key == "pagedown")
         } else {
             self.steps_scroll_rows
                 .borrow()
@@ -161,7 +219,14 @@ impl Studio {
                         key,
                     )
                 })
-                .unwrap_or_else(|| destination(draft.document().body(), anchor, key).cloned())
+                .unwrap_or_else(|| {
+                    let all = HashSet::new();
+                    let folded = match draft.view {
+                        View::Steps => &draft.folded,
+                        View::Flowchart => &all,
+                    };
+                    destination(draft.document().body(), folded, anchor, key).cloned()
+                })
         };
         let Some(id) = id else {
             // An authored sequence boundary must not fall through to normal
@@ -249,7 +314,9 @@ mod tests {
             },
             leaf("after"),
         ];
-        let go = |s: &str, key: &str| destination(&nodes, Some(&id(s)), key).map(Id::as_str);
+        let go = |s: &str, key: &str| {
+            destination(&nodes, &HashSet::new(), Some(&id(s)), key).map(Id::as_str)
+        };
         assert_eq!(go("outer", "right"), Some("inner"));
         assert_eq!(go("inner", "right"), Some("deep"));
         assert_eq!(go("deep", "down"), Some("alternative"));
@@ -262,9 +329,15 @@ mod tests {
         assert_eq!(go("after", "down"), None);
         assert_eq!(go("outer", "up"), None);
         assert_eq!(go("gone", "down"), None);
-        assert_eq!(destination(&[], None, "end"), None);
-        assert_eq!(destination(&nodes, None, "down"), Some(&id("outer")));
-        assert_eq!(destination(&nodes, None, "up"), Some(&id("after")));
+        assert_eq!(destination(&[], &HashSet::new(), None, "end"), None);
+        assert_eq!(
+            destination(&nodes, &HashSet::new(), None, "down"),
+            Some(&id("outer"))
+        );
+        assert_eq!(
+            destination(&nodes, &HashSet::new(), None, "up"),
+            Some(&id("after"))
+        );
     }
 
     #[gpui::test]
@@ -352,7 +425,7 @@ mod tests {
             assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
             assert!(!d.editor().can_undo());
         });
-        cx.simulate_keystrokes("a enter x enter end a enter y enter end");
+        cx.simulate_keystrokes("a l o g enter x enter end a l o g enter y enter end");
         let (original, last) = studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();
             assert_eq!(d.editor().undo_depth(), 2);

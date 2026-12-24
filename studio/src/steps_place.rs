@@ -37,9 +37,15 @@ pub(super) enum GapPlace {
 /// Set while a drop on this place would land.
 pub(super) type Lands = Rc<Cell<bool>>;
 
-/// Empty at rest. With the pointer, the keyboard or a drop there it is a line
+/// Empty at rest. With the pointer, the keyboard or a drop there, or when an
+/// action in the panel aims at it, it is a line
 /// across the list with a plus on the rail.
-fn thin_place(focus: FocusHandle, lands: Lands, level: Indent, theme: Theme) -> impl IntoElement {
+fn thin_place(
+    (focus, aimed): (FocusHandle, bool),
+    lands: Lands,
+    level: Indent,
+    theme: Theme,
+) -> impl IntoElement {
     let near = Rc::new(Cell::new(false));
     let plus_shows = near.clone();
     let focused = focus.clone();
@@ -47,7 +53,7 @@ fn thin_place(focus: FocusHandle, lands: Lands, level: Indent, theme: Theme) -> 
         move |bounds, window, cx| {
             // The plus lies over the rail and the rows below it. Only one
             // place can need it, so the others cost nothing.
-            if bounds.contains(&window.mouse_position()) || focused.is_focused(window) {
+            if aimed || bounds.contains(&window.mouse_position()) || focused.is_focused(window) {
                 let mut plus = canvas(
                     |_, _, _| {},
                     move |bounds, (), window, _| {
@@ -73,7 +79,7 @@ fn thin_place(focus: FocusHandle, lands: Lands, level: Indent, theme: Theme) -> 
             } else {
                 // After a click on the heading of a branch too: that moves the
                 // focus to its first place, and Enter adds a step there.
-                hitbox.is_hovered(window) || focus.is_focused(window)
+                aimed || hitbox.is_hovered(window) || focus.is_focused(window)
             });
             #[cfg(all(test, target_os = "linux", debug_assertions))]
             record(near.get());
@@ -386,7 +392,7 @@ impl Studio {
         &self,
         element: Stateful<Div>,
         slot: &lensweft_editor::InsertionSlot,
-        focus: FocusHandle,
+        focus: (FocusHandle, bool),
         lands: Lands,
         (level, below_branch): (Indent, bool),
         (theme, cx): (Theme, &Context<Self>),

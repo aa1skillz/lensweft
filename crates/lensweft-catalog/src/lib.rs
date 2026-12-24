@@ -502,7 +502,33 @@ const SET_VARIABLE_V2_FIELDS: [Field; 2] = [
     },
 ];
 
-static SET_VARIABLE_V2: LazyLock<Entry> = LazyLock::new(|| {
+/// Set variable v3 works out a formula, a setting of the step. The formula
+/// says the type: Text, Integer, Boolean or Date.
+pub const SET_VARIABLE_FORMULA_VERSION: u32 = 3;
+
+const SET_VARIABLE_V3_FIELDS: [Field; 2] = [
+    Field {
+        key: "formula",
+        role: Role::Input,
+        ty: FieldType::JSON,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+    Field {
+        key: "value",
+        role: Role::Output,
+        ty: FieldType::Any,
+        required: true,
+        choices: Choices::Unspecified,
+    },
+];
+
+static SET_VARIABLE_V2: LazyLock<Entry> =
+    LazyLock::new(|| set_variable_profile(SET_VARIABLE_SCALAR_VERSION, &SET_VARIABLE_V2_FIELDS));
+static SET_VARIABLE_V3: LazyLock<Entry> =
+    LazyLock::new(|| set_variable_profile(SET_VARIABLE_FORMULA_VERSION, &SET_VARIABLE_V3_FIELDS));
+
+fn set_variable_profile(version: u32, fields: &'static [Field]) -> Entry {
     let original = lookup(SET_VARIABLE_ID).expect("Set variable v1 signed catalog row");
     let Kind::Action(action) = &original.kind else {
         unreachable!("only Actions have an authoring profile");
@@ -522,13 +548,13 @@ static SET_VARIABLE_V2: LazyLock<Entry> = LazyLock::new(|| {
         subgroup: original.subgroup,
         subgroup_title: original.subgroup_title,
         kind: Kind::Action(Action {
-            version: SET_VARIABLE_SCALAR_VERSION,
+            version,
             effect: Effect::Pure,
             capabilities: &[],
-            fields: &SET_VARIABLE_V2_FIELDS,
+            fields,
         }),
     }
-});
+}
 
 /// The exact case-sensitive Text vocabulary for date.boundary@1.which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -751,6 +777,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == SET_VARIABLE_ID && version == Some(SET_VARIABLE_SCALAR_VERSION) {
         return Ok(&SET_VARIABLE_V2);
+    }
+    if id == SET_VARIABLE_ID && version == Some(SET_VARIABLE_FORMULA_VERSION) {
+        return Ok(&SET_VARIABLE_V3);
     }
     let expected = match &entry.kind {
         Kind::Action(action) => Some(action.version),

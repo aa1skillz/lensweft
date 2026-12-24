@@ -9,6 +9,10 @@ use lensweft_editor::{
         authoring_provider::{SavedColumn, SavedTableTarget},
         saved::keeps_names,
     },
+    workflow::{
+        typed_join::saved_typed_join,
+        typed_table::{TypedTableConfig, saved_typed_table},
+    },
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
@@ -42,12 +46,22 @@ const TABLE_STEPS: [&str; 6] = [
     "data.join",
 ];
 
+/// Whether this step of version 2 has a form. The others only show what they do.
+pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
+    let table = saved_typed_table(node);
+    matches!(
+        table,
+        Some(TypedTableConfig::Filter(_) | TypedTableConfig::Sort(_) | TypedTableConfig::Group(_))
+    ) || saved_typed_join(node).is_some()
+}
+
 /// A saved table step and the names of the inputs that hold its tables.
 fn table_sources(action: &Action) -> Option<(&CatalogAction, &'static [&'static str])> {
     let Action::Catalog(node) = action else {
         return None;
     };
-    (action.version() == 1 && TABLE_STEPS.contains(&action.id())).then(|| {
+    let formed = action.version() == 1 || has_typed_form(node);
+    (formed && TABLE_STEPS.contains(&action.id())).then(|| {
         let sources: &[&str] = if action.id() == "data.join" {
             &["left", "right"]
         } else {
@@ -115,6 +129,29 @@ impl Picker {
                 .is_ok()
         });
         sources
+    }
+
+    /// The tables that a Join at this place can read. The one that is read first
+    /// gives the rows, and the closest one is looked through for matches.
+    pub(in crate::studio) fn join_tables(
+        &self,
+        draft: &Draft,
+        attached: &tabular_authoring::AttachedTabularMetadata,
+        session: &Rc<()>,
+    ) -> Vec<Id> {
+        let mut tables = self.table_sources(draft, attached, session);
+        tables.reverse();
+        let chosen = |id: &&Id| Some(*id) == self.table_choice.as_ref();
+        if let Some(at) = tables.iter().position(chosen) {
+            let chosen = tables.remove(at);
+            tables.insert(0, chosen);
+        }
+        // The closest of the others is the first guess for the matches.
+        if tables.len() > 2 {
+            let closest = tables.remove(tables.len() - 1);
+            tables.insert(1, closest);
+        }
+        tables.into_iter().cloned().collect()
     }
 
     // A saved operation is directed by its exact table binding. A new one
@@ -282,19 +319,18 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(summary) = self.typed_table_summary(draft, action) {
-            return Some(summary);
-        }
-        let (node, sources) = table_sources(action)?;
+        let summary = self.typed_table_summary(draft, action);
+        let Some((node, sources)) = table_sources(action) else {
+            return summary;
+        };
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;
-        let label = self
-            .locale
-            .label(Msg::Source("Edit table step", "Sửa bước bảng"));
-        let hint = self.locale.label(Msg::Source(
-            "Authoring only. No rows will run.",
-            "Chỉ soạn thảo. Không chạy dữ liệu.",
-        ));
+        let label = self.locale.label(if action.id() == "data.filter" {
+            Msg::Source("Edit rules", "Sửa quy tắc")
+        } else {
+            Msg::Source("Edit table step", "Sửa bước bảng")
+        });
+        let told = summary.is_some();
         let notice = (keeps_names(node) == Some(false)).then(|| {
             div()
                 .id("saved-table-without-names")
@@ -303,7 +339,9 @@ impl Studio {
                 .whitespace_normal()
                 .child(self.locale.label(WITHOUT_NAMES))
         });
-        let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
+        // What the step does is told by its rules. One of version 1 names its
+        // tables.
+        let mut panel = div().flex().flex_col().min_w_0().gap_2().children(summary);
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut tables = Vec::new();
@@ -312,7 +350,9 @@ impl Studio {
                 return None;
             };
             let var = vars.iter().find(|v| &v.id == id)?;
-            panel = panel.child(file_form::variable_label(var, &names));
+            if !told {
+                panel = panel.child(file_form::variable_label(var, &names));
+            }
             tables.push(id.clone());
         }
         if !tables.iter().all(|table| self.table_is_known(table)) {
@@ -360,14 +400,7 @@ impl Studio {
                 for table in &tables {
                     s.recall_columns(table, Some(&selected));
                 }
-                s.open_picker(
-                    after,
-                    point(px(0.), px(0.)),
-                    Some(s.edit_all_focus.clone()),
-                    true,
-                    w,
-                    c,
-                );
+                s.open_picker(after, Some(s.edit_all_focus.clone()), true, w, c);
                 let Some(picker) = s.picker.as_mut() else {
                     return;
                 };
@@ -376,11 +409,8 @@ impl Studio {
                     unreachable!()
                 };
                 match action.id() {
-                    "data.join" => {
-                        s.reopen_join(node, w, c);
-                    }
-                    "data.sort" => s.reopen_sort(node, w, c),
-                    "data.group" | "data.deduplicate" => s.reopen_grouping(action.id(), node, w, c),
+                    "data.join" => s.reopen_join(node, w, c),
+                    "data.deduplicate" => s.reopen_grouping(node, w, c),
                     _ => s.reopen_predicate(action.id(), node, w, c),
                 }
                 if s.picker
@@ -408,8 +438,10 @@ impl Studio {
                     .inset_0(),
                 )
                 .aria_label(label)
-                .aria_description(hint)
                 .px_2()
+                .justify_center()
+                .bg(rgb(theme.workspace))
+                .border_color(rgb(theme.control_outline))
                 .child(label)
                 .on_click(cx.listener(move |s, _, w, c| open(s, w, c)))
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c))),
@@ -443,7 +475,7 @@ impl Studio {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.saved_table.is_some())
+            .is_some_and(|p| p.saved_table.is_some() && p.table_form.is_none())
         {
             self.set_notice(
                 Msg::Source(

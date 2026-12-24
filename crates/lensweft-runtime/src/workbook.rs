@@ -9,7 +9,7 @@ use crate::{
     limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES, MAX_TABLE_TEXT},
     ReadError,
 };
-use calamine::{Data, ExcelDateTime};
+use calamine::{Data, ExcelDateTime, SheetType, SheetVisible};
 use lensweft_editor::Scalar;
 use std::{
     cell::Cell,
@@ -123,6 +123,51 @@ pub(crate) fn sheet(
     area: Option<Area>,
     check: &Check<'_>,
 ) -> Result<DataTable, ReadError> {
+    with_workbook(bytes, check, |kind, reader| {
+        let mut grid = Grid::new(area);
+        match kind {
+            Kind::Current => xlsx::read(reader, name, &mut grid, check)?,
+            Kind::Old => xls::read(reader, name, &mut grid, check)?,
+        }
+        grid.table(check)
+    })
+}
+
+/// A sheet with cells, by the exact name that a step uses for it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SheetName {
+    pub name: String,
+    /// Excel does not show it in its row of sheets.
+    pub hidden: bool,
+}
+
+/// The sheets of a workbook in their order. Charts and other sheets without
+/// cells are left out. No cell is read.
+pub(crate) fn sheet_names(bytes: &[u8], check: &Check<'_>) -> Result<Vec<SheetName>, ReadError> {
+    let mut all = with_workbook(bytes, check, |kind, reader| match kind {
+        Kind::Current => xlsx::sheets(reader, check),
+        Kind::Old => xls::sheets(reader, check),
+    })?;
+    all.retain(|sheet| sheet.typ == SheetType::WorkSheet);
+    let sheets = all.into_iter().map(|sheet| SheetName {
+        name: sheet.name,
+        hidden: sheet.visible != SheetVisible::Visible,
+    });
+    Ok(sheets.collect())
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Current,
+    Old,
+}
+
+/// Every reader of a file goes through here, with the same bounds.
+fn with_workbook<T>(
+    bytes: &[u8],
+    check: &Check<'_>,
+    read: impl FnOnce(Kind, Checked<'_>) -> Result<T, ReadError>,
+) -> Result<T, ReadError> {
     check()?;
     Quantity::FileBytes.within(bytes.len() as u64, MAX_TABLE_FILE_BYTES)?;
     let refused = Cell::new(None);
@@ -133,16 +178,14 @@ pub(crate) fn sheet(
     };
     // A broken file must end this step, not the application.
     let read = catch_unwind(AssertUnwindSafe(|| {
-        let mut grid = Grid::new(area);
         if bytes.starts_with(b"PK\x03\x04") {
             unpacks_within_limits(checked())?;
-            xlsx::read(checked(), name, &mut grid, check)?;
+            read(Kind::Current, checked())
         } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-            xls::read(checked(), name, &mut grid, check)?;
+            read(Kind::Old, checked())
         } else {
-            return Err(ReadError::InvalidWorkbook);
+            Err(ReadError::InvalidWorkbook)
         }
-        grid.table(check)
     }))
     .unwrap_or(Err(ReadError::InvalidWorkbook));
     if let Some(reason) = refused.take() {

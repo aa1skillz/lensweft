@@ -14,7 +14,7 @@ use lensweft_editor::{
 };
 use serde_json::{Value, json};
 
-const INPUT: &[u8] = br#"{
+pub(super) const INPUT: &[u8] = br#"{
     "schema_version":1,"workflow_id":"predicate_studio_fixture","name":"Predicate fixture",
     "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
     "body":[],"variables":[
@@ -39,14 +39,14 @@ fn offer(operation: NativePredicateOperation) -> &'static str {
     }
 }
 
-fn fresh_document(wire: &[u8]) -> Document {
+pub(super) fn fresh_document(wire: &[u8]) -> Document {
     let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
         panic!("Synthetic input must be editable before authenticated Predicate authoring");
     };
     Document::Editable(Box::new(Draft::new(draft)))
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.run_until_parked();
         cx.update(|w, c| {
@@ -57,7 +57,7 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected mounted Predicate control: {selector}"));
@@ -76,7 +76,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     settle(cx);
 }
 
-fn snapshot(studio: &Studio) -> (Vec<u8>, HistoryStateId, usize, Option<Id>) {
+pub(super) fn snapshot(studio: &Studio) -> (Vec<u8>, HistoryStateId, usize, Option<Id>) {
     let draft = studio.document.editable().unwrap();
     (
         draft.workflow_bytes(),
@@ -86,7 +86,10 @@ fn snapshot(studio: &Studio) -> (Vec<u8>, HistoryStateId, usize, Option<Id>) {
     )
 }
 
-fn fixture(cx: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
+pub(super) fn fixture(
+    cx: &mut TestAppContext,
+    locale: Locale,
+) -> (Entity<Studio>, &mut VisualTestContext) {
     cx.update(|app| {
         bind_keys(app);
         crate::input::bind_keys(app);
@@ -115,7 +118,7 @@ fn saved_token((id, spec): &(ColumnId, ColumnSpec)) -> String {
     format!("{}:{}", id.as_str(), spec.caption)
 }
 
-fn define(cx: &mut VisualTestContext) {
+pub(super) fn define(cx: &mut VisualTestContext) {
     click(cx, "define-columns-source");
     for caption in ["Alpha", "Beta"] {
         click(cx, "schema-add");
@@ -126,12 +129,12 @@ fn define(cx: &mut VisualTestContext) {
     assert!(cx.debug_bounds("define-columns-dialog").is_none());
 }
 
-fn picker(cx: &mut VisualTestContext) {
+pub(super) fn picker(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("a");
     settle(cx);
 }
 
-fn exit(cx: &mut VisualTestContext) {
+pub(super) fn exit(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("escape");
     settle(cx);
 }
@@ -201,11 +204,10 @@ fn stage(
 }
 
 #[gpui::test]
-fn native_filter_and_validate_define_stage_save_undo_and_cold_open_exact_wire(
-    cx: &mut TestAppContext,
-) {
+fn native_validate_define_stage_save_undo_and_cold_open_exact_wire(cx: &mut TestAppContext) {
     for locale in [Locale::En, Locale::Vi] {
-        for operation in [FILTER, VALIDATE] {
+        {
+            let operation = VALIDATE;
             let (studio, cx) = fixture(cx, locale);
             let before = studio.read_with(cx, |s, _| snapshot(s));
             define(cx);
@@ -340,10 +342,8 @@ fn native_filter_and_validate_define_stage_save_undo_and_cold_open_exact_wire(
 }
 
 #[gpui::test]
-fn native_filter_and_validate_cancel_and_revoked_apply_cannot_change_the_draft(
-    cx: &mut TestAppContext,
-) {
-    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+fn native_validate_cancel_and_revoked_apply_cannot_change_the_draft(cx: &mut TestAppContext) {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(cx, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -380,8 +380,8 @@ fn native_filter_and_validate_cancel_and_revoked_apply_cannot_change_the_draft(
 }
 
 #[gpui::test]
-fn native_filter_and_validate_same_wire_replacement_retires_painted_apply(cx: &mut TestAppContext) {
-    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, FILTER)] {
+fn native_validate_same_wire_replacement_retires_painted_apply(cx: &mut TestAppContext) {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(cx, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -457,9 +457,14 @@ fn native_predicate_exact_version_search_requires_the_authored_schema(cx: &mut T
             "exact lookup must not match the other operation"
         );
         click(cx, offer(op));
-        assert!(cx.debug_bounds(FORM).is_some());
-        assert!(cx.debug_bounds(STAGED).is_none());
-        click(cx, "cancel-insert");
+        if op == FILTER {
+            assert!(cx.debug_bounds("table-form").is_some());
+            click(cx, "table-form-close");
+        } else {
+            assert!(cx.debug_bounds(FORM).is_some());
+            assert!(cx.debug_bounds(STAGED).is_none());
+            click(cx, "cancel-insert");
+        }
         assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
     }
 }
@@ -470,7 +475,7 @@ fn predicate_author_can_remove_one_middle_rule_and_restage_exact_remaining_order
 ) {
     const DELETE_MIDDLE: &str = "native-predicate-delete-rule-1";
     let retained = [FIRST_TEXT, SECOND_TEXT];
-    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(app, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -607,7 +612,7 @@ fn native_validate_can_swap_occupied_outputs_without_restarting_rules(cx: &mut T
 fn native_predicate_destination_keys_restage_exact_output_without_reentering_rules(
     app: &mut TestAppContext,
 ) {
-    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(app, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -705,28 +710,12 @@ fn native_predicate_destination_keys_restage_exact_output_without_reentering_rul
 }
 
 #[gpui::test]
-fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
-    app: &mut TestAppContext,
-) {
+fn native_deduplicate_uses_live_ordered_keys_and_one_atomic_apply(app: &mut TestAppContext) {
     const SUBMIT: &str = "native-grouping-submit";
     const STAGED: &str = "native-grouping-staged";
-    const ALIAS: &str = "  Số hàng  ";
-    for (locale, id, query, offer, dedup) in [
-        (
-            Locale::En,
-            "data.group",
-            "data.group@1",
-            "picker-group-authorized",
-            false,
-        ),
-        (
-            Locale::Vi,
-            "data.deduplicate",
-            "data.deduplicate@1",
-            "picker-deduplicate-authorized",
-            true,
-        ),
-    ] {
+    const ID: &str = "data.deduplicate";
+    const OFFER: &str = "picker-deduplicate-authorized";
+    for locale in [Locale::En, Locale::Vi] {
         let (studio, cx) = fixture(app, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -738,13 +727,13 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
 
         let open = |cx: &mut VisualTestContext| {
             picker(cx);
-            cx.simulate_input(query);
+            cx.simulate_input("data.deduplicate@1");
             settle(cx);
             assert!(
-                cx.debug_bounds(offer).is_some(),
+                cx.debug_bounds(OFFER).is_some(),
                 "NATIVE_GROUPING_AUTHORIZED_OFFER_MISSING"
             );
-            click(cx, offer);
+            click(cx, OFFER);
         };
         let form = |cx: &mut VisualTestContext| {
             let selectors = [
@@ -753,20 +742,10 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
                 "native-grouping-column",
                 "native-grouping-add-key",
                 "native-grouping-result",
+                "native-grouping-duplicates",
             ];
             for selector in selectors {
                 click(cx, selector);
-            }
-            if dedup {
-                click(cx, "native-grouping-duplicates");
-            } else {
-                let bounds = cx.debug_bounds("native-grouping-alias").unwrap();
-                cx.simulate_click(
-                    gpui::point(bounds.center().x, bounds.bottom() - px(10.)),
-                    Modifiers::default(),
-                );
-                cx.simulate_input(ALIAS);
-                settle(cx);
             }
             assert!(cx.debug_bounds(STAGED).is_none());
             click(cx, SUBMIT);
@@ -775,13 +754,9 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
 
         // A live schema still cannot make an unsupported version actionable.
         picker(cx);
-        cx.simulate_input(if dedup {
-            "data.deduplicate@2"
-        } else {
-            "data.group@2"
-        });
+        cx.simulate_input("data.deduplicate@2");
         settle(cx);
-        assert!(cx.debug_bounds(offer).is_none());
+        assert!(cx.debug_bounds(OFFER).is_none());
         exit(cx);
 
         open(cx);
@@ -823,7 +798,7 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
             let wire: Value = serde_json::from_slice(&bytes).unwrap();
             let step = &wire["body"][0];
             assert_eq!(wire["body"].as_array().unwrap().len(), 1);
-            assert_eq!(step["action"], id);
+            assert_eq!(step["action"], ID);
             assert_eq!(step["version"], 1);
             assert_eq!(
                 step["inputs"]["table"],
@@ -838,21 +813,13 @@ fn native_group_and_deduplicate_use_live_ordered_keys_and_one_atomic_apply(
                 assert_eq!(key["value"]["column_id"]["value"], column);
                 assert_eq!(key["value"]["table_id"]["value"], "source");
             }
-            if dedup {
-                assert_eq!(step["inputs"]["policy"]["value"]["value"], "keep_first");
-                assert_eq!(
-                    step["outputs"],
-                    json!({"table":"valid","duplicates":"errors"})
-                );
-            } else {
-                assert_eq!(
-                    step["inputs"]["aggregations"]["value"]["value"],
-                    json!({"op":"count_rows","alias":ALIAS})
-                );
-                assert_eq!(step["outputs"], json!({"table":"valid"}));
-            }
+            assert_eq!(step["inputs"]["policy"]["value"]["value"], "keep_first");
             assert_eq!(
-                lensweft_catalog::availability(id, Some(1)),
+                step["outputs"],
+                json!({"table":"valid","duplicates":"errors"})
+            );
+            assert_eq!(
+                lensweft_catalog::availability(ID, Some(1)),
                 lensweft_catalog::Availability::Unsupported
             );
             bytes

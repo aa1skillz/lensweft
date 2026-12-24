@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "workflow_id": "days_left",
+  "name": "Count the days left",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "due_date",
+      "name": "Due date",
+      "type": "Date",
+      "scope": "local"
+    },
+    {
+      "id": "days_left",
+      "name": "Days left",
+      "type": "Integer",
+      "scope": "output"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {
+    "positions": {}
+  },
+  "body": [
+    {
+      "id": "add_days",
+      "kind": "action",
+      "action": "date.add",
+      "version": 1,
+      "inputs": {
+        "value": {
+          "kind": "literal",
+          "value": {
+            "type": "Date",
+            "value": "2026-03-16"
+          }
+        },
+        "amount": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 30
+          }
+        },
+        "unit": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "day"
+          }
+        }
+      },
+      "outputs": {
+        "date": "due_date"
+      }
+    },
+    {
+      "id": "count_days",
+      "kind": "action",
+      "action": "date.difference",
+      "version": 1,
+      "inputs": {
+        "left": {
+          "kind": "variable",
+          "id": "due_date"
+        },
+        "right": {
+          "kind": "literal",
+          "value": {
+            "type": "Date",
+            "value": "2026-04-01"
+          }
+        }
+      },
+      "outputs": {
+        "days": "days_left"
+      }
+    }
+  ]
+}

@@ -175,6 +175,36 @@ fn the_sheet_name_is_exact() {
 }
 
 #[test]
+fn the_sheets_of_a_file_are_listed_in_their_order() {
+    let names = |bytes: &[u8]| {
+        let sheets = sheet_names(bytes, &|| Ok(())).unwrap();
+        let shown = sheets.into_iter().filter(|sheet| !sheet.hidden);
+        shown.map(|sheet| sheet.name).collect::<Vec<_>>()
+    };
+    let cells = rows(&[&["A"]]);
+    let book = xlsx(
+        &[("Tháng 12", &cells), ("Empty", ""), ("Data", &cells)],
+        &[],
+    );
+    assert_eq!(names(&book), ["Tháng 12", "Empty", "Data"]);
+    for name in names(&book) {
+        assert_ne!(read(&book, &name, "").err(), Some(ReadError::MissingSheet));
+    }
+    let book = xls(&[("Data", number(0, 0, 0, 1.0)), ("Empty", vec![])], &[]);
+    assert_eq!(names(&book), ["Data", "Empty"]);
+    // Of two with one name, a step finds the last.
+    let one = || number(0, 0, 0, 1.0);
+    let book = xls(&[("Data", one()), ("B", one()), ("Data", one())], &[]);
+    assert_eq!(names(&book), ["B", "Data"]);
+    assert_eq!(
+        sheet_names(b"no workbook", &|| Ok(())),
+        Err(ReadError::InvalidWorkbook)
+    );
+    let stopped = ReadError::Wait(WaitError::Cancelled);
+    assert_eq!(sheet_names(&book, &|| Err(stopped)), Err(stopped));
+}
+
+#[test]
 fn a_sheet_over_the_limits_is_refused_but_a_smaller_range_is_read() {
     // 1,000 columns. Blank cells up to the last value count as cells.
     let wide = |rows: usize| {

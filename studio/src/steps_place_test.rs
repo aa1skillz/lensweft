@@ -177,7 +177,7 @@ fn rails_of(draft: &Draft) -> Vec<String> {
         Some(Carries::Nothing) => "quiet".to_owned(),
         Some(Carries::From(node)) => node.id().as_str().to_owned(),
     };
-    rows(draft.root(), Indent::root(900))
+    rows(draft.root(), &draft.folded, Indent::root(900))
         .iter()
         .map(|row| {
             let (kind, level, rails) = match row {
@@ -320,7 +320,7 @@ fn results_stand_in_one_column_and_leave_a_narrow_list_first(cx: &mut TestAppCon
         ));
         Columns::fit(
             pane,
-            &steps_projection::rows(draft.root(), Indent::root(pane)),
+            &steps_projection::rows(draft.root(), &draft.folded, Indent::root(pane)),
         )
     };
     assert_eq!((fit(520, 0), fit(520, 8)), (Columns::Result, Columns::Step));

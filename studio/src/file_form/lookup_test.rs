@@ -116,6 +116,7 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
     cx.simulate_resize(size(px(800.), px(600.)));
+    studio.update(cx, |s, _| s.library_show_all = true);
     cx.simulate_keystrokes("a l o o k u p enter");
     studio.read_with(cx, |s, _| {
         let picker = s.picker.as_ref().unwrap();
@@ -318,6 +319,7 @@ fn lookup_inserts_and_undoes_new_record_destination_as_one_change(cx: &mut TestA
         ),
     );
     studio.update_in(cx, |s, window, app| {
+        s.library_show_all = true;
         s.document = Document::Editable(Box::new(Draft::new(authoring)));
         window.focus(&s.search_trigger, app);
         app.notify();
@@ -412,6 +414,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, window, app| {
         s.locale = locale;
+        s.library_show_all = true;
         s.document = Document::Editable(Box::new(Draft::new(fixture)));
         window.focus(&s.search_trigger, app);
         app.notify();
@@ -606,6 +609,7 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
                 EditorSession::new(doc),
             ))));
             s.locale = locale;
+            s.library_show_all = true;
             s.apply_theme(dark, c);
             w.activate_window();
             w.focus(&s.search_trigger, c);

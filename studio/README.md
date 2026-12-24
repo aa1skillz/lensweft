@@ -2,6 +2,16 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
+## Home
+
+Studio starts on **Home**. **Recent** lists the workflows you opened last, with the time each file was edited. Choose a row to open it; **Run** on a row opens the workflow and runs it, with the same questions as always. **Start from a template** opens a new workflow that runs to its end and saves nothing. **New workflow** (**Ctrl+N**) starts empty, and **Open…** (**Ctrl+O**) opens a file. A workflow file given to the program opens at once.
+
+- The logo at the left of the bar leads Home from the workflow and from finished results. The open workflow stays as it is, with its selection, zoom and Undo. **Esc** or the logo leads back to it. While a run goes on, stop it first.
+- Opening another workflow asks about unsaved changes, as **Open** does.
+- **Ctrl+K** searches the names of your workflows and the templates. **Enter** opens the result when there is only one.
+- **Tab** goes from the bar to the entries at the left, to Recent and to the templates. The arrow keys move within a list.
+- A file that was moved or deleted stays in the list and says so: **Find file…** gives it its new place, **Remove from list** forgets it. A file that does not open, or that can only be viewed, says that too.
+
 ## Repair a Text draft locally
 
 1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. The inactive No branch contains two missing inputs on `clean_label`. The same step also reports that simulation is unavailable.
@@ -28,8 +38,8 @@ Save and reopen to keep the same declaration and binding. In **Properties**, use
 
 ## Preview 8 · Test the sample
 
-1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
-2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
+1. On **Home**, choose the template **Check for an attachment**. Press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see the steps of the way it takes. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
+2. Select the If step and change True to False in **Properties**. Test again. The last message should now come from the other branch. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
 3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Declarations made in the Variables dialog are separate edits.
 4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
 
@@ -37,7 +47,7 @@ Simulation accepts only literal Log messages and Boolean If conditions. The limi
 
 ### Thử nhanh bằng tiếng Việt
 
-Mở Studio, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước kiểm tra tệp tồn tại (file.exists) chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
+Mở Studio, chọn mẫu **Kiểm tra tệp đính kèm** ở Trang chủ, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước kiểm tra tệp tồn tại (file.exists) chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
 
 ## Preview 7 · Invoice demo and authoring
 
@@ -102,19 +112,20 @@ The workflow name in the top bar opens the one menu with document commands, pane
 
 - **Open** (**Ctrl+O**) chooses a local `.lwflow` file. Supported drafts open in the saved Flowchart orientation. For an unsupported draft, Studio shows the filename and the reason it opened read-only.
 - **Save** (**Ctrl+S**) saves to the current file. For the sample, it first opens the **Save As** dialog. **Save As** (**Ctrl+Shift+S**) creates a new file and makes it the current file. Keep the `.lwflow` suffix when naming the file.
-- Choose **Save and continue** when opening another workflow or starting a template to save the current draft first. Canceling Save As or a refused save keeps the current draft open.
+- Before opening another workflow, starting a template or closing, Studio asks whether to **Save** the changes, go on with **Don't save**, or **Cancel**. Canceling Save As or a refused save keeps the current draft open.
 - Studio asks before replacing or closing a draft with unsaved changes. Cancelling the dialog keeps the current draft. If the file changed on disk, use **Save As** with a new filename to keep your edits. When a **Save As** destination exists, Studio keeps both that file and your draft.
 
 ## Edit a draft
 
 - Click **+** at a gap in the main way or in a Yes or No branch. In **Steps**, point between two rows, or use **Add a step** at the end of a branch. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
-- Use **All groups →** to cycle through System, Desktop, Browser, Files & folders, Excel & CSV and Text & date/time. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only.
+- The popup opens beside the place and says where the step goes, as in **After step 1, Log intake**. The canvas keeps the outline of the step. **↓** and **↑** walk the list, **Enter** takes the marked action, and **Esc** or a press outside closes it. The filter button beside the search field chooses one family. It also shows the actions that can't run yet, for example **Wait for element** or `browser/navigation`.
+- A workflow without steps asks **What comes first?** and offers **Read CSV**, **Read Excel file** and **All actions**.
 - Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. The authoring form does not run the action, and F5 reports all three as unsupported. For a one-action draft with literal inputs, the separate [portable Text test](#test-one-portable-text-draft) runs the transform with the result hidden and never changes a filename.
 - Choose **Calculate file checksum** or **Read text file** from the library or picker. Enter a literal path. If the workflow declares compatible inputs, activate **Value** to cycle through them. Leave the optional encoding blank to omit it. Choose a local or output Text variable for the result. The synthetic sample declares **Result**. Workflows without a writable Text variable cannot add these actions.
 - Under **Excel & CSV**, choose **Read CSV** (**Đọc CSV**). Type a path, choose a compatible workflow input, or use **Browse**. Choose a delimiter and encoding. The defaults are comma and UTF-8. Select a writable table variable for the rows and column names.
 - **Browse** checks the selected file and **Check file** checks an entered path. Review the first rows and the suggested format before applying. **Apply** saves the file and format settings in one edit. **Esc** discards the form and **Ctrl+Z** reverses the edit. Run setup asks you to confirm the file separately.
 - Select a node and choose **Insert**, press **A** or activate **Log message** in the Action library to open the picker after the selection. Drag **Log message**, **Calculate file checksum**, **Read text file** or **Read CSV** from the library to a **+** in Flowchart or to a place between two rows in **Steps**. Only submitting the form inserts the action.
-- **Alt+O** opens the workflow Outline. **↑ / ↓**, **Home** and **End** move through steps without editing. **Enter** reveals the focused step in the current view; **A** opens the picker after it in the same sequence. **Esc** leaves Outline.
+- **Steps** (**Alt+3**) is the list of all steps. **↑ / ↓**, **Page Up / Page Down**, **Home** and **End** move through it. The arrow on the line folds away the steps inside an If or a loop, and brings them back; **←** and **→** do the same. Pressed again, **←** goes out to the step around it and **→** in to its first step. The menu of a step (**Shift+F10**) and the search (**Ctrl+K**) also offer **Fold everything else** and **Unfold everything**. A folded list changes nothing in the workflow, and a step that you go to from a problem or a result is always shown.
 - Drag an existing action to a highlighted gap in the same sequence to reorder it in Flowchart or Steps. Adjacent gaps leave the order unchanged.
 - With a step focused, **Home / End** jumps across the whole workflow. **Ctrl+Home / Ctrl+End** selects the first or last step in the current sequence (the main way, Yes or No), without entering child branches. **Alt+Home / Alt+End** moves the selected action to that edge in one edit. **Ctrl+Z** undoes the move. An If can be selected but cannot be moved.
 - **Tab / Shift+Tab** moves focus and **Enter / Space** activates focused controls. From the search field, **Enter** selects a matching insertable action. From the message field, **Enter** confirms the insertion. **Esc** cancels the picker or drag.
@@ -126,7 +137,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 - **Ctrl+Z** reverses one insertion, move, deletion or property edit. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions, changed bindings and undo advance the revision.
 - The workflow menu offers **Actions**, **Properties** and **Focus** at every width. On narrow windows either side panel opens over the canvas. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
 
-Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in the main way and in both branches of a condition. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
+The editor supports inserting `system.log` v1 with a literal message in the main way and in both branches of a condition. It includes selection, Properties with literal Text editing and Light/Dark switching.
 
 ## Workspace preferences
 

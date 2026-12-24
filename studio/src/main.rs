@@ -88,6 +88,7 @@ fn main() {
             ui::init_studio_kit(cx);
             studio::bind_keys(cx);
             input::bind_keys(cx);
+            ui::prompt::install(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(820.)), cx);
             let source = studio::preferences::Store::local();
             let mut options = WindowOptions {
@@ -103,8 +104,18 @@ fn main() {
                 ..Default::default()
             };
             studio::preferences::placement::configure(&mut options, &source, cx);
+            // A workflow given to the program opens at once. Home says why
+            // when anything else is given.
+            let file = std::env::args_os().nth(1).map(std::path::PathBuf::from);
             cx.open_window(options, move |window, cx| {
-                cx.new(|cx| Studio::with_preferences(window, cx, source))
+                cx.new(|cx| {
+                    let mut studio = Studio::with_preferences(window, cx, source);
+                    match file {
+                        Some(path) => studio.start_with(path, window, cx),
+                        None => studio.start_at_home(window, cx),
+                    }
+                    studio
+                })
             })
             .detach_and_log_err(cx);
             cx.activate(true);

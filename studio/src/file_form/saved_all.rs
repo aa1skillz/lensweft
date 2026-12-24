@@ -278,8 +278,8 @@ impl BindingForm {
     }
 }
 
-/// What a field holds and where it comes from, without the literal itself: a
-/// passive panel never repeats authored content. File, PDF and Excel steps name the binding mode only, not the variable their path or text uses.
+/// What a field holds and, for a variable, where it comes from. File, PDF and
+/// Excel steps only say that it is a variable, not which one.
 pub(super) fn summary(
     entry: &Entry,
     field: &Field,
@@ -288,21 +288,19 @@ pub(super) fn summary(
     names: &HashMap<&str, usize>,
     locale: Locale,
 ) -> (String, Option<String>) {
-    if field.role == FieldRole::Input
-        && !matches!(
-            bindings.inputs.get(field.key),
-            None | Some(Input::Variable(_))
-        )
+    if entry.id == lensweft_catalog::SYSTEM_WAIT_ID
+        && let Some(Input::Integer(milliseconds)) = bindings.inputs.get(field.key)
     {
-        return (
-            locale
-                .label(Msg::Source("Value set", "Đã đặt giá trị"))
-                .to_owned(),
-            None,
-        );
+        return (wait_duration_units::words(*milliseconds), None);
+    }
+    if let Some(Input::FilePath(path)) = bindings.inputs.get(field.key)
+        && field.role == FieldRole::Input
+        && !path.is_empty()
+    {
+        return (crate::input::path_summary(path), None);
     }
     if field.role == FieldRole::Input
-        && bindings.inputs.contains_key(field.key)
+        && matches!(bindings.inputs.get(field.key), Some(Input::Variable(_)))
         && ["file.", "pdf.", "excel."]
             .iter()
             .any(|family| entry.id.starts_with(family))
@@ -313,16 +311,6 @@ pub(super) fn summary(
 }
 
 impl Studio {
-    /// Edit All for the selected step, under the Properties it already has.
-    pub(crate) fn saved_all_button(
-        &self,
-        draft: &Draft,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        editable(draft).map(|entry| self.edit_all_button(entry, theme, cx).into_any_element())
-    }
-
     /// Edit All opened on the field it was asked from.
     pub(super) fn edit_all_at(
         &mut self,
@@ -416,19 +404,28 @@ impl Studio {
                 .debug_selector(move || format!("saved-all-field-{i}"))
                 .w_full()
                 .min_w_0()
-                .when(bound, |row| {
-                    row.h_auto()
-                        .min_h(px(metrics::BUTTON))
-                        .py_1()
-                        .bg(rgb(theme.selection))
-                        .child(Icon::Variable.glyph(theme.accent).flex_none())
-                })
                 .track_focus(&self.file_focus[i])
                 .anchor_scroll(Some(self.binding_scroll.fields[i].clone()))
                 .px_2()
                 .key_context("ActivateChoice")
                 .aria_label(binding_choice_label(name, &value, scope.as_deref()))
-                .child(div().flex_1().min_w_0().line_clamp(2).child(value))
+                // Where the value comes from, for the eye as well.
+                .when(!self.blocked(cx), |control| {
+                    control.when_some(scope.as_deref(), |control, scope| {
+                        control.tooltip(commands::tip(theme, &format!("{value} · {scope}")))
+                    })
+                })
+                .child(field_anatomy::held(
+                    if bound {
+                        field_anatomy::bare(&value).to_owned()
+                    } else {
+                        value
+                    },
+                    bound
+                        .then(|| bound_type(node.bindings(), field, vars))
+                        .flatten(),
+                    theme,
+                ))
                 .child(field_anatomy::value_mark(scope.is_some(), theme))
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
                 .on_click(cx.listener(move |this, _, w, c| open(this, w, c)));
@@ -455,21 +452,10 @@ impl Studio {
                                 cx,
                             )
                             .into_any_element(),
-                    })
-                    .children(scope.map(|scope| {
-                        div()
-                            .min_w_0()
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(scope)
-                    })),
+                    }),
             );
         }
-        Some(
-            panel
-                .child(self.edit_all_button(entry, theme, cx))
-                .children(self.properties_support_disclosure(draft, theme, cx)),
-        )
+        Some(panel)
     }
 }
 

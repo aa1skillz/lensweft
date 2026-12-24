@@ -5,40 +5,13 @@ use gpui::{
     accesskit::{Live, Node},
 };
 
-/// Describe the current projection, never the unrelated registry total.
-pub(super) fn browse_summary(locale: Locale, entries: &[&Entry]) -> String {
-    let available = entries
-        .iter()
-        .filter(|e| e.can_insert() && RunSupport::of(e).runs())
-        .count();
-    format!(
-        "{} {}",
-        locale.quantity(available),
-        locale.label(Msg::Source(
-            "run in this version",
-            "chạy được ở phiên bản này"
-        ))
-    )
-}
-
 /// Count only catalog capabilities. A match never grants permission to execute.
-pub(super) fn library_matches(locale: Locale, entries: &[&Entry], listed: usize) -> String {
-    let matching = entries.len();
-    let view_only = entries.iter().filter(|entry| !entry.can_insert()).count();
-    let matches = format!(
-        "{} / {} {}",
-        locale.quantity(matching),
-        locale.quantity(listed),
-        locale.label(Msg::Source("actions match", "hành động phù hợp",)),
-    );
-    if view_only == 0 {
-        matches
-    } else {
-        format!(
-            "{} {} · {matches}",
-            locale.quantity(view_only),
-            locale.label(Msg::ViewOnly),
-        )
+pub(super) fn library_matches(locale: Locale, matching: usize) -> String {
+    let count = locale.quantity(matching);
+    match locale {
+        Locale::En if matching == 1 => "1 action".into(),
+        Locale::En => format!("{count} actions"),
+        Locale::Vi => format!("{count} hành động"),
     }
 }
 
@@ -128,20 +101,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn search_summary_separates_view_only_from_authorable_matches() {
-        for locale in [Locale::En, Locale::Vi] {
-            let all = Filter {
-                locale,
-                group: None,
-            }
-            .results("");
-            let locked = *all.iter().find(|e| !e.can_insert()).unwrap();
-            let writable = *all.iter().find(|e| e.can_insert()).unwrap();
-            let view = locale.label(Msg::ViewOnly);
-            let mixed = library_matches(locale, &[locked, writable], all.len());
-            assert!(mixed.starts_with(&format!("{} {view}", locale.quantity(1))));
-            assert!(!library_matches(locale, &[writable], all.len()).contains(view));
-            assert!(!library_matches(locale, &[], all.len()).contains(view));
+    fn a_search_says_how_many_actions_match() {
+        for (locale, words) in [
+            (Locale::En, ["0 actions", "1 action", "2 actions"]),
+            (Locale::Vi, ["0 hành động", "1 hành động", "2 hành động"]),
+        ] {
+            assert_eq!([0, 1, 2].map(|n| library_matches(locale, n)), words);
         }
     }
 
@@ -162,7 +127,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn library_inventory_tracks_search_with_one_status_and_retains_an_action_row(
+    fn library_inventory_tracks_a_search_with_one_status_and_retains_an_action_row(
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::VisualTestContext;
@@ -211,12 +176,6 @@ mod tests {
                     id
                 })
             };
-            let listed = Filter {
-                locale,
-                group: None,
-            }
-            .results("")
-            .len();
             let (search, wire, history, undo) = cx.update(|w, c| {
                 let s = studio.read(c);
                 let search = s.library_search.focus_handle(c);
@@ -229,23 +188,13 @@ mod tests {
                     d.editor().undo_depth(),
                 )
             });
-            let summary =
-                studio.read_with(cx, |s, c| browse_summary(locale, &s.library_results(c)));
-            let initial = read_status(cx, &summary);
-            let status = cx.debug_bounds("library-catalog-inventory").unwrap();
-            assert!(status.size.height > px(0.) && status.size.width > px(0.));
+            // The whole list is there to browse. It carries no number.
+            assert!(cx.debug_bounds("library-catalog-inventory").is_none());
             cx.simulate_input("text.trim");
             cx.run_until_parked();
-            let trimmed = Filter {
-                locale,
-                group: None,
-            }
-            .results("text.trim");
-            assert_eq!(trimmed.len(), 1);
-            assert_eq!(
-                read_status(cx, &library_matches(locale, &trimmed, listed)),
-                initial
-            );
+            let status = cx.debug_bounds("library-catalog-inventory").unwrap();
+            assert!(status.size.height > px(0.) && status.size.width > px(0.));
+            let initial = read_status(cx, &library_matches(locale, 1));
             let row = cx.debug_bounds("library-text.trim").unwrap();
             cx.update(|_, c| {
                 let viewport = studio.read(c).library_scroll.bounds();
@@ -255,15 +204,14 @@ mod tests {
             cx.simulate_keystrokes("ctrl-a");
             cx.simulate_input("r3-no-such-action");
             cx.run_until_parked();
-            assert_eq!(
-                read_status(cx, &library_matches(locale, &[], listed)),
-                initial
-            );
+            let nothing = locale.label(Msg::NoMatchingActions);
+            assert_eq!(read_status(cx, nothing), initial);
+            assert!(cx.debug_bounds("library-nothing").is_some());
             assert!(cx.debug_bounds("library-text.trim").is_none());
 
             cx.simulate_keystrokes("ctrl-a backspace");
             cx.run_until_parked();
-            assert_eq!(read_status(cx, &summary), initial);
+            assert!(cx.debug_bounds("library-catalog-inventory").is_none());
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(search.is_focused(w) && s.picker.is_none());

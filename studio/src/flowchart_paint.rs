@@ -105,6 +105,8 @@ pub(super) fn show_arrowheads(zoom: f32) -> bool {
 const TARGET: f32 = 28.;
 const RING_DIPS: f32 = 8.;
 const PLUS_DIPS: f32 = 24.;
+/// How long the outline of a step to come is.
+const PREVIEW: f32 = 180.;
 
 /// Where a place for a new step lies, after zoom: on the line while the target
 /// fits between two cards. Farther out it stands beside the line. There it
@@ -143,6 +145,21 @@ pub(super) fn gap_place(
     }
 }
 
+/// The size of the outline of a step to come, while there is room for one
+/// between two cards.
+pub(super) fn outline(
+    zoom: f32,
+    orientation: lensweft_editor::Orientation,
+) -> Option<gpui::Size<gpui::Pixels>> {
+    use gpui::{px, size};
+    let room = crate::graph::Graph::MIDDLE * 2. * zoom;
+    let (long, across) = (px(PREVIEW * zoom), px(TARGET.min(room - 6.)));
+    (room >= TARGET).then(|| match orientation {
+        lensweft_editor::Orientation::Vertical => size(long, across),
+        lensweft_editor::Orientation::Horizontal => size(across, long * 0.4),
+    })
+}
+
 /// A place for a new step: a small ring on the line, and a plus when the
 /// pointer or the keyboard is there or something is being dragged. Far out the
 /// rings go and only the last place stays, as a plus.
@@ -150,7 +167,7 @@ pub(super) fn gap(
     focus: gpui::FocusHandle,
     ink: u32,
     zoom: f32,
-    last: bool,
+    (last, preview): (bool, Option<lensweft_editor::Orientation>),
     theme: super::Theme,
 ) -> impl gpui::IntoElement {
     use gpui::{Bounds, HitboxBehavior, Styled, canvas, fill, point, px, rgb, size};
@@ -158,6 +175,7 @@ pub(super) fn gap(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |bounds, hitbox, window, cx| {
             let near = last
+                || preview.is_some()
                 || hitbox.is_hovered(window)
                 || (focus.is_focused(window) && window.last_input_was_keyboard())
                 || cx.has_active_drag();
@@ -175,6 +193,21 @@ pub(super) fn gap(
                     size(px(w), px(h)),
                 )
             };
+            // The outline of the step that would come here. The line and the
+            // cards stay where they are. Farther out there is no room for it
+            // between two cards, and the plus alone shows the place.
+            if let Some(step) = preview.and_then(|orientation| outline(zoom, orientation)) {
+                let origin = bounds.center() - point(step.width / 2., step.height / 2.);
+                let quad = gpui::quad(
+                    Bounds::new(origin, step),
+                    px(super::metrics::CONTROL_RADIUS),
+                    rgb(theme.selection),
+                    px(1.),
+                    rgb(theme.accent),
+                    gpui::BorderStyle::Dashed,
+                );
+                window.paint_quad(quad);
+            }
             let outline = if near { theme.control_outline } else { ink };
             // Where a drop would land, the ground of the target itself shows.
             if !(cx.has_active_drag() && hitbox.is_hovered(window)) {

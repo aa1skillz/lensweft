@@ -332,6 +332,39 @@ fn u1_leaving_a_field_commits_it_once(cx: &mut TestAppContext) {
     );
 }
 
+/// A screen reader presses a row of Actions while a field is open. The field is
+/// saved, which makes a new revision, and the action is added all the same. A
+/// list that is out of date for another reason still adds nothing.
+#[gpui::test]
+fn u1_a_screen_reader_adds_an_action_from_an_open_field(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    let entry = crate::catalog::registered_entry("text.trim", 1).unwrap();
+    for behind in [0, 1] {
+        mount(&studio, cx, Locale::En, false, SIZES[0], "pad");
+        studio.update_in(cx, |s, w, c| {
+            if !s.show_panel(Panel::Actions, w) {
+                s.toggle_panel(Panel::Actions, w, c);
+            }
+        });
+        cx.run_until_parked();
+        let start = depth(&studio, cx);
+        click_row(&studio, cx, 0);
+        replace(cx, "first");
+        studio.update_in(cx, |s, w, c| {
+            let painted = s.document.editable().unwrap().document().revision();
+            s.add_with_open_field(entry, painted - behind, w, c);
+        });
+        cx.run_until_parked();
+        assert_eq!(value(&studio, cx, 0, "text"), json!("first"));
+        assert_eq!(depth(&studio, cx), start + 1);
+        studio.read_with(cx, |s, _| {
+            let form = s.picker.as_ref().map(|picker| &picker.phase);
+            let opens = matches!(form, Some(Phase::Bindings(form)) if form.entry.id == "text.trim");
+            assert_eq!(opens, behind == 0);
+        });
+    }
+}
+
 #[gpui::test]
 fn u1_composition_is_never_cut_or_committed_twice(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);

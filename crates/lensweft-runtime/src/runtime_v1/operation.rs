@@ -4,6 +4,7 @@ use super::{
     ask::Confirm,
     date_derived::DateDerivedV1,
     extract_json::ExtractJsonV2,
+    formula::FormulaStep,
     join_text::JoinTextV1,
     list_text::ListTextV1,
     reads::{FileHost, FileRead, ReadOperation},
@@ -251,6 +252,7 @@ pub(super) enum Operation<'a> {
     ParseDate(DateParseV1<'a>),
     FormatDate(DateFormatV1<'a>),
     Recipe(RecipeStep<'a>),
+    Formula(FormulaStep<'a>),
     SetText(SetTextV1<'a>),
     Date(DateOperation<'a>, &'a Id),
     Derived(DateDerivedV1<'a>),
@@ -327,6 +329,7 @@ impl<'a> Operation<'a> {
             Family::Join => Self::Join(JoinTextV1::admit(action)?),
             Family::List => Self::ListText(ListTextV1::admit(action)?),
             Family::Recipe => Self::Recipe(RecipeStep::admit(action, today)?),
+            Family::Formula => Self::Formula(FormulaStep::admit(node, today)?),
             Family::DateParse => Self::ParseDate(DateParseV1::admit(action, variables)?),
             Family::DateFormat => Self::FormatDate(DateFormatV1::admit(action, variables)?),
             Family::DateDerived => Self::Derived(DateDerivedV1::admit(action)?),
@@ -429,7 +432,10 @@ impl<'a> Operation<'a> {
     /// A step whose failure can depend on the data it was given, not only on
     /// the saved workflow. The report names it.
     pub(super) fn names_failure(&self) -> bool {
-        matches!(self, Self::Table(_) | Self::Read(_) | Self::Confirm(_))
+        matches!(
+            self,
+            Self::Table(_) | Self::Read(_) | Self::Confirm(_) | Self::Formula(_)
+        )
     }
 
     /// Tables and file contents have a budget of their own in a run.
@@ -505,6 +511,7 @@ impl<'a> Operation<'a> {
                 refs.extend(a.scalar_refs());
             }
             Self::Recipe(a) => refs.extend(a.references()),
+            Self::Formula(a) => refs.extend(a.references()),
             Self::ParseDate(a) => refs.extend(a.workflow_inputs().map(|id| (id, Scalar::Text))),
             Self::FormatDate(a) => refs.extend(a.workflow_inputs().map(|id| (id, Scalar::Text))),
             Self::Date(a, _) => refs.extend(a.workflow_input().map(|id| (id, Scalar::Date))),
@@ -539,6 +546,7 @@ impl<'a> Operation<'a> {
             Self::Join(a) => (a.destination(), Scalar::Text),
             Self::ListText(a) => (a.destination(), a.output_type()),
             Self::Recipe(a) => a.output(),
+            Self::Formula(a) => a.output(),
             Self::ParseDate(a) => (a.destination(), Scalar::Date),
             Self::FormatDate(a) => (a.destination(), Scalar::Text),
             Self::Date(_, id) => (*id, Scalar::Date),
@@ -654,6 +662,7 @@ impl<'a> Operation<'a> {
             }
             Self::ParseDate(a) => Value::Date(a.evaluate(read_text, date_check)?),
             Self::FormatDate(a) => Value::Text(a.evaluate(read_text, date_check)?),
+            Self::Formula(a) => a.evaluate(host, values, budget)?,
             Self::Recipe(a) => {
                 budget.check()?;
                 a.evaluate(host, values)?

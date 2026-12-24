@@ -37,10 +37,7 @@ impl Studio {
                 match input {
                     Input::Text(_) => self
                         .locale
-                        .label(Msg::Source(
-                            "Literal configured",
-                            "Đã cấu hình giá trị cố định",
-                        ))
+                        .label(Msg::Source("A fixed value", "Một giá trị cố định"))
                         .to_owned(),
                     Input::Variable(id) => {
                         let variable = variables.iter().find(|v| &v.id == id)?;

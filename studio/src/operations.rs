@@ -305,7 +305,7 @@ mod tests {
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(size(px(640.), px(430.)));
         cx.simulate_accessibility_activation();
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         let original = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(draft.is_dirty() && draft.editor().can_undo());

@@ -86,7 +86,8 @@ impl Studio {
             .items_center()
             .min_w_0()
             .gap_2()
-            .child(Icon::Branch.glyph(theme.accent));
+            .px(px(5.))
+            .child(library::step_tile("control.if", theme));
         for (index, selector, title) in [
             (0, "picker-if-condition", name),
             (1, "picker-if-add", label.to_owned()),

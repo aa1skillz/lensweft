@@ -152,6 +152,21 @@ const TEXTS: [&str; 16] = [
     "a b",
     "é",
 ];
+/// The folded test cells as a Vietnamese dictionary has them.
+const DICTIONARY: [&str; 12] = [
+    "",
+    " ",
+    "100",
+    "9",
+    "a",
+    "a b",
+    "đà nẵng",
+    "é",
+    "n/a",
+    "ss",
+    "strasse",
+    "οδοσ",
+];
 const NUMBERS: [&str; 44] = [
     "",
     " ",
@@ -330,7 +345,19 @@ fn sort_agrees_with_simple_rules() {
         let mut expected: Vec<_> = (0..rows.len()).collect();
         let cells: Vec<Vec<_>> = keys
             .iter()
-            .map(|(column, _, compare)| rows.iter().map(|r| seen(compare, r[*column])).collect())
+            .map(|(column, _, compare)| {
+                let cells = rows.iter().map(|row| seen(compare, row[*column]));
+                let folds = compare["ignore_case"] == true;
+                cells
+                    .map(|cell| match cell {
+                        Some(Seen::Text(text)) if folds => {
+                            let at = DICTIONARY.iter().position(|one| *one == text);
+                            Some(Seen::Text(format!("{:02}", at.expect(&text))))
+                        }
+                        cell => cell,
+                    })
+                    .collect()
+            })
             .collect();
         expected.sort_by(|&a, &b| {
             for ((_, direction, _), cells) in keys.iter().zip(&cells) {

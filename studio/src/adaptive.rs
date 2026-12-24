@@ -71,12 +71,7 @@ impl Studio {
         self.cancel_resize();
         self.accept_layout(self.workbench.toggle_panel(panel.side(), w, h));
         if panel == Panel::Actions && self.show_panel(panel, window) {
-            if self.outline && self.document.editable().is_some() {
-                window.focus(&self.outline_nav.focus, cx);
-                self.reveal_outline_focus(window, cx);
-            } else {
-                window.focus(&self.library_search.focus_handle(cx), cx);
-            }
+            window.focus(&self.library_search.focus_handle(cx), cx);
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
             self.focus_properties_entry(window, cx);
         } else if self.workbench.focus {
@@ -118,23 +113,52 @@ impl Studio {
         }
     }
 
-    /// A narrow bar drops commands. Keys must keep working when the focused one
-    /// goes away, so focus moves to the workspace.
+    /// A narrow bar drops commands, and another step has other fields. Keys must
+    /// keep working when the focused control goes away, so focus moves to the
+    /// workspace.
     pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What had the keyboard went away, such as the button of a file that is
+        // chosen now. The form goes on with its first control.
+        if let Some(picker) = &self.picker
+            && let Some(form) = &picker.table_form
+        {
+            let mut held = window.focused(cx).into_iter();
+            if !held.any(|focused| focused.is_rendered(window)) {
+                let mut stops = form.stops(cx).into_iter();
+                let first = stops.find(|stop| stop.is_rendered(window));
+                window.focus(first.as_ref().unwrap_or(&picker.cancel), cx);
+            }
+            return;
+        }
         let bar = [
             &self.search_trigger,
             &self.test_trigger,
             &self.focus_trigger,
         ];
-        if window
-            .focused(cx)
-            .is_none_or(|focused| bar.contains(&&focused))
-            && self.picker.is_none()
+        let gone = window.focused(cx);
+        let Some(gone) = gone.filter(|focused| !bar.contains(&focused)) else {
+            self.give_keys_to_the_workspace(window, cx);
+            return;
+        };
+        // Many commands give the keyboard to the right control themselves, and
+        // need two frames for it because that control has to be drawn first.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |studio, window, cx| {
+                if gone.is_focused(window) && !gone.is_rendered(window) {
+                    studio.give_keys_to_the_workspace(window, cx);
+                }
+            });
+        });
+    }
+
+    fn give_keys_to_the_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_none()
             && self.palette.is_none()
             && self.settings.is_none()
             && self.menu.is_none()
         {
-            window.focus(&self.focus, cx);
+            let home = self.home_focus().cloned();
+            window.focus(home.as_ref().unwrap_or(&self.focus), cx);
         }
     }
 
@@ -158,11 +182,15 @@ impl Studio {
                 }
             }
         }
+        // Its button went with the panel.
+        if self.menu == Some(Menu::Step) && !self.show_panel(Panel::Properties, window) {
+            self.menu = None;
+            window.focus(self.trigger(Side::Right), cx);
+        }
         if let Some(settings) = &self.settings {
             settings.reveal_setting_row(window);
         }
         self.reveal_library_focus(window, cx);
-        self.reveal_outline_focus(window, cx);
         self.reveal_menu_focus(window);
         self.finish_resize_focus(resize_focus, window, cx);
         if dimensions_changed {
@@ -724,7 +752,7 @@ mod tests {
     fn adaptive_library_moves_between_enabled_rows_and_returns_to_trigger(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         studio.update(cx, |s, c| {
-            s.library_runs = Some(false);
+            s.library_show_all = true;
             c.notify();
         });
         cx.run_until_parked();
@@ -923,7 +951,7 @@ mod tests {
         let before = studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.comfortable = comfortable;
-            s.library_runs = Some(false);
+            s.library_show_all = true;
             s.dark = comfortable;
             w.focus(&s.library_trigger, c);
             c.notify();
@@ -950,9 +978,9 @@ mod tests {
                     .find(|e| (e.id, e.version) == (id, version))
                     .unwrap();
                 let name = format!(
-                    "{} · {}",
+                    "{}. {}",
                     locale.label(entry.title),
-                    locale.label(Msg::InsertAfterSelection)
+                    s.library_place(s.document.editable().unwrap())
                 );
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
@@ -989,8 +1017,9 @@ mod tests {
                 "library-system.request_input",
             );
         };
-        // Tab skips headings and view-only entries even though they occupy scroll slots.
-        cx.simulate_keystrokes("tab tab");
+        // Over the filter button into the list. Tab skips headings and
+        // view-only entries even though they occupy scroll slots.
+        cx.simulate_keystrokes("tab tab tab");
         check(
             cx,
             crate::catalog::BUSINESS_ID,
@@ -1071,7 +1100,7 @@ mod tests {
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
         // Up from search reaches both Clipboard rows, then the existing Data and Text rows.
-        cx.simulate_keystrokes("shift-tab up");
+        cx.simulate_keystrokes("shift-tab shift-tab up");
         check(
             cx,
             crate::catalog::CLIPBOARD_WRITE_ID,
@@ -1213,6 +1242,8 @@ mod tests {
     fn adaptive_binding_dialog_fits_and_restores_field(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+        // Checksum cannot run yet, so the list shows it only on request.
+        studio.update(cx, |s, _| s.library_show_all = true);
         // Select the actual Checksum row, not the fifth insertable action.
         cx.simulate_input("file.checksum");
         cx.run_until_parked();
@@ -1771,7 +1802,7 @@ mod tests {
     #[gpui::test]
     fn adaptive_pending_edit_survives_focus_and_band_changes(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         let snapshot = |cx: &VisualTestContext| {
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();

@@ -24,9 +24,22 @@ use lensweft_editor::{
 #[path = "predicate_picker/view.rs"]
 mod view;
 
-const OPERATIONS: [NativePredicateOperation; 2] = [
-    NativePredicateOperation::Filter,
-    NativePredicateOperation::Validate,
+/// The steps that this list offers, in the order it shows them.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Offered {
+    Filter,
+    Sort,
+    Group,
+    Join,
+    Validate,
+}
+
+const OFFERED: [Offered; 5] = [
+    Offered::Filter,
+    Offered::Sort,
+    Offered::Group,
+    Offered::Join,
+    Offered::Validate,
 ];
 use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
 const INCOMPLETE: Msg = Msg::Source(
@@ -49,18 +62,59 @@ const REFUSED: Msg = Msg::Source(
 const MAX_RULE_TEXT_BYTES: usize = 4096;
 const MAX_RULES: usize = 32;
 
-// These captions are for the gated native surface, not a catalog enrollment.
-fn title(operation: NativePredicateOperation) -> Msg {
-    match operation {
-        NativePredicateOperation::Filter => Msg::Source("Filter rows", "Lọc hàng"),
-        NativePredicateOperation::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
+impl Offered {
+    // These captions are for the gated native surface, not a catalog enrollment.
+    fn title(self) -> Msg {
+        match self {
+            Self::Filter => Msg::Source("Filter rows", "Lọc hàng"),
+            Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
+            Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
+            Self::Join => Msg::Source("Join tables", "Nối bảng"),
+            Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
+        }
     }
-}
 
-fn operation_id(operation: NativePredicateOperation) -> &'static str {
-    match operation {
-        NativePredicateOperation::Filter => "data.filter",
-        NativePredicateOperation::Validate => "data.validate",
+    fn id(self) -> &'static str {
+        match self {
+            Self::Filter => "data.filter",
+            Self::Sort => "data.sort",
+            Self::Group => "data.group",
+            Self::Join => "data.join",
+            Self::Validate => "data.validate",
+        }
+    }
+
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Filter => "picker-filter-authorized",
+            Self::Sort => "picker-sort-authorized",
+            Self::Group => "picker-group-authorized",
+            Self::Join => "picker-join-authorized",
+            Self::Validate => "picker-validate-authorized",
+        }
+    }
+
+    /// Whether the step says itself how it reads a cell. Its form reads whole
+    /// numbers as well, and it can make the table for its result.
+    fn is_typed(self) -> bool {
+        self != Self::Validate
+    }
+
+    /// Whether the search is for this step: its name, its ID or a word that the
+    /// catalog knows it by.
+    fn found_by(self, query: &str, locale: Locale) -> bool {
+        if let Some((id, version)) = query.split_once('@') {
+            // Versioned IDs are an exact lookup even for actions offered
+            // outside the general Studio Catalog. Never fall back by title.
+            return version == "1" && id.eq_ignore_ascii_case(self.id());
+        }
+        let query = fold_search(query);
+        let known = lensweft_catalog::lookup(self.id()).map_or(&[][..], |entry| entry.aliases);
+        let mut words = known.iter().map(|word| fold_search(word));
+        query.is_empty()
+            || fold_search(locale.label(self.title())).contains(query.as_str())
+            || self.id().contains(query.as_str())
+            || words.any(|word| word.starts_with(query.as_str()))
     }
 }
 
@@ -68,24 +122,17 @@ fn operation_index(operation: NativePredicateOperation) -> usize {
     usize::from(operation == NativePredicateOperation::Validate)
 }
 
-fn offer_selector(operation: NativePredicateOperation) -> &'static str {
-    match operation {
-        NativePredicateOperation::Filter => "picker-filter-authorized",
-        NativePredicateOperation::Validate => "picker-validate-authorized",
-    }
-}
-
 pub(super) struct Offer {
-    pin: DraftPin,
-    slot: InsertionSlot,
-    lease: Rc<()>,
-    table: Id,
-    operation: NativePredicateOperation,
+    pub(super) pin: DraftPin,
+    pub(super) slot: InsertionSlot,
+    pub(super) lease: Rc<()>,
+    pub(super) table: Id,
+    step: Offered,
     picker: FocusHandle,
     search: FocusHandle,
     query: String,
     group: Option<Group>,
-    locale: Locale,
+    pub(super) locale: Locale,
 }
 
 impl Offer {
@@ -94,7 +141,7 @@ impl Offer {
             && self.pin.revision == other.pin.revision
             && self.slot == other.slot
             && self.table == other.table
-            && self.operation == other.operation
+            && self.step == other.step
             && self.picker == other.picker
             && self.search == other.search
             && self.query == other.query
@@ -263,7 +310,17 @@ fn eligible_destinations(
     }
 }
 
-fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
+/// The tables that can take the result of a step that reads `sources`.
+pub(super) fn result_tables(draft: &Draft, sources: &[Id]) -> Vec<(Id, String)> {
+    let first = sources.first();
+    let tables = first
+        .and_then(|first| eligible_destinations(draft, first, NativePredicateOperation::Filter));
+    let mut tables = tables.map(|[tables, _]| tables).unwrap_or_default();
+    tables.retain(|(id, _)| !sources.contains(id));
+    tables
+}
+
+pub(super) fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
     let variables = draft.document().variables();
     let mut matching = variables.iter().filter(|variable| &variable.id == source);
     let variable = matching.next()?;
@@ -288,12 +345,7 @@ fn error_advice(error: PredicateApplyIssue) -> Msg {
 }
 
 impl Studio {
-    fn predicate_offer(
-        &self,
-        operation: NativePredicateOperation,
-        picker: &Picker,
-        cx: &App,
-    ) -> Option<Rc<Offer>> {
+    fn predicate_offer(&self, step: Offered, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
         if !picker.searching()
             || picker.action_preview.is_some()
             || picker.family_menu_open
@@ -318,17 +370,7 @@ impl Studio {
         let locale = picker.filter.locale;
         let query = picker.value(cx);
         let query_key = query.trim();
-        let folded = fold_search(query_key);
-        let matches = if let Some((id, version)) = query_key.split_once('@') {
-            // Versioned IDs are an exact lookup even for actions offered
-            // outside the general Studio Catalog. Never fall back by title.
-            version == "1" && id.eq_ignore_ascii_case(operation_id(operation))
-        } else {
-            folded.is_empty()
-                || fold_search(locale.label(title(operation))).contains(folded.as_str())
-                || operation_id(operation).contains(folded.as_str())
-        };
-        if !matches {
+        if picker.saved_table.is_none() && !step.found_by(query_key, locale) {
             return None;
         }
         let draft = self.document.editable()?;
@@ -338,6 +380,11 @@ impl Studio {
             .filter(|a| a.pin.matches(self))?;
         // Present an offer only for a table with live authored columns. This
         // read does not issue proof and cannot use a same-caption sibling.
+        if step == Offered::Join {
+            let tables = picker.join_tables(draft, attached, &self.document_session);
+            let [left, _] = tables.first_chunk()?;
+            return self.table_offer(step, left.clone(), picker, cx);
+        }
         let source = picker.table_source(draft, attached, &self.document_session)?;
         let schema = attached
             .attachment
@@ -345,23 +392,65 @@ impl Studio {
             .ok()?;
         if !schema.columns().iter().any(|column| {
             let spec = column.spec();
-            spec.kind == Scalar::Text && spec.available && !spec.nullable
+            // Such as the count of a Group.
+            let whole = step.is_typed() && spec.kind == Scalar::Integer;
+            let read = spec.kind == Scalar::Text || whole;
+            read && spec.available && !spec.nullable
         }) {
             return None;
         }
-        eligible_destinations(draft, source, operation)?;
+        if !step.is_typed() {
+            eligible_destinations(draft, source, NativePredicateOperation::Validate)?;
+        }
+        self.table_offer(step, source.clone(), picker, cx)
+    }
+
+    fn table_offer(
+        &self,
+        step: Offered,
+        table: Id,
+        picker: &Picker,
+        cx: &App,
+    ) -> Option<Rc<Offer>> {
         Some(Rc::new(Offer {
             pin: DraftPin::current(self)?,
             slot: picker.target.slot.clone(),
-            lease: attached.lease.clone(),
-            table: source.clone(),
-            operation,
+            lease: self.tabular_metadata.as_ref()?.lease.clone(),
+            table,
+            step,
             picker: picker.cancel.clone(),
             search: picker.phase.focus_handle(cx),
-            query: query.to_owned(),
+            query: picker.value(cx).to_owned(),
             group: picker.filter.group,
-            locale,
+            locale: picker.filter.locale,
         }))
+    }
+
+    /// The place and the draft that a form for a saved Join speaks of.
+    pub(super) fn join_offer_for(&self, left: Id, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
+        self.table_offer(Offered::Join, left, picker, cx)
+    }
+
+    /// The table that was read first gives the rows, the closest one matches.
+    fn begin_join(&mut self, offer: &Rc<Offer>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(((picker, draft), attached)) = self
+            .picker
+            .as_ref()
+            .zip(self.document.editable())
+            .zip(self.tabular_metadata.as_ref())
+        else {
+            return;
+        };
+        let tables = picker.join_tables(draft, attached, &self.document_session);
+        let Some([left, right]) = tables.first_chunk().cloned() else {
+            return;
+        };
+        let named = tables.into_iter().filter_map(|id| {
+            let name = source_caption(draft, &id)?;
+            Some((id, name))
+        });
+        let named = named.collect();
+        self.open_join_form(offer, [left, right], named, w, cx);
     }
 
     pub(super) fn native_predicate_offer_buttons(
@@ -370,13 +459,13 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<Stateful<Div>> {
-        OPERATIONS
+        OFFERED
             .into_iter()
-            .filter_map(|operation| {
-                let index = operation_index(operation);
+            .enumerate()
+            .filter_map(|(index, step)| {
                 let offer = {
                     let mut cache = picker.predicate_offer_epoch.borrow_mut();
-                    let current = self.predicate_offer(operation, picker, cx);
+                    let current = self.predicate_offer(step, picker, cx);
                     if cache[index]
                         .as_ref()
                         .zip(current.as_ref())
@@ -387,8 +476,8 @@ impl Studio {
                     cache[index].clone()?
                 };
                 let key = offer.clone();
-                let selector = offer_selector(operation);
-                let label = offer.locale.label(title(operation));
+                let selector = step.selector();
+                let label = offer.locale.label(step.title());
                 // The visit epoch, not a query string or display caption,
                 // owns the painted element that can deliver this click.
                 let paint = (selector, Rc::as_ptr(&offer) as usize);
@@ -398,12 +487,27 @@ impl Studio {
                         .track_focus(&picker.predicate_offer_focus[index])
                         .key_context("ActivateChoice")
                         .aria_label(label)
-                        .aria_description(offer.locale.label(Msg::Source(
-                            "Set rules for the columns of this table. Nothing runs while you edit.",
-                            "Đặt quy tắc cho các cột của bảng này. Không chạy gì khi bạn sửa.",
-                        )))
-                        .px_2()
-                        .child(label)
+                        .aria_description(offer.locale.label(match step {
+                            Offered::Group => Msg::Source(
+                                "One row for each value, with counts and totals. The workflow changes when you apply.",
+                                "Một hàng cho mỗi giá trị, kèm số đếm và tổng. Quy trình chỉ đổi khi bạn áp dụng.",
+                            ),
+                            Offered::Join => Msg::Source(
+                                "Add the columns of a second table where the rows match. The workflow changes when you apply.",
+                                "Thêm cột của bảng thứ hai ở những hàng khớp. Quy trình chỉ đổi khi bạn áp dụng.",
+                            ),
+                            Offered::Sort => Msg::Source(
+                                "Put the rows of this table in order. The workflow changes when you apply.",
+                                "Sắp xếp các hàng của bảng này. Quy trình chỉ đổi khi bạn áp dụng.",
+                            ),
+                            _ => Msg::Source(
+                                "Set rules for the columns of this table. Nothing runs while you edit.",
+                                "Đặt quy tắc cho các cột của bảng này. Không chạy gì khi bạn sửa.",
+                            ),
+                        }))
+                        .map(|row| {
+                            picker_list::offer_row(row, step.id(), label, theme)
+                        })
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.begin_native_predicate(&offer, w, c);
                         }))
@@ -424,7 +528,10 @@ impl Studio {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
-        let index = operation_index(offer.operation);
+        let mut steps = OFFERED.iter();
+        let Some(index) = steps.position(|step| *step == offer.step) else {
+            return;
+        };
         if !w.is_window_active()
             || !offer.pin.matches(self)
             || !picker.predicate_offer_focus[index].is_rendered(w)
@@ -433,12 +540,18 @@ impl Studio {
                 .as_ref()
                 .is_none_or(|paint| !Rc::ptr_eq(paint, offer))
             || self
-                .predicate_offer(offer.operation, picker, cx)
+                .predicate_offer(offer.step, picker, cx)
                 .is_none_or(|current| !offer.same_paint(&current))
         {
             return;
         }
-        self.start_predicate_form(offer, w, cx);
+        match offer.step {
+            Offered::Filter => self.open_filter_form(offer, None, w, cx),
+            Offered::Sort => self.open_sort_form(offer, None, w, cx),
+            Offered::Group => self.open_group_form(offer, None, w, cx),
+            Offered::Join => self.begin_join(offer, w, cx),
+            Offered::Validate => self.start_predicate_form(offer, w, cx),
+        }
     }
 
     pub(super) fn reopen_predicate(
@@ -448,18 +561,22 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let operation = if id == "data.filter" {
-            NativePredicateOperation::Filter
-        } else {
-            NativePredicateOperation::Validate
+        let step = match id {
+            "data.filter" => Offered::Filter,
+            "data.sort" => Offered::Sort,
+            "data.group" => Offered::Group,
+            _ => Offered::Validate,
         };
-        let Some(offer) = self.predicate_offer(operation, self.picker.as_ref().unwrap(), cx) else {
+        let Some(offer) = self.predicate_offer(step, self.picker.as_ref().unwrap(), cx) else {
             return;
         };
-        let (input, outputs) = match operation {
-            NativePredicateOperation::Filter => ("condition", &["table"][..]),
-            NativePredicateOperation::Validate => ("schema", &["valid", "errors"][..]),
-        };
+        match step {
+            Offered::Filter => return self.open_filter_form(&offer, Some(node), w, cx),
+            Offered::Sort => return self.open_sort_form(&offer, Some(node), w, cx),
+            Offered::Group => return self.open_group_form(&offer, Some(node), w, cx),
+            Offered::Join | Offered::Validate => {}
+        }
+        let (input, outputs) = ("schema", ["valid", "errors"]);
         let Some(lensweft_editor::Input::Json(literal)) = node.bindings().inputs.get(input) else {
             return;
         };
@@ -496,11 +613,12 @@ impl Studio {
     }
 
     fn start_predicate_form(&mut self, offer: &Rc<Offer>, w: &mut Window, cx: &mut Context<Self>) {
+        let operation = NativePredicateOperation::Validate;
         let draft = self.document.editable().unwrap();
         let Some(source_caption) = source_caption(draft, &offer.table) else {
             return;
         };
-        let Some(destinations) = eligible_destinations(draft, &offer.table, offer.operation) else {
+        let Some(destinations) = eligible_destinations(draft, &offer.table, operation) else {
             return;
         };
         let attached = self.tabular_metadata.as_mut().unwrap();
@@ -509,7 +627,7 @@ impl Studio {
             let session = &self.document_session;
             let visit = attached
                 .attachment
-                .begin_predicate_visit(draft, session, offer.operation, &offer.table)
+                .begin_predicate_visit(draft, session, operation, &offer.table)
                 .ok()?;
             let lease = attached
                 .attachment
@@ -553,7 +671,7 @@ impl Studio {
         });
         let state = PredicatePicker {
             offer: offer.clone(),
-            operation: offer.operation,
+            operation,
             visit,
             lease,
             token: Rc::new(()),
@@ -574,7 +692,7 @@ impl Studio {
         };
         w.focus(&state.focus[0], cx);
         let picker = self.picker.as_mut().unwrap();
-        picker.predicate_offer_epoch.replace([None, None]);
+        picker.predicate_offer_epoch.take();
         picker.error = None;
         picker.predicate = Some(state);
         cx.notify();
@@ -595,8 +713,7 @@ impl Studio {
             && self.in_memory.is_none()
             && !state.is_composing(cx)
             && self.picker.as_ref().is_some_and(|p| {
-                p.sort.is_none()
-                    && p.action_preview.is_none()
+                p.action_preview.is_none()
                     && !p.family_menu_open
                     && !p.is_composing(cx)
                     && p.cancel == state.offer.picker

@@ -1282,9 +1282,33 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
         }
         ReadError::InvalidCsv => label(
             locale,
-            "The file is not a valid CSV table. Check for repeated or empty column names, unclosed quotes and rows of a different length.",
-            "Tệp không phải bảng CSV hợp lệ. Kiểm tra tên cột trùng hoặc trống, dấu nháy chưa đóng và dòng có số ô khác nhau.",
+            "The file is not a valid CSV table. Check that it is not empty and that each quote is closed.",
+            "Tệp không phải bảng CSV hợp lệ. Kiểm tra tệp không trống và mọi dấu nháy đều được đóng.",
         ),
+        ReadError::CsvRow {
+            line,
+            cells,
+            expected,
+        } => {
+            return match locale {
+                Locale::En => format!(
+                    "The row at line {line} of this CSV file has {cells} cells, and the first row has {expected}. Correct that line, or check the delimiter."
+                ),
+                Locale::Vi => format!(
+                    "Dòng {line} của tệp CSV này có {cells} ô, còn dòng đầu có {expected} ô. Hãy sửa dòng đó, hoặc kiểm tra dấu phân cách."
+                ),
+            };
+        }
+        ReadError::CsvColumnName { column } => {
+            return match locale {
+                Locale::En => format!(
+                    "Column {column} of this CSV file has no name, or the name of an earlier column. Give each column its own name in the first row."
+                ),
+                Locale::Vi => format!(
+                    "Cột {column} của tệp CSV này không có tên, hoặc trùng tên một cột trước đó. Hãy đặt cho mỗi cột một tên riêng ở dòng đầu."
+                ),
+            };
+        }
         ReadError::InvalidWorkbook => label(
             locale,
             "The file is not an .xlsx or .xls workbook that this version can read. It may be damaged or have a password.",
@@ -1367,7 +1391,7 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
 }
 
 /// What to change after a file or table step refused its data.
-fn data_message(failure: Failure, locale: Locale) -> Option<String> {
+pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
         Failure::File(error) => return Some(file_message(error, locale)),
         Failure::OverLimit(excess) => return Some(excess_message(excess, locale)),
@@ -1391,6 +1415,11 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "A calculation in this step would divide by zero. Give the value another number, or let the step leave such cells empty.",
             "Một phép tính trong bước này sẽ chia cho 0. Hãy đổi giá trị đó, hoặc cho bước để trống các ô như vậy.",
         ),
+        Failure::OutOfRange => label(
+            locale,
+            "The formula of this step gives a number or a date that is too large or too small. Check its values.",
+            "Công thức của bước này cho ra số hoặc ngày quá lớn hoặc quá nhỏ. Hãy kiểm tra các giá trị trong đó.",
+        ),
         Failure::NoRow => label(
             locale,
             "No row of the table fits the rules of this step. Check the value it looks for, or let the step give another text when there is no such row.",
@@ -1408,8 +1437,8 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::ColumnCollision => label(
             locale,
-            "The result would have two columns with one name. Rename one of them.",
-            "Kết quả sẽ có hai cột trùng tên. Hãy đổi tên một cột.",
+            "The result would have two columns with one name. In a Join, choose which columns it adds; in another step, change the name there.",
+            "Kết quả sẽ có hai cột trùng tên. Với Ghép bảng, hãy chọn các cột cần thêm; với bước khác, hãy đổi tên ở đó.",
         ),
         Failure::DuplicateKey => label(
             locale,

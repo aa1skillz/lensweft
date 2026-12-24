@@ -79,7 +79,7 @@ pub(super) fn property_heading(
     show_tip: bool,
 ) -> Stateful<Div> {
     FieldHeading {
-        surface: "r4-property-field",
+        surface: PROPERTY,
         identity,
         show_tip,
         index,
@@ -96,6 +96,9 @@ pub(super) fn property_heading(
     .render()
 }
 
+/// Fields in Properties, not in a form.
+const PROPERTY: &str = "r4-property-field";
+
 /// From the top of a field's name to the top of its control.
 pub(super) const HEADING_REACH: f32 = 26.;
 
@@ -107,6 +110,53 @@ pub(in crate::studio) fn value_mark(choose: bool, theme: Theme) -> gpui::Svg {
         .size(px(14.))
 }
 
+/// The words of a field: a value as it is, a variable as a chip in the colour
+/// of what it holds.
+pub(in crate::studio) fn held(
+    words: impl Into<SharedString>,
+    variable: Option<lensweft_editor::Scalar>,
+    theme: Theme,
+) -> Div {
+    let words: SharedString = words.into();
+    let words_of = words.clone();
+    let field = div()
+        .debug_selector(move || format!("field-words {words_of}"))
+        .flex_1()
+        .min_w_0();
+    let Some(kind) = variable else {
+        // One line, also of a text that has more.
+        let line = words.replace(['\r', '\n', '\t'], " ");
+        return field.child(div().min_w_0().truncate().child(line));
+    };
+    let words = div().min_w_0().child(words);
+    let tile = variables::type_tile(kind);
+    let tone = theme.tone(tile.family);
+    field.flex().child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .min_w_0()
+            .min_h(px(CHIP))
+            .px(px(7.))
+            .rounded(px(6.))
+            .bg(rgb(tone.fill))
+            .text_color(rgb(tone.ink))
+            .child(tile.icon.glyph(tone.ink).size(px(14.)).flex_none())
+            // A long name goes on in a second line before it is cut.
+            .child(words.line_clamp(2).text_ellipsis()),
+    )
+}
+
+const CHIP: f32 = 22.;
+
+/// The name in a chip, without the marks that tell a name from a text.
+pub(in crate::studio) fn bare(name: &str) -> &str {
+    name.strip_prefix('{')
+        .and_then(|name| name.strip_suffix('}'))
+        .unwrap_or(name)
+}
+
 pub(super) fn property_control(theme: Theme, index: usize) -> Stateful<Div> {
     named_property_control(theme, ("file-edit", index))
 }
@@ -116,9 +166,13 @@ pub(in crate::studio) fn named_property_control(
     id: impl Into<ElementId>,
 ) -> Stateful<Div> {
     button_base(theme, id)
-        .bg(rgb(theme.canvas))
+        // The name of a variable can go on in a second line.
+        .h_auto()
+        .min_h(px(metrics::BUTTON))
+        .py_1()
+        .bg(rgb(theme.workspace))
         .border_color(rgb(theme.control_outline))
-        .hover(move |style| style.bg(rgb(theme.hover)).border_color(rgb(theme.ink)))
+        .hover(move |style| style.border_color(rgb(theme.ink)))
 }
 
 struct FieldHeading<'a> {
@@ -147,6 +201,9 @@ impl FieldHeading<'_> {
             theme,
         } = self;
         let (kind, required, description) = metadata(field, locale);
+        // Beside the step the field shows what it holds. Its type is in the
+        // tip and in the words for a screen reader.
+        let quiet = surface == PROPERTY;
         let tip = format!("{field_name} · {description}");
         div()
             .id(identity)
@@ -169,31 +226,35 @@ impl FieldHeading<'_> {
                     .truncate()
                     .child(display_name),
             )
-            .child(
-                div()
-                    .debug_selector(move || format!("{surface}-required-{index}"))
-                    .flex_none()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(if field.required {
-                        theme.danger
-                    } else {
-                        theme.muted
-                    }))
-                    .child(if field.required { "*" } else { required }),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("{surface}-type-{index}"))
-                    .ml_auto()
-                    .min_w_0()
-                    .flex_none()
-                    .max_w(px(112.))
-                    .child(
-                        run_rows::badge(theme, kind, theme.muted)
-                            .max_w(px(112.))
-                            .truncate(),
-                    ),
-            )
+            .when(!(quiet && field.required), |heading| {
+                heading.child(
+                    div()
+                        .debug_selector(move || format!("{surface}-required-{index}"))
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(if field.required {
+                            theme.danger
+                        } else {
+                            theme.muted
+                        }))
+                        .child(if field.required { "*" } else { required }),
+                )
+            })
+            .when(!quiet, |heading| {
+                heading.child(
+                    div()
+                        .debug_selector(move || format!("{surface}-type-{index}"))
+                        .ml_auto()
+                        .min_w_0()
+                        .flex_none()
+                        .max_w(px(112.))
+                        .child(
+                            run_rows::badge(theme, kind, theme.muted)
+                                .max_w(px(112.))
+                                .truncate(),
+                        ),
+                )
+            })
     }
 }
 

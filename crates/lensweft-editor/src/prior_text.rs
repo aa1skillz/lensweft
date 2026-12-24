@@ -919,6 +919,8 @@ fn publish_outputs<'a>(
             bindings,
             document.variables(),
         )?)
+    } else if (action.id, action.version) == crate::formula::FORMULA_STEP {
+        crate::formula::formula_step(bindings).map(|(formula, _)| formula.ty())
     } else {
         None
     };
@@ -933,7 +935,7 @@ fn publish_outputs<'a>(
         });
     for (key, destination) in &bindings.outputs {
         // Never infer types or provenance from metadata alone.
-        let producer = if scalar_set_value(action.id, action.version, key) {
+        let producer = if set_kind.is_some() {
             set_kind
         } else if text_producer(action.id, action.version, key) || set_text {
             Some(Scalar::Text)

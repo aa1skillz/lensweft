@@ -2,6 +2,7 @@
 /// and reads the table. Real file, real mouse and keyboard, synthetic data.
 mod run_files_journey {
     use super::*;
+    use crate::studio::table_form::{self, presses};
     use gpui::Modifiers;
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
     use serde_json::{Value as Wire, json};
@@ -173,16 +174,13 @@ mod run_files_journey {
         }
         click(cx, "schema-apply");
         keys(cx, "escape");
-        author_filter_and_sort(cx);
+        author_filter_and_sort(studio, cx);
 
         offer(cx, "data.group", "picker-group-authorized");
-        click(cx, "native-grouping-add-key");
-        for _ in 0..3 {
-            click(cx, "native-grouping-result");
-        }
-        type_into(cx, "native-grouping-alias", "Orders");
-        click(cx, "native-grouping-submit");
-        click(cx, "native-grouping-submit");
+        // The third table that is free.
+        presses::first_key(studio, cx, 0, 2);
+        presses::name_work(studio, cx, 0, "Orders");
+        assert_eq!(presses::apply(studio, cx), None);
 
         let wire: Wire = studio.read_with(cx, |s, _| {
             serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap()
@@ -213,29 +211,18 @@ mod run_files_journey {
 
     /// Rows whose Region is not South, by Region. Needs `Region` as the first
     /// defined column of `raw`.
-    fn author_filter_and_sort(cx: &mut VisualTestContext) {
+    fn author_filter_and_sort(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
         offer(cx, "data.filter", "picker-filter-authorized");
-        click(cx, "native-predicate-operator");
-        type_into(cx, "native-predicate-text", "South");
-        for control in [
-            "native-predicate-add-rule",
-            "native-predicate-destination",
-            "native-predicate-submit",
-            "native-predicate-submit",
-        ] {
-            click(cx, control);
-        }
+        // Region is not South, into the first table that is free.
+        presses::first_rule(studio, cx, (0, 1), "South");
+        presses::choose(studio, cx, table_form::Open::Result(0), 0);
+        assert_eq!(presses::apply(studio, cx), None);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
 
         offer(cx, "data.sort", "picker-sort-authorized");
-        for control in [
-            "sort-picker-add-key",
-            "sort-picker-destination",
-            "sort-picker-destination",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            click(cx, control);
-        }
+        // The second table that is free.
+        presses::first_key(studio, cx, 0, 1);
+        assert_eq!(presses::apply(studio, cx), None);
     }
 
     fn setup(cx: &mut VisualTestContext) {
@@ -807,7 +794,7 @@ mod run_files_journey {
                 (draft.workflow_bytes(), draft.editor().undo_depth())
             });
             let before = snapshot(cx);
-            keys(cx, "alt-o home enter alt-3");
+            keys(cx, "alt-3 home");
             if cx.debug_bounds("properties-scroll").is_none() {
                 keys(cx, "ctrl-k");
                 cx.simulate_input("view.inspector");
@@ -915,7 +902,7 @@ mod run_files_journey {
             step["inputs"]["delimiter"] = saved.clone();
             let wire = flow(json!([table("rows", "output")]), json!([step]));
             let (studio, cx) = mount(app, &wire, Locale::En, false);
-            keys(cx, "alt-o home enter alt-3");
+            keys(cx, "alt-3 home");
             if cx.debug_bounds("properties-scroll").is_none() {
                 keys(cx, "ctrl-k");
                 cx.simulate_input("view.inspector");
@@ -1099,4 +1086,5 @@ mod run_files_journey {
     include!("edit_saved_tables_test.rs");
     include!("review8_edit_saved_test.rs");
     include!("file_sizes_test.rs");
+    include!("unpaid_orders_test.rs");
 }

@@ -313,8 +313,7 @@ impl Studio {
             return;
         };
         let target = draft.target_after_selection();
-        let position = window.mouse_position();
-        self.open_picker(target, position, Some(restore.clone()), true, window, cx);
+        self.open_picker(target, Some(restore.clone()), true, window, cx);
         if self.picker.is_some() {
             self.show_loop_form(mode, window, cx);
         }

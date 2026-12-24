@@ -102,10 +102,10 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
         assert!(!s.document.editable().unwrap().is_dirty());
         s.load_file(path.clone(), w, c);
         s.document.editable_mut().unwrap().selected = Some(Id::new("replace").unwrap());
-        w.focus(&s.edit_all_focus, c);
+        s.focus_where_used(0, w, c);
         c.notify();
     });
-    cx.simulate_keystrokes("tab enter");
+    cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
         let panel = s.binding_lens.as_ref().unwrap();
         assert_eq!(panel.declaration, "Result · src");
@@ -115,10 +115,12 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
     cx.update(|w, c| {
         let s = studio.read(c);
         assert!(s.binding_lens.is_none() && s.test_panel.is_none());
-        assert!(s.lens_focus[0].is_focused(w));
+        assert!(s.properties_menu.is_focused(w));
     });
-    // Skip both literal fields. The output and the input have the same key.
-    cx.simulate_keystrokes("tab space");
+    // Only fields that hold a variable have an entry. The output and the
+    // input have the same key.
+    cx.simulate_keystrokes("enter down down");
+    cx.simulate_keystrokes("space");
     studio.read_with(cx, |s, _| {
         let panel = s.binding_lens.as_ref().unwrap();
         assert_eq!(panel.declaration, "Result · dest");
@@ -817,9 +819,7 @@ fn contextual_field_lens_preserves_real_workbench_without_granting_background_in
         });
         test.simulate_click(card, gpui::Modifiers::default());
         settle(test);
-        let source = test
-            .debug_bounds("binding-lens-0")
-            .expect("actual Properties field");
+        let source = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, pin) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
@@ -864,7 +864,7 @@ fn contextual_field_lens_preserves_real_workbench_without_granting_background_in
         settle(test);
         test.update(|w, app| {
             let s = studio.read(app);
-            assert!(s.binding_lens.is_none() && s.lens_focus[0].is_focused(w));
+            assert!(s.binding_lens.is_none() && s.properties_menu.is_focused(w));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
     }
@@ -926,9 +926,7 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
         });
         test.simulate_click(card, gpui::Modifiers::default());
         settle(test);
-        let opener = test
-            .debug_bounds("binding-lens-0")
-            .expect("real authored Properties field");
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
@@ -936,7 +934,7 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
-                s.lens_focus[0].clone(),
+                s.properties_menu.clone(),
             )
         });
         test.simulate_click(opener.center(), gpui::Modifiers::default());
@@ -1061,9 +1059,7 @@ fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
         });
         test.simulate_click(card, gpui::Modifiers::default());
         settle(test);
-        let opener = test
-            .debug_bounds("binding-lens-0")
-            .expect("real authored Properties field");
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
@@ -1071,7 +1067,7 @@ fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
-                s.lens_focus[0].clone(),
+                s.properties_menu.clone(),
             )
         });
         test.simulate_click(opener.center(), gpui::Modifiers::default());
@@ -1213,9 +1209,7 @@ fn authored_field_lens_inspects_exact_declaration_and_returns_to_occurrence_then
         });
         test.simulate_click(card, gpui::Modifiers::default());
         settle(test);
-        let opener = test
-            .debug_bounds("binding-lens-0")
-            .expect("real authored Properties field");
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
@@ -1223,7 +1217,7 @@ fn authored_field_lens_inspects_exact_declaration_and_returns_to_occurrence_then
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
-                s.lens_focus[0].clone(),
+                s.properties_menu.clone(),
             )
         });
         test.simulate_click(opener.center(), gpui::Modifiers::default());
@@ -1361,9 +1355,7 @@ fn authored_declaration_details_can_return_directly_to_exact_properties_field(
         });
         test.simulate_click(card, gpui::Modifiers::default());
         settle(test);
-        let opener = test
-            .debug_bounds("binding-lens-0")
-            .expect("real authored Properties field");
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, pin, caller) = studio.read_with(test, |s, _| {
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.selected.as_ref().unwrap().as_str(), "replace");
@@ -1371,7 +1363,7 @@ fn authored_declaration_details_can_return_directly_to_exact_properties_field(
             (
                 draft.workflow_bytes(),
                 DraftPin::current(s).unwrap(),
-                s.lens_focus[0].clone(),
+                s.properties_menu.clone(),
             )
         });
         test.simulate_click(opener.center(), gpui::Modifiers::default());
@@ -1462,9 +1454,7 @@ fn r4_authored_lens_summary_keeps_identity_value_boundary_and_rows_readable_wide
             let draft = s.document.editable().unwrap();
             (draft.workflow_bytes(), draft.editor().undo_depth())
         });
-        let opener = test
-            .debug_bounds("binding-lens-0")
-            .expect("actual authored Properties Lens");
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         test.simulate_click(opener.center(), Modifiers::default());
         settle(test);
         for viewport in [size(px(1440.), px(900.)), size(px(640.), px(430.))] {
@@ -1579,7 +1569,7 @@ fn r4_contextual_lens_footer_controls_keep_focus_and_compact_authored_rows_keep_
         });
         test.simulate_click(card, Modifiers::default());
         settle(test);
-        let opener = test.debug_bounds("binding-lens-0").unwrap();
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         test.simulate_click(opener.center(), Modifiers::default());
         settle(test);
         test.simulate_resize(viewport);
@@ -1708,12 +1698,12 @@ fn r4_contextual_lens_is_measured_nonoverlapping_sibling_with_current_readonly_w
         });
         test.simulate_click(node, Modifiers::default());
         settle(test);
-        let opener = test.debug_bounds("binding-lens-0").unwrap();
+        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, origin) = studio.read_with(test, |s, _| {
             let d = s.document.editable().unwrap();
             (
                 (d.workflow_bytes(), d.editor().undo_depth()),
-                s.lens_focus[0].clone(),
+                s.properties_menu.clone(),
             )
         });
         test.simulate_click(opener.center(), Modifiers::default());
