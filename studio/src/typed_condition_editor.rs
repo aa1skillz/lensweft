@@ -73,6 +73,10 @@ fn available(draft: &Draft) -> Option<Vec<&Id>> {
 
 pub(super) fn caption(draft: &Draft, condition: &IfV2Condition, locale: Locale) -> String {
     match condition {
+        IfV2Condition::Rules(rules) => {
+            tabular_authoring::if_rules_lines(rules, draft.document().variables(), locale)
+                .join("\n")
+        }
         IfV2Condition::Literal(value) => format!(
             "{} · {}",
             locale.label(Msg::Source("Boolean value", "Giá trị Boolean")),
@@ -460,6 +464,18 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let summary = caption(draft, condition, self.locale);
+        // The editor below knows Boolean conditions only.
+        if matches!(condition, IfV2Condition::Rules(_)) {
+            return div()
+                .id("if-rules-summary")
+                .debug_selector(|| "if-rules-summary".into())
+                .role(Role::Note)
+                .aria_label(summary.clone())
+                .min_w_0()
+                .whitespace_normal()
+                .child(summary)
+                .into_any_element();
+        }
         let Some(target) = draft.binding_target() else {
             return Self::property_value(&summary, theme).into_any_element();
         };

@@ -107,6 +107,11 @@ impl TerminalMark {
         .label(locale)
     }
 
+    /// The run stopped at this step.
+    pub(in crate::studio) fn ended(self) -> bool {
+        matches!(self, Self::Failed | Self::Raised | Self::Rejected)
+    }
+
     pub(in crate::studio) fn glyph(self, theme: Theme) -> (Icon, u32) {
         match self {
             Self::Completed => (Icon::Check, theme.success),
@@ -572,6 +577,7 @@ mod tests {
             rejected_node: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
             events: vec![
                 Event {
                     node: condition.clone(),

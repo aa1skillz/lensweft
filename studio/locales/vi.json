@@ -181,8 +181,6 @@
   ["FirstAction", "Hành động đầu tiên"],
   ["FitShortcut", "Vừa khung (F)"],
   ["FitWorkflow", "Vừa khung"],
-  ["FlowConditionFalse", "Điều kiện · Sai"],
-  ["FlowConditionTrue", "Điều kiện · Đúng"],
   ["FlowElse", "Nếu sai"],
   ["FlowEnd", "Kết thúc"],
   ["FlowHorizontal", "Sơ đồ · Ngang"],

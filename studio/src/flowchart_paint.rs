@@ -8,7 +8,6 @@ pub(super) type ArrowHead = [(f32, f32); 3];
 
 const WIRE_DIPS: f32 = 2.;
 const MIN_JOIN_DIPS: f32 = 6.;
-const SELECTION_RING: f32 = 2.;
 pub(super) const CARD_RADIUS: f32 = super::metrics::CARD_RADIUS;
 
 // R4 supported native L1/L2 presentation. Camera extent and hit targets
@@ -38,9 +37,9 @@ pub(super) fn branch_caption(
 ) -> gpui::Div {
     use gpui::{InteractiveElement, ParentElement, Styled, div, px};
     use lensweft_editor::Orientation::*;
-    // Clears the insertion target, which reaches 5 px before the corner at
+    // Clears the insertion target, which reaches 6.4 px before the corner at
     // minimum zoom.
-    const GAP: f32 = 6.;
+    const GAP: f32 = 7.;
     let text = caption_size(11., zoom);
     let place = div()
         .absolute()
@@ -102,26 +101,100 @@ pub(super) fn show_arrowheads(zoom: f32) -> bool {
     zoom >= 0.60
 }
 
-/// A 24 DIP target fits between two cards from here in.
-pub(super) fn slot_on_line(zoom: f32) -> bool {
-    zoom >= 0.75
+/// The least size of a target on the canvas.
+const TARGET: f32 = 28.;
+const RING_DIPS: f32 = 8.;
+const PLUS_DIPS: f32 = 24.;
+
+/// Where a place for a new step lies, after zoom: on the line while the target
+/// fits between two cards. Farther out it stands beside the line. There it
+/// reaches a little over both cards, whose middle stays free to press.
+pub(super) fn gap_place(
+    (x, y, w, h): (f32, f32, f32, f32),
+    zoom: f32,
+    last: bool,
+    orientation: lensweft_editor::Orientation,
+) -> PaintBox {
+    use lensweft_editor::Orientation::*;
+    // The last one keeps room for its words only while it shows them.
+    let (width, height) = if last && show_detail(zoom) {
+        (w.max(TARGET), h.max(TARGET))
+    } else {
+        let side = w.min(h).max(TARGET);
+        (side, side)
+    };
+    let (mut x, mut y) = (x + (w - width) / 2., y + (h - height) / 2.);
+    let middle = if last {
+        crate::graph::Graph::last_middle(orientation)
+    } else {
+        crate::graph::Graph::MIDDLE
+    };
+    if middle * zoom < TARGET / 2. {
+        match orientation {
+            Vertical => x += width / 2. + 2.,
+            Horizontal => y += height / 2. + 2.,
+        }
+    }
+    PaintBox {
+        x,
+        y,
+        width,
+        height,
+    }
 }
 
-/// The plus button of one gap: a small disc in the ink of the line it lies on.
-pub(super) fn plus(ink: u32, zoom: f32, theme: super::Theme) -> gpui::Div {
-    use gpui::{ParentElement, Styled, div, px, rgb};
-    let disc = (16. * zoom).clamp(14., 24.);
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(px(disc))
-        .rounded_full()
-        .bg(rgb(theme.workspace))
-        .border_1()
-        .border_color(rgb(ink))
-        .child(super::Icon::Plus.glyph(ink).size(px(disc - 4.)))
+/// A place for a new step: a small ring on the line, and a plus when the
+/// pointer or the keyboard is there or something is being dragged. Far out the
+/// rings go and only the last place stays, as a plus.
+pub(super) fn gap(
+    focus: gpui::FocusHandle,
+    ink: u32,
+    zoom: f32,
+    last: bool,
+    theme: super::Theme,
+) -> impl gpui::IntoElement {
+    use gpui::{Bounds, HitboxBehavior, Styled, canvas, fill, point, px, rgb, size};
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let near = last
+                || hitbox.is_hovered(window)
+                || (focus.is_focused(window) && window.last_input_was_keyboard())
+                || cx.has_active_drag();
+            if !near && !show_detail(zoom) {
+                #[cfg(test)]
+                record_gap(None);
+                return;
+            }
+            let side = if near { PLUS_DIPS } else { RING_DIPS };
+            #[cfg(test)]
+            record_gap(Some(side));
+            let centered = |w: f32, h: f32| {
+                Bounds::new(
+                    bounds.center() - point(px(w / 2.), px(h / 2.)),
+                    size(px(w), px(h)),
+                )
+            };
+            let outline = if near { theme.control_outline } else { ink };
+            // Where a drop would land, the ground of the target itself shows.
+            if !(cx.has_active_drag() && hitbox.is_hovered(window)) {
+                window.paint_quad(
+                    fill(centered(side, side), rgb(theme.node))
+                        .corner_radii(px(side / 2.))
+                        .border_widths(px(if near { 1. } else { 2. }))
+                        .border_color(rgb(outline)),
+                );
+            }
+            if near {
+                window.paint_quad(fill(centered(10., 1.5), rgb(theme.ink)));
+                window.paint_quad(fill(centered(1.5, 10.), rgb(theme.ink)));
+            }
+        },
+    )
+    .absolute()
+    // Over the border too: it has to answer the pointer exactly where the
+    // button around it asks for a new frame.
+    .inset(px(-1.))
 }
 
 const DOT_STEP: f32 = 24.;
@@ -264,20 +337,6 @@ fn paint_dots(
     )));
 }
 
-/// Selection is a ring outside the card, so the card's own border stays free
-/// for the run state and nothing inside the card moves.
-pub(super) fn selection_ring(theme: super::Theme, identity: &str, zoom: f32) -> gpui::Div {
-    use gpui::{InteractiveElement, Styled, div, px, rgb};
-    let selector = format!("flowchart-selection-{identity}");
-    div()
-        .debug_selector(move || selector)
-        .absolute()
-        .inset(px(-SELECTION_RING - 1.))
-        .rounded(px(CARD_RADIUS * zoom + SELECTION_RING))
-        .border_2()
-        .border_color(rgb(theme.accent))
-}
-
 /// Lifts a card off the dotted canvas without a heavier border.
 pub(super) fn card_shadow(zoom: f32) -> Vec<gpui::BoxShadow> {
     use gpui::{BoxShadow, hsla, px};
@@ -351,6 +410,22 @@ type PaintedDots = Option<(gpui::Point<gpui::Pixels>, usize)>;
 #[cfg(test)]
 thread_local! {
     static LAST_DOTS: std::cell::Cell<PaintedDots> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static GAPS: std::cell::RefCell<Vec<Option<f32>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn record_gap(side: Option<f32>) {
+    GAPS.with_borrow_mut(|gaps| gaps.push(side));
+}
+
+/// What was drawn in each gap since the last call, in reading order.
+#[cfg(test)]
+pub(super) fn take_gaps() -> Vec<Option<f32>> {
+    GAPS.take()
 }
 
 #[cfg(test)]

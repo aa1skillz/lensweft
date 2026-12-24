@@ -263,11 +263,12 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
                         produced.remove(&id);
                     }
                 }
-                Node::IfV2 {
-                    condition: IfV2Condition::Variable(id),
-                    ..
+                Node::IfV2 { condition, .. } => {
+                    for id in condition.variables() {
+                        produced.remove(id);
+                    }
                 }
-                | Node::ForEach { items: id, .. } => {
+                Node::ForEach { items: id, .. } => {
                     produced.remove(id);
                 }
                 _ => {}
@@ -377,8 +378,11 @@ fn rename_copy(
             else_body,
         } => {
             *id = fresh(id)?;
-            if let (true, IfV2Condition::Variable(id)) = (rebind_private, condition) {
-                remap(id);
+            match condition {
+                IfV2Condition::Variable(id) if rebind_private => remap(id),
+                // These can also read what a copied loop declares.
+                IfV2Condition::Rules(rules) => rules.rebind(remap),
+                _ => {}
             }
             for child in then_body.iter_mut().chain(else_body) {
                 rename_copy(child, ids, locals, rebind_private)?;

@@ -58,7 +58,7 @@ fn error(failure: Failure) -> Error {
         | Failure::ExecutedStepLimit
         | Failure::WaitsTooLong => Error::Limit,
         Failure::UnknownColumn | Failure::MissingColumn | Failure::ColumnCollision => Error::Column,
-        Failure::UnfitCell => Error::Cell,
+        Failure::UnfitCell | Failure::UnfitValue => Error::Cell,
         Failure::DuplicateKey => Error::RepeatedKey,
         Failure::Wait(WaitError::TimedOut) => Error::Time,
         Failure::StaleRevision

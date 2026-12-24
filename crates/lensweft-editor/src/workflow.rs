@@ -12,6 +12,7 @@ pub mod excel_session_lifecycle;
 mod file_path_list;
 pub mod group_join;
 mod if_duplicate;
+pub mod if_rules;
 mod json;
 pub mod json_pointer;
 mod pdf_pages;

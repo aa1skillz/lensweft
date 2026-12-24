@@ -8,13 +8,15 @@ use crate::portable_date::runtime_v1::parse_format::Pattern;
 use crate::runtime_v1::{KeyCells, Value};
 use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
+    if_rules::IfRules,
     typed_table::{
-        CellCompare, ExactNumber, MatchingRows, NumberFormat, RuleMatch, RuleOperator, RuleValue,
-        TypedTableConfig,
+        CellCompare, DatePattern, ExactNumber, MatchingRows, NumberFormat, RuleMatch, RuleOperator,
+        RuleValue, TypedTableConfig,
     },
 };
 use lensweft_editor::{Date, Id, Scalar};
 use lensweft_wait::WaitError;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -39,7 +41,16 @@ pub(super) enum Reader {
 }
 
 impl Reader {
-    fn new(compare: CellCompare) -> Result<Self, Failure> {
+    /// Whether a cell is such a number or date. Every text fits.
+    pub(super) fn fits(self, cell: &str) -> bool {
+        match self {
+            Self::Exact | Self::IgnoreCase => true,
+            Self::Number(format) => ExactNumber::parse(format, cell).is_some(),
+            Self::Date(pattern) => Self::day(pattern, cell).is_some(),
+        }
+    }
+
+    pub(super) fn new(compare: CellCompare) -> Result<Self, Failure> {
         Ok(match compare {
             CellCompare::Text { ignore_case: false } => Self::Exact,
             CellCompare::Text { ignore_case: true } => Self::IgnoreCase,
@@ -82,7 +93,7 @@ impl Reader {
     }
 
     /// Cells that fit come first in both directions; the others are equal.
-    fn order(self, direction: SortDirection, a: &str, b: &str) -> Ordering {
+    pub(super) fn order(self, direction: SortDirection, a: &str, b: &str) -> Ordering {
         fn both<T: Ord>(direction: SortDirection, a: Option<T>, b: Option<T>) -> Ordering {
             match (a, b) {
                 (Some(a), Some(b)) => match direction {
@@ -165,6 +176,64 @@ fn different_ends<'t>(a: &'t str, b: &'t str) -> (&'t str, &'t str) {
 
 pub(super) fn folded(text: &str) -> String {
     UniCase::new(text).to_folded_case()
+}
+
+/// A value in the form that rules have for typed ones.
+fn plain(value: Option<&Value>) -> Result<Cow<'_, str>, Failure> {
+    match value {
+        Some(Value::Text(text)) => Ok(text.into()),
+        Some(Value::Integer(number)) => Ok(number.to_string().into()),
+        Some(Value::Date(date)) => Ok(date.to_string().into()),
+        _ => Err(Failure::MissingValue),
+    }
+}
+
+/// Whether the rules of an If hold. They are looked at in their order and only
+/// until the answer is clear, so that an earlier one can guard a later one. A
+/// value that is no such number or date is no answer, and neither is an empty
+/// text to look for: they end the run, and the error names the variable.
+pub(in crate::runtime_v1) fn rules_hold<'v>(
+    rules: &IfRules,
+    value: impl Fn(&Id) -> Option<&'v Value>,
+    check: impl Fn() -> Result<(), Failure>,
+) -> Result<bool, (Failure, Option<Id>)> {
+    // The answer that one rule alone can give.
+    let decides = rules.rule_match == RuleMatch::Any;
+    for rule in &rules.rules {
+        let plainly = |failure| (failure, None);
+        check().map_err(plainly)?;
+        let given = rule.values.iter().map(|given| match given {
+            RuleValue::Literal(text) => Ok(text.clone()),
+            RuleValue::Variable(id) => plain(value(id)).map(Cow::into_owned),
+        });
+        let given = given.collect::<Result<Vec<_>, _>>().map_err(plainly)?;
+        let source = value(&rule.source);
+        let compare = match (source, rule.compare) {
+            // These are no text that somebody wrote in the way of the rule.
+            (Some(Value::Integer(_)), CellCompare::Number(_)) => {
+                CellCompare::Number(NumberFormat::PLAIN)
+            }
+            (Some(Value::Date(_)), CellCompare::Date(_)) => DatePattern::new("yyyy-MM-dd")
+                .map(CellCompare::Date)
+                .ok_or((Failure::InvalidBinding, None))?,
+            (_, compare) => compare,
+        };
+        let source = plain(source).map_err(plainly)?;
+        let test = Rule::new(0, compare, rule.operator, &given).map_err(|failure| {
+            // Only a variable can give an empty text to look for.
+            let from = rule.values.iter().find_map(|value| match value {
+                RuleValue::Variable(id) => Some(id.clone()),
+                RuleValue::Literal(_) => None,
+            });
+            (failure, from.filter(|_| failure == Failure::EmptyPattern))
+        })?;
+        match test.holds(&source) {
+            Some(holds) if holds == decides => return Ok(decides),
+            Some(_) => {}
+            None => return Err((Failure::UnfitValue, Some(rule.source.clone()))),
+        }
+    }
+    Ok(!decides)
 }
 
 impl<'v> Rule<'v> {
@@ -252,7 +321,7 @@ impl<'v> Rule<'v> {
 }
 
 /// Whether a comparison can read a column of this type.
-fn reads(compare: CellCompare, kind: Scalar) -> bool {
+pub(super) fn reads(compare: CellCompare, kind: Scalar) -> bool {
     kind == Scalar::Text || matches!(compare, CellCompare::Number(_)) && kind == Scalar::Integer
 }
 
@@ -269,7 +338,7 @@ pub(super) fn position(
 type Key = (usize, Reader, SortDirection);
 
 /// The positions of the rows in their new order. Equal rows keep their order.
-fn ordered(
+pub(super) fn ordered(
     table: &DataTable,
     keys: &[Key],
     cells: &mut [KeyCells],
@@ -438,12 +507,7 @@ impl Typed {
                 let values = condition.rules.iter().map(|rule| {
                     let values = rule.values.iter().map(|given| match given {
                         RuleValue::Literal(text) => Ok(text.clone()),
-                        RuleValue::Variable(id) => match value(id) {
-                            Some(Value::Text(text)) => Ok(text.clone()),
-                            Some(Value::Integer(number)) => Ok(number.to_string()),
-                            Some(Value::Date(date)) => Ok(date.to_string()),
-                            _ => Err(Failure::MissingValue),
-                        },
+                        RuleValue::Variable(id) => plain(value(id)).map(Cow::into_owned),
                     });
                     values.collect::<Result<Vec<_>, _>>()
                 });

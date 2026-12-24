@@ -33,8 +33,9 @@ use crate::{
 };
 use lensweft_editor::{
     workflow::{
-        column_identity::saved::decode_for_run, typed_table::CellCompare, JsonValue,
-        OpenedWorkflow, MAX_WORKFLOW_BYTES,
+        column_identity::saved::decode_for_run,
+        typed_table::{CellCompare, RuleValue},
+        JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
@@ -49,7 +50,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 use structured::{MemoryStructured, StructuredOutput};
-pub use table::{view_order, Columns, ViewOrder, ViewOrderError};
+pub use table::{
+    column_summary, view_order, ColumnSummary, Columns, ViewOrder, ViewOrderError, SUMMARY_BARS,
+    SUMMARY_EXAMPLES,
+};
 
 const MAX_NODES: usize = 256;
 pub const MAX_LOOP_ITEMS: usize = 1_000;
@@ -174,6 +178,9 @@ pub enum Failure {
     /// and it does not pass over these. `RunReport::cells` counts them for this
     /// step, and `RunReport::refused_column` is the first such column.
     UnfitCell,
+    /// A rule of an If reads this value as a number or a date and it is none.
+    /// `RunReport::refused_variable` names it.
+    UnfitValue,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
     /// A Join found a key twice: version 1 on any side, version 2 in the right
@@ -387,6 +394,9 @@ pub struct RunReport {
     /// The column name that `rejected_node` was saved with and its table lacks,
     /// or the first column with a cell that does not fit a calculation.
     pub refused_column: Option<String>,
+    /// The variable whose value does not fit a rule of the If `rejected_node`,
+    /// or gives that rule an empty text to look for.
+    pub refused_variable: Option<Id>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
     /// Each step that compared typed cells and was completed, in the order they
@@ -658,8 +668,28 @@ impl<'a> Planner<'a, '_> {
                         Node::IfV2 { condition, .. } => condition.clone(),
                         Node::Action { .. } | Node::ForEach { .. } => unreachable!(),
                     };
-                    if let IfV2Condition::Variable(source) = &condition {
-                        self.require_source(source, Scalar::Boolean, known)?;
+                    match &condition {
+                        IfV2Condition::Literal(_) => {}
+                        IfV2Condition::Variable(source) => {
+                            self.require_source(source, Scalar::Boolean, known)?;
+                        }
+                        IfV2Condition::Rules(rules) => {
+                            rules.check().map_err(|_| Failure::InvalidBinding)?;
+                            for rule in &rules.rules {
+                                let source = self.variables.get(&rule.source);
+                                let ty = source.ok_or(Failure::InvalidBinding)?.ty;
+                                if !rule.reads(ty) {
+                                    return Err(Failure::InvalidBinding);
+                                }
+                                self.require_source(&rule.source, ty, known)?;
+                                for value in &rule.values {
+                                    if let RuleValue::Variable(id) = value {
+                                        let ty = rule.compare.variable_type();
+                                        self.require_source(id, ty, known)?;
+                                    }
+                                }
+                            }
+                        }
                     }
                     let mut then_known = known.clone();
                     let mut else_known = known.clone();
@@ -702,6 +732,7 @@ struct Trace<'a> {
     failed_step: Option<Id>,
     refused_file: Option<String>,
     refused_column: Option<String>,
+    refused_variable: Option<Id>,
 }
 
 impl Trace<'_> {
@@ -970,6 +1001,16 @@ fn execute(
                             _ => return Err(Failure::MissingValue),
                         }
                     }
+                    IfV2Condition::Rules(rules) => {
+                        let value = |id: &Id| values.get(id).or_else(|| host.get(id));
+                        table::rules_hold(rules, value, || budget.check()).map_err(
+                            |(failure, variable)| {
+                                trace.failed_step = Some((*id).clone());
+                                trace.refused_variable = variable;
+                                failure
+                            },
+                        )?
+                    }
                 };
                 let (branch, selected) = if take_then {
                     (Branch::Then, then_steps)
@@ -1009,7 +1050,7 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
             } => match condition {
                 IfV2Condition::Literal(true) => fixed_waits(then_steps, total)?,
                 IfV2Condition::Literal(false) => fixed_waits(else_steps, total)?,
-                IfV2Condition::Variable(_) => {
+                IfV2Condition::Variable(_) | IfV2Condition::Rules(_) => {
                     match (
                         fixed_waits(then_steps, total),
                         fixed_waits(else_steps, total),
@@ -1375,6 +1416,7 @@ fn run_inner(
         rejected_node: None,
         refused_file: None,
         refused_column: None,
+        refused_variable: None,
         events: Vec::new(),
         cells: Vec::new(),
         tables: Vec::new(),
@@ -1452,6 +1494,7 @@ fn run_inner(
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
         };
         let ran = if let Extent::Preview {
             step,
@@ -1486,6 +1529,7 @@ fn run_inner(
             Err(err) => {
                 report.refused_file = trace.refused_file;
                 report.refused_column = trace.refused_column;
+                report.refused_variable = trace.refused_variable;
                 if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                     report.rejected_node = trace.last_loop;
                 } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
@@ -1648,6 +1692,7 @@ mod tests {
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
         };
         execute(
             &plan,

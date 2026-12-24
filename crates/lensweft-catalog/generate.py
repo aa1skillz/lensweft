@@ -23,6 +23,11 @@ FILE_WRITE_TEXT_CHOICES = (
     ("FILE_WRITE_TEXT_UTF8", "utf-8"),
 )
 
+# Owner-approved search words, added after the ones of the archive.
+EXTRA_ALIASES = {
+    "data.group": ["pivot"],
+}
+
 
 def quote(value):
     return json.dumps(value, ensure_ascii=False)
@@ -138,7 +143,7 @@ def generate(read):
         label = f'Some({quote(taxonomy["subgroups"][sub])})' if sub in taxonomy["subgroups"] else "None"
         yield f'    Entry {{ id: {quote(key)}, title: {localized(entry["title"])},'
         yield f'        group: &GROUP_{group.upper()}, subgroup: {quote(sub)}, subgroup_title: {label}, icon: {quote(entry["icon"])},'
-        yield f'        aliases: {strings(entry["aliases"])},'
+        yield f'        aliases: {strings(entry["aliases"] + EXTRA_ALIASES.get(key, []))},'
         if key in controls:
             assert controls[key] == entry["kind"]
             yield f'        kind: Kind::Control({quote(entry["kind"])}) }},'

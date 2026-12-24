@@ -689,6 +689,7 @@ fn model(body: &[Node], values: &mut HashMap<Id, M>, arms: &mut Vec<(Id, bool)>)
                 match condition {
                     IfV2Condition::Literal(value) => *value,
                     IfV2Condition::Variable(id) => values[id] == M::B(true),
+                    IfV2Condition::Rules(_) => unreachable!("no model has rules"),
                 },
             ),
             _ => unreachable!(),

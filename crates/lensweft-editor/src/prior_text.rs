@@ -1,8 +1,9 @@
 //! Narrow Runtime V1 authoring admission for prior-produced values.
 //! Not a runtime executor, general variable mode, or capability grant.
 use super::{
-    all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id, Input,
-    InsertionSlot, Node, RowCell, Scalar, Scope, WorkflowDocument, MAX_ROW_CELLS,
+    all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id,
+    IfV2Condition, IfV2Target, Input, InsertionSlot, Node, RowCell, Scalar, Scope, Variable,
+    WorkflowDocument, MAX_ROW_CELLS,
 };
 use lensweft_catalog::{
     self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_JOIN_VERSION, TYPED_TABLE_VERSION,
@@ -410,6 +411,35 @@ impl EditorSession {
         self.available_sources(Cursor::Before(id), Scalar::List, None)
     }
 
+    /// The variables that a rule of an If can read at this place: the inputs of
+    /// the workflow, and what earlier steps certainly made. In the order of the
+    /// declarations. Dispatch checks the rules again.
+    pub fn if_rule_sources(&self, target: IfV2Target<'_>) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
+        // This proves the place and that the step is such an If.
+        self.if_v2_sources(target)?;
+        let mut found = HashSet::new();
+        for kind in [Scalar::Text, Scalar::Integer, Scalar::Date] {
+            let cursor = match target {
+                IfV2Target::Insert(slot) => slot_cursor(document, slot)?,
+                IfV2Target::Saved { node, .. } => all_nodes(document.body())
+                    .find(|candidate| candidate.id() == node)
+                    .map(|node| Cursor::Before(node.id()))
+                    .ok_or(EditError::InvalidScope)?,
+            };
+            found.extend(self.available_sources(cursor, kind, None)?);
+        }
+        let given = |variable: &Variable| {
+            variable.scope == Scope::Input
+                && matches!(variable.ty, Scalar::Text | Scalar::Integer | Scalar::Date)
+        };
+        let variables = document.variables().iter();
+        Ok(variables
+            .filter(|variable| given(variable) || found.contains(&variable.id))
+            .map(|variable| &variable.id)
+            .collect())
+    }
+
     fn available_sources(
         &self,
         cursor: Cursor<'_>,
@@ -730,7 +760,11 @@ fn action_has_read(document: &WorkflowDocument, action: &Action) -> bool {
 
 pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
     all_nodes(document.body()).any(|node| match node {
-        Node::ForEach { .. } => true,
+        Node::ForEach { .. }
+        | Node::IfV2 {
+            condition: IfV2Condition::Rules(_),
+            ..
+        } => true,
         Node::Action { action, .. } => action_has_read(document, action),
         _ => false,
     })
@@ -738,7 +772,15 @@ pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
 
 pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) -> bool {
     match command {
-        Command::InsertForEach { .. } => true,
+        Command::InsertForEach { .. }
+        | Command::InsertIfV2 {
+            condition: IfV2Condition::Rules(_),
+            ..
+        }
+        | Command::SetBinding {
+            binding: Binding::ConditionV2(IfV2Condition::Rules(_)),
+            ..
+        } => true,
         Command::InsertAction { action, .. } | Command::InsertActionWithLocal { action, .. } => {
             action_has_read(document, action)
         }
@@ -1077,6 +1119,22 @@ fn validate_sequence<'a>(
                 else_body,
                 ..
             } => {
+                if let Node::IfV2 {
+                    condition: IfV2Condition::Rules(rules),
+                    ..
+                } = node
+                {
+                    let missing = |source: &&Id| {
+                        *source == id
+                            || is_produced(document, source) && !available.contains(source)
+                    };
+                    if let Some(source) = rules.variables().find(missing) {
+                        return Err(EditError::UnavailableBinding {
+                            node: id.clone(),
+                            variable: source.clone(),
+                        });
+                    }
+                }
                 let mut then_available = available.clone();
                 let mut else_available = available.clone();
                 validate_sequence(

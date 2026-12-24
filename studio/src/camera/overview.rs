@@ -54,10 +54,14 @@ pub(super) struct Slot {
     toggle: OnceCell<FocusHandle>,
 }
 
+/// The open map while a zoom retires everything else.
+pub(super) struct Kept(Rc<Visit>);
+
 struct Visit {
     placement: OverviewPlacement,
     draft: DraftPin,
-    camera_visit: Rc<()>,
+    /// Renewed by a zoom, which leaves the map open.
+    camera_visit: RefCell<Rc<()>>,
     // A restored visit keeps its caller and focus identity, not its old hitboxes.
     paint_epoch: RefCell<Rc<()>>,
     focus: FocusHandle,
@@ -71,6 +75,10 @@ struct Visit {
 }
 
 impl Visit {
+    fn watches(&self, camera: &Rc<()>) -> bool {
+        Rc::ptr_eq(&self.camera_visit.borrow(), camera)
+    }
+
     fn selection_can_take_revealed_focus(&self, selection: &Selection) -> bool {
         self.caller
             .as_ref()
@@ -158,6 +166,19 @@ impl Slot {
         if let Some(current) = self.current.borrow_mut().take() {
             self.retired.replace(Some(current.focus.clone()));
         }
+    }
+
+    /// A zoom keeps the map: how much of the workflow shows is what it tells.
+    pub(super) fn take_open(&self) -> Option<Kept> {
+        self.current.borrow_mut().take().map(Kept)
+    }
+
+    pub(super) fn keep_open(&self, kept: Option<Kept>, camera: &Rc<()>) {
+        let Some(Kept(visit)) = kept else { return };
+        visit.camera_visit.replace(camera.clone());
+        visit.outline_press.set(None);
+        visit.suppress_click_from.set(None);
+        self.current.replace(Some(visit));
     }
 
     pub(super) fn take_retired_focus(&self) -> Option<FocusHandle> {
@@ -313,8 +334,10 @@ fn inset_with_selection(
                 .items_center()
                 .justify_end()
                 .px_2()
+                // The buttons keep their place under the map.
+                .pb(bar_height)
                 .w_full()
-                .h(px(BOTTOM_STRIP_HEIGHT))
+                .h(px(BOTTOM_STRIP_HEIGHT) + bar_height)
                 .border_t_1()
                 .border_color(rgb(theme.border))
                 .bg(rgb(theme.panel))
@@ -415,23 +438,34 @@ impl Studio {
     fn overview_available(&self, cx: &App) -> bool {
         self.camera_local_fit_available(cx)
             && self.navigation.pinch.is_none()
-            && self.flow_bounds().is_some_and(|b| {
-                let (reserved_width, reserved_height) = self
-                    .navigation
-                    .overview
-                    .current
-                    .borrow()
-                    .as_ref()
-                    .map_or((0., 0.), |visit| visit.placement.reserved());
-                let width = f32::from(b.size.width) + reserved_width;
-                let height = f32::from(b.size.height) + reserved_height;
-                width >= MIN_WIDTH
-                    && if width <= BOTTOM_MAX_CANVAS {
-                        height >= BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
-                    } else {
-                        height >= MIN_HEIGHT
-                    }
-            })
+            && self.overview_has_room()
+    }
+
+    /// Whether the map and its button are drawn. Under an open menu and during
+    /// a pinch they stay as they are and only take no input.
+    fn overview_shows(&self, cx: &App) -> bool {
+        self.overview_available(cx)
+            || (self.menu.is_some() || self.navigation.pinch.is_some()) && self.overview_has_room()
+    }
+
+    fn overview_has_room(&self) -> bool {
+        self.flow_bounds().is_some_and(|b| {
+            let (reserved_width, reserved_height) = self
+                .navigation
+                .overview
+                .current
+                .borrow()
+                .as_ref()
+                .map_or((0., 0.), |visit| visit.placement.reserved());
+            let width = f32::from(b.size.width) + reserved_width;
+            let height = f32::from(b.size.height) + reserved_height;
+            width >= MIN_WIDTH
+                && if width <= BOTTOM_MAX_CANVAS {
+                    height >= BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
+                } else {
+                    height >= MIN_HEIGHT
+                }
+        })
     }
 
     pub(in crate::studio) fn overview_bottom_height(&self, shell: &Shell) -> f32 {
@@ -455,7 +489,7 @@ impl Studio {
             .is_some_and(|visit| {
                 visit.placement == OverviewPlacement::Bottom
                     && visit.draft.matches(self)
-                    && Rc::ptr_eq(&visit.camera_visit, &self.navigation.fit_visit)
+                    && visit.watches(&self.navigation.fit_visit)
             });
         let reserved = self
             .palette
@@ -488,7 +522,7 @@ impl Studio {
             .is_some_and(|visit| {
                 visit.placement == OverviewPlacement::Side
                     && visit.draft.matches(self)
-                    && Rc::ptr_eq(&visit.camera_visit, &self.navigation.fit_visit)
+                    && visit.watches(&self.navigation.fit_visit)
             });
         let reserved = self
             .palette
@@ -534,6 +568,7 @@ impl Studio {
 
     pub(in crate::studio) fn overview_bottom_strip(
         &self,
+        buttons: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -545,7 +580,7 @@ impl Studio {
             visit,
             label,
             OverviewGeometry {
-                bar_height: px(0.),
+                bar_height: px(buttons),
                 map_width: BOTTOM_MAP_WIDTH,
                 map_height: BOTTOM_MAP_HEIGHT,
                 placement: OverviewPlacement::Bottom,
@@ -575,7 +610,7 @@ impl Studio {
             || visit.bounds.get().is_none()
             || visit.outline_press.get().is_some()
             || !visit.draft.matches(self)
-            || !Rc::ptr_eq(&visit.camera_visit, &self.navigation.fit_visit)
+            || !visit.watches(&self.navigation.fit_visit)
         {
             return None;
         }
@@ -612,7 +647,7 @@ impl Studio {
             || self.navigation.space
             || self.reorder.is_some()
             || !receipt.visit.draft.matches(self)
-            || !Rc::ptr_eq(&receipt.visit.camera_visit, &self.navigation.fit_visit)
+            || !receipt.visit.watches(&self.navigation.fit_visit)
             || self.flow_bounds() != Some(receipt.viewport)
             || self.navigation.extent.get() != receipt.extent
             || self.camera_pose() != receipt.pose
@@ -642,7 +677,7 @@ impl Studio {
             && window.is_window_active()
             && p.visit.focus.is_rendered(window)
             && p.visit.draft.matches(self)
-            && Rc::ptr_eq(&p.visit.camera_visit, &self.navigation.fit_visit)
+            && p.visit.watches(&self.navigation.fit_visit)
             && self
                 .navigation
                 .overview
@@ -1159,7 +1194,7 @@ impl Studio {
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
         let slot = &self.navigation.overview;
         let placement = OverviewPlacement::for_width(width);
-        if !flow || width < MIN_WIDTH || !self.overview_available(cx) {
+        if !flow || width < MIN_WIDTH || !self.overview_shows(cx) {
             slot.close();
             return None;
         }
@@ -1236,7 +1271,7 @@ impl Studio {
                     slot.current.replace(Some(Rc::new(Visit {
                         placement,
                         draft,
-                        camera_visit: camera_visit.clone(),
+                        camera_visit: RefCell::new(camera_visit.clone()),
                         paint_epoch: RefCell::new(Rc::new(())),
                         focus: focus.clone(),
                         bounds: Cell::new(None),
