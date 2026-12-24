@@ -4,7 +4,7 @@ use super::{
     execute, rounds, Branch, Budget, Date, Failure, FileHost, Host, Id, Node, Operation, Scalar,
     Step, Trace, Value, WorkflowDocument,
 };
-use lensweft_editor::workflow::column_identity::ColumnRef;
+use lensweft_editor::{workflow::column_identity::ColumnRef, Retry};
 use std::{collections::HashMap, time::Duration};
 
 /// Everything the steps before one step gave, in memory only: whole tables of the
@@ -127,6 +127,20 @@ fn take_last<'a>(plan: &mut Vec<Step<'a>>, step: &Id) -> Option<(Step<'a>, Way<'
             };
             take_last(steps, step).map(|(step, way)| (step, way.or(Some((id, branch)))))
         }
+        Step::Try {
+            id,
+            body,
+            catch_steps,
+            ..
+        } if *id != step => {
+            let id = *id;
+            let (branch, steps) = if body.is_empty() {
+                (Branch::Catch, catch_steps)
+            } else {
+                (Branch::Try, body)
+            };
+            take_last(steps, step).map(|(step, way)| (step, way.or(Some((id, branch)))))
+        }
         _ => None,
     }
 }
@@ -141,6 +155,16 @@ fn skip_waits(steps: &mut [Step<'_>]) {
             } => *pause = Duration::ZERO,
             Step::Action { .. } => {}
             Step::ForEach { body, .. } => skip_waits(body),
+            Step::Try {
+                retry,
+                body,
+                catch_steps,
+                ..
+            } => {
+                *retry = Retry::new(retry.attempts(), 0).unwrap_or(Retry::ONCE);
+                skip_waits(body);
+                skip_waits(catch_steps);
+            }
             Step::If {
                 then_steps,
                 else_steps,
@@ -248,6 +272,11 @@ fn remove_last(nodes: &mut Vec<Node>, step: &Id) {
             | Node::IfV2 {
                 then_body,
                 else_body,
+                ..
+            }
+            | Node::Try {
+                body: then_body,
+                catch_body: else_body,
                 ..
             },
         ) => remove_last(

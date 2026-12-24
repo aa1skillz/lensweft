@@ -31,7 +31,13 @@ pub(super) enum Stage {
     Done,
     /// The condition around it took the other branch.
     NotNeeded,
+    /// It failed inside a Try, which goes on with the other steps.
+    Failed,
+    /// The run is lost, so nobody knows what became of the step.
+    Unknown,
 }
+
+pub(super) const FAILED: Msg = Msg::Source("Failed in Try", "Lỗi trong Thử");
 
 impl Stage {
     pub(super) fn label(self, locale: Locale) -> &'static str {
@@ -40,6 +46,8 @@ impl Stage {
             Self::Now => Msg::Source("Running", "Đang chạy"),
             Self::Done => Msg::Source("Completed", "Đã xong"),
             Self::NotNeeded => Msg::Source("Not needed", "Không cần chạy"),
+            Self::Failed => FAILED,
+            Self::Unknown => Msg::Source("Not known", "Không rõ"),
         })
     }
 }
@@ -51,8 +59,10 @@ pub(super) struct Progress {
     /// What each step reported last, and as which event of the run.
     reported: HashMap<Id, (usize, Phase)>,
     taken: HashMap<Id, (usize, Branch)>,
-    /// The event with which each loop began its present round.
+    /// The event with which each loop began its present round, and each Try its
+    /// present attempt.
     rounds: HashMap<Id, usize>,
+    attempts: HashMap<Id, (usize, usize)>,
     latest: Option<StepUpdate>,
     pub(super) loops: loop_progress::Position,
     seconds: u64,
@@ -88,10 +98,12 @@ fn lines(draft: &Draft, locale: Locale) -> (Vec<Line>, usize) {
                 }
                 for (branch, nodes) in node.arms() {
                     let (mut loops, mut arms) = (loops.to_vec(), arms.to_vec());
-                    if is_loop {
-                        loops.push(node.id().clone());
-                    } else {
+                    if !is_loop {
                         arms.push((node.id().clone(), branch, loops.len()));
+                    }
+                    // An attempt begins its steps again, as a round does.
+                    if is_loop || branch == Branch::Try {
+                        loops.push(node.id().clone());
                     }
                     self.nodes(nodes, &loops, &arms);
                 }
@@ -118,6 +130,7 @@ impl Progress {
             reported: HashMap::new(),
             taken: HashMap::new(),
             rounds: HashMap::new(),
+            attempts: HashMap::new(),
             latest: None,
             loops: loop_progress::Position::default(),
             seconds: 0,
@@ -142,6 +155,10 @@ impl Progress {
             }
             Phase::Started | Phase::Iteration { .. } => {
                 self.rounds.insert(node.clone(), ordinal);
+            }
+            Phase::Attempt { number, total } => {
+                self.rounds.insert(node.clone(), ordinal);
+                self.attempts.insert(node.clone(), (number, total));
             }
             Phase::Completed => {}
         }
@@ -187,6 +204,15 @@ impl Progress {
         let own = self.reported.get(&line.id).filter(|(at, _)| *at >= since);
         match own {
             Some((_, Phase::Completed)) => Stage::Done,
+            // The Try around it has given up on this way since then.
+            Some((at, _))
+                if line.arms.iter().any(|(id, own, _)| {
+                    let taken = self.taken.get(id).filter(|(taken, _)| taken > at);
+                    *own == Branch::Try && taken.is_some()
+                }) =>
+            {
+                Stage::Failed
+            }
             Some(_) => Stage::Now,
             None => {
                 let other = line.arms.iter().any(|(id, own, loops)| {
@@ -200,7 +226,13 @@ impl Progress {
                     let own = self.reported.get(id).filter(|(at, _)| *at >= since);
                     matches!(own, Some((_, Phase::Completed)))
                 });
-                match other || over {
+                // Without an error nobody needs the steps for it.
+                let fine = line.arms.iter().any(|(id, own, loops)| {
+                    let since = round(&line.loops[..*loops]);
+                    let around = self.reported.get(id).filter(|(at, _)| *at >= since);
+                    *own == Branch::Catch && matches!(around, Some((_, Phase::Completed)))
+                });
+                match other || over || fine {
                     true => Stage::NotNeeded,
                     false => Stage::Waiting,
                 }
@@ -464,7 +496,14 @@ impl Studio {
                 .debug_selector(|| "runtime-v1-back".into())
                 .flex_none()
                 .track_focus(&panel.back)
-                .on_click(c.listener(|s, _, w, c| s.leave_lost_run(w, c)))
+                .on_click(c.listener(|s, _, w, c| {
+                    // The second of two quick presses on Stop was not for this.
+                    let active = s.in_memory.as_ref().and_then(|p| p.active.as_ref());
+                    let stopped = active.and_then(|active| active.stopped_at);
+                    if !stopped.is_some_and(|at| second_press(at, c)) {
+                        s.leave_lost_run(w, c);
+                    }
+                }))
         });
         let note = status.detail(locale).filter(|_| !line);
         let head = div()
@@ -544,8 +583,13 @@ impl Studio {
         let waiting = active.waiting.as_ref().map(|(node, _)| node);
         let left = panel.time_left(self);
         let rows = progress.lines.iter().enumerate().map(|(at, line)| {
-            let stage = progress.line_stage(line);
+            let stage = match progress.line_stage(line) {
+                Stage::Now if active.disconnected => Stage::Unknown,
+                stage => stage,
+            };
             let now = stage == Stage::Now;
+            let attempt = progress.attempts.get(&line.id);
+            let attempt = attempt.filter(|(_, total)| *total > 1);
             let round = [line.id.clone()];
             let round = progress.loops.of(&round);
             let words = match stage {
@@ -554,12 +598,19 @@ impl Studio {
                 Stage::Now if line.is_loop && !round.is_empty() => {
                     loop_progress::text(&round, locale)
                 }
-                Stage::Now | Stage::NotNeeded => Some(stage.label(locale).to_owned()),
+                Stage::Now if let Some((number, total)) = attempt => Some(match locale {
+                    Locale::En => format!("Attempt {number} of {total}"),
+                    Locale::Vi => format!("Lần thử {number}/{total}"),
+                }),
+                Stage::Now | Stage::NotNeeded | Stage::Failed | Stage::Unknown => {
+                    Some(stage.label(locale).to_owned())
+                }
             };
             let mark = match stage {
                 Stage::Done => Icon::Check.glyph(theme.success).into_any_element(),
                 Stage::Now => Icon::Start.glyph(theme.accent).into_any_element(),
-                Stage::Waiting | Stage::NotNeeded => div()
+                Stage::Failed => Icon::Warning.glyph(theme.warning).into_any_element(),
+                Stage::Waiting | Stage::NotNeeded | Stage::Unknown => div()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
                     .child(line.number.to_string())
@@ -571,9 +622,11 @@ impl Studio {
                 name.push_str(". ");
                 name.push_str(&said);
             }
-            let quiet = matches!(stage, Stage::Waiting | Stage::NotNeeded);
+            let quiet = matches!(stage, Stage::Waiting | Stage::NotNeeded | Stage::Unknown);
             let selector = format!("run-progress-step-{}", line.id.as_str());
-            let depth = line.loops.len() + line.arms.len();
+            let around = |id: &Id| line.arms.iter().any(|(arm, ..)| arm == id);
+            let loops = line.loops.iter().filter(|id| !around(id)).count();
+            let depth = loops + line.arms.len();
             div()
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
@@ -681,6 +734,12 @@ impl Studio {
         };
         self.show_running_step(next, w, c);
         true
+    }
+
+    #[cfg(test)]
+    pub(super) fn progress_list_focus(&self) -> FocusHandle {
+        let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
+        active.expect("a run that is on").progress.list.clone()
     }
 
     #[cfg(test)]

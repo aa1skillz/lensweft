@@ -343,6 +343,8 @@ struct Active {
     /// The setup asked for nothing, so Run again starts at once.
     direct: bool,
     requested_stop: bool,
+    /// When Stop was pressed. "Close without a result" comes in its place.
+    stopped_at: Option<Instant>,
     disconnected: bool,
     started: Instant,
 }
@@ -352,6 +354,8 @@ struct Active {
 pub(super) enum RunningMark {
     Now,
     Done,
+    /// It failed inside a Try, which goes on another way.
+    Failed,
 }
 
 impl RunningMark {
@@ -359,6 +363,7 @@ impl RunningMark {
         locale.label(match self {
             Self::Now => Msg::Source("Running", "Đang chạy"),
             Self::Done => Msg::Source("Completed", "Đã xong"),
+            Self::Failed => progress::FAILED,
         })
     }
 
@@ -366,9 +371,18 @@ impl RunningMark {
         match self {
             Self::Now => (Icon::Start, theme.accent),
             Self::Done => (Icon::Check, theme.success),
+            Self::Failed => (Icon::Warning, theme.warning),
         }
     }
 }
+
+/// Whether a press now can still belong to the one at `first`.
+fn second_press(first: Instant, c: &App) -> bool {
+    c.background_executor().now().duration_since(first) < SECOND_PRESS
+}
+
+/// As long as two quick presses of one key take.
+const SECOND_PRESS: Duration = Duration::from_millis(500);
 
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
 
@@ -503,16 +517,18 @@ impl Studio {
                 }
             }))
             .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
-                if !event.is_held
-                    && ((event.keystroke.modifiers == Modifiers::default()
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space"))
-                        || (event.keystroke.modifiers == Modifiers::shift()
-                            && event.keystroke.key == "f5"))
-                {
-                    s.invoke_toolbar_stop(identity, w, c);
-                    w.prevent_default();
-                    c.stop_propagation();
+                let (key, held) = (&event.keystroke, event.is_held);
+                let stop = key.modifiers == Modifiers::shift() && key.key == "f5";
+                let press =
+                    key.modifiers == Modifiers::default() && matches!(&*key.key, "enter" | "space");
+                if held || !(stop || press) {
+                    return;
                 }
+                if stop || !s.run_just_began(c) {
+                    s.invoke_toolbar_stop(identity, w, c);
+                }
+                w.prevent_default();
+                c.stop_propagation();
             }))
             .into_any_element(),
         )
@@ -685,7 +701,10 @@ impl Studio {
         match active.progress.stage(node)? {
             progress::Stage::Now => Some(RunningMark::Now),
             progress::Stage::Done => Some(RunningMark::Done),
-            progress::Stage::Waiting | progress::Stage::NotNeeded => None,
+            progress::Stage::Failed => Some(RunningMark::Failed),
+            progress::Stage::Waiting | progress::Stage::NotNeeded | progress::Stage::Unknown => {
+                None
+            }
         }
     }
 
@@ -839,7 +858,9 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if self.in_memory.is_some() {
+        // Every way in waits after a run, or the second half of a double press
+        // would run a short workflow twice and lose its first results.
+        if self.in_memory.is_some() || self.stop_was_just_here(c) {
             return;
         }
         self.open_in_memory(view_pin, w, c);
@@ -1061,6 +1082,7 @@ impl Studio {
             entry: entry.listed(self.run_log.as_ref()),
             direct,
             requested_stop: false,
+            stopped_at: None,
             disconnected: false,
             started: c.background_executor().now(),
         });
@@ -1260,6 +1282,13 @@ impl Studio {
         keep_polling
     }
 
+    /// The second of two quick presses on Run lands on Stop, which has taken its
+    /// place. It was meant for Run.
+    fn run_just_began(&self, c: &App) -> bool {
+        let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
+        active.is_some_and(|active| second_press(active.started, c))
+    }
+
     fn stop_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(mut panel) = self.in_memory.take() else {
             return;
@@ -1270,6 +1299,7 @@ impl Studio {
                 .request_stop(self, &active.receipt, active.identity.run)
         {
             active.requested_stop = true;
+            active.stopped_at = Some(c.background_executor().now());
             active.sent_inputs.clear();
             // The way out shows from now on.
             active.progress.shown = true;
@@ -1814,6 +1844,16 @@ impl Studio {
                     c.stop_propagation();
                 }
             }))
+            // Stop has its key wherever the keyboard is during a run, also in
+            // the dock that goes over the whole width.
+            .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
+                let key = &e.keystroke;
+                let stops = key.key == "f5" && key.modifiers == Modifiers::shift();
+                if stops && !e.is_held && w.is_window_active() {
+                    s.stop_in_memory(w, c);
+                    c.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .id("runtime-v1-run-designer")
@@ -2152,6 +2192,7 @@ mod tests {
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
     include!("loop_run_test.rs");
+    include!("try_run_test.rs");
     include!("review2_run_test.rs");
     include!("review3_run_test.rs");
     include!("review7_run_test.rs");

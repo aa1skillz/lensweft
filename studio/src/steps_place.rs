@@ -378,7 +378,7 @@ impl Studio {
         let looped = sequence
             .scope
             .iter()
-            .any(|step| step.branch == Branch::Body);
+            .any(|step| matches!(step.branch, Branch::Body | Branch::Try | Branch::Catch));
         sequence.scope.last().is_some_and(|step| {
             !looped
                 && self

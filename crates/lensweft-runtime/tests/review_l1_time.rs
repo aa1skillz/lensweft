@@ -79,10 +79,12 @@ fn many_tiny_or_empty_waits_give_no_extra_working_time() {
 
 #[test]
 fn waits_in_a_loop_may_outlast_the_working_time() {
-    let wire = looped(30, json!([wait("w", 20)]));
-    let (report, took) = run(&wire, &StopSignal::default(), ms(300), &|_| {});
+    // A system can wake up later than asked, and that is working time. So the
+    // waits are few and long: each may be 100 ms late.
+    let wire = looped(10, json!([wait("w", 150)]));
+    let (report, took) = run(&wire, &StopSignal::default(), ms(1000), &|_| {});
     assert_eq!(report.terminal, Terminal::Succeeded);
-    assert!(took >= ms(600), "{took:?}");
+    assert!(took >= ms(1500), "{took:?}");
 }
 
 #[test]

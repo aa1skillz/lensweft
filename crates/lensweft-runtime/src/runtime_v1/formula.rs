@@ -81,6 +81,7 @@ pub fn evaluate_formula(
         waits_until: None,
         bytes: 0,
         data: 0,
+        last: false,
         person: None,
     };
     let mut worker = Worker {

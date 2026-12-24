@@ -9,7 +9,7 @@ use crate::{
         is_request_input_v2_profile, FileCollectionInsert, PdfPagesInsert,
     },
     all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input,
-    Node, Orientation, RowCell, Scalar, Scope, Variable, WorkflowDocument,
+    Node, Orientation, Retry, RowCell, Scalar, Scope, Variable, WorkflowDocument,
 };
 
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
@@ -462,6 +462,37 @@ fn project_node(
                 body: project_body(array(required(node, "body")?)?, metadata, table_forms)?,
             })
         }
+        "try" => {
+            only(
+                node,
+                &[
+                    "kind",
+                    "id",
+                    "label",
+                    "disabled",
+                    "version",
+                    "attempts",
+                    "wait_seconds",
+                    "body",
+                    "catch",
+                ],
+            )?;
+            if unsigned_integer(required(node, "version")?)?.as_str() != "1" {
+                return Err(ProjectionError::Unsupported("Try version"));
+            }
+            let number = |key| {
+                let text = unsigned_integer(required(node, key)?)?;
+                let number = text.as_str().parse::<u8>();
+                number.map_err(|_| ProjectionError::Unsupported("Try attempts"))
+            };
+            let retry = Retry::new(number("attempts")?, number("wait_seconds")?);
+            Ok(Node::Try {
+                id,
+                retry: retry.ok_or(ProjectionError::Unsupported("Try attempts"))?,
+                body: project_body(array(required(node, "body")?)?, metadata, table_forms)?,
+                catch_body: project_body(array(required(node, "catch")?)?, metadata, table_forms)?,
+            })
+        }
         "if" => {
             only(
                 node,
@@ -846,6 +877,7 @@ fn encode_body(
                     let levels = if cells.is_empty() { 1 } else { 4 };
                     (levels, bytes + cells_len.sum::<usize>())
                 }
+                Node::Try { .. } => (1, 16),
                 Node::If { .. }
                 | Node::IfV2 {
                     condition: IfV2Condition::Literal(_),
@@ -910,6 +942,29 @@ fn encode_body(
                         "body".into(),
                         Value::Array(encode_body(body, metadata, depth + 2, budget, depth_check)?),
                     );
+                }
+                Node::Try {
+                    retry,
+                    body,
+                    catch_body,
+                    ..
+                } => {
+                    wire.insert("kind".into(), json!("try"));
+                    wire.insert("version".into(), json!(1));
+                    wire.insert("attempts".into(), json!(retry.attempts()));
+                    wire.insert("wait_seconds".into(), json!(retry.wait_seconds()));
+                    for (role, body) in [("body", body), ("catch", catch_body)] {
+                        wire.insert(
+                            role.into(),
+                            Value::Array(encode_body(
+                                body,
+                                metadata,
+                                depth + 2,
+                                budget,
+                                depth_check,
+                            )?),
+                        );
+                    }
                 }
                 Node::If { condition, .. } => {
                     wire.insert("kind".into(), json!("if"));
