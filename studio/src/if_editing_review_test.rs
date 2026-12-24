@@ -346,7 +346,9 @@ fn moved_if_runs_the_visible_branch_in_its_new_position(app: &mut TestAppContext
     );
     run(cx);
     assert_eq!(
-        studio.read_with(cx, |s, _| s.run_terminal_mark(&Id::new("taken").unwrap())),
-        Some(run_summary::TerminalMark::Completed)
+        studio.read_with(cx, |s, _| s
+            .run_terminal_mark(&Id::new("taken").unwrap())
+            .map(|mark| mark.label(Locale::En))),
+        Some("Completed")
     );
 }
