@@ -23,6 +23,12 @@ pub use grouping::{
     NativeGroupingOperation, StagedGrouping, StagedSavedGrouping,
 };
 
+mod typed;
+pub use typed::{
+    StagedTypedTable, TypedTableApplyIssue, TypedTableLease, TypedTableStage, TypedTableTarget,
+    TypedTableVisit,
+};
+
 mod saved;
 pub use saved::{PredicateSavedStage, SavedTableTarget, StagedSavedPredicate};
 
@@ -323,6 +329,15 @@ pub(super) fn apply_tabular_stage(
         bindings,
         sort_columns: None,
     }));
+    insert_table_action(draft, slot, node_id, action)
+}
+
+fn insert_table_action(
+    draft: &mut WorkflowDraft,
+    slot: InsertionSlot,
+    node_id: Id,
+    action: Action,
+) -> Result<(), DraftEditError> {
     let mut wire_too_large = false;
     let metadata = &draft.metadata;
     draft

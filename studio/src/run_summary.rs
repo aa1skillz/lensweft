@@ -584,6 +584,7 @@ mod tests {
             ],
             log: Default::default(),
             business_reason: None,
+            cells: Vec::new(),
             outputs: vec![],
         };
         cx.update(|c| {

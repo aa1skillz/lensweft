@@ -2380,6 +2380,7 @@ mod tests {
                     events: vec![],
                     log: Default::default(),
                     business_reason: None,
+                    cells: Vec::new(),
                     outputs: vec![],
                 },
                 locale,
