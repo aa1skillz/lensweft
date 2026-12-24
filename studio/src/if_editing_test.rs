@@ -83,7 +83,9 @@ fn if_editing_keyboard_copy_move_delete_undo_redo_save_and_run(app: &mut TestApp
         assert_eq!(body(&studio, cx)[2]["id"], "gate");
         let last = bytes(&studio, cx);
         select(&studio, cx, "inside_loop");
-        keys(cx, "alt-end");
+        assert_eq!(selected(&studio, cx), "inside_loop");
+        tab_to_canvas(&studio, cx, "node-inside_loop");
+        keys(cx, "alt-down");
         assert_eq!(
             body(&studio, cx)[2]["then"][1]["body"][1]["id"],
             "inside_loop"
@@ -123,6 +125,7 @@ fn if_editing_keyboard_copy_move_delete_undo_redo_save_and_run(app: &mut TestApp
         assert_contents(&bytes(&studio, cx), &copied);
 
         select(&studio, cx, "gate");
+        tab_to_canvas(&studio, cx, "node-gate");
         keys(cx, "delete");
         let deleted = bytes(&studio, cx);
         assert_eq!(body(&studio, cx).as_array().unwrap().len(), 3);
@@ -182,13 +185,20 @@ fn if_editing_refuses_self_and_names_a_broken_branch_binding(app: &mut TestAppCo
         let (studio, cx) = mount(app, &raw, locale, SIZES[2], View::Steps);
         let original = bytes(&studio, cx);
         select(&studio, cx, "producer");
-        for command in ["alt-end", "delete"] {
+        assert_eq!(selected(&studio, cx), "producer");
+        for command in ["alt-down", "delete"] {
+            tab_to_canvas(&studio, cx, "node-producer");
             keys(cx, command);
             assert_eq!(bytes(&studio, cx), original);
             assert_eq!(undo_depth(&studio, cx), 0);
             studio.read_with(cx, |s, _| {
-                assert!(matches!(&s.status, Notice::Detail(message)
-                    if message.contains("Decision flag") && message.contains("Consumer")));
+                let Notice::Detail(message) = &s.status else {
+                    panic!("{command} did not report a binding refusal");
+                };
+                assert!(
+                    message.contains("Decision flag") && message.contains("Consumer"),
+                    "{command}: {message}"
+                );
             });
         }
         // A forged drop slot in the source's own branch is refused by the same typed edit.
@@ -236,9 +246,9 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
     );
     for (locale, node, index) in [(Locale::En, "trim", 0), (Locale::Vi, "replace", 1)] {
         let (studio, cx) = mount(app, &raw, locale, SIZES[2], View::Steps);
-        select(&studio, cx, node);
+        tab_to_canvas(&studio, cx, &format!("node-{node}"));
+        keys(cx, "enter");
         let original = bytes(&studio, cx);
-        keys(cx, "ctrl-alt-b");
         let field = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             let Some(Node::Action { action, .. }) = draft.selected_node() else {
@@ -256,11 +266,11 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
             Some(s.file_focus[field].clone())
         });
         keys(cx, "enter");
-        let row_focus = |s: &Studio, variable| {
+        let row_focus = |s: &Studio| {
             let Phase::Bindings(form) = &s.picker.as_ref()?.phase else {
                 return None;
             };
-            form.test_row_focus(0, variable)
+            form.test_row_focus(0, true)
         };
         studio.read_with(cx, |s, _| {
             let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
@@ -273,9 +283,8 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
             );
             assert!(!choices.iter().any(|choice| choice.contains("Outside item")));
         });
-        tab_to(&studio, cx, "source mode", |s, _| row_focus(s, false));
-        keys(cx, "space");
-        tab_to(&studio, cx, "source variable", |s, _| row_focus(s, true));
+        keys(cx, "alt-b");
+        tab_to(&studio, cx, "source variable", |s, _| row_focus(s));
         for _ in 0..3 {
             let is_item = studio.read_with(cx, |s, _| {
                 let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
@@ -289,6 +298,9 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
             }
             keys(cx, "space");
         }
+        tab_to(&studio, cx, "Apply", |s, _| {
+            s.picker.as_ref().map(|p| p.submit.clone())
+        });
         keys(cx, "enter");
         let actual = body(&studio, cx);
         assert_eq!(actual[2]["body"][index]["inputs"]["text"]["id"], "item");
