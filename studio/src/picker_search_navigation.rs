@@ -182,12 +182,13 @@ impl Studio {
             return true;
         }
         let focus = if back.return_to_row {
-            picker
-                .search_results(cx)
+            let results = picker.search_results(cx);
+            results
                 .iter()
                 .position(|entry| std::ptr::eq(*entry, back.entry))
                 .map(|index| {
-                    picker.results_scroll.scroll_to_item(index);
+                    let slot = picker_list::result_slot(&results, index);
+                    picker.results_scroll.scroll_to_item(slot);
                     picker.result_focus(back.entry).clone()
                 })
         } else {
@@ -233,24 +234,23 @@ impl Studio {
         if aperture.size.width <= px(0.) || aperture.size.height <= px(0.) {
             return;
         }
-        let on_result = picker
-            .search_results(cx)
-            .iter()
-            .enumerate()
-            .any(|(index, row)| {
-                if !row.can_insert() {
-                    return false;
-                }
-                let focus = picker.result_focus(row);
-                focus.is_focused(window)
-                    && focus.is_rendered(window)
-                    && scroll.bounds_for_item(index).is_some_and(|mut bounds| {
+        let results = picker.search_results(cx);
+        let on_result = results.iter().enumerate().any(|(index, row)| {
+            if !row.can_insert() {
+                return false;
+            }
+            let focus = picker.result_focus(row);
+            focus.is_focused(window)
+                && focus.is_rendered(window)
+                && scroll
+                    .bounds_for_item(picker_list::result_slot(&results, index))
+                    .is_some_and(|mut bounds| {
                         bounds.origin += scroll.offset();
                         bounds.size.width > px(0.)
                             && bounds.size.height > px(0.)
                             && bounds.intersects(&aperture)
                     })
-            });
+        });
         if !on_result {
             return;
         }
@@ -319,6 +319,7 @@ mod tests {
             cx.simulate_resize(size(px(width), px(height)));
             studio.update_in(cx, |s, w, c| {
                 s.locale = locale;
+                s.library_show_all = true;
                 s.apply_theme(dark, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
@@ -463,7 +464,7 @@ mod tests {
             cx.update(|w, c| {
                 assert!(studio.read(c).picker.as_ref().unwrap().group.is_focused(w));
             });
-            for _ in 0..3 {
+            for _ in 0..2 {
                 press(cx, "tab", false);
             }
             let offset = cx.update(|w, c| {
@@ -537,7 +538,7 @@ mod tests {
                 assert_eq!(input.selection(c), Some((0, 1)));
                 assert_eq!(p.target.slot, slot);
             });
-            for _ in 0..3 {
+            for _ in 0..2 {
                 press(cx, "tab", false);
             }
             let exact_row = cx.update(|w, c| {

@@ -304,23 +304,19 @@ fn exercise_action_search(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     let picker = studio.read(cx).picker.as_ref().unwrap();
     let focus = picker.phase.focus_handle(cx);
     assert!(focus.is_focused(window));
-    for locale in [super::Locale::Vi, super::Locale::En] {
-        press(
-            window,
-            cx,
-            &["tab", "tab", "enter", "shift-tab", "shift-tab"],
-        );
-        let picker = studio.read(cx).picker.as_ref().unwrap();
-        let super::Phase::Search(search) = &picker.phase else {
-            panic!("language switch must preserve the search field")
-        };
-        assert_eq!(picker.filter.locale, locale);
-        assert_eq!(search.value(cx), "log");
-        assert_eq!(search.selection(cx), Some((0, 3)));
-        assert!(focus.is_focused(window));
-        assert_eq!(studio.read(cx).scroll.offset(), scroll);
-        assert_eq!(draft(studio, cx).selected, selected);
-    }
+    // The switch for the language is gone: the popup has the one of Studio.
+    // Out of the field and back keeps the words and what is marked in them.
+    press(window, cx, &["tab", "shift-tab"]);
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    let super::Phase::Search(search) = &picker.phase else {
+        panic!("Tab must preserve the search field")
+    };
+    assert_eq!(picker.filter.locale, studio.read(cx).locale);
+    assert_eq!(search.value(cx), "log");
+    assert_eq!(search.selection(cx), Some((0, 3)));
+    assert!(focus.is_focused(window));
+    assert_eq!(studio.read(cx).scroll.offset(), scroll);
+    assert_eq!(draft(studio, cx).selected, selected);
     press(window, cx, &["x", "ctrl-z"]);
     assert_eq!(studio.read(cx).picker.as_ref().unwrap().value(cx), "x");
     press(window, cx, &["escape"]);
@@ -374,6 +370,15 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert!(picker.searching() && search.is_focused(window));
     assert_eq!(picker.value(cx), "wait for element");
     assert!(picker.available(cx).is_none());
+    // Neither can run yet, so the popup only offers to show them.
+    assert!(picker.search_results(cx).is_empty());
+    // The offer itself has its own test in a window that is active.
+    studio.update(cx, |studio, cx| {
+        studio.picker.as_mut().unwrap().show_all = true;
+        cx.notify();
+    });
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(search.is_focused(window));
     assert_eq!(
         picker
             .search_results(cx)
@@ -382,30 +387,18 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
             .collect::<Vec<_>>(),
         [("desktop.wait", 1, false), ("browser.wait", 1, false)]
     );
-    assert_eq!(draft(studio, cx).document(), &original);
-    assert!(!draft(studio, cx).editor().can_undo());
-    press(window, cx, &["tab", "enter", "enter"]);
-    let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(
-        picker.filter.results(picker.value(cx))[0].id,
-        "desktop.wait"
-    );
-    press(window, cx, &["tab", "space", "shift-tab", "enter"]);
-    let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(picker.filter.group_name(), "Tự động hóa trình duyệt");
-    assert_eq!(
-        picker.filter.results(picker.value(cx))[0].id,
-        "browser.wait"
-    );
-    press(window, cx, &["shift-tab", "enter"]);
+    press(window, cx, &["enter"]);
     assert!(studio.read(cx).picker.as_ref().unwrap().searching());
     press(window, cx, &["escape"]);
     assert!(studio.read(cx).picker.is_none());
     assert_eq!(draft(studio, cx).document(), &original);
     assert!(!draft(studio, cx).editor().can_undo());
 
-    // The rail and the next picker retain the session language after Escape.
-    assert_eq!(studio.read(cx).locale, super::Locale::Vi);
+    // The next popup follows the language of Studio.
+    studio.update(cx, |studio, cx| {
+        studio.locale = super::Locale::Vi;
+        cx.notify();
+    });
     let expected = draft(studio, cx).target_after_selection();
     press(
         window,
@@ -422,15 +415,11 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
         studio.read(cx).picker.as_ref().unwrap().filter.locale,
         super::Locale::Vi
     );
-    // Switch twice without losing the query or the current group.
-    press(window, cx, &["g", "h", "i", "tab", "enter", "tab", "enter"]);
-    assert_eq!(studio.read(cx).locale, super::Locale::En);
-    press(window, cx, &["space"]);
+    press(window, cx, &["g", "h", "i"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(picker.filter.locale, super::Locale::Vi);
-    assert_eq!(picker.filter.group_name(), "Hệ thống và tương tác");
     assert_eq!(picker.value(cx), "ghi");
-    press(window, cx, &["tab", "enter"]);
+    assert_eq!(picker.search_results(cx)[0].id, "system.log");
+    press(window, cx, &["enter"]);
     let super::Phase::Configure(entry, _) = studio.read(cx).picker.as_ref().unwrap().phase else {
         panic!("expected message form")
     };
@@ -502,7 +491,9 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     press(
         window,
         cx,
-        &["alt-3", "a", "enter", "z", "tab", "tab", "enter"],
+        &[
+            "alt-3", "a", "l", "o", "g", "enter", "z", "tab", "tab", "enter",
+        ],
     );
     assert_eq!(node_detail(draft(studio, cx).selected_node().unwrap()), "z");
     press(window, cx, &["alt-1", "ctrl-z"]);

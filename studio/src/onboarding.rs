@@ -385,7 +385,7 @@ mod ui_tests {
                 s.recent_workflows.clone(),
             )
         };
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         settle(cx);
         for (locale, dark, width, height) in [
             (Locale::En, false, 960., 660.),

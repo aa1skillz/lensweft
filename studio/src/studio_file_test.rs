@@ -10,7 +10,7 @@ fn edited_studio(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestCon
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     studio.read_with(cx, |state, _| {
         let draft = state.document.editable().unwrap();
         assert!(draft.is_dirty() && draft.editor().can_undo());
@@ -180,7 +180,7 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     cx.simulate_keystrokes("ctrl-shift-s");
     cx.simulate_new_path_selection(|_| Some(current.clone()));
     cx.run_until_parked();
-    cx.simulate_keystrokes("a enter y enter");
+    cx.simulate_keystrokes("a l o g enter y enter");
     let authored = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.is_dirty());
@@ -212,7 +212,7 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     cx.simulate_keystrokes("ctrl-shift-s");
     cx.simulate_new_path_selection(|_| Some(recovered.clone()));
     cx.run_until_parked();
-    cx.simulate_keystrokes("a enter z enter");
+    cx.simulate_keystrokes("a l o g enter z enter");
     let revised = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.is_dirty());

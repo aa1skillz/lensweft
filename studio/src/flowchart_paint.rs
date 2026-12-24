@@ -145,6 +145,21 @@ pub(super) fn gap_place(
     }
 }
 
+/// The size of the outline of a step to come, while there is room for one
+/// between two cards.
+pub(super) fn outline(
+    zoom: f32,
+    orientation: lensweft_editor::Orientation,
+) -> Option<gpui::Size<gpui::Pixels>> {
+    use gpui::{px, size};
+    let room = crate::graph::Graph::MIDDLE * 2. * zoom;
+    let (long, across) = (px(PREVIEW * zoom), px(TARGET.min(room - 6.)));
+    (room >= TARGET).then(|| match orientation {
+        lensweft_editor::Orientation::Vertical => size(long, across),
+        lensweft_editor::Orientation::Horizontal => size(across, long * 0.4),
+    })
+}
+
 /// A place for a new step: a small ring on the line, and a plus when the
 /// pointer or the keyboard is there or something is being dragged. Far out the
 /// rings go and only the last place stays, as a plus.
@@ -181,15 +196,9 @@ pub(super) fn gap(
             // The outline of the step that would come here. The line and the
             // cards stay where they are. Farther out there is no room for it
             // between two cards, and the plus alone shows the place.
-            let room = crate::graph::Graph::MIDDLE * 2. * zoom;
-            if let Some(orientation) = preview.filter(|_| room >= TARGET) {
-                let (long, across) = (px(PREVIEW * zoom), px(TARGET.min(room - 6.)));
-                let step = match orientation {
-                    lensweft_editor::Orientation::Vertical => size(long, across),
-                    lensweft_editor::Orientation::Horizontal => size(across, long * 0.4),
-                };
+            if let Some(step) = preview.and_then(|orientation| outline(zoom, orientation)) {
                 let origin = bounds.center() - point(step.width / 2., step.height / 2.);
-                let outline = gpui::quad(
+                let quad = gpui::quad(
                     Bounds::new(origin, step),
                     px(super::metrics::CONTROL_RADIUS),
                     rgb(theme.selection),
@@ -197,7 +206,7 @@ pub(super) fn gap(
                     rgb(theme.accent),
                     gpui::BorderStyle::Dashed,
                 );
-                window.paint_quad(outline);
+                window.paint_quad(quad);
             }
             let outline = if near { theme.control_outline } else { ink };
             // Where a drop would land, the ground of the target itself shows.

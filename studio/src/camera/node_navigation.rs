@@ -352,7 +352,7 @@ mod tests {
             assert_eq!(d.selected.as_ref().unwrap().as_str(), "sanitize");
             assert!(!d.editor().can_undo());
         });
-        cx.simulate_keystrokes("a enter x enter end a enter y enter end");
+        cx.simulate_keystrokes("a l o g enter x enter end a l o g enter y enter end");
         let (original, last) = studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();
             assert_eq!(d.editor().undo_depth(), 2);

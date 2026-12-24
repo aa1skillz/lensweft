@@ -1686,7 +1686,7 @@ impl Studio {
                     window,
                     cx,
                     move |this, w, c| {
-                        this.replace_document(document, this.locale.label(Msg::ManagerStart), w, c);
+                        this.replace_document(document, "", w, c);
                     },
                     cancel,
                 );

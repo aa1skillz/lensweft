@@ -1774,7 +1774,7 @@ mod tests {
     #[gpui::test]
     fn adaptive_pending_edit_survives_focus_and_band_changes(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         let snapshot = |cx: &VisualTestContext| {
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();

@@ -2856,7 +2856,7 @@ struct ControlRevealRequest {
 
 pub(super) struct BindingForm {
     batch: Option<Box<shared_field_edit::Batch>>,
-    entry: &'static Entry,
+    pub(super) entry: &'static Entry,
     edit: Option<BindingTarget>,
     saved_field_pin: Option<DraftPin>,
     pub(super) single_properties_caller: Option<Rc<SinglePropertiesCaller>>,
@@ -11122,7 +11122,6 @@ impl Studio {
         }
         self.open_picker(
             draft.target_after_selection(),
-            self.scroll.bounds().center(),
             Some(restore),
             true,
             window,

@@ -89,6 +89,14 @@ fn form(studio: &Studio) -> &BindingForm {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    // The list starts with what runs. A search for another action offers it.
+    if selector.starts_with("picker-")
+        && cx.debug_bounds(selector).is_none()
+        && let Some(offer) = cx.debug_bounds("picker-show-every")
+    {
+        cx.simulate_click(offer.center(), Default::default());
+        frame(cx);
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));

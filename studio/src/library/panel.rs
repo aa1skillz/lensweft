@@ -75,11 +75,15 @@ impl Studio {
         } else {
             self.library_aim.is_some()
         };
-        self.library_goes = self
-            .document
-            .editable()
-            .filter(|_| shown && aims)
-            .map(|draft| draft.target_after_selection().key());
+        self.library_goes = match &self.picker {
+            // The popup stands beside its place, which keeps its outline.
+            Some(picker) => picker.place_key(),
+            None => self
+                .document
+                .editable()
+                .filter(|_| shown && aims)
+                .map(|draft| draft.target_after_selection().key()),
+        };
     }
 
     /// Which way the outline of a step to come lies.
@@ -213,7 +217,6 @@ impl Studio {
                     add(this, w, cx);
                 }
             }));
-        let family = theme.tone(icons::family(entry.id));
         let pressed = cx.entity().downgrade();
         button(theme, id)
             .debug_selector(move || row_selector("library", entry))
@@ -242,17 +245,7 @@ impl Studio {
             .px_1()
             .gap(px(8.))
             .when(present, |row| row.bg(rgb(theme.selection)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(metrics::TILE))
-                    .rounded(px(metrics::CONTROL_RADIUS))
-                    .bg(rgb(family.fill))
-                    .child(library_icon(entry).glyph(family.ink)),
-            )
+            .child(action_tile(entry, false, theme))
             .child(
                 row_text(
                     theme,
@@ -339,15 +332,7 @@ impl Studio {
             .border_color(gpui::transparent_black())
             .h(px(TALL))
             .text_color(rgb(theme.muted))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(px(metrics::TILE))
-                    .child(library_icon(entry).glyph(theme.muted)),
-            )
+            .child(action_tile(entry, true, theme))
             .child(row_text(
                 theme,
                 title,

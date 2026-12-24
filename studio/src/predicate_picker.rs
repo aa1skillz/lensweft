@@ -402,8 +402,9 @@ impl Studio {
                             "Set rules for the columns of this table. Nothing runs while you edit.",
                             "Đặt quy tắc cho các cột của bảng này. Không chạy gì khi bạn sửa.",
                         )))
-                        .px_2()
-                        .child(label)
+                        .map(|row| {
+                            picker_list::offer_row(row, operation_id(operation), label, theme)
+                        })
                         .on_click(cx.listener(move |s, _, w, c| {
                             s.begin_native_predicate(&offer, w, c);
                         }))

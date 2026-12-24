@@ -67,7 +67,7 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("review.lwflow");
     let (studio, cx) = workspace(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let edited = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert!(draft.is_dirty() && draft.editor().can_undo());
@@ -213,7 +213,7 @@ fn recent_files_are_bounded_and_revalidated_before_replacing_a_draft(cx: &mut Te
         assert_eq!(s.document.path(), Some(s.recent_workflows[0].as_path()));
         s.recent_workflows[1].clone()
     });
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
     for missing in [false, true] {
         manager_from_workbench(&studio, cx);
@@ -340,7 +340,7 @@ fn workspace_journey_starts_blank_edits_saves_and_reopens_the_real_file(cx: &mut
         assert!(draft.document().body().is_empty());
     });
 
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.run_until_parked();
     let authored = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -387,7 +387,7 @@ fn template_save_and_continue_waits_for_successful_save_as(cx: &mut TestAppConte
     let occupied = dir.path().join("occupied.lwflow");
     let saved = dir.path().join("original-draft.lwflow");
     fs::write(&occupied, "keep exactly").unwrap();
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let original = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.is_dirty() && d.editor().can_undo());
@@ -1355,7 +1355,7 @@ fn manager_search_dirty_cancel_and_save_continue_use_real_open_path(cx: &mut Tes
     let (studio, cx) = workspace(cx);
     cx.simulate_accessibility_activation();
     studio.update(cx, |s, _| s.recent_workflows = paths.to_vec());
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let before = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.is_dirty() && d.editor().can_undo());
@@ -1446,7 +1446,7 @@ fn manager_search_refuses_last_frame_during_live_takeover(cx: &mut TestAppContex
 fn campaign02_manager_direct_create_and_dirty_cancel(cx: &mut TestAppContext) {
     let (studio, cx) = workspace(cx);
     cx.simulate_accessibility_activation();
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.run_until_parked();
     let prepared = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
@@ -1565,7 +1565,7 @@ fn manager_create_keyboard_keeps_search_refusal_and_waits_for_save_as(cx: &mut T
     let (studio, cx) = workspace(cx);
     let folder = tempfile::tempdir().unwrap();
     let saved_path = folder.path().join("previous-draft.lwflow");
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let original = studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert!(draft.is_dirty() && draft.editor().can_undo());
@@ -1640,7 +1640,7 @@ fn manager_browse_recent_dirty_cancel_preserves_exact_row_and_ignores_held_relea
     use std::rc::Rc;
 
     let (studio, cx) = workspace(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.run_until_parked();
 
     // Test-only in-memory Recents: identical basenames and inert paths.
@@ -1948,7 +1948,7 @@ fn manager_find_failed_recent_keeps_exact_painted_path_and_requires_explicit_ret
     assert!(!missing.exists());
 
     let (studio, cx) = workspace(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     studio.update(cx, |s, c| {
         s.locale = Locale::Vi;
         s.apply_theme(true, c);
@@ -2066,7 +2066,7 @@ fn manager_find_failed_recent_opens_only_an_explicit_alternate_chooser(cx: &mut 
     fs::write(&peer, &bytes).unwrap();
     fs::write(&selected, &bytes).unwrap();
     let (studio, cx) = workspace(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, w, c| {
         w.focus(&s.file_trigger, c);
@@ -2186,7 +2186,7 @@ fn manager_find_alternate_open_keeps_failed_row_when_nested_save_as_does_not_com
     fs::write(&occupied, &occupied_bytes).unwrap();
 
     let (studio, cx) = workspace(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.simulate_resize(size(px(352.), px(320.)));
     cx.simulate_accessibility_activation();
     studio.update_in(cx, |s, w, c| {
@@ -2358,7 +2358,7 @@ fn manager_find_in_place_save_journey(cx: &mut TestAppContext, drift: bool) {
     cx.simulate_new_path_selection(|_| Some(path.clone()));
     cx.run_until_parked();
     let prior = fs::read(&path).unwrap();
-    cx.simulate_keystrokes("a enter y enter");
+    cx.simulate_keystrokes("a l o g enter y enter");
     cx.run_until_parked();
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, w, c| {
@@ -2557,7 +2557,7 @@ fn manager_find_pathless_save_as_retains_visit_then_reopens_exact_recent(cx: &mu
         );
         assert!(draft.path().is_none() && s.settings.is_none());
     });
-    cx.simulate_keystrokes("a enter z enter");
+    cx.simulate_keystrokes("a l o g enter z enter");
     cx.run_until_parked();
     let snapshot = |s: &Studio| {
         let d = s.document.editable().unwrap();
@@ -2784,7 +2784,7 @@ fn templates_resources_round_trip_returns_to_its_exact_fresh_opener(cx: &mut Tes
     ] {
         let (studio, cx) = workspace(cx);
         cx.simulate_accessibility_activation();
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_resize(size(px(width), px(height)));
         studio.update(cx, |s, c| {
             s.locale = locale;
@@ -2950,7 +2950,7 @@ fn unfiltered_templates_disclose_real_starter_structure_and_directions_without_e
     ] {
         let (studio, cx) = workspace(cx);
         cx.simulate_accessibility_activation();
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_resize(size(px(width), px(height)));
         studio.update(cx, |s, c| {
             s.locale = locale;
@@ -3091,7 +3091,7 @@ fn manager_explicit_designer_return_focuses_current_step_without_replacing_the_d
         });
         // Use the stock Add Log authoring route to obtain a dirty, selected,
         // pathless draft, without invoking any Save/Open or writing a fixture.
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_accessibility_activation();
         let snapshot = |s: &Studio| {
             let draft = s.document.editable().unwrap();
@@ -3194,7 +3194,7 @@ fn unfiltered_templates_resources_return_restores_details_only_for_the_exact_liv
         (Locale::Vi, true, 352., 320.),
     ] {
         let (studio, cx) = workspace(cx);
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_resize(size(px(width), px(height)));
         studio.update(cx, |s, c| {
             s.locale = locale;
@@ -3460,7 +3460,7 @@ fn compact_unfiltered_template_details_reclaim_aperture_and_keep_exact_trace_foc
     let locale = Locale::Vi;
     let (studio, cx) = workspace(cx);
     cx.simulate_accessibility_activation();
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update(cx, |s, c| {
         s.locale = locale;
@@ -4193,7 +4193,7 @@ fn dirty_template_cancel_restores_exact_starter_and_disclosure_without_replacing
             c.notify();
         });
         settle(cx);
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         settle(cx);
         let (session, before) = cx.update(|w, c| {
             let s = studio.read(c);
@@ -4368,7 +4368,7 @@ fn manager_browse_resume_find_preserves_exact_duplicate_recent_without_opening(
     });
     cx.simulate_resize(size(px(352.), px(320.)));
     settle(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     settle(cx);
     let snapshot = |s: &Studio| {
         let d = s.document.editable().unwrap();
@@ -4564,7 +4564,7 @@ fn templates_manager_back_restores_exact_expanded_shelf_without_replacing_draft(
     ] {
         let (studio, cx) = workspace(cx);
         cx.simulate_accessibility_activation();
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_resize(size(px(width), px(height)));
         studio.update(cx, |s, c| {
             s.locale = locale;
@@ -4703,7 +4703,7 @@ fn welcome_open_refusal_preserves_visit(cx: &mut TestAppContext, refusal: Welcom
     ] {
         let (studio, cx) = workspace(cx);
         cx.simulate_accessibility_activation();
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_resize(size(px(width), px(height)));
         studio.update_in(cx, |s, w, c| {
             s.locale = locale;
@@ -5101,7 +5101,7 @@ fn ordinary_starter_cancel_restores_exact_shelf_opener_after_reflow(cx: &mut Tes
         ),
     ] {
         let (studio, cx) = workspace(cx);
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         cx.simulate_resize(size(px(width), px(height)));
         let snapshot = |s: &Studio| {
             let d = s.document.editable().unwrap();
@@ -5219,7 +5219,7 @@ fn resources_starter_cancel_keeps_trace_opener_and_welcome_back(cx: &mut TestApp
             c.notify();
         });
         repaint_workspace_visit(cx);
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         repaint_workspace_visit(cx);
         let snapshot = |s: &Studio| {
             let draft = s.document.editable().unwrap();
@@ -5837,7 +5837,7 @@ fn manager_find_no_matches_opens_explicit_file_and_restores_cancelled_visit(
     let bytes = Example::Review.draft().unwrap().to_bytes().unwrap();
     fs::write(&selected, &bytes).unwrap();
     let (studio, cx) = workspace(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, w, c| {
         w.focus(&s.file_trigger, c);
@@ -6023,7 +6023,7 @@ fn manager_browse_malformed_open_reports_inline_and_keeps_exact_retry(cx: &mut T
     let (studio, cx) = workspace(cx);
     cx.update(|w, _| w.activate_window());
     cx.simulate_accessibility_activation();
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let snapshot = |s: &Studio| {
         let d = s.document.editable().unwrap();
         assert!(d.path().is_none() && d.is_dirty());
@@ -6153,7 +6153,7 @@ fn manager_browse_saves_exact_current_workflow_without_losing_parked_find(cx: &m
             s.remember_workflow();
             c.notify();
         });
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         repaint_workspace_visit(cx);
         let snapshot = |s: &Studio| {
             let d = s.document.editable().unwrap();

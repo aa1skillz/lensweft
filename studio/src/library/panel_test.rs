@@ -126,7 +126,7 @@ fn the_plus_shows_the_place_and_adds_only_when_pressed(app: &mut TestAppContext)
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert_eq!(s.picker.as_ref().unwrap().target.key(), after);
-        assert_eq!(s.library_goes, None);
+        assert_eq!(s.library_goes, Some(after), "the form still speaks of it");
     });
     assert_eq!(written(&studio, cx), before, "the form is not applied yet");
 }

@@ -1287,7 +1287,7 @@ fn insert_keeps_the_actual_flowchart_gap_and_new_card_in_view(cx: &mut TestAppCo
     test.simulate_click(gap.center(), Default::default());
     draw(test);
     assert!(studio.read_with(test, |s, _| s.picker.is_some()));
-    test.simulate_keystrokes("enter x enter");
+    test.simulate_keystrokes("l o g enter x enter");
     draw(test);
     for _ in 0..2 {
         test.update(|w, c| w.simulate_next_frame(c));

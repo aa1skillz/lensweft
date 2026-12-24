@@ -6,9 +6,80 @@ pub(in crate::studio) const SHOW_ALL: Msg = Msg::Source(
     "Show actions that can't run yet",
     "Hiện cả hành động chưa chạy được",
 );
+pub(in crate::studio) const SHOW_ANYWAY: Msg = Msg::Source("Show anyway", "Vẫn hiện");
 pub(in crate::studio) const EDIT_ONLY: Msg =
     Msg::Source("Can add · Cannot run yet", "Thêm được · Chưa chạy được");
 pub(in crate::studio) const LOCKED: Msg = Msg::Source("Cannot add yet", "Chưa thể thêm");
+
+/// The drawing of an action on the ground of its family.
+pub(in crate::studio) fn action_tile(entry: &Entry, quiet: bool, theme: Theme) -> Div {
+    let family = theme.tone(icons::family(entry.id));
+    tile_ground()
+        .when(!quiet, |tile| tile.bg(rgb(family.fill)))
+        .child(library_icon(entry).glyph(if quiet { theme.muted } else { family.ink }))
+}
+
+/// The same drawing for a table step, which has no row in the catalog list.
+pub(in crate::studio) fn step_tile(id: &str, theme: Theme) -> Div {
+    let family = theme.tone(icons::family(id));
+    tile_ground()
+        .bg(rgb(family.fill))
+        .child(icons::glyph(id).unwrap_or(Icon::Actions).glyph(family.ink))
+}
+
+fn tile_ground() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(metrics::TILE))
+        .rounded(px(metrics::CONTROL_RADIUS))
+}
+
+/// An action that can be added and that a run knows.
+pub(in crate::studio) fn runs(entry: &Entry) -> bool {
+    entry.can_insert() && RunSupport::of(entry).runs()
+}
+
+/// What a list of actions shows, in the Actions panel and in the Add popup:
+/// those that run, the everyday ones first while there is nothing to look for,
+/// and those with the words in their name first when there is.
+pub(in crate::studio) fn listed(
+    mut entries: Vec<&'static Entry>,
+    show_all: bool,
+    whole: bool,
+    query: &str,
+    locale: Locale,
+) -> Vec<&'static Entry> {
+    entries.retain(|entry| show_all || runs(entry));
+    let words = fold_search(query.trim());
+    if words.is_empty() {
+        if whole && !show_all {
+            entries.sort_by_key(|entry| browse_rank(entry));
+        }
+        return entries;
+    }
+    let named = |entry: &Entry| {
+        let title = fold_search(locale.label(entry.title));
+        match title.find(&words) {
+            Some(0) => 0,
+            Some(_) => 1,
+            None => 2,
+        }
+    };
+    // A family stays in one piece, at the place of its best match.
+    let mut best = [2; 9];
+    for entry in &entries {
+        let family = &mut best[entry.group as usize];
+        *family = named(entry).min(*family);
+    }
+    entries.sort_by_cached_key(|entry| {
+        let family = entry.group as usize;
+        (best[family], family, named(entry))
+    });
+    entries
+}
 
 /// Presentation only. Neither ordering nor a matching type grants execution.
 pub(in crate::studio) fn browse_rank(entry: &Entry) -> (u8, u8) {

@@ -24,8 +24,15 @@ fn repaint(cx: &mut VisualTestContext) {
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     // The list starts with what runs. A search for another action offers it.
-    let offer = "library-show-view-only";
-    if selector.starts_with("library-") && selector != offer && cx.debug_bounds(selector).is_none()
+    let picker = selector.starts_with("picker-");
+    let offer = if picker {
+        "picker-show-every"
+    } else {
+        "library-show-view-only"
+    };
+    if (picker || selector.starts_with("library-"))
+        && selector != offer
+        && cx.debug_bounds(selector).is_none()
     {
         let offer = cx
             .debug_bounds(offer)

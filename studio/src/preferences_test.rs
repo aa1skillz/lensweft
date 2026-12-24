@@ -273,7 +273,7 @@ fn locked_stale_and_interrupted_writers_preserve_destination() {
 #[gpui::test]
 fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     for (key, orientation) in [
         ("alt-1", Orientation::Vertical),
         ("alt-2", Orientation::Horizontal),
@@ -332,7 +332,7 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
 fn forced_inspector_during_ime_keeps_closed_preference(cx: &mut TestAppContext) {
     use gpui::EntityInputHandler;
     let (s, cx) = setup(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     let input = cx.update(|w, c| {
         s.update(c, |s, c| {
             s.toggle_panel(Panel::Properties, w, c);
@@ -946,7 +946,9 @@ fn the_theme_follows_the_system_until_a_person_chooses(cx: &mut TestAppContext) 
 #[gpui::test]
 fn an_open_field_takes_over_the_system_theme_and_keeps_its_text(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a");
+    cx.simulate_input("log");
+    cx.simulate_keystrokes("enter x enter");
     cx.update(|w, c| s.update(c, |s, c| s.edit_message(w, c)));
     cx.simulate_input("Half typed");
     let input = s.read_with(cx, |s, _| s.property.as_ref().unwrap().input.clone());

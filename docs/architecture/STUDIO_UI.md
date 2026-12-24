@@ -146,12 +146,10 @@ dates, variables and loops ahead of specialist operations. In the picker, promot
 steps that accept the preceding step’s output type. Suggestions never bind a value.
 Keep the catalog identity, version and existing form for every result.
 
-**Browse or type.** In Add action, search starts across the catalog, including
-unavailable items. Choosing a family also reveals its whole range. A checked filter
-is an explicit restriction. Clear it to widen the list without losing the query. One family name
-and chevron open one menu. Language belongs in Settings. Keep the action icon,
-name and availability wording consistent in both places. The panel uses compact
-rows for browsing and the picker gives each result a second line.
+**Browse or type.** A chosen family is an explicit restriction: when the words fit
+only actions of other families, the list offers to search all of them and keeps the
+words. Language belongs in Settings. Keep the action icon, name and availability
+wording consistent in the Actions panel and in the Add popup.
 
 **The Actions panel** is one search field, one filter button and one list. A row is
 36 DIP: the icon in its family colour and the name. One press chooses a row, two or
@@ -166,6 +164,21 @@ holds the families that have something to show and one switch, “Show actions t
 can’t run yet”, off at first. When a search also fits actions that cannot run, the
 end of the list offers that switch. Never say that a word is unknown to the app:
 search reads the aliases of the catalog.
+
+**The Add popup** (`picker_list.rs`) is the same list at one place: the place in
+words, the search field, the filter button of the panel and 36 DIP rows of one line
+under the names of their families. The switch for actions that cannot run is one and
+the same in both. Words in the name of an action come before words in its family. The
+popup stands beside the outline of the step to come, at the right, at the left, or
+under or over it, and never on it unless the window has no room; then the ring stays
+in view. It has no Cancel: Escape and a press outside close it. A form that follows
+keeps its Cancel. Down and Up walk from the field through the
+offers and the list and back. Enter in the field takes the marked row, and nothing when no
+row is marked. A form that follows stands beside the same
+place.
+
+**An empty flowchart** (`empty_workflow.rs`) asks what comes first and offers only
+actions that run. The logo stands there, and on no other canvas.
 
 **Explain limits in words.** “Can add · Cannot run yet” means the step can be
 configured and saved. Properties repeats the limitation after insertion.

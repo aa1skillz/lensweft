@@ -116,6 +116,8 @@ mod loop_test;
 mod picker_action_preview;
 #[path = "picker_family.rs"]
 mod picker_family;
+#[path = "picker_list.rs"]
+mod picker_list;
 #[path = "picker_result_paging.rs"]
 mod picker_result_paging;
 #[path = "picker_typed_if.rs"]
@@ -258,8 +260,6 @@ actions!(
         ApplyMessage,
         ChooseResult,
         ActivateChoice,
-        NextGroup,
-        SwitchLanguage,
         Submit,
         Dismiss,
         Undo,
@@ -353,10 +353,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", Submit, Some("PickerCommit")),
         KeyBinding::new("enter", Dismiss, Some("PickerCancel")),
         KeyBinding::new("space", Dismiss, Some("PickerCancel")),
-        KeyBinding::new("enter", NextGroup, Some("PickerGroup")),
-        KeyBinding::new("space", NextGroup, Some("PickerGroup")),
-        KeyBinding::new("enter", SwitchLanguage, Some("PickerLanguage")),
-        KeyBinding::new("space", SwitchLanguage, Some("PickerLanguage")),
         KeyBinding::new("enter", ChooseResult, Some("ActionSearch > Input")),
         KeyBinding::new("ctrl-enter", Submit, Some("SharedFieldEdit")),
         KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
@@ -670,18 +666,16 @@ impl Phase {
 
 struct Picker {
     target: Target,
-    anchor: Point<Pixels>,
     restore_focus: Option<FocusHandle>,
     restore_panel: Option<Panel>,
     phase: Phase,
     results: HashMap<(&'static str, u32), FocusHandle>,
     results_scroll: ScrollHandle,
-    passive_results: FocusHandle,
     filter: Filter,
-    language: FocusHandle,
     group: FocusHandle,
     family_menu_open: bool,
-    authorable_only: bool,
+    /// Also the actions that cannot run yet, as in the Actions panel.
+    show_all: bool,
     action_preview: Option<Rc<picker_action_preview::ActionPreview>>,
     configuration_return: Option<Rc<picker_search_navigation::ConfigurationReturn>>,
     saved_table:
@@ -700,7 +694,7 @@ struct Picker {
     predicate_offer_focus: [FocusHandle; 2],
     predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 2]>,
     preview_edit_search: FocusHandle,
-    show_view_only: FocusHandle,
+    show_every: FocusHandle,
     widen_search: FocusHandle,
     standalone_repair: Option<draft_test::StandaloneRepairReturn>,
     run_repair: Option<in_memory_run::RepairOrigin>,
@@ -774,24 +768,6 @@ impl Picker {
 
     fn result_focus(&self, entry: &Entry) -> &FocusHandle {
         &self.results[&(entry.id, entry.version)]
-    }
-
-    fn search_results(&self, cx: &App) -> Vec<&'static Entry> {
-        let mut results = self.filter.results(self.value(cx));
-        if self.authorable_only {
-            results.retain(|entry| entry.can_insert());
-        }
-        // Preserve the established default choice and keyboard order when new
-        // insert-only System offers are added to the grouped Library catalog.
-        results.sort_by_key(|entry| {
-            matches!(
-                entry.id,
-                crate::catalog::BUSINESS_ID
-                    | crate::catalog::ENVIRONMENT_ID
-                    | crate::catalog::NOTIFY_ID
-            )
-        });
-        results
     }
 
     fn available(&self, cx: &App) -> Option<&'static Entry> {
@@ -1628,7 +1604,6 @@ impl Studio {
     fn open_picker(
         &mut self,
         target: Target,
-        position: Point<Pixels>,
         restore_focus: Option<FocusHandle>,
         search: bool,
         window: &mut Window,
@@ -1660,7 +1635,6 @@ impl Studio {
         window.focus(&phase.focus_handle(cx), cx);
         self.picker = Some(Picker {
             target,
-            anchor: position + point(px(10.), px(8.)),
             restore_focus,
             restore_panel,
             phase,
@@ -1670,15 +1644,13 @@ impl Studio {
                 .map(|&id| (id, cx.focus_handle().tab_stop(true)))
                 .collect(),
             results_scroll: ScrollHandle::new(),
-            passive_results: cx.focus_handle().tab_stop(true),
             filter: Filter {
                 locale: self.locale,
                 ..Filter::default()
             },
-            language: cx.focus_handle().tab_stop(true),
             group: cx.focus_handle().tab_stop(true),
             family_menu_open: false,
-            authorable_only: false,
+            show_all: self.library_show_all,
             action_preview: None,
             configuration_return: None,
             saved_table: None,
@@ -1698,7 +1670,7 @@ impl Studio {
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
             preview_edit_search: cx.focus_handle().tab_stop(true),
-            show_view_only: cx.focus_handle().tab_stop(true),
+            show_every: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
             standalone_repair: None,
             run_repair: None,
@@ -1852,17 +1824,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let position = self.insertion_position(&target);
-        self.open_picker(target, position, focused, true, window, cx);
-    }
-
-    fn insertion_position(&self, target: &Target) -> Point<Pixels> {
-        self.canvas_controls
-            .borrow()
-            .get(&target.key())
-            .map(|control| control.bounds.get().bottom_left())
-            .filter(|position| self.clear_view().contains(position))
-            .unwrap_or_else(|| self.clear_view().center())
+        self.open_picker(target, focused, true, window, cx);
     }
 
     fn choose_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2214,56 +2176,8 @@ impl Studio {
             }
             let mut controls = match &picker.phase {
                 Phase::Search(search) => {
-                    let mut controls = vec![
-                        search.focus_handle(cx),
-                        picker.group.clone(),
-                        picker.language.clone(),
-                    ];
-                    controls.extend(
-                        picker
-                            .typed_if
-                            .focus
-                            .iter()
-                            .filter(|f| f.is_rendered(window))
-                            .cloned(),
-                    );
-                    if picker.table_choice_focus.is_rendered(window) {
-                        controls.push(picker.table_choice_focus.clone());
-                    }
-                    if picker.sort_offer_focus.is_rendered(window) {
-                        controls.push(picker.sort_offer_focus.clone());
-                    }
-                    controls.extend(
-                        picker
-                            .predicate_offer_focus
-                            .iter()
-                            .chain(&picker.grouping_offer_focus)
-                            .filter(|focus| focus.is_rendered(window))
-                            .cloned(),
-                    );
-                    for entry in picker
-                        .search_results(cx)
-                        .into_iter()
-                        .filter(|e| e.can_insert())
-                    {
-                        if !picker.typed_if.focus[0].is_rendered(window) {
-                            controls.push(picker.result_focus(entry).clone());
-                        }
-                    }
-                    if picker_result_paging::scrollable_passive_results(&picker.search_results(cx))
-                        && picker.passive_results.is_rendered(window)
-                    {
-                        controls.push(picker.passive_results.clone());
-                    }
-                    if picker.view_only_results_hidden(cx)
-                        && picker.show_view_only.is_rendered(window)
-                    {
-                        controls.push(picker.show_view_only.clone());
-                    } else if picker.has_search_recovery(cx)
-                        && picker.widen_search.is_rendered(window)
-                    {
-                        controls.push(picker.widen_search.clone());
-                    }
+                    let mut controls = vec![search.focus_handle(cx), picker.group.clone()];
+                    controls.extend(picker.search_stops(window, cx));
                     controls
                 }
                 Phase::Configure(_, input) => vec![input.focus_handle(cx)],
@@ -2273,18 +2187,20 @@ impl Studio {
             if let Some(focus) = self.configuration_back_focus(window, cx) {
                 controls.push(focus);
             }
-            controls.push(picker.cancel.clone());
-            if !picker.searching() && picker.offers_commit() {
-                controls.push(picker.submit.clone());
+            if !picker.searching() {
+                controls.push(picker.cancel.clone());
+                if picker.offers_commit() {
+                    controls.push(picker.submit.clone());
+                }
             }
             cycle(&controls.iter().collect::<Vec<_>>(), window, cx);
             if picker.searching() {
-                if let Some(index) = picker
-                    .search_results(cx)
+                let results = picker.search_results(cx);
+                if let Some(index) = results
                     .iter()
                     .position(|e| e.can_insert() && picker.result_focus(e).is_focused(window))
                 {
-                    picker.results_scroll.scroll_to_item(index);
+                    self.reveal_picker_result(picker, &results, index);
                     cx.notify();
                 }
             } else if let Phase::Bindings(form) = &picker.phase {
@@ -3801,18 +3717,15 @@ impl Studio {
                         .child(self.locale.label(add))
                 }
             })
-            .on_click(
-                cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    this.open_picker(
-                        click_target.clone(),
-                        event.position(),
-                        Some(control.focus.clone()),
-                        true,
-                        window,
-                        cx,
-                    );
-                }),
-            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_picker(
+                    click_target.clone(),
+                    Some(control.focus.clone()),
+                    true,
+                    window,
+                    cx,
+                );
+            }))
     }
 
     fn node_button(
@@ -4779,148 +4692,6 @@ impl Studio {
             .children(self.empty_workflow_hint(draft, shell, theme, cx))
     }
 
-    fn search_results(&self, picker: &Picker, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let locale = picker.filter.locale;
-        let results = picker.search_results(cx);
-        let passive = picker_result_paging::scrollable_passive_results(&results);
-        let mut body = div()
-            .id("picker-results")
-            .debug_selector(|| "picker-search-aperture".into())
-            .track_scroll(&picker.results_scroll)
-            .flex()
-            .flex_col()
-            .gap_2()
-            // The available compact height, not the result count, decides
-            // whether these rows need to scroll. Preserve the >4-row cap.
-            .when(!results.is_empty(), |list| {
-                list.min_h_0().overflow_y_scroll()
-            })
-            .when(results.len() > 4, |list| list.h(px(172.)))
-            .when(passive, |list| {
-                list.track_focus(&picker.passive_results)
-                    .role(Role::List)
-                    .aria_label(locale.label(Msg::Source("View-only results", "Kết quả chỉ xem")))
-                    .aria_keyshortcuts("PageUp PageDown Home End")
-                    .focus_visible(move |style| theme.focus_ring(style))
-            });
-        if results.is_empty() {
-            if let Some(recovery) = self.picker_search_recovery(picker, theme, cx) {
-                return body.child(recovery);
-            }
-            return body.child(
-                div()
-                    .text_color(rgb(theme.muted))
-                    .child(locale.label(Msg::NoMatchingActions)),
-            );
-        }
-        let paged = results.len() > 4
-            && results
-                .iter()
-                .filter(|row| row.can_insert())
-                .nth(1)
-                .is_some();
-        for entry in results {
-            let title = locale.label(entry.title);
-            let group = locale.label(entry.group.labels());
-            if entry.can_insert() {
-                let icon = library::library_icon(entry);
-                let offer = picker_action_preview::ActionPreview::offer(self, picker, entry, cx);
-                let mut row = div().flex().items_center().min_w_0().flex_none().h(px(46.));
-                let mut choice = button(theme, (entry.id, entry.version * 2))
-                    .debug_selector(move || library::row_selector("picker", entry))
-                    .flex_1()
-                    .min_w_0()
-                    .key_context("ActivateChoice")
-                    .track_focus(picker.result_focus(entry))
-                    .px_2()
-                    .h(px(46.))
-                    .aria_label(format!("{title}, {group}"))
-                    .when(paged, |choice| choice.aria_keyshortcuts("PageUp PageDown"))
-                    .child(icon.glyph(theme.accent))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(div().truncate().child(title))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(group),
-                            ),
-                    )
-                    .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
-                        this.choose_entry(entry, w, cx)
-                    }))
-                    .on_click(cx.listener(move |this, _, w, cx| this.choose_entry(entry, w, cx)));
-                if let Some(offer) = offer {
-                    let inspect =
-                        locale.label(Msg::Source("Inspect action fields", "Xem trường hành động"));
-                    let key_offer = offer.clone();
-                    choice = choice
-                        .aria_keyshortcuts(if paged { "F1 PageUp PageDown" } else { "F1" })
-                        .aria_description(inspect)
-                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, c| {
-                            if !event.is_held
-                                && event.keystroke.key == "f1"
-                                && !event.keystroke.modifiers.modified()
-                                && this.open_picker_action_preview(&key_offer, w, c)
-                            {
-                                w.prevent_default();
-                                c.stop_propagation();
-                            }
-                        }));
-                    row = row.child(choice).child(
-                        button(theme, (entry.id, entry.version * 2 + 1))
-                            .debug_selector(move || library::row_selector("picker-fields", entry))
-                            .tab_stop(false)
-                            .justify_center()
-                            .w(px(metrics::BUTTON))
-                            .aria_label(format!("{inspect}: {title}"))
-                            .child(Icon::Info.glyph(theme.accent).size(px(14.)))
-                            .on_click(cx.listener(move |this, _, w, c| {
-                                this.open_picker_action_preview(&offer, w, c);
-                            })),
-                    );
-                } else {
-                    row = row.child(choice);
-                }
-                body = body.child(row);
-            } else {
-                let view_only = locale.label(Msg::ViewOnly);
-                let reason = locale.label(Msg::Source(
-                    "Catalog reference only. You cannot add or configure this action in Studio.",
-                    "Chỉ để tham khảo. Không thể thêm hoặc cấu hình hành động này trong Studio.",
-                ));
-                body = body.child(
-                    div()
-                        .id(gpui::SharedString::from(format!(
-                            "picker-passive-row-{}@{}",
-                            entry.id, entry.version
-                        )))
-                        .flex_none()
-                        .px_2()
-                        .text_color(rgb(theme.muted))
-                        // Passive rows remain non-interactive even in mixed
-                        // results; expose the same reason by pointer and AX.
-                        .role(if passive { Role::ListItem } else { Role::Label })
-                        .aria_label(format!("{title} · {group} · {view_only}"))
-                        .aria_description(reason)
-                        .tooltip(commands::tip(theme, reason))
-                        .child(title)
-                        .child(
-                            div()
-                                .text_size(px(metrics::CAPTION))
-                                .child(format!("{group} · {view_only}")),
-                        ),
-                );
-            }
-        }
-        body
-    }
-
     fn picker(
         &self,
         picker: &Picker,
@@ -4989,18 +4760,8 @@ impl Studio {
             _ => None,
         };
         let commit = batch_label.as_deref().unwrap_or(commit).to_owned();
-        let back_to_library = searching
-            && picker.restore_panel == Some(Panel::Actions)
-            && !self.outline
-            && self.show_panel(Panel::Actions, window)
-            && picker
-                .restore_focus
-                .as_ref()
-                .is_some_and(|focus| focus.is_rendered(window));
         let cancel = if batch_label.is_some() {
             locale.label(Msg::CancelEscape)
-        } else if back_to_library {
-            locale.label(Msg::Source("Back to Library", "Về thư viện"))
         } else if preview.is_some() {
             locale.label(Msg::Back)
         } else {
@@ -5015,11 +4776,40 @@ impl Studio {
         let wide_sheet =
             edit_all_width.is_some() && viewport.width >= px(900.) && viewport.height >= px(540.);
         let sheet_width = if wide_sheet {
-            edit_all_width.unwrap_or(px(364.))
+            edit_all_width.unwrap_or(px(picker_list::FORM))
         } else {
-            px(364.)
+            px(picker_list::FORM)
         };
         let field_cap = if wide_sheet { px(420.) } else { px(264.) };
+        let spot = self.picker_spot(picker, window);
+        let (width, height) = if edit_all_width.is_none() {
+            (spot.room.width, spot.room.height)
+        } else {
+            (
+                (viewport.width - margin).clamp(px(0.), sheet_width),
+                (viewport.height - margin).max(px(0.)),
+            )
+        };
+        let place = self.picker_place(&picker.target, locale);
+        // Steps that this place and these words can take beside the actions.
+        let offers = (typed_if.is_some()
+            || table_choice.is_some()
+            || sort_offer.is_some()
+            || !predicate_offers.is_empty()
+            || !grouping_offers.is_empty())
+        .then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .px_2()
+                .pt_1()
+                .children(typed_if)
+                .children(table_choice)
+                .children(sort_offer)
+                .children(predicate_offers)
+                .children(grouping_offers)
+        });
         let form = div()
             .id("insert-picker")
             .debug_selector(|| "insert-picker".into())
@@ -5046,14 +4836,27 @@ impl Studio {
             .occlude()
             .flex()
             .flex_col()
-            .w((viewport.width - margin).clamp(px(0.), sheet_width))
-            .max_h((viewport.height - margin).max(px(0.)))
+            .w(width)
+            .max_h(height)
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::DIALOG_RADIUS))
-            .border_1()
-            .border_color(rgb(theme.border))
-            .shadow_lg()
-            .child(
+            .shadow(theme.lifted())
+            .child(if searching {
+                // One line: where the step goes.
+                div()
+                    .flex_none()
+                    .px_3()
+                    .pt_3()
+                    .pb_2()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(
+                        div()
+                            .id("picker-place")
+                            .truncate()
+                            .tooltip(commands::tip(theme, &place))
+                            .child(place),
+                    )
+            } else {
                 div()
                     .flex_none()
                     .px_3()
@@ -5072,10 +4875,10 @@ impl Studio {
                             div()
                                 .text_size(px(metrics::CAPTION))
                                 .text_color(rgb(theme.muted))
-                                .child(picker.target.description(locale)),
+                                .child(place),
                         )
-                    }),
-            )
+                    })
+            })
             .when(searching, |form| {
                 form.child(
                     div()
@@ -5083,45 +4886,31 @@ impl Studio {
                         .flex_col()
                         .min_h_0()
                         .debug_selector(|| "picker-search-body".into())
-                        .gap_2()
-                        .p_3()
                         .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
-                            if s.scroll_passive_picker_results(event, w, c) {
-                                return;
-                            }
                             match event.keystroke.key.as_str() {
                                 "pageup" | "pagedown" => s.page_picker_result(event, w, c),
-                                "up" => s.return_to_picker_search(event, w, c),
+                                "up" | "down" if event.keystroke.modifiers.modified() => {
+                                    s.return_to_picker_search(event, w, c)
+                                }
+                                "up" | "down" => s.step_picker_result(event, w, c),
                                 _ => {}
                             }
                         }))
-                        .child(div().flex_none().child(picker.field(theme)))
                         .child(
                             div()
                                 .flex()
                                 .flex_none()
+                                .items_center()
                                 .debug_selector(|| "picker-search-controls".into())
-                                .gap_2()
-                                .child(self.picker_family_controls(picker, theme, cx))
-                                .child(
-                                    button(theme, "picker-language")
-                                        .track_focus(&picker.language)
-                                        .px_2()
-                                        .aria_label(locale.label(Msg::PickerSwitchLanguage))
-                                        .child(locale.label(Msg::SwitchLanguage))
-                                        .key_context("PickerLanguage")
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(SwitchLanguage), cx)
-                                        }),
-                                ),
+                                .gap_1()
+                                .px_3()
+                                .pb_1()
+                                .child(div().flex_1().min_w_0().child(picker.field(theme)))
+                                .child(self.picker_family_controls(picker, theme, cx)),
                         )
-                        .children(typed_if)
-                        .children(table_choice)
-                        .children(sort_offer)
-                        .children(predicate_offers)
-                        .children(grouping_offers)
+                        .children(offers)
                         .when(show_regular_results, |search| {
-                            search.child(self.search_results(picker, theme, cx))
+                            search.child(self.picker_results(picker, theme, window, cx))
                         }),
                 )
             })
@@ -5195,85 +4984,90 @@ impl Studio {
                         .child(error),
                 )
             })
-            .child(
-                ui::dialog::footer()
-                    .px_3()
-                    .py_2()
-                    .border_t_1()
-                    .border_color(rgb(theme.border))
-                    .when(preview.is_some(), |footer| {
-                        footer.child(self.picker_preview_edit_search(picker, theme, cx))
-                    })
-                    .when_some(
-                        self.configuration_back_button(picker, theme, cx),
-                        |footer, back| footer.child(back),
-                    )
-                    .child(
-                        crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
-                            .debug_selector(|| "cancel-insert".into())
-                            .key_context("PickerCancel")
-                            .track_focus(&picker.cancel)
-                            .px_3()
-                            .aria_label(cancel)
-                            .child(cancel)
-                            .on_click(cx.listener({
-                                let painted = picker.cancel.clone();
-                                move |this, _, window, cx| {
-                                    if this.picker.as_ref().is_some_and(|current| {
-                                        current.cancel == painted && painted.is_rendered(window)
-                                    }) && !this.dismiss_picker_action_preview(window, cx)
-                                    {
-                                        this.cancel_picker(window, cx);
+            // Escape and a press outside close the search.
+            .when(!searching, |form| {
+                form.child(
+                    ui::dialog::footer()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(rgb(theme.border))
+                        .when(preview.is_some(), |footer| {
+                            footer.child(self.picker_preview_edit_search(picker, theme, cx))
+                        })
+                        .when_some(
+                            self.configuration_back_button(picker, theme, cx),
+                            |footer, back| footer.child(back),
+                        )
+                        .child(
+                            crate::ui::dialog::secondary(theme, button(theme, "cancel-insert"))
+                                .debug_selector(|| "cancel-insert".into())
+                                .key_context("PickerCancel")
+                                .track_focus(&picker.cancel)
+                                .px_3()
+                                .aria_label(cancel)
+                                .child(cancel)
+                                .on_click(cx.listener({
+                                    let painted = picker.cancel.clone();
+                                    move |this, _, window, cx| {
+                                        if this.picker.as_ref().is_some_and(|current| {
+                                            current.cancel == painted && painted.is_rendered(window)
+                                        }) && !this.dismiss_picker_action_preview(window, cx)
+                                        {
+                                            this.cancel_picker(window, cx);
+                                        }
                                     }
-                                }
-                            })),
-                    )
-                    .when_some(sort, |footer, sort| {
-                        footer.child(crate::ui::dialog::primary_with_hover(
-                            theme,
-                            self.native_sort_submit_button(picker, sort, theme, cx),
-                        ))
-                    })
-                    .when_some(predicate, |footer, predicate| {
-                        footer.child(crate::ui::dialog::primary_with_hover(
-                            theme,
-                            self.native_predicate_submit_button(picker, predicate, theme, cx),
-                        ))
-                    })
-                    .when_some(picker.join.as_ref(), |footer, join| {
-                        footer.child(crate::ui::dialog::primary_with_hover(
-                            theme,
-                            self.join_submit(picker, join, theme, cx),
-                        ))
-                    })
-                    .when_some(grouping, |footer, grouping| {
-                        footer.child(crate::ui::dialog::primary_with_hover(
-                            theme,
-                            self.native_grouping_submit(picker, grouping, theme, cx),
-                        ))
-                    })
-                    .when(
-                        !searching
-                            && !picker.authorizing_tabular_insert()
-                            && picker.offers_commit(),
-                        |footer| {
-                            footer.child(
-                                crate::ui::dialog::primary(
-                                    theme,
-                                    button_base(theme, "commit-insert"),
+                                })),
+                        )
+                        .when_some(sort, |footer, sort| {
+                            footer.child(crate::ui::dialog::primary_with_hover(
+                                theme,
+                                self.native_sort_submit_button(picker, sort, theme, cx),
+                            ))
+                        })
+                        .when_some(predicate, |footer, predicate| {
+                            footer.child(crate::ui::dialog::primary_with_hover(
+                                theme,
+                                self.native_predicate_submit_button(picker, predicate, theme, cx),
+                            ))
+                        })
+                        .when_some(picker.join.as_ref(), |footer, join| {
+                            footer.child(crate::ui::dialog::primary_with_hover(
+                                theme,
+                                self.join_submit(picker, join, theme, cx),
+                            ))
+                        })
+                        .when_some(grouping, |footer, grouping| {
+                            footer.child(crate::ui::dialog::primary_with_hover(
+                                theme,
+                                self.native_grouping_submit(picker, grouping, theme, cx),
+                            ))
+                        })
+                        .when(
+                            !searching
+                                && !picker.authorizing_tabular_insert()
+                                && picker.offers_commit(),
+                            |footer| {
+                                footer.child(
+                                    crate::ui::dialog::primary(
+                                        theme,
+                                        button_base(theme, "commit-insert"),
+                                    )
+                                    .debug_selector(|| "commit-insert".into())
+                                    .key_context("PickerCommit")
+                                    .track_focus(&picker.submit)
+                                    .aria_label(commit.clone())
+                                    .child(commit)
+                                    .on_click(
+                                        |_, window, cx| {
+                                            window.dispatch_action(Box::new(Submit), cx)
+                                        },
+                                    ),
                                 )
-                                .debug_selector(|| "commit-insert".into())
-                                .key_context("PickerCommit")
-                                .track_focus(&picker.submit)
-                                .aria_label(commit.clone())
-                                .child(commit)
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(Submit), cx)
-                                }),
-                            )
-                        },
-                    ),
-            );
+                            },
+                        ),
+                )
+            });
         div()
             .absolute()
             .inset_0()
@@ -5311,9 +5105,11 @@ impl Studio {
                     div()
                         .absolute()
                         .inset_0()
+                        .child(self.follow_place(spot, cx))
                         .child(
                             anchored()
-                                .position(picker.anchor)
+                                .anchor(spot.corner)
+                                .position(spot.at)
                                 .snap_to_window_with_margin(px(metrics::SPACE_12))
                                 .child(form),
                         )
@@ -5532,19 +5328,6 @@ impl Studio {
             }))
             .on_action(cx.listener(|this, _: &InsertAfter, window, cx| {
                 this.execute(Cmd::Insert, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &NextGroup, _, cx| {
-                if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
-                    picker.filter.next_group();
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SwitchLanguage, _, cx| {
-                if let Some(picker) = this.picker.as_mut().filter(|p| p.searching()) {
-                    this.locale = picker.filter.locale.next();
-                    picker.filter.locale = this.locale;
-                    cx.notify();
-                }
             }))
             .on_action(
                 cx.listener(|this, _: &ChooseResult, window, cx| this.choose_result(window, cx)),

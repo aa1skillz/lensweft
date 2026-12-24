@@ -268,8 +268,7 @@ impl Studio {
                     "Choose how to sort the columns of this table. Nothing runs while you edit.",
                     "Chọn cách sắp xếp các cột của bảng này. Không chạy gì khi bạn sửa.",
                 )))
-                .px_2()
-                .child(title)
+                .map(|row| picker_list::offer_row(row, "data.sort", title, theme))
                 .on_action(cx.listener(move |studio, _: &ActivateChoice, w, c| {
                     studio.begin_native_sort(&keyboard, w, c);
                 }))

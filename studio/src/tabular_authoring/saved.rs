@@ -360,14 +360,7 @@ impl Studio {
                 for table in &tables {
                     s.recall_columns(table, Some(&selected));
                 }
-                s.open_picker(
-                    after,
-                    point(px(0.), px(0.)),
-                    Some(s.edit_all_focus.clone()),
-                    true,
-                    w,
-                    c,
-                );
+                s.open_picker(after, Some(s.edit_all_focus.clone()), true, w, c);
                 let Some(picker) = s.picker.as_mut() else {
                     return;
                 };

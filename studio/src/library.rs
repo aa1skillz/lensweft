@@ -1,7 +1,7 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
 use crate::catalog::{Msg, fold_search};
-pub(super) use families::Families;
+pub(super) use families::{EVERY_ACTION, Families, FilterView, check};
 use std::hash::{Hash, Hasher};
 
 #[path = "library/families.rs"]
@@ -203,7 +203,7 @@ impl EmptyLibraryAction {
                 Msg::Source("Search all families", "Tìm trong mọi nhóm")
             }
             Self::ClearQuery => Msg::Source("Clear search", "Xóa nội dung tìm kiếm"),
-            Self::ShowViewOnly => Msg::Source("Show anyway", "Vẫn hiện"),
+            Self::ShowViewOnly => SHOW_ANYWAY,
         })
     }
 
@@ -342,16 +342,17 @@ impl Studio {
     }
 
     pub(super) fn library_results(&self, cx: &App) -> Vec<&'static Entry> {
-        let mut entries = self.library_catalog_results(cx);
-        entries.retain(|entry| self.library_shows(entry));
-        if self.library_runs_only() && self.library_can_fold(cx) {
-            entries.sort_by_key(|entry| browse_rank(entry));
-        }
-        entries
+        listed(
+            self.library_catalog_results(cx),
+            self.library_show_all,
+            self.library_family().is_none(),
+            self.library_search.value(cx),
+            self.locale,
+        )
     }
 
     pub(super) fn library_shows(&self, entry: &Entry) -> bool {
-        self.library_show_all || (entry.can_insert() && RunSupport::of(entry).runs())
+        self.library_show_all || runs(entry)
     }
 
     // Headings and view-only entries take up scroll slots, but neither
@@ -815,12 +816,20 @@ impl Studio {
                 return;
             }
         };
-        let position = self.insertion_position(&target);
-        // Both pointer and keyboard paths stage the existing form. Only Submit
-        // dispatches InsertAction, after validation against the captured slot.
+        self.stage_entry(entry, target, window, cx);
+    }
+
+    /// Both pointer and keyboard paths stage the existing form. Only Submit
+    /// dispatches InsertAction, after validation against the captured slot.
+    pub(super) fn stage_entry(
+        &mut self,
+        entry: &'static Entry,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_picker(
             target,
-            position,
             window.focused(cx),
             entry.uses_binding_form() || entry.is_loop(),
             window,

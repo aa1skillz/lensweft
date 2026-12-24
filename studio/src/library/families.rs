@@ -6,7 +6,106 @@ use crate::studio::picker_family::{category_id, choices};
 use herogpui_components::{Dropdown, DropdownPlacement, MenuItem, SelectionMode};
 
 /// The one row of the filter menu that is not a family.
-const EVERY_ACTION: &str = "every-action";
+pub(in crate::studio) const EVERY_ACTION: &str = "every-action";
+
+/// What a filter menu leaves in its list. The Actions panel and the Add popup
+/// have the same button and the same rows.
+pub(in crate::studio) struct FilterView<'a> {
+    pub(in crate::studio) locale: Locale,
+    pub(in crate::studio) only: Option<Group>,
+    pub(in crate::studio) show_all: bool,
+    pub(in crate::studio) open: bool,
+    pub(in crate::studio) focus: &'a FocusHandle,
+}
+
+impl FilterView<'_> {
+    fn name(&self, group: Option<Group>) -> &'static str {
+        self.locale
+            .label(group.map_or(Msg::Source("All actions", "Mọi hành động"), Group::labels))
+    }
+
+    /// The families that have something to show. A family that would leave the
+    /// list empty is no choice.
+    pub(in crate::studio) fn families(&self, shown: &[&Entry]) -> Vec<Option<Group>> {
+        choices(self.locale)
+            .into_iter()
+            .map(|(group, _)| group)
+            .filter(|group| {
+                group.is_none()
+                    || *group == self.only
+                    || shown.iter().any(|entry| Some(entry.group) == *group)
+            })
+            .collect()
+    }
+
+    pub(in crate::studio) fn items(&self, families: &[Option<Group>]) -> Vec<MenuItem> {
+        families
+            .iter()
+            .map(|group| MenuItem::new(category_id(*group), self.name(*group)))
+            .chain([
+                MenuItem::Separator,
+                MenuItem::new(EVERY_ACTION, self.locale.label(SHOW_ALL)),
+            ])
+            .collect()
+    }
+
+    pub(in crate::studio) fn chosen(&self) -> Vec<&'static str> {
+        [
+            Some(category_id(self.only)),
+            self.show_all.then_some(EVERY_ACTION),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub(in crate::studio) fn button(&self, id: &'static str, theme: Theme) -> Stateful<Div> {
+        let caption = self
+            .locale
+            .label(Msg::Source("Filter actions", "Lọc hành động"));
+        let mut words = format!("{caption}: {}", self.name(self.only));
+        if self.show_all {
+            words = format!("{words} · {}", self.locale.label(SHOW_ALL));
+        }
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(words.clone())
+            .aria_expanded(self.open)
+            .track_focus(self.focus)
+            .when(!self.open, |button| {
+                button.tooltip(super::super::commands::tip(theme, &words))
+            })
+            // Registers the accessible Click here; the stock wrapper opens.
+            .on_click(|_, _, _| {})
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(metrics::BUTTON))
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            // The button says that the list is not the usual one.
+            .when(self.only.is_some() || self.show_all, |button| {
+                button
+                    .bg(rgb(theme.selection))
+                    .border_color(rgb(theme.control_outline))
+            })
+            .hover(move |style| style.bg(rgb(theme.hover)))
+            .focus_visible(move |style| style.border_color(rgb(theme.accent)))
+            .child(Icon::Filter.glyph(theme.ink))
+    }
+}
+
+/// The check of the stock menu is not among Studio's own drawings.
+pub(in crate::studio) fn check(theme: Theme, on: bool) -> AnyElement {
+    match on {
+        true => Icon::Check.glyph(theme.ink).into_any_element(),
+        false => div().into_any_element(),
+    }
+}
 
 /// The view choices, and one stable focus target for each family heading.
 pub(in crate::studio) struct Families {
@@ -141,69 +240,22 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let locale = self.locale;
-        let only = self.library_family();
-        // A family that would leave the list empty is no choice.
-        let shown = Filter {
-            locale,
+        let view = FilterView {
+            locale: self.locale,
+            only: self.library_family(),
+            show_all: self.library_show_all,
+            open: self.library_families.menu_open,
+            focus: &self.library_families.filter,
+        };
+        let mut shown = Filter {
+            locale: self.locale,
             group: None,
         }
         .results("");
-        let rows: Vec<_> = choices(locale)
-            .into_iter()
-            .filter(|(group, _)| {
-                group.is_none()
-                    || *group == only
-                    || shown
-                        .iter()
-                        .any(|entry| Some(entry.group) == *group && self.library_shows(entry))
-            })
-            .collect();
-        let all = locale.label(Msg::Source("All actions", "Mọi hành động"));
-        let name = |group: Option<Group>| group.map_or(all, |group| locale.label(group.labels()));
-        let caption = locale.label(Msg::Source("Filter actions", "Lọc hành động"));
-        let mut words = format!("{caption}: {}", name(only));
-        if self.library_show_all {
-            words = format!("{words} · {}", locale.label(SHOW_ALL));
-        }
-        let narrowed = only.is_some() || self.library_show_all;
-        let trigger = div()
-            .id("library-filter")
-            .debug_selector(|| "library-filter".into())
-            .role(Role::Button)
-            .aria_label(words.clone())
-            .aria_expanded(self.library_families.menu_open)
-            .track_focus(&self.library_families.filter)
-            .when(!self.library_families.menu_open, |button| {
-                button.tooltip(super::super::commands::tip(theme, &words))
-            })
-            // Registers the accessible Click here; the stock wrapper opens.
-            .on_click(|_, _, _| {})
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(metrics::BUTTON))
-            .rounded(px(metrics::CONTROL_RADIUS))
-            .border_1()
-            .border_color(gpui::transparent_black())
-            // The button says that the list is not the usual one.
-            .when(narrowed, |button| {
-                button
-                    .bg(rgb(theme.selection))
-                    .border_color(rgb(theme.control_outline))
-            })
-            .hover(move |style| style.bg(rgb(theme.hover)))
-            .focus_visible(move |style| style.border_color(rgb(theme.accent)))
-            .child(Icon::Filter.glyph(theme.ink));
-        let items = rows
-            .iter()
-            .map(|(group, _)| MenuItem::new(category_id(*group), name(*group)))
-            .chain([
-                MenuItem::Separator,
-                MenuItem::new(EVERY_ACTION, locale.label(SHOW_ALL)),
-            ])
-            .collect();
+        shown.retain(|entry| self.library_shows(entry));
+        let families = view.families(&shown);
+        let trigger = view.button("library-filter", theme);
+        let items = view.items(&families);
         let studio = cx.entity().downgrade();
         let toggle = studio.clone();
         Dropdown::new(
@@ -215,20 +267,8 @@ impl Studio {
         .placement(DropdownPlacement::BottomEnd)
         .sx(|shell| shell.flex_none())
         .selection_mode(SelectionMode::Multiple)
-        // The check of the stock menu is not among Studio's own drawings.
-        .indicator_content(move |_, on, _| match on {
-            true => Icon::Check.glyph(theme.ink).into_any_element(),
-            false => div().into_any_element(),
-        })
-        .selected_keys(
-            [
-                Some(category_id(only)),
-                self.library_show_all.then_some(EVERY_ACTION),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>(),
-        )
+        .indicator_content(move |_, on, _| check(theme, on))
+        .selected_keys(view.chosen())
         .on_open_change(move |open, window, cx| {
             let open = *open;
             let _ = toggle.update(cx, |studio, cx| {
@@ -241,10 +281,10 @@ impl Studio {
             });
         })
         .on_action(move |key, window, cx| {
-            let family = rows
+            let family = families
                 .iter()
-                .find(|(group, _)| category_id(*group) == key.as_str())
-                .map(|(group, _)| *group);
+                .copied()
+                .find(|group| category_id(*group) == key.as_str());
             if family.is_none() && key.as_str() != EVERY_ACTION {
                 return;
             }

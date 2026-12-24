@@ -195,7 +195,7 @@ fn outline_selects_and_scrolls_same_id_then_inserts_saves_and_undoes(cx: &mut Te
             s.scroll.offset()
         );
     });
-    cx.simulate_keystrokes("a enter z enter");
+    cx.simulate_keystrokes("a l o g enter z enter");
     let amended = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert_eq!(d.editor().undo_depth(), 1);

@@ -165,15 +165,18 @@ pub(super) struct Toast {
 
 /// Two masks of one size, one over the other. The colour of the wing belongs
 /// to the logo alone.
-fn logo(theme: Theme) -> Div {
-    let part = |icon: Icon, ink| icon.glyph(ink).absolute().inset_0().size(px(MARK));
+pub(super) fn bird(side: f32, theme: Theme) -> Div {
+    let part = |icon: Icon, ink| icon.glyph(ink).absolute().inset_0().size(px(side));
     div()
-        .debug_selector(|| "designer-logo".into())
         .relative()
         .flex_none()
-        .size(px(MARK))
+        .size(px(side))
         .child(part(Icon::MarkBody, theme.ink))
         .child(part(Icon::MarkWing, theme.wing))
+}
+
+fn logo(theme: Theme) -> Div {
+    bird(MARK, theme).debug_selector(|| "designer-logo".into())
 }
 
 impl Studio {

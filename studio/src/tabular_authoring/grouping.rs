@@ -339,7 +339,7 @@ impl Studio {
                     }
                     painted[slot].clone()?
                 };
-                let (_, selector, title) = identity(operation);
+                let (id, selector, title) = identity(operation);
                 let title = offer.locale.label(title);
                 let keyboard = offer.clone();
                 Some(
@@ -348,7 +348,7 @@ impl Studio {
                         .track_focus(&picker.grouping_offer_focus[slot])
                         .key_context("ActivateChoice")
                         .aria_label(title)
-                        .child(title)
+                        .map(|row| picker_list::offer_row(row, id, title, theme))
                         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
                             s.begin_grouping(&keyboard, w, c)
                         }))

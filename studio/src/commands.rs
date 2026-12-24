@@ -1200,7 +1200,7 @@ mod tests {
                 w.activate_window();
             });
             test.run_until_parked();
-            test.simulate_keystrokes("a enter x enter");
+            test.simulate_keystrokes("a l o g enter x enter");
             test.run_until_parked();
             let edited = studio.read_with(test, |s, _| {
                 let draft = s.document.editable().unwrap();
@@ -1305,7 +1305,7 @@ mod tests {
             test.run_until_parked();
             let save = test.debug_bounds(Cmd::Save.id()).expect("Save at 640");
             assert!(save.size.width >= px(32.) && save.size.width <= px(40.));
-            test.simulate_keystrokes("a enter x enter");
+            test.simulate_keystrokes("a l o g enter x enter");
             test.run_until_parked();
             assert!(studio.read_with(test, |s, _| s.document.editable().unwrap().is_dirty()));
             let dir = tempfile::tempdir().unwrap();

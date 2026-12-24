@@ -1797,6 +1797,16 @@ impl Studio {
             .get_or_init(|| cx.focus_handle().tab_stop(true))
     }
 
+    /// The zoom the canvas shows now.
+    pub(super) fn flow_zoom(&self) -> f32 {
+        self.flow_bounds().map_or(1., |view| {
+            self.camera.scale(
+                self.navigation.extent.get(),
+                (view.size.width.into(), view.size.height.into()),
+            )
+        })
+    }
+
     pub(super) fn shows_actual_size(&self) -> bool {
         self.camera != Camera::Fit
             && self.flow_bounds().is_some_and(|view| {

@@ -82,6 +82,8 @@ fn setup(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(|w, cx| Studio::with_preferences(w, cx, Err(())));
+    // These tests author actions, also those that cannot run yet.
+    studio.update(cx, |s, _| s.library_show_all = true);
     cx.simulate_resize(size(px(1320.), px(820.)));
     cx.run_until_parked();
     (studio, cx)
@@ -146,8 +148,13 @@ fn select(cx: &mut VisualTestContext, pos: usize) {
 
 /// The list starts with what runs. A search for another action offers it.
 fn offered(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    let offer = if id.starts_with("picker-") {
+        "picker-show-every"
+    } else {
+        "library-show-view-only"
+    };
     if cx.debug_bounds(id).is_none()
-        && let Some(offer) = cx.debug_bounds("library-show-view-only")
+        && let Some(offer) = cx.debug_bounds(offer)
     {
         // The offer acts in the window that is in front.
         cx.update(|w, _| w.activate_window());
@@ -158,7 +165,7 @@ fn offered(cx: &mut VisualTestContext, id: &'static str) -> bool {
 }
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
-    if id.starts_with("library-") {
+    if id.starts_with("library-") || id.starts_with("picker-") {
         assert!(offered(cx, id), "missing {id}");
     }
     let bounds = cx

@@ -362,6 +362,7 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
     };
     studio.update(cx, |s, cx| {
         s.locale = Locale::Vi;
+        s.library_show_all = true;
         s.document = Document::Editable(Box::new(Draft::new(workflow)));
         cx.notify();
     });
@@ -1123,25 +1124,33 @@ fn text_form_keeps_input_and_output_ids_separate(cx: &mut TestAppContext) {
         }
         cx.simulate_keystrokes("tab");
     }
-    cx.update(|w, app| {
+    let before = cx.update(|w, app| {
         let picker = studio.read(app).picker.as_ref().unwrap();
         assert!(sanitize.is_rendered(w) && sanitize.is_focused(w));
-        let index = picker
-            .search_results(app)
+        let results = picker.search_results(app);
+        let index = results
             .iter()
             .position(|entry| (entry.id, entry.version) == ("text.sanitize_filename", 1))
             .unwrap();
         let scroll = &picker.results_scroll;
-        let row = scroll.bounds_for_item(index).unwrap();
+        let slot = picker_list::result_slot(&results, index);
+        let row = scroll.bounds_for_item(slot).unwrap();
         assert!(row.top() + scroll.offset().y >= scroll.bounds().top());
         assert!(row.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+        picker.result_focus(results[index - 1]).clone()
     });
     cx.simulate_keystrokes("shift-tab");
-    cx.update(|w, app| {
-        let picker = studio.read(app).picker.as_ref().unwrap();
-        let replace = &picker.results[&("text.replace", 1)];
-        assert!(replace.is_rendered(w) && replace.is_focused(w));
+    cx.update(|w, _| assert!(before.is_rendered(w) && before.is_focused(w)));
+    let replace = studio.read_with(cx, |s, _| {
+        s.picker.as_ref().unwrap().results[&("text.replace", 1)].clone()
     });
+    for _ in 0..tab_limit {
+        if cx.update(|w, _| replace.is_focused(w)) {
+            break;
+        }
+        cx.simulate_keystrokes("tab");
+    }
+    cx.update(|w, _| assert!(replace.is_rendered(w) && replace.is_focused(w)));
     cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
         let Phase::Bindings(form) = &s.picker.as_ref().unwrap().phase else {
