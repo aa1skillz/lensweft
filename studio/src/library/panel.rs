@@ -330,16 +330,24 @@ impl Studio {
             // Same leading edge as the bordered, insertable rows.
             .border_1()
             .border_color(gpui::transparent_black())
-            .h(px(TALL))
+            // For the moment of a question or a run the list stays as it was: the
+            // row loses its press, not its line or its height.
+            .h(px(if entry.can_insert() && editable && !self.comfortable {
+                ROW
+            } else {
+                TALL
+            }))
             .text_color(rgb(theme.muted))
-            .child(action_tile(entry, true, theme))
+            .child(action_tile(entry, !entry.can_insert(), theme))
             .child(row_text(
                 theme,
                 title,
-                Some(if entry.can_insert() {
-                    reason
-                } else {
-                    locale.label(LOCKED)
+                (!entry.can_insert() || !editable).then(|| {
+                    if entry.can_insert() {
+                        reason
+                    } else {
+                        locale.label(LOCKED)
+                    }
                 }),
             ))
     }

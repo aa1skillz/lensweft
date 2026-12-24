@@ -143,6 +143,9 @@ impl Studio {
             .on_action(cx.listener(|this, _: &NextCommand, w, c| this.move_in_home(false, w, c)))
             .on_action(cx.listener(|this, _: &PreviousCommand, w, c| this.move_in_home(true, w, c)))
             .on_action(cx.listener(|this, _: &Submit, w, c| this.open_found(w, c)))
+            .on_action(cx.listener(|this, _: &NewWorkflow, w, c| {
+                this.start_example(Example::Blank, w, c);
+            }))
             .on_action(cx.listener(|this, _: &Open, w, c| this.open_file_from_home(w, c)))
             .on_action(cx.listener(|this, _: &OpenSettings, w, c| {
                 this.choose_place(Place::Settings, w, c);
@@ -482,6 +485,8 @@ impl Studio {
                             .px_3()
                             .gap(px(6.))
                             .aria_label(locale.label(NEW))
+                            .aria_keyshortcuts("Control+N")
+                            .tooltip(tip(theme, &format!("{} Ctrl+N", locale.label(NEW))))
                             .child(Icon::Plus.glyph(theme.accent_on))
                             .child(locale.label(NEW))
                             .on_click(cx.listener(|this, _, w, c| {

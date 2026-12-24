@@ -146,7 +146,7 @@ fn a_changed_file_is_kept_and_offers_a_copy_or_a_confirmed_reload(app: &mut Test
         frame(cx);
         cx.simulate_keystrokes("enter");
         frame(cx);
-        cx.simulate_prompt_answer(locale.label(Msg::Discard));
+        cx.simulate_prompt_answer(locale.label(DISCARD));
         frame(cx);
         assert_eq!(bytes(&studio, cx), theirs);
         assert!(cx.debug_bounds("disk-conflict").is_none());

@@ -157,7 +157,7 @@ fn draft<'a>(studio: &Entity<Studio>, cx: &'a App) -> &'a Draft {
 
 fn choose_view_theme(studio: &Entity<Studio>, window: &mut Window, cx: &mut App, dark: bool) {
     let initial = studio.read(cx).dark;
-    press(window, cx, &["end", "enter"]);
+    press(window, cx, &["end", "up", "enter"]);
     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
     window.focus(&controls[2 + usize::from(dark)], cx);
     press(window, cx, &["space"]);

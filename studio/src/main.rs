@@ -88,6 +88,7 @@ fn main() {
             ui::init_studio_kit(cx);
             studio::bind_keys(cx);
             input::bind_keys(cx);
+            ui::prompt::install(cx);
             let bounds = Bounds::centered(None, size(px(1320.), px(820.)), cx);
             let source = studio::preferences::Store::local();
             let mut options = WindowOptions {

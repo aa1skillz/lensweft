@@ -156,7 +156,10 @@ fn every_template_runs_to_its_end_without_a_question(app: &mut TestAppContext) {
             cx.executor().advance_clock(Duration::from_millis(50));
         }
         studio.read_with(cx, |s, _| {
-            let panel = s.in_memory.as_ref().expect(start.title(Locale::En));
+            let panel = s
+                .in_memory
+                .as_ref()
+                .unwrap_or_else(|| panic!("{}", start.title(Locale::En)));
             assert_eq!(
                 panel.execution_status(s),
                 Some(in_memory_run::ExecutionStatus::Succeeded),
@@ -231,14 +234,16 @@ fn a_file_that_is_gone_says_so_and_can_be_found_or_forgotten(app: &mut TestAppCo
     click(cx, "home-row-forget-2");
     assert!(!cx.has_pending_prompt() && cx.debug_bounds("home-problem").is_none());
     assert!(at_home(&studio, cx));
-    studio.read_with(cx, |s, _| assert_eq!(s.recent_workflows, [old.clone()]));
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.recent_workflows, std::slice::from_ref(&old))
+    });
     click(cx, "home-row-find-1");
     cx.simulate_path_prompt_response(|_| Some(vec![new.clone()]));
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert_eq!(
             s.recent_workflows,
-            [new.clone()],
+            std::slice::from_ref(&new),
             "the new place takes the row"
         );
         assert_eq!(s.document.path(), Some(new.as_path()));
@@ -548,4 +553,96 @@ fn a_message_that_comes_on_home_shows_there(app: &mut TestAppContext) {
     assert!(tree(cx).contains("The file changed on disk"));
     click(cx, "home-problem-close");
     assert!(cx.debug_bounds("home-problem").is_none());
+}
+
+#[gpui::test]
+fn a_new_workflow_and_closing_offer_to_save(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("Bills.lwflow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    keep(&studio, cx, &path);
+    let on_disk = std::fs::read(&path).unwrap();
+    let edit = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| {
+            let first = s.document.editable().unwrap().document().body()[0]
+                .id()
+                .clone();
+            s.document.editable_mut().unwrap().selected = Some(first);
+            s.execute(palette::Command::Duplicate, w, c);
+            assert!(s.document.editable().unwrap().is_dirty());
+        });
+        settle(cx);
+    };
+    studio.update_in(cx, |s, w, c| s.load_file(path.clone(), w, c));
+    settle(cx);
+    edit(cx);
+
+    keys(cx, "ctrl-n");
+    let (question, detail) = cx.pending_prompt().unwrap();
+    assert!(question.starts_with("Save Bills"), "{question}");
+    assert_eq!(detail, "Your last changes are not saved yet.");
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.path(), Some(path.as_path()));
+        assert!(s.document.editable().unwrap().is_dirty());
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), on_disk);
+
+    keys(cx, "ctrl-n");
+    cx.simulate_prompt_answer("Save");
+    settle(cx);
+    assert_ne!(std::fs::read(&path).unwrap(), on_disk);
+    studio.read_with(cx, |s, _| {
+        assert!(s.document.editable().unwrap().document().body().is_empty());
+    });
+    // Without changes there is nothing to ask.
+    let open = |cx: &mut VisualTestContext| {
+        studio.update_in(cx, |s, w, c| s.load_file(path.clone(), w, c));
+        settle(cx);
+    };
+    open(cx);
+    keys(cx, "ctrl-n");
+    assert!(!cx.has_pending_prompt());
+
+    // Closing keeps the changes too, on the same answer.
+    open(cx);
+    let before = std::fs::read(&path).unwrap();
+    edit(cx);
+    let closes = studio.update_in(cx, |s, w, c| s.should_close(w, c));
+    assert!(!closes, "it asks first");
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert_ne!(std::fs::read(&path).unwrap(), before);
+    assert!(cx.windows().is_empty(), "and then the window goes");
+}
+
+/// A save that does not happen keeps the window and what is in it. An empty
+/// search for an action does not stand in the way of the answer.
+#[gpui::test]
+fn closing_waits_for_the_file_and_an_empty_search_does_not_stop_it(cx: &mut TestAppContext) {
+    let (studio, cx) = mount(cx, (1000., 700.));
+    keys(cx, "ctrl-n");
+    settle(cx);
+    let change = |cx: &mut VisualTestContext| {
+        keys(cx, "a");
+        settle(cx);
+        cx.simulate_input("log");
+        keys(cx, "enter");
+        cx.simulate_input("Kept");
+        keys(cx, "enter");
+        assert!(studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
+        keys(cx, "a");
+        settle(cx);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+    };
+    change(cx);
+    assert!(!studio.update_in(cx, |s, w, c| s.should_close(w, c)));
+    cx.simulate_prompt_answer("Save");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "a new workflow asks where");
+    cx.simulate_new_path_selection(|_| None);
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "no file, so the window stays");
+    assert!(studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
 }

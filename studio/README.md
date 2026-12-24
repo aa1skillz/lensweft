@@ -4,7 +4,7 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 ## Home
 
-Studio starts on **Home**. **Recent** lists the workflows you opened last, with the time each file was edited. Choose a row to open it; **Run** on a row opens the workflow and runs it, with the same questions as always. **Start from a template** opens a new workflow that runs to its end and saves nothing. **New workflow** starts empty, and **Open…** (**Ctrl+O**) opens a file. A workflow file given to the program opens at once.
+Studio starts on **Home**. **Recent** lists the workflows you opened last, with the time each file was edited. Choose a row to open it; **Run** on a row opens the workflow and runs it, with the same questions as always. **Start from a template** opens a new workflow that runs to its end and saves nothing. **New workflow** (**Ctrl+N**) starts empty, and **Open…** (**Ctrl+O**) opens a file. A workflow file given to the program opens at once.
 
 - The logo at the left of the bar leads Home from the workflow and from finished results. The open workflow stays as it is, with its selection, zoom and Undo. **Esc** or the logo leads back to it. While a run goes on, stop it first.
 - Opening another workflow asks about unsaved changes, as **Open** does.
@@ -112,7 +112,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 
 - **Open** (**Ctrl+O**) chooses a local `.lwflow` file. Supported drafts open in the saved Flowchart orientation. For an unsupported draft, Studio shows the filename and the reason it opened read-only.
 - **Save** (**Ctrl+S**) saves to the current file. For the sample, it first opens the **Save As** dialog. **Save As** (**Ctrl+Shift+S**) creates a new file and makes it the current file. Keep the `.lwflow` suffix when naming the file.
-- Choose **Save and continue** when opening another workflow or starting a template to save the current draft first. Canceling Save As or a refused save keeps the current draft open.
+- Before opening another workflow, starting a template or closing, Studio asks whether to **Save** the changes, go on with **Don't save**, or **Cancel**. Canceling Save As or a refused save keeps the current draft open.
 - Studio asks before replacing or closing a draft with unsaved changes. Cancelling the dialog keeps the current draft. If the file changed on disk, use **Save As** with a new filename to keep your edits. When a **Save As** destination exists, Studio keeps both that file and your draft.
 
 ## Edit a draft

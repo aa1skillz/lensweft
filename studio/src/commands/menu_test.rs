@@ -131,9 +131,9 @@ fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
         };
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.menu_items[10].is_focused(w));
+            assert!(s.menu_items[11].is_focused(w));
             assert!(s.menu_scroll.max_offset().y > px(0.));
-            assert_row_visible(s, 10);
+            assert_row_visible(s, 11);
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             let nodes = tree["nodes"].as_object().unwrap();
             let menu = nodes
@@ -149,7 +149,11 @@ fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
                     .unwrap()
                     .iter()
                     .map(|id| &nodes[id.as_str().unwrap()]["aria"])
-                    .find(|node| node["label"] == command.label(locale))
+                    .find(|node| {
+                        let name = menu_label(Menu::File, command);
+                        let name = name.map(|name| locale.label(name));
+                        node["label"] == name.unwrap_or(command.label(locale))
+                    })
                     .unwrap()
             };
             let offered = item(Cmd::Open);
@@ -165,7 +169,7 @@ fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
             assert!(blocked["keyboard_shortcut"].is_null() && !clicks(blocked));
         });
         // Save as, from the last row.
-        cx.simulate_keystrokes("up up up up up enter");
+        cx.simulate_keystrokes("up up up up up up enter");
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);
@@ -189,4 +193,26 @@ fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
         });
     }
     assert_eq!(std::fs::read(path).unwrap(), raw);
+}
+
+/// A menu that is longer than its stops for the keyboard ended Studio.
+#[gpui::test]
+fn every_entry_of_the_file_menu_takes_the_keyboard(cx: &mut TestAppContext) {
+    cx.update(|c| {
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    for viewport in [size(px(1440.), px(900.)), size(px(640.), px(430.))] {
+        cx.simulate_resize(viewport);
+        studio.update_in(cx, |s, w, c| s.open_menu(Menu::File, w, c));
+        cx.run_until_parked();
+        let entries = studio.read_with(cx, |s, _| s.menu_entries(Menu::File).len());
+        assert!((12..=MENU_ROOM).contains(&entries));
+        for entry in 0..entries {
+            cx.update(|w, c| assert!(studio.read(c).menu_items[entry].is_focused(w)));
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("escape");
+    }
 }

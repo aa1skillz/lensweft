@@ -1,6 +1,7 @@
 //! Studio owns picker commands and draft state. HeroGPUI edits the search query only.
 pub(crate) mod dialog;
 pub mod parts;
+pub(crate) mod prompt;
 use crate::catalog::Msg;
 use crate::{
     catalog::Locale,

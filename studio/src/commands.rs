@@ -23,7 +23,6 @@ impl Menu {
                 New,
                 Open,
                 Manager,
-                Templates,
                 Save,
                 SaveAs,
                 Actions,
@@ -32,13 +31,13 @@ impl Menu {
                 Variables,
                 ExecutionSettings,
                 Appearance,
+                Resources,
             ],
             Self::File => &[
                 Home,
                 New,
                 Open,
                 Manager,
-                Templates,
                 Save,
                 SaveAs,
                 Actions,
@@ -46,6 +45,7 @@ impl Menu {
                 Focus,
                 ExecutionSettings,
                 Appearance,
+                Resources,
             ],
             Self::Layout if editable => &[
                 Vertical,
@@ -61,14 +61,22 @@ impl Menu {
     }
 }
 
+/// The longest menu has a stop for the keyboard at every entry.
+pub(super) const MENU_ROOM: usize = 16;
+
 /// The workflow menu names what opens, not the command behind it.
 fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
     (menu == Menu::File).then_some(())?;
     Some(match cmd {
         Cmd::Manager => Msg::Source("Open recent…", "Mở gần đây…"),
+        Cmd::Open => Msg::Source("Open…", "Mở…"),
+        Cmd::Save => Msg::Source("Save", "Lưu"),
+        Cmd::SaveAs => Msg::Source("Save as…", "Lưu thành…"),
         Cmd::Actions => Msg::Source("Actions panel", "Bảng Hành động"),
         // The bar calls the same command Data.
         Cmd::Variables => Msg::Source("Data…", "Dữ liệu…"),
+        Cmd::ExecutionSettings => Msg::Source("Run settings…", "Cài đặt chạy…"),
+        Cmd::Appearance => Msg::Source("Settings…", "Cài đặt…"),
         Cmd::Inspector => Msg::Source("Properties panel", "Bảng Thuộc tính"),
         _ => return None,
     })
@@ -556,7 +564,7 @@ impl Studio {
                 let reason = self.reason(cmd);
                 // Files, what is shown, settings.
                 let starts_group = menu == Menu::File
-                    && matches!(cmd, Cmd::Actions | Cmd::ExecutionSettings);
+                    && matches!(cmd, Cmd::Save | Cmd::Actions | Cmd::ExecutionSettings);
                 let active = match cmd {
                     Cmd::Focus => self.workbench.focus,
                     Cmd::Actions | Cmd::Inspector => matches!(

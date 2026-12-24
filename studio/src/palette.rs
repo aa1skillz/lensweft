@@ -416,6 +416,7 @@ impl Command {
             Duplicate => "Ctrl+D",
             Undo => "Ctrl+Z",
             RedoIfEdit => "Ctrl+Shift+Z",
+            New => "Ctrl+N",
             Open => "Ctrl+O",
             Save => "Ctrl+S",
             SaveAs => "Ctrl+Shift+S",

@@ -675,10 +675,10 @@ fn run_presentation_preview_is_localized_cancelable_and_never_launches_or_rememb
             c.notify();
         });
         cx.run_until_parked();
-        // Use the real View menu: End preserves Appearance and Up selects
-        // the new Execution Settings command next to it.
+        // Use the real workflow menu: Settings and Help stand below
+        // the run settings, so it is two up from the end.
         cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
-        cx.simulate_keystrokes("enter end up enter");
+        cx.simulate_keystrokes("enter end up up enter");
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);

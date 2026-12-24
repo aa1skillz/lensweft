@@ -33,7 +33,7 @@ fn manager_file_and_palette_return_to_caller_and_stage_preferences(cx: &mut Test
         });
         cx.run_until_parked();
         cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
-        cx.simulate_keystrokes("enter home down down enter");
+        cx.simulate_keystrokes("enter home down down down enter");
         cx.update(|w, c| {
             let s = studio.read(c);
             let state = s.settings.as_ref().unwrap();
@@ -80,7 +80,7 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
         assert!(shelf.rows[1].intent == Intent::Example(Example::Review));
         shelf.controls[1].clone()
     };
-    for answer in ["Cancel", "Discard"] {
+    for answer in ["Cancel", Locale::En.label(Msg::Discard)] {
         if answer == "Cancel" {
             manager(cx);
             cx.simulate_keystrokes("tab tab enter");
@@ -133,7 +133,7 @@ fn templates_cancel_retains_history_and_save_as_enters_session_switcher(cx: &mut
     });
     manager(cx);
     cx.simulate_keystrokes("tab tab enter");
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer(Locale::En.label(Msg::Discard));
     cx.run_until_parked();
     studio.read_with(cx, |s, _| {
         assert_eq!(s.document.path(), Some(expected.as_path()));
@@ -224,7 +224,7 @@ fn recent_files_are_bounded_and_revalidated_before_replacing_a_draft(cx: &mut Te
         }
         cx.simulate_keystrokes("tab tab enter");
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Discard");
+        cx.simulate_prompt_answer(Locale::En.label(Msg::Discard));
         repaint_workspace_visit(cx);
         studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
@@ -399,9 +399,9 @@ fn template_save_and_continue_waits_for_successful_save_as(cx: &mut TestAppConte
     });
 
     for (i, (locale, response, path)) in [
-        (Locale::En, "Save and continue", None),
-        (Locale::Vi, "Lưu và tiếp tục", Some(occupied.clone())),
-        (Locale::Vi, "Lưu và tiếp tục", Some(saved.clone())),
+        (Locale::En, "Save", None),
+        (Locale::Vi, "Lưu", Some(occupied.clone())),
+        (Locale::Vi, "Lưu", Some(saved.clone())),
     ]
     .into_iter()
     .enumerate()
@@ -1365,7 +1365,7 @@ fn manager_search_dirty_cancel_and_save_continue_use_real_open_path(cx: &mut Tes
             d.selected.clone(),
         )
     });
-    for answer in ["Cancel", "Save and continue"] {
+    for answer in ["Cancel", "Save"] {
         manager_from_workbench(&studio, cx);
         cx.simulate_keystrokes("ctrl-f");
         repaint_workspace_visit(cx);
@@ -1606,7 +1606,7 @@ fn manager_create_keyboard_keeps_search_refusal_and_waits_for_save_as(cx: &mut T
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Save and continue");
+        cx.simulate_prompt_answer("Save");
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path());
         cx.simulate_new_path_selection(|_| complete.then(|| saved_path.clone()));
@@ -2260,7 +2260,7 @@ fn manager_find_alternate_open_keeps_failed_row_when_nested_save_as_does_not_com
     let (input, mut row, mut open) = current(cx, false);
     for collision in [false, true] {
         select_target(cx);
-        cx.simulate_prompt_answer("Lưu và tiếp tục");
+        cx.simulate_prompt_answer("Lưu");
         cx.run_until_parked();
         assert!(cx.did_prompt_for_new_path() && !cx.has_pending_prompt());
         cx.simulate_new_path_selection(|_| collision.then(|| occupied.clone()));
@@ -4878,7 +4878,7 @@ fn welcome_order_code_to_typed_library_add_retains_exact_result_in_memory(cx: &m
     cx.simulate_keystrokes("enter");
     settle(cx);
     if cx.has_pending_prompt() {
-        cx.simulate_prompt_answer("Discard");
+        cx.simulate_prompt_answer(Locale::En.label(Msg::Discard));
         settle(cx);
     }
     let (starter_session, before) = studio.read_with(cx, |s, _| {

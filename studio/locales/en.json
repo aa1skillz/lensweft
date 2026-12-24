@@ -112,7 +112,7 @@
   ["Delete", "Delete"],
   ["Density", "Row density"],
   ["DevelopmentBuild", "Development build"],
-  ["Discard", "Discard"],
+  ["Discard", "Don't save"],
   ["DiscardHint", "Choose Cancel to keep editing. You can then save your changes."],
   ["DocumentState", "{state} · Revision {revision}"],
   ["Done", "Done"],

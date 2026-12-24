@@ -112,7 +112,7 @@
   ["Delete", "Xóa"],
   ["Density", "Mật độ hàng"],
   ["DevelopmentBuild", "Bản phát triển"],
-  ["Discard", "Bỏ thay đổi"],
+  ["Discard", "Không lưu"],
   ["DiscardHint", "Chọn Hủy để tiếp tục chỉnh sửa. Sau đó bạn có thể lưu các thay đổi."],
   ["DocumentState", "{state} · Phiên bản {revision}"],
   ["Done", "Xong"],

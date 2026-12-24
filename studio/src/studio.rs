@@ -266,6 +266,7 @@ actions!(
         Dismiss,
         Undo,
         RedoIfEdit,
+        NewWorkflow,
         Open,
         Save,
         SaveAs,
@@ -274,6 +275,11 @@ actions!(
         Steps
     ]
 );
+
+/// Answers to the question before something is lost. `Msg::Discard` stands
+/// beside `SAVE`; alone, the answer says what goes.
+const SAVE: Msg = Msg::Source("Save", "Lưu");
+const DISCARD: Msg = Msg::Source("Discard changes", "Bỏ thay đổi");
 
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
@@ -360,6 +366,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, workspace),
         KeyBinding::new("ctrl-shift-z", RedoIfEdit, step_edits),
+        KeyBinding::new("ctrl-n", NewWorkflow, workspace),
         KeyBinding::new("ctrl-o", Open, workspace),
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
@@ -370,6 +377,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-3", Steps, workspace),
         KeyBinding::new("escape", Dismiss, Some("Home")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Home")),
+        KeyBinding::new("ctrl-n", NewWorkflow, Some("Home")),
         KeyBinding::new("ctrl-o", Open, Some("Home")),
         KeyBinding::new("tab", Tab, Some("Home")),
         KeyBinding::new("shift-tab", BackTab, Some("Home")),
@@ -525,7 +533,7 @@ pub struct Studio {
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
-    menu_items: [FocusHandle; 12],
+    menu_items: [FocusHandle; commands::MENU_ROOM],
     menu_scroll: ScrollHandle,
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
@@ -1112,6 +1120,12 @@ impl Studio {
                 || picker.join.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
+        // An empty search or an untouched form holds nothing, and would only
+        // stand in the way of saving.
+        if self.picker.is_some() && !pending_input {
+            self.close_picker(window, cx);
+        }
+        let pending_input = pending_input || self.typed_json_edit.is_some();
         if self.property.is_none()
             && self.variables.is_none()
             && !pending_input
@@ -1120,9 +1134,12 @@ impl Studio {
             self.save_placement(window, cx);
             return true;
         }
+        // What stands in an open form is not in the workflow yet, so saving the
+        // file would not keep it.
+        let whole = self.property.is_none() && self.variables.is_none() && !pending_input;
         self.confirm_discard(
             self.locale.label(Msg::CloseDiscard),
-            false,
+            whole,
             window,
             cx,
             |this, window, cx| {
@@ -1165,20 +1182,25 @@ impl Studio {
         cx.notify();
         let mut buttons = vec![
             PromptButton::cancel(self.locale.label(Msg::Cancel)),
-            PromptButton::new(self.locale.label(Msg::Discard)),
+            PromptButton::new(self.locale.label(DISCARD)),
         ];
         let pin = offer_save.then(|| DraftPin::current(self)).flatten();
-        let hint = if pin.is_some() {
-            buttons.push(PromptButton::new(
-                self.locale
-                    .label(Msg::Source("Save and continue", "Lưu và tiếp tục")),
-            ));
-            Msg::Source(
-                "Save this draft before switching, discard its changes, or cancel.",
-                "Lưu bản nháp này trước khi chuyển, bỏ thay đổi hoặc chọn Hủy.",
-            )
+        let save;
+        let (message, hint) = if pin.is_some() {
+            buttons[1] = PromptButton::new(self.locale.label(Msg::Discard));
+            buttons.push(PromptButton::new(self.locale.label(SAVE)));
+            let title = self.document.title();
+            save = match self.locale {
+                Locale::En => format!("Save {title}?"),
+                Locale::Vi => format!("Lưu {title}?"),
+            };
+            let hint = Msg::Source(
+                "Your last changes are not saved yet.",
+                "Các thay đổi gần nhất chưa được lưu.",
+            );
+            (save.as_str(), hint)
         } else {
-            Msg::DiscardHint
+            (message, Msg::DiscardHint)
         };
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -5462,6 +5484,7 @@ impl Studio {
                 cx.listener(|this, _: &Horizontal, w, c| this.execute(Cmd::Horizontal, w, c)),
             )
             .on_action(cx.listener(|this, _: &Steps, w, c| this.execute(Cmd::Steps, w, c)))
+            .on_action(cx.listener(|this, _: &NewWorkflow, w, c| this.execute(Cmd::New, w, c)))
             .on_action(cx.listener(|this, _: &Open, w, c| this.execute(Cmd::Open, w, c)))
             .on_action(cx.listener(|this, _: &Save, w, c| this.execute(Cmd::Save, w, c)))
             .on_action(cx.listener(|this, _: &SaveAs, w, c| this.execute(Cmd::SaveAs, w, c)))
