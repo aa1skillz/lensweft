@@ -2273,7 +2273,7 @@ impl Studio {
     }
 
     fn binding_lens_dock_available(&self, panel: &Panel, window: &Window) -> bool {
-        let viewport = window.viewport_size();
+        let viewport = window_frame::screen_size(window);
         viewport.width >= px(960.)
             && viewport.height >= px(640.)
             && panel.field_visit.is_some()
@@ -2833,8 +2833,8 @@ impl Studio {
         } else {
             format!("{caption} · {}/{}", lens.uses.len(), lens.total)
         };
-        let compact_rows =
-            window.viewport_size().width < px(960.) || window.viewport_size().height < px(640.);
+        let compact_rows = window_frame::screen_size(window).width < px(960.)
+            || window_frame::screen_size(window).height < px(640.);
         let rows = lens
             .uses
             .iter()
@@ -2947,7 +2947,7 @@ impl Studio {
                             }))
                     })
             });
-        let short = window.viewport_size().height < px(400.);
+        let short = window_frame::screen_size(window).height < px(400.);
         let dialog = div()
             .id("binding-lens-dialog")
             .debug_selector(|| "binding-lens-dialog".into())
@@ -3026,7 +3026,7 @@ impl Studio {
             })
             .when_some(declaration, |dialog, _| {
                 dialog
-                    .child(self.lens_authored_summary(panel,theme,window.viewport_size().width<px(600.)))
+                    .child(self.lens_authored_summary(panel,theme,window_frame::screen_size(window).width<px(600.)))
                     .when(!paged, |dialog| {
                         dialog.child(
                             div()

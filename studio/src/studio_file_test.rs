@@ -68,7 +68,7 @@ fn save_as_cancel_occupied_and_success(cx: &mut TestAppContext) {
     for path in [None, Some(occupied.clone()), Some(saved.clone())] {
         if path.is_none() {
             cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
-            cx.simulate_keystrokes("enter end enter");
+            cx.simulate_keystrokes("enter home down down down down down enter");
         } else {
             cx.simulate_keystrokes("ctrl-shift-s");
         }

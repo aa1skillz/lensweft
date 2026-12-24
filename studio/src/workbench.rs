@@ -10,7 +10,7 @@ pub mod m {
     pub const R4_SIDE_STRIP: i32 = 32;
     /// Ground shown around every docked sheet and below the Canvas.
     pub const GUTTER: i32 = 8;
-    pub const BAR: i32 = 52;
+    pub const BAR: i32 = 48;
     pub const CANVAS_MIN_W: i32 = 360;
     pub const CANVAS_MIN_H: i32 = 240;
     pub const TABS: i32 = 36;

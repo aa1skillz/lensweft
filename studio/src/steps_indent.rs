@@ -130,7 +130,7 @@ mod mounted {
         test.simulate_accessibility_activation();
         let original = studio.read_with(test, |s, _| snapshot(s));
         for (outer, pane_width, indent) in
-            [(1125., 519, 128.), (1126., 520, 128.), (1127., 521, 128.)]
+            [(1109., 519, 128.), (1110., 520, 128.), (1111., 521, 128.)]
         {
             test.simulate_resize(size(px(outer), px(1240.)));
             test.run_until_parked();
@@ -147,7 +147,7 @@ mod mounted {
             assert_eq!(first.size.height, nested.size.height);
             test.update(|w, c| {
                 let s = studio.read(c);
-                let shell = s.measure_shell(w, c.text_scale_factor(), "");
+                let shell = s.measure_shell(w, c.text_scale_factor());
                 let pane = s.scroll.bounds();
                 assert_eq!(shell.layout.canvas.w, pane_width);
                 assert_eq!(pane.size.width, px(pane_width as f32));

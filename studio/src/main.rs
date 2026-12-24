@@ -92,7 +92,8 @@ fn main() {
             let mut options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Lensweft Studio".into()),
-                    appears_transparent: false,
+                    // The bar holds the window buttons there.
+                    appears_transparent: studio::window_frame::OWN_FRAME,
                     traffic_light_position: None,
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

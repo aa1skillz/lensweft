@@ -5,7 +5,7 @@ use crate::workbench::{Band, Chrome, Layout, Mode, Side, State};
 use gpui::Size;
 
 pub(super) fn viewport(window: &Window) -> (i32, i32) {
-    let size = window.viewport_size();
+    let size = window_frame::screen_size(window);
     (f32::from(size.width) as i32, f32::from(size.height) as i32)
 }
 
@@ -536,12 +536,20 @@ pub(super) struct Shell {
     pub detail: shell_bar::Detail,
     /// Search stays on the bar in all but the smallest windows.
     pub search: bool,
+    /// The views stand in the middle of the bar.
+    pub centred: bool,
+    /// Room for the state of the file on the narrowest bar.
+    pub state: shell_bar::StateRoom,
     /// Room for the run status in words beside every named command.
     pub wide_status: bool,
     pub font: f32,
     pub line: f32,
     pub caption: f32,
     pub canvas_controls: f32,
+    /// The one place that Save, Saved and their like share.
+    pub save_slot: f32,
+    /// What the window buttons take at the right end of the bar.
+    pub bar_end: f32,
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
 }
@@ -554,8 +562,8 @@ impl Shell {
 }
 
 impl Studio {
-    pub(super) fn measure_shell(&self, window: &Window, scale: f32, status: &str) -> Shell {
-        self.measure_shell_in_aperture(window, scale, status, viewport(window))
+    pub(super) fn measure_shell(&self, window: &Window, scale: f32) -> Shell {
+        self.measure_shell_in_aperture(window, scale, viewport(window))
     }
 
     /// The same native shell solver for a bounded workbench aperture, not a
@@ -564,7 +572,6 @@ impl Studio {
         &self,
         window: &Window,
         scale: f32,
-        status: &str,
         (w, h): (i32, i32),
     ) -> Shell {
         let scale = scale.clamp(1., 2.25);
@@ -597,8 +604,8 @@ impl Studio {
         let shape = |text, size| shape_with_weight(text, size, FontWeight::NORMAL);
         use palette::Command::*;
         let commands = [Undo, Flowchart, Steps].map(|cmd| shape(cmd.label(self.locale), font));
-        let file = shape(self.locale.label(Msg::File), font);
         let menu_width = [
+            New,
             Open,
             Save,
             SaveAs,
@@ -623,15 +630,11 @@ impl Studio {
         .fold(232., f32::max);
         let line = commands
             .iter()
-            .chain([&file])
             .map(|(_, height)| *height)
             .fold(18. * scale, f32::max)
             .ceil();
-        let (_, status_height) = shape(status, caption);
-        let caption_line = status_height.max(16. * scale).ceil();
         let chrome = Chrome {
-            // The document name over its saved state.
-            tabs: metrics::BAR.max(line + caption_line + 12.).ceil() as i32,
+            tabs: metrics::BAR.max(line + 16.).ceil() as i32,
             toolbar: 0,
             subflow: 0,
             // The ground below the sheets.
@@ -641,12 +644,19 @@ impl Studio {
         let views = strong(Flowchart.label(self.locale))
             + strong(Steps.label(self.locale))
             + strong(self.locale.label(Msg::Source("Results", "Kết quả")));
-        let widths = shell_bar::BarWidths::measure(
+        let save = (shape(self.locale.label(shell_bar::SAVE), font).0 + metrics::GLYPH + 8.)
+            .max(shape(self.locale.label(shell_bar::SAVED), caption).0);
+        let bar_end = self.bar_end(window);
+        let captions = shell_bar::Captions {
             views,
-            shape(self.locale.label(shell_bar::DATA), font).0,
-            shape(self.locale.label(shell_bar::CHECK), font).0,
-            file.0,
-            self.workbench.focus.then(|| {
+            data: shape(self.locale.label(shell_bar::DATA), font).0,
+            check: shape(self.locale.label(shell_bar::CHECK), font).0,
+            save,
+            trouble: self.file_trouble().map(|words| {
+                let saves = self.document.editable().is_some();
+                (shape(words, caption).0, saves)
+            }),
+            exit: self.workbench.focus.then(|| {
                 shape(
                     self.locale
                         .label(Msg::Source("Exit Focus", "Thoát tập trung")),
@@ -654,7 +664,8 @@ impl Studio {
                 )
                 .0
             }),
-        );
+        };
+        let widths = shell_bar::BarWidths::measure(captions, bar_end);
         let mut layout = self.presentation().solve_r4_measured(
             w,
             h,
@@ -663,14 +674,19 @@ impl Studio {
             widths.views.ceil() as i32,
         );
         layout.canvas.y += above;
+        self.bar_height.set(chrome.tabs as f32);
         Shell {
             layout,
             detail: widths.detail(w as f32),
-            search: shell_bar::has_search(w as f32, self.workbench.focus),
+            centred: w as f32 >= widths.centre.max(widths.full),
+            search: shell_bar::has_search(w as f32 - bar_end, self.workbench.focus),
+            state: shell_bar::state_room(w as f32 - bar_end, captions),
             wide_status: w as f32 >= widths.full + 180.,
             font,
             line,
             caption,
+            save_slot: shell_bar::save_slot(save),
+            bar_end,
             menu_width,
             menu_max_size: commands::placement::menu_size(w, h),
             canvas_controls: 188.
@@ -1871,8 +1887,8 @@ mod tests {
                     assert_eq!(s.show_panel(Panel::Properties, w), width >= 960);
                     for locale in [Locale::En, Locale::Vi] {
                         s.locale = locale;
-                        let regular = s.measure_shell(w, 1., "Read-only");
-                        let large = s.measure_shell(w, 2.25, "Read-only");
+                        let regular = s.measure_shell(w, 1.);
+                        let large = s.measure_shell(w, 2.25);
                         assert!(large.layout.chrome.tabs > regular.layout.chrome.tabs);
                         if width == 640 {
                             assert_ne!(regular.layout.toolbar, "full");
@@ -1937,11 +1953,11 @@ mod tests {
             let (session, before) = cx.update(|w, c| {
                 let s = studio.read(c);
                 assert_eq!(
-                    s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar,
+                    s.measure_shell(w, c.text_scale_factor()).layout.toolbar,
                     "full"
                 );
-                assert!(!s.focus_trigger.is_rendered(w) && s.view_trigger.is_rendered(w));
-                let focus = s.view_trigger.clone();
+                assert!(!s.focus_trigger.is_rendered(w) && s.file_trigger.is_rendered(w));
+                let focus = s.file_trigger.clone();
                 let pinned = (Rc::clone(&s.document_session), snapshot(s));
                 w.focus(&focus, c);
                 pinned
@@ -1957,7 +1973,7 @@ mod tests {
                 assert!(s.workbench.focus && s.workbench.drawer.is_none());
                 assert!(s.focus_trigger.is_rendered(w) && s.focus.is_focused(w));
                 assert_eq!(
-                    s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar,
+                    s.measure_shell(w, c.text_scale_factor()).layout.toolbar,
                     "focus"
                 );
                 assert_eq!(
@@ -1971,11 +1987,11 @@ mod tests {
                 let s = studio.read(c);
                 assert!(!s.workbench.focus && s.workbench.drawer.is_none());
                 assert_eq!(
-                    s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar == "full",
+                    s.measure_shell(w, c.text_scale_factor()).layout.toolbar == "full",
                     !compact
                 );
                 assert!(
-                    !s.focus_trigger.is_rendered(w) && s.view_trigger.is_focused(w),
+                    !s.focus_trigger.is_rendered(w) && s.file_trigger.is_focused(w),
                     "Leaving Focus returns to the control it was entered from"
                 );
                 assert!(Rc::ptr_eq(&s.document_session, &session));
@@ -2029,7 +2045,7 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(studio.read_with(cx, |s, _| s.workbench.focus));
         assert!(studio.read_with(cx, |s, _| s.palette.is_none()));
-        cx.update(|w, c| studio.update(c, |s, c| s.open_view(w, c)));
+        cx.update(|w, c| studio.update(c, |s, c| s.open_menu(Menu::File, w, c)));
         assert!(studio.read_with(cx, |s, _| s.menu.is_some() && s.workbench.focus));
         cx.simulate_keystrokes("escape");
         assert!(studio.read_with(cx, |s, _| s.menu.is_none() && s.workbench.focus));

@@ -77,12 +77,13 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 ## Shell layout
 
-One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the darker `titlebar` ground, 8 DIP apart (`workbench::m::GUTTER`). There is no icon rail, second toolbar or status strip.
+One 48 DIP bar (`metrics::BAR`) runs across the top. Below it, the panels and the canvas are rounded sheets on the darker `titlebar` ground, 8 DIP apart (`workbench::m::GUTTER`). There is no icon rail, second toolbar or status strip.
 
-- **Left of the bar:** workflow name with its saved state, File, Save and Undo.
+- **Left of the bar:** the workflow name opens the one menu: New, Open, Open recent, Templates, Save, Save as, then the panels, then settings. Beside it a Save button while there is something to save, otherwise the quiet word Saved. A file that changed, is missing or is read-only says so in the same place. Then Undo and Redo.
 - **Centre:** Flowchart, Steps and Results. One of them is always selected.
-- **Right:** Search, Data, Panels and settings, Check, then the green Run button. It becomes Stop while a run is going on, and Run again after it. The state of the last run is quiet text beside it.
-- **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then Data, Save, Undo and Results, which menus, Search or a key also reach. File, Search, Check and Run stay down to 340 DIP.
+- **Right:** Search, Data, Check, then the green Run button. It becomes Stop while a run is going on, and Run again after it. The state of the last run is quiet text beside it.
+- **Window buttons:** on Windows the bar is also the title bar (`window_frame.rs`). Minimize, maximize and close stand at its right end behind a separator, and the empty parts of the bar move the window. Whatever acts on the bar has to `occlude()` the drag area below it. A screen without the bar, and a run in a window lower than 430 DIP, gets a 32 DIP row with the window buttons. Dialogs open below the bar, so a window can always be moved and closed. Measure a screen with `window_frame::screen_size` and a dialog with `dialog_size`, never with the viewport. Other systems keep their own title bar; tests set `Studio::own_frame`.
+- **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then Undo with Redo, then Data and Results. The menu, Search or a key also reach each of them. Below that the state of the file and Search go. The name, Check, Run or Stop and the window buttons never go.
 - **Notices** float above the lower edge of the canvas. News goes away after six seconds. An error stays until it is closed or replaced.
 - **Focus mode** hides the panels and shows one named button to leave.
 

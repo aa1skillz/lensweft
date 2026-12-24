@@ -575,7 +575,7 @@ impl Studio {
     }
 
     fn solved_focus_camera_aperture(&self, w: &Window, cx: &App) -> Bounds<Pixels> {
-        let shell = self.measure_shell(w, cx.text_scale_factor(), &self.document_status());
+        let shell = self.measure_shell(w, cx.text_scale_factor());
         let (width, height) = self.graph_viewport_with_overview(&shell);
         let canvas = shell.layout.canvas;
         Bounds::new(
@@ -1071,7 +1071,7 @@ impl Studio {
         };
         // The Actions drawer covers the left edge. Use only its exposed canvas.
         if self.workbench.drawer == Some(Side::Left) && self.library_pressed {
-            let layout = self.measure_shell(w, cx.text_scale_factor(), "").layout;
+            let layout = self.measure_shell(w, cx.text_scale_factor()).layout;
             let covered = px(layout.panel(Side::Left).size as f32 + 8.);
             b.origin.x += covered;
             b.size.width -= covered;
@@ -2866,7 +2866,7 @@ mod tests {
                 cx.simulate_keystrokes("f");
                 cx.update(|window, c| {
                     let s = studio.read(c);
-                    let shell = s.measure_shell(window, 1., "");
+                    let shell = s.measure_shell(window, 1.);
                     let (width, height) = shell.graph_viewport();
                     let bounds = s.scroll.bounds();
                     assert_eq!(bounds.size, size(px(width), px(height)));
@@ -5670,9 +5670,7 @@ mod r3_aperture_producer_witness {
             let (aperture, original) = test.update(|w, c| {
                 let s = studio.read(c);
                 let aperture = s.scroll.bounds();
-                let solved = s
-                    .measure_shell(w, c.text_scale_factor(), "")
-                    .graph_viewport();
+                let solved = s.measure_shell(w, c.text_scale_factor()).graph_viewport();
                 let draft = s.document.editable().unwrap();
                 assert_eq!(aperture.size, size(px(solved.0), px(solved.1)));
                 assert!(matches!(s.camera, Camera::Actual));
@@ -5796,7 +5794,7 @@ mod r3_aperture_producer_witness {
                 let s = studio.read(c);
                 assert!(w.is_window_active());
                 assert!(s.document.editable().unwrap().view == View::Steps);
-                let shell = s.measure_shell(w, c.text_scale_factor(), "");
+                let shell = s.measure_shell(w, c.text_scale_factor());
                 let b = s.scroll.bounds();
                 assert_eq!(b.size.height, px(shell.layout.canvas.h as f32));
                 assert!(b.bottom() <= w.viewport_size().height);
@@ -5836,7 +5834,7 @@ mod r3_aperture_producer_witness {
                 assert!(s.document.editable().unwrap().view == View::Flowchart);
                 assert!(matches!(s.camera, Camera::Actual));
                 assert_eq!(s.scroll.offset(), Point::default());
-                let shell = s.measure_shell(w, c.text_scale_factor(), "");
+                let shell = s.measure_shell(w, c.text_scale_factor());
                 let (width, height) = shell.graph_viewport();
                 let canvas = s.scroll.bounds();
                 let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);

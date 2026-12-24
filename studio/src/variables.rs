@@ -2710,7 +2710,7 @@ impl Studio {
         }
         let locale = self.locale;
         let parked = form.format_record_review.as_ref();
-        let viewport = window.viewport_size();
+        let viewport = super::window_frame::dialog_size(window);
         let wide = parked.is_none() && viewport.width >= px(940.) && viewport.height >= px(682.);
         let parts = crate::parts::Parts::new(theme, crate::parts::Density::Comfortable);
         let workflow_input = form.scope == Scope::Input;

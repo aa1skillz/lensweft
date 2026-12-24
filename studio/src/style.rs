@@ -5,7 +5,7 @@ use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, p
 // Studio design tokens. Rules of use: docs/architecture/STUDIO_UI.md, Design rules.
 // Logical dimensions. Text scaling and OS display scaling remain independent.
 pub mod metrics {
-    pub const BAR: f32 = 52.;
+    pub const BAR: f32 = 48.;
     pub const TILE: f32 = 26.;
     pub const FIELD: f32 = 36.;
     pub const RAIL: f32 = 78.;
@@ -221,6 +221,10 @@ pub fn interface_font() -> gpui::Font {
 }
 
 pub const LOGO: u32 = 0xea361b;
+/// Close on the title bar, as on every other window of the system.
+pub const WINDOW_CLOSE: u32 = 0xc42b1c;
+pub const WINDOW_CLOSE_PRESSED: u32 = 0xb22a1b;
+pub const ON_WINDOW_CLOSE: u32 = 0xffffff;
 pub const PRIMARY: u32 = 0x151719;
 pub const PRIMARY_TEXT: u32 = 0xffffff;
 pub const PRIMARY_HOVER: u32 = 0x323638;
@@ -263,6 +267,7 @@ pub enum Icon {
     Expanded,
     Collapsed,
     Undo,
+    Redo,
     Info,
     EnvironmentSettings,
     SystemSession,
@@ -360,6 +365,7 @@ impl Icon {
             Self::Expanded => "chevron-down.svg",
             Self::Collapsed => "chevron-right.svg",
             Self::Undo => "undo.svg",
+            Self::Redo => "redo.svg",
             Self::Info => "info.svg",
             Self::EnvironmentSettings => "settings.svg",
             Self::SystemSession => "user.svg",
@@ -496,6 +502,7 @@ assets!(
     "chevron-down.svg",
     "chevron-right.svg",
     "undo.svg",
+    "redo.svg",
     "info.svg",
     "settings.svg",
     "user.svg",

@@ -202,6 +202,8 @@ mod typed_json_editor;
 mod variables;
 #[path = "variables_tab.rs"]
 mod variables_tab;
+#[path = "window_frame.rs"]
+pub(crate) mod window_frame;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 #[path = "workflow_input_test.rs"]
 mod workflow_input_test;
@@ -222,7 +224,6 @@ actions!(
         RunCommand,
         CheckDraft,
         RunInMemory,
-        OpenView,
         Fit,
         ResetZoom,
         ZoomIn,
@@ -267,7 +268,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !ViewMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline && !TypedConditionSearch",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline && !TypedConditionSearch",
     );
     // From a panel tab or collapse button these would edit a step out of context.
     // Navigation keys such as Alt+O keep working there.
@@ -324,9 +325,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("RuntimeRunResults")),
         KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
-        KeyBinding::new("enter", OpenView, Some("ViewTrigger")),
-        KeyBinding::new("space", OpenView, Some("ViewTrigger")),
-        KeyBinding::new("down", OpenView, Some("ViewTrigger")),
         KeyBinding::new("enter", OpenFileMenu, Some("FileTrigger")),
         KeyBinding::new("space", OpenFileMenu, Some("FileTrigger")),
         KeyBinding::new("down", OpenFileMenu, Some("FileTrigger")),
@@ -466,6 +464,10 @@ pub struct Studio {
     recheck_height: std::cell::Cell<f32>,
     focus: FocusHandle,
     search_trigger: FocusHandle,
+    /// We draw the window buttons ourselves. Tests can ask for either form.
+    own_frame: bool,
+    painted_title: String,
+    bar_height: std::cell::Cell<f32>,
     palette: Option<palette::Palette>,
     settings: Option<settings::Settings>,
     #[cfg(test)]
@@ -503,12 +505,11 @@ pub struct Studio {
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
-    menu_items: [FocusHandle; 6],
+    menu_items: [FocusHandle; 12],
     menu_scroll: ScrollHandle,
     file_trigger: FocusHandle,
     navigation: camera::Navigation,
     camera: Camera,
-    view_trigger: FocusHandle,
     menu: Option<Menu>,
     node_menu: Option<(crate::model::ActionTarget, Bounds<Pixels>)>,
     step_menu_focus: FocusHandle,
@@ -570,7 +571,6 @@ enum Menu {
     Node,
     File,
     Layout,
-    View,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -881,6 +881,9 @@ impl Studio {
             recheck_height: std::cell::Cell::default(),
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
+            own_frame: window_frame::OWN_FRAME,
+            painted_title: String::new(),
+            bar_height: std::cell::Cell::new(metrics::BAR),
             palette: None,
             settings: None,
             #[cfg(test)]
@@ -923,7 +926,6 @@ impl Studio {
             file_trigger: cx.focus_handle().tab_stop(true),
             navigation: Default::default(),
             camera: Camera::default(),
-            view_trigger: cx.focus_handle().tab_stop(true),
             menu: None,
             node_menu: None,
             step_menu_focus: cx.focus_handle().tab_stop(true),
@@ -4303,7 +4305,6 @@ impl Studio {
                 return true;
             }
             Menu::Layout => &self.layout_trigger,
-            Menu::View => &self.view_trigger,
             Menu::File => &self.file_trigger,
         };
         window.focus(trigger, cx);
@@ -4725,7 +4726,7 @@ impl Studio {
             locale.label(Msg::Cancel)
         };
         let margin = px(metrics::SPACE_12 * 2.);
-        let viewport = window.viewport_size();
+        let viewport = window_frame::dialog_size(window);
         let edit_all_width = match &picker.phase {
             Phase::Bindings(form) => form.edit_all_sheet_width(),
             _ => None,
@@ -5046,6 +5047,16 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.retire_stale_screens(window, cx);
+        self.settle_window_frame(window);
+        let screen = self.screen(window, cx);
+        self.framed(screen, window, cx)
+    }
+}
+
+impl Studio {
+    /// Which screen is open has to be settled before the room for it is.
+    fn retire_stale_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.track_notice(cx);
         self.reconcile_typed_condition(window, cx);
         if self
@@ -5056,13 +5067,19 @@ impl Render for Studio {
             // Retiring this exact visit cancels only its run and drops all results.
             self.in_memory = None;
         }
+        if self.in_memory.is_none() {
+            self.reconcile_smart_layout_preview(window, cx);
+        }
+    }
+
+    /// The one screen that is open.
+    fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.reconcile_in_memory_dock_focus(window, cx);
         if let Some(panel) = &self.in_memory {
             // The dock view has its own frame, without the notices.
             self.recheck_height.set(0.);
             return self.in_memory_view(panel, window, cx);
         }
-        self.reconcile_smart_layout_preview(window, cx);
         if let Some(preview) = &self.smart_layout_preview {
             return self
                 .smart_layout_preview_view(preview, window, cx)
@@ -5117,7 +5134,6 @@ impl Render for Studio {
         let theme = self.theme();
         let draft = self.document.editable();
         let library_revision = draft.map(|d| d.document().revision());
-        let document_status = self.document_status();
         let scale = cx.text_scale_factor();
         #[cfg(test)]
         let scale = cx
@@ -5129,9 +5145,9 @@ impl Render for Studio {
         self.recheck_height
             .set(notices as f32 * draft_test::RECHECK_HEIGHT);
         let shell = if let Some(aperture) = self.contextual_lens_workbench_aperture(window) {
-            self.measure_shell_in_aperture(window, scale, &document_status, aperture)
+            self.measure_shell_in_aperture(window, scale, aperture)
         } else {
-            self.measure_shell(window, scale, &document_status)
+            self.measure_shell(window, scale)
         };
         use palette::Command as Cmd;
         let root = div()
@@ -5333,7 +5349,6 @@ impl Render for Studio {
                 }
                 this.dismiss_layout(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenView, window, cx| this.open_view(window, cx)))
             .on_action(cx.listener(|this, _: &OpenFileMenu, w, c| this.open_menu(Menu::File, w, c)))
             .on_action(cx.listener(|this, _: &OpenLayout, w, c| this.open_menu(Menu::Layout, w, c)))
             .on_action(cx.listener(|this, _: &ChooseMenu, w, c| {
@@ -5396,19 +5411,20 @@ impl Render for Studio {
                             }),
                         ),
                 )
+                .children(self.bar_over_menu_backdrop(cx))
             })
             .when(self.menu == Some(Menu::Node), |root| {
                 root.child(self.choice_menu(Menu::Node, &shell, theme, cx))
             })
             .when_some(self.settings.as_ref(), |root, settings| {
-                root.child(self.appearance(settings, theme, cx))
+                root.child(self.below_bar(self.appearance(settings, theme, cx)))
             })
             .when_some(self.palette.as_ref(), |root, palette| {
-                root.child(self.command_palette(palette, theme, cx))
+                root.child(self.below_bar(self.command_palette(palette, theme, cx)))
             })
             .when_some(
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
-                |root, picker| root.child(self.picker(picker, theme, window, cx)),
+                |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
         self.canvas_controls
             .get_mut()
@@ -5426,7 +5442,7 @@ impl Render for Studio {
                     div()
                         .absolute()
                         .inset_0()
-                        .child(self.variables_view(form, theme, window, cx)),
+                        .child(self.below_bar(self.variables_view(form, theme, window, cx))),
                 )
                 .into_any_element()
         } else {

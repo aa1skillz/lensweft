@@ -346,7 +346,7 @@ impl Panel {
     }
 
     fn can_expand(window: &Window) -> bool {
-        f32::from(window.viewport_size().height) >= 292.
+        f32::from(window_frame::screen_size(window).height) >= 292.
     }
 
     fn report_ready(&self) -> bool {
@@ -2016,7 +2016,7 @@ impl Studio {
         }
         let theme = self.theme();
         let l = self.locale;
-        let height = f32::from(window.viewport_size().height);
+        let height = f32::from(window_frame::screen_size(window).height);
         // The dock is a bounded sibling, never an overlay over Canvas.
         // At compact heights preserve at least its reachable report
         // footer; the upper authored view retains the remaining aperture.
@@ -2054,7 +2054,7 @@ impl Studio {
             });
         let click_toggle = toggle.clone();
         // Compact head wraps status and metadata into distinct measured rows.
-        let narrow_head = f32::from(window.viewport_size().width) < 620.;
+        let narrow_head = f32::from(window_frame::screen_size(window).width) < 620.;
         let phase = panel
             .execution_status(self)
             .expect("current Run dock visit");
@@ -2129,8 +2129,8 @@ impl Studio {
         // very short apertures retain the bare Designer so Back stays usable.
         let shared =
             height >= 430. && self.workbench.drawer != Some(crate::workbench::Side::Bottom);
-        let width = f32::from(window.viewport_size().width).floor() as i32;
-        let mut shell = self.measure_shell(window, c.text_scale_factor(), "");
+        let width = f32::from(window_frame::screen_size(window).width).floor() as i32;
+        let mut shell = self.measure_shell(window, c.text_scale_factor());
         // R4 puts the Run dock in the centre column, below the Canvas. Use it
         // whenever that column can hold the one-line head; otherwise the dock
         // spans the window and the panels end above it.
@@ -2145,7 +2145,6 @@ impl Studio {
                 shell = self.measure_shell_in_aperture(
                     window,
                     c.text_scale_factor(),
-                    "",
                     (
                         width,
                         (height - dock_height - status as f32).max(0.).floor() as i32,
@@ -2709,7 +2708,7 @@ impl Studio {
                         .summary
                         .as_ref()
                         .and_then(|summary| summary.loop_failure(report, l)),
-                    inline_back: f32::from(window.viewport_size().width) >= 620.,
+                    inline_back: f32::from(window_frame::screen_size(window).width) >= 620.,
                     export,
                     on_page: Rc::new(move |step, painted, w, c| {
                         let _ = page_owner.update(c, |s, c| {
@@ -2720,7 +2719,7 @@ impl Studio {
                 &panel.controls,
                 (l, theme),
                 summary_view,
-                f32::from(window.viewport_size().width) > 1100.,
+                f32::from(window_frame::screen_size(window).width) > 1100.,
                 move |w, c| {
                     let _ =
                         owner.update(c, |s, c| s.invoke_in_memory_back(&painted_back, true, w, c));
@@ -3052,7 +3051,7 @@ impl Studio {
                     .justify_end()
                     .children(self.live_reveal_control(
                         panel,
-                        f32::from(window.viewport_size().width) >= 700.,
+                        f32::from(window_frame::screen_size(window).width) >= 700.,
                         theme,
                         c,
                     ))

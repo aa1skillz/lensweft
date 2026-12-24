@@ -18,9 +18,13 @@ impl Menu {
         use Cmd::*;
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
-            // Keep End on the established Save As command.
-            Self::File => &[Open, Save, Manager, Templates, SaveAs],
-            Self::View if editable => &[
+            Self::File if editable => &[
+                New,
+                Open,
+                Manager,
+                Templates,
+                Save,
+                SaveAs,
                 Actions,
                 Inspector,
                 Focus,
@@ -28,7 +32,19 @@ impl Menu {
                 ExecutionSettings,
                 Appearance,
             ],
-            Self::View => &[Actions, Inspector, Focus, ExecutionSettings, Appearance],
+            Self::File => &[
+                New,
+                Open,
+                Manager,
+                Templates,
+                Save,
+                SaveAs,
+                Actions,
+                Inspector,
+                Focus,
+                ExecutionSettings,
+                Appearance,
+            ],
             // Preserve End and the incumbent whole-workflow Fit route.
             Self::Layout if editable => &[
                 Vertical,
@@ -41,6 +57,19 @@ impl Menu {
             Self::Layout => &[Vertical, Horizontal],
         }
     }
+}
+
+/// The workflow menu names what opens, not the command behind it.
+fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
+    (menu == Menu::File).then_some(())?;
+    Some(match cmd {
+        Cmd::Manager => Msg::Source("Open recent…", "Mở gần đây…"),
+        Cmd::Actions => Msg::Source("Actions panel", "Bảng Hành động"),
+        // The bar calls the same command Data.
+        Cmd::Variables => Msg::Source("Data…", "Dữ liệu…"),
+        Cmd::Inspector => Msg::Source("Properties panel", "Bảng Thuộc tính"),
+        _ => return None,
+    })
 }
 
 impl Studio {
@@ -277,10 +306,6 @@ impl Studio {
         c.notify();
     }
 
-    pub(super) fn open_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_menu(Menu::View, window, cx)
-    }
-
     pub(super) fn open_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) {
             return;
@@ -298,7 +323,7 @@ impl Studio {
             Menu::Node => usize::from(
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
-            Menu::File | Menu::View => 0,
+            Menu::File => 0,
             Menu::Layout => usize::from(
                 self.document
                     .editable()
@@ -331,7 +356,8 @@ impl Studio {
         if self.document.editable().is_none()
             && !matches!(
                 cmd,
-                Cmd::Open
+                Cmd::New
+                    | Cmd::Open
                     | Cmd::Manager
                     | Cmd::Templates
                     | Cmd::Welcome
@@ -365,6 +391,17 @@ impl Studio {
                 .is_some_and(|d| d.editor().can_undo())
         {
             return Some(self.locale.label(Msg::NothingToUndo));
+        }
+        if cmd == Cmd::RedoIfEdit
+            && !self
+                .document
+                .editable()
+                .is_some_and(Draft::can_redo_if_edit)
+        {
+            return Some(
+                self.locale
+                    .label(Msg::Source("Nothing to redo", "Không có gì để làm lại")),
+            );
         }
         None
     }
@@ -433,7 +470,6 @@ impl Studio {
         let (id, context) = match menu {
             Menu::Node => ("node-menu", "NodeMenu"),
             Menu::File => ("file-menu", "FileMenu"),
-            Menu::View => ("view-menu", "ViewMenu"),
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
         };
         let entries = self.menu_entries(menu);
@@ -444,13 +480,17 @@ impl Studio {
             .role(Role::Menu)
             .aria_label(match menu {
                 Menu::Node => self.locale.label(Msg::EditAction),
-                Menu::File => self.locale.label(Msg::File),
-                Menu::View => self.locale.label(Msg::View),
+                Menu::File => self.locale.label(shell_bar::WORKFLOW_MENU),
                 Menu::Layout => self.locale.label(Msg::Layout),
             })
             .key_context(context)
             .w(px(shell.menu_width).min(shell.menu_max_size.width))
-            .max_h(shell.menu_max_size.height)
+            .max_h(if menu == Menu::File {
+                // It opens below its button and scrolls rather than cover the bar.
+                shell.menu_max_size.height - px(shell.layout.chrome.tabs as f32)
+            } else {
+                shell.menu_max_size.height
+            })
             .flex()
             .flex_col()
             .overflow_y_scroll()
@@ -484,8 +524,12 @@ impl Studio {
                 c.notify();
             }))
             .children(entries.iter().enumerate().map(|(i, &cmd)| {
-                let label = cmd.label(self.locale);
+                let label = menu_label(menu, cmd)
+                    .map_or_else(|| cmd.label(self.locale), |name| self.locale.label(name));
                 let reason = self.reason(cmd);
+                // Files, what is shown, settings.
+                let starts_group = menu == Menu::File
+                    && matches!(cmd, Cmd::Actions | Cmd::ExecutionSettings);
                 let active = match cmd {
                     Cmd::Focus => self.workbench.focus,
                     Cmd::Actions | Cmd::Inspector => matches!(
@@ -530,7 +574,7 @@ impl Studio {
                 } else {
                     ElementId::from(("menu-command", i))
                 };
-                button_base(theme, item_id)
+                let item = button_base(theme, item_id)
                     .when(cmd == Cmd::FocusSelected, |d| {
                         d.debug_selector(|| "layout-focus-selected".into())
                     })
@@ -605,10 +649,18 @@ impl Studio {
                                 .text_size(px(shell.caption))
                                 .child(shortcut),
                         )
+                    });
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .when(starts_group, |row| {
+                        row.child(div().h(px(1.)).mx_2().my_1().bg(rgb(theme.border)))
                     })
+                    .child(item)
             }))
             .when(
-                self.document.editable().is_none() && menu != Menu::View,
+                self.document.editable().is_none(),
                 |d| {
                     d.child(
                         div()
@@ -742,7 +794,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);
-            let shell = s.measure_shell(w, 1., "");
+            let shell = s.measure_shell(w, 1.);
             assert_ne!(shell.layout.toolbar, "full");
             assert!(shell.menu_width < shell.layout.canvas.w as f32);
             w.focus(&s.layout_trigger.clone(), c);
@@ -760,8 +812,8 @@ mod tests {
         assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Fit)));
         cx.simulate_keystrokes("enter home enter");
         assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
-        cx.update(|w, c| w.focus(&studio.read(c).view_trigger.clone(), c));
-        cx.simulate_keystrokes("enter home down down enter");
+        cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
+        cx.simulate_keystrokes("enter home down down down down down down down down enter");
         assert!(studio.read_with(cx, |s, _| s.workbench.focus));
         cx.simulate_keystrokes("escape ctrl-k i n s p e c t o r enter");
         assert_eq!(
@@ -897,7 +949,7 @@ mod tests {
                 w.draw(c).clear(c);
                 let s = studio.read(c);
                 assert_eq!(
-                    s.measure_shell(w, 1., "").detail == shell_bar::Detail::Tiny,
+                    s.measure_shell(w, 1.).detail == shell_bar::Detail::Tiny,
                     compact
                 );
                 assert!(s.file_trigger.is_focused(w));
@@ -1041,7 +1093,6 @@ mod tests {
             for kept in [
                 Cmd::Test.id(),
                 "file-trigger",
-                "view-trigger",
                 "search-commands",
                 "runtime-v1-run",
             ] {
@@ -1183,35 +1234,38 @@ mod tests {
             for width in (352..=1440).step_by(16) {
                 test.simulate_resize(size(px(width as f32), px(430.)));
                 test.run_until_parked();
-                let (mode, tiny) = test.update(|w, c| {
-                    let shell = studio.read(c).measure_shell(w, 1., "");
-                    (
-                        shell.layout.toolbar,
-                        shell.detail == shell_bar::Detail::Tiny,
-                    )
+                let (mode, detail) = test.update(|w, c| {
+                    let shell = studio.read(c).measure_shell(w, 1.);
+                    (shell.layout.toolbar, shell.detail)
                 });
                 modes.insert(mode);
                 let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
                 let save = test.debug_bounds(Cmd::Save.id());
-                assert_eq!(save.is_some(), !tiny, "{locale:?} {width} {mode}");
+                assert_eq!(save.is_some(), width >= 430, "{locale:?} {width} {mode}");
                 let title = test.debug_bounds("active-document-title").unwrap();
                 assert!(title.size.width >= px(44.), "{locale:?} {width}: {title:?}");
                 let row: Vec<_> = [
-                    "active-document",
                     "file-trigger",
                     Cmd::Save.id(),
                     Cmd::Undo.id(),
+                    Cmd::RedoIfEdit.id(),
                     "designer-canvas-view-tabs",
                     "search-commands",
                     Cmd::Variables.id(),
-                    "view-trigger",
                     Cmd::Test.id(),
                     "runtime-v1-run",
                 ]
                 .into_iter()
                 .filter_map(|id| test.debug_bounds(id))
                 .collect();
-                assert_eq!(row.len(), if tiny { 7 } else { 10 });
+                // Undo with Redo go before Data; the state of the file later.
+                let shown = match detail {
+                    shell_bar::Detail::Tiny if width < 430 => 5,
+                    shell_bar::Detail::Tiny => 6,
+                    shell_bar::Detail::Slim => 7,
+                    _ => 9,
+                };
+                assert_eq!(row.len(), shown, "{locale:?} {width} {detail:?}");
                 assert!(
                     row.windows(2).all(|pair| pair[0].right() <= pair[1].left())
                         && row[0].left() >= toolbar.left()
@@ -1297,7 +1351,7 @@ mod tests {
                     );
                     assert_eq!(
                         s.scroll.bounds().top(),
-                        px(s.measure_shell(w, 1., "").layout.canvas.y as f32)
+                        px(s.measure_shell(w, 1.).layout.canvas.y as f32)
                     );
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
@@ -1517,7 +1571,7 @@ mod tests {
             let header = test.debug_bounds("studio-document-titlebar").unwrap();
             assert_eq!(header.size.height, px(metrics::BAR));
             test.update(|w, c| {
-                let large = studio.read(c).measure_shell(w, 2.25, "");
+                let large = studio.read(c).measure_shell(w, 2.25);
                 assert!(large.layout.chrome.tabs as f32 > f32::from(header.size.height));
                 assert!(large.control() >= large.line + 4.);
                 let (_, viewport_height) = large.graph_viewport();
@@ -1560,7 +1614,7 @@ mod tests {
                     assert!(s.document.editable().unwrap().view == view);
                     assert_eq!(
                         s.scroll.bounds().top(),
-                        px(s.measure_shell(w, 1., "").layout.canvas.y as f32)
+                        px(s.measure_shell(w, 1.).layout.canvas.y as f32)
                     );
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
@@ -1604,7 +1658,7 @@ mod tests {
                 w.refresh();
                 w.draw(c).clear(c);
                 let s = studio.read(c);
-                assert_eq!(s.measure_shell(w, 1., "").layout.toolbar, mode);
+                assert_eq!(s.measure_shell(w, 1.).layout.toolbar, mode);
                 assert!(s.test_trigger.is_focused(w));
                 assert_eq!(s.document.title(), title);
                 let draft = s.document.editable().unwrap();
@@ -1629,7 +1683,6 @@ mod tests {
                 "file-trigger",
                 "designer-canvas-flowchart",
                 "designer-canvas-steps",
-                "view-trigger",
                 Cmd::Test.id(),
                 "runtime-v1-run",
             ]
@@ -1652,7 +1705,7 @@ mod tests {
                     .all(|pair| pair[0].right() < pair[1].left())
             );
             assert!(
-                toolbar.right() - controls[4].right() >= px(10.),
+                toolbar.right() - controls[3].right() >= px(10.),
                 "the Test target must keep its trailing safety inset"
             );
         }

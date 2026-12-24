@@ -588,7 +588,8 @@ impl Studio {
             "Khôi phục JSON ban đầu",
         ));
         let host = c.weak_entity();
-        let editor_height = (f32::from(w.viewport_size().height) - 150.).clamp(86., 450.);
+        let editor_height =
+            (f32::from(window_frame::screen_size(w).height) - 150.).clamp(86., 450.);
         let body = match &edit.draft {
             EditDraft::Json(draft) => draft
                 .view(locale, editor_height, move |request, w, c| {
