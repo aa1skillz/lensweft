@@ -62,7 +62,7 @@ Five rules follow. They decide most details below.
 
 | Surface | How to get there | Verdict |
 |---|---|---|
-| Actions panel | Left, Ctrl+B | Restyle, under way. What runs comes first; "Not available yet" is one folded group. |
+| Actions panel | Left, Ctrl+B | Restyled. What runs comes first; one switch in the filter menu shows the rest. |
 | Add popup | + on a line, A | Restyle, under way. First what fits the table before it. |
 | Flowchart cards | Canvas | Keep. Show the step name, the main value in words, rows after a run, a problem in words. Never `data.sort`. The row count moves to its own line when the name wraps. |
 | Steps view | Alt+2 | Keep. "Insert" between all rows becomes a + on hover or focus. |

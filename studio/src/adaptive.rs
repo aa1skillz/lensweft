@@ -724,7 +724,7 @@ mod tests {
     fn adaptive_library_moves_between_enabled_rows_and_returns_to_trigger(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         studio.update(cx, |s, c| {
-            s.library_runs = Some(false);
+            s.library_show_all = true;
             c.notify();
         });
         cx.run_until_parked();
@@ -923,7 +923,7 @@ mod tests {
         let before = studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.comfortable = comfortable;
-            s.library_runs = Some(false);
+            s.library_show_all = true;
             s.dark = comfortable;
             w.focus(&s.library_trigger, c);
             c.notify();
@@ -950,9 +950,9 @@ mod tests {
                     .find(|e| (e.id, e.version) == (id, version))
                     .unwrap();
                 let name = format!(
-                    "{} · {}",
+                    "{}. {}",
                     locale.label(entry.title),
-                    locale.label(Msg::InsertAfterSelection)
+                    s.library_place(s.document.editable().unwrap())
                 );
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
@@ -989,8 +989,9 @@ mod tests {
                 "library-system.request_input",
             );
         };
-        // Tab skips headings and view-only entries even though they occupy scroll slots.
-        cx.simulate_keystrokes("tab tab");
+        // Over the filter button into the list. Tab skips headings and
+        // view-only entries even though they occupy scroll slots.
+        cx.simulate_keystrokes("tab tab tab");
         check(
             cx,
             crate::catalog::BUSINESS_ID,
@@ -1071,7 +1072,7 @@ mod tests {
         cx.simulate_keystrokes("shift-tab");
         check(cx, "system.log", "library-system.log");
         // Up from search reaches both Clipboard rows, then the existing Data and Text rows.
-        cx.simulate_keystrokes("shift-tab up");
+        cx.simulate_keystrokes("shift-tab shift-tab up");
         check(
             cx,
             crate::catalog::CLIPBOARD_WRITE_ID,
@@ -1213,6 +1214,8 @@ mod tests {
     fn adaptive_binding_dialog_fits_and_restores_field(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+        // Checksum cannot run yet, so the list shows it only on request.
+        studio.update(cx, |s, _| s.library_show_all = true);
         // Select the actual Checksum row, not the fifth insertable action.
         cx.simulate_input("file.checksum");
         cx.run_until_parked();

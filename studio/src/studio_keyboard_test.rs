@@ -1034,12 +1034,12 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     assert_eq!(state.library_scroll.offset(), scroll);
                     let list = &state.library_scroll;
                     let entries = state.library_results(cx);
-                    let mut enabled = Vec::new();
+                    let mut heights = Vec::new();
                     for group in entries.chunk_by(|a, b| a.group == b.group) {
-                        enabled.push(false); // heading
-                        enabled.extend(group.iter().map(|e| e.can_insert()));
+                        heights.push(32.); // heading
+                        heights.extend(group.iter().map(|_| if comfortable { 44. } else { 36. }));
                     }
-                    let rows: Vec<_> = (0..enabled.len())
+                    let rows: Vec<_> = (0..heights.len())
                         .map(|i| list.bounds_for_item(i).unwrap())
                         .collect();
                     assert!(list.bounds_for_item(rows.len()).is_none());
@@ -1048,12 +1048,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                             .all(|pair| pair[0].bottom() <= pair[1].top())
                     );
                     assert!(list.bounds().size.height >= px(64.));
-                    for (index, row) in rows.iter().enumerate() {
-                        let expected = if enabled[index] {
-                            state.row_height().max(32.)
-                        } else {
-                            state.row_height()
-                        };
+                    for (row, expected) in rows.iter().zip(heights) {
                         assert_eq!(row.size.height, px(expected));
                         assert!(
                             row.left() >= list.bounds().left()
@@ -1114,7 +1109,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     let before = draft(studio, cx).workflow_bytes();
     // The drag exercise includes both Log and a passive Desktop row.
     studio.update(cx, |s, c| {
-        s.library_runs = Some(false);
+        s.library_show_all = true;
         c.notify();
     });
     exercise_library_drag(studio, window, cx);
@@ -1182,12 +1177,13 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     assert_eq!(picker.target.key(), target.key());
     press(window, cx, &["escape"]);
     assert!(focus.is_focused(window));
-    press(window, cx, &["tab", "space"]);
+    // The filter button stands between the field and the list.
+    press(window, cx, &["tab", "tab", "space"]);
     assert_eq!(
         studio.read(cx).picker.as_ref().unwrap().target.key(),
         target.key()
     );
-    press(window, cx, &["escape", "shift-tab"]);
+    press(window, cx, &["escape", "shift-tab", "shift-tab"]);
     assert!(focus.is_focused(window));
     assert_eq!(draft(studio, cx).workflow_bytes(), before);
     press(

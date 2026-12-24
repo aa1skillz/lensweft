@@ -45,7 +45,8 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `shared_field_edit` | `file_form/` | Edit across steps | one typed field for several selected steps, one undo |
 | `saved_local_ui` | `file_form/` | saved Output fields | creates and binds a Local in one undo |
 | `library::semantic_icon` | `library.rs` | Library, picker, Steps, Flowchart, Properties | the only map from a catalog icon name to a mask |
-| `library/families.rs` | `library/` | Library | family filter and folding; view state, never part of the workflow |
+| `library/panel.rs` | `library/` | Actions panel | rows, headings, plus and the place shown on the canvas; adding goes through `add_library_entry` |
+| `library/families.rs` | `library/` | Actions panel | filter menu and folding; view state, never part of the workflow |
 | `library_key_stops` | `library.rs` | every Library key route | rows plus folded or focused headings, with their scroll slots |
 | `right_panel_tabs`, `variables_tab` | `variables_tab.rs` | right panel | rows open the Variables manager; any other selection returns to Properties |
 | `run_dock_tools.rs` | `in_memory_run.rs` | Run dock from 700 DIP high | Run, Problems, Data Lens; reads the draft and report, edits nothing |

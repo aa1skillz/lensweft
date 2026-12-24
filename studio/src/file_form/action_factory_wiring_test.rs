@@ -144,11 +144,31 @@ fn select(cx: &mut VisualTestContext, pos: usize) {
     assert!(cx.debug_bounds("properties-scroll").is_some());
 }
 
+/// The list starts with what runs. A search for another action offers it.
+fn offered(cx: &mut VisualTestContext, id: &'static str) -> bool {
+    if cx.debug_bounds(id).is_none()
+        && let Some(offer) = cx.debug_bounds("library-show-view-only")
+    {
+        // The offer acts in the window that is in front.
+        cx.update(|w, _| w.activate_window());
+        cx.simulate_click(offer.center(), Default::default());
+        cx.run_until_parked();
+    }
+    cx.debug_bounds(id).is_some()
+}
+
 fn click(cx: &mut VisualTestContext, id: &'static str) {
+    if id.starts_with("library-") {
+        assert!(offered(cx, id), "missing {id}");
+    }
     let bounds = cx
         .debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"));
-    cx.simulate_click(bounds.center(), Default::default());
+    if id.starts_with("library-") {
+        library::double_click(cx, bounds.center());
+    } else {
+        cx.simulate_click(bounds.center(), Default::default());
+    }
     cx.run_until_parked();
     // These tests cover the full form, which takes over a field from its row.
     full_form(cx);
@@ -17140,9 +17160,11 @@ fn factory_date_add_historical_day_route_picker_library_reopen_undo_in_memory(
             });
             cx.simulate_input("Tính ngày");
             cx.run_until_parked();
-            cx.update(|w, _| {
+            cx.update(|w, c| {
                 let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                let title = format!("Tính ngày · {}", locale.label(Msg::InsertAfterSelection));
+                let place =
+                    studio.read_with(c, |s, _| s.library_place(s.document.editable().unwrap()));
+                let title = format!("Tính ngày. {place}");
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                     node["aria"]["role"] == "Button" && node["aria"]["label"] == title
                 }));
@@ -17683,7 +17705,7 @@ fn excel_create_open(studio: &Entity<Studio>, cx: &mut VisualTestContext, locale
         cx.simulate_input("Create Excel file");
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("library-excel.create_file").is_some(),
+            offered(cx, "library-excel.create_file"),
             "signed Excel Create File v1 is not offered in Library"
         );
         click(cx, "library-excel.create_file");
@@ -21174,7 +21196,7 @@ fn clipboard_write_memory_journey(cx: &mut TestAppContext, locale: Locale) {
             cx.simulate_input("Write clipboard");
             cx.run_until_parked();
             assert!(
-                cx.debug_bounds("library-clipboard.write").is_some(),
+                offered(cx, "library-clipboard.write"),
                 "exact Clipboard Write must be visible and authorable in Library"
             );
             click(cx, "library-clipboard.write");
@@ -22721,7 +22743,7 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
                 cx.simulate_input(query);
                 cx.run_until_parked();
                 assert!(
-                    cx.debug_bounds("library-clipboard.read").is_some(),
+                    offered(cx, "library-clipboard.read"),
                     "Clipboard Read v1 must be offered by the Library"
                 );
                 click(cx, "library-clipboard.read");
@@ -24013,7 +24035,7 @@ fn request_input_v2_insert_journey(cx: &mut TestAppContext, locale: Locale) {
         cx.simulate_input("Request user input");
         cx.run_until_parked();
         assert!(
-            cx.debug_bounds("library-system.request_input").is_some(),
+            offered(cx, "library-system.request_input"),
             "Request Input v2 Library offer"
         );
         click(cx, "library-system.request_input");

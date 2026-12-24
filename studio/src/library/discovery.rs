@@ -2,7 +2,10 @@
 use super::*;
 use crate::catalog::Group;
 
-pub(in crate::studio) const RUNS_LABEL: Msg = Msg::Source("Runs", "Chạy được");
+pub(in crate::studio) const SHOW_ALL: Msg = Msg::Source(
+    "Show actions that can't run yet",
+    "Hiện cả hành động chưa chạy được",
+);
 pub(in crate::studio) const EDIT_ONLY: Msg =
     Msg::Source("Can add · Cannot run yet", "Thêm được · Chưa chạy được");
 pub(in crate::studio) const LOCKED: Msg = Msg::Source("Cannot add yet", "Chưa thể thêm");
@@ -45,35 +48,4 @@ pub(in crate::studio) fn row_text(
                     .child(detail),
             )
         })
-}
-
-pub(in crate::studio) fn availability_button(
-    theme: Theme,
-    selector: &'static str,
-    label: &'static str,
-    on: bool,
-    compact: bool,
-) -> Stateful<Div> {
-    button(theme, selector)
-        .debug_selector(move || selector.into())
-        .aria_toggled(toggled(on))
-        .min_w(px(24.))
-        .justify_center()
-        .gap_1()
-        .px_1()
-        .text_size(px(metrics::CAPTION))
-        .when(!compact, |b| b.flex_1())
-        .when(on, |b| {
-            b.bg(rgb(theme.selection))
-                .border_color(rgb(theme.accent))
-                .text_color(rgb(theme.accent))
-        })
-        .when(on || compact, |b| {
-            b.child(
-                if on { Icon::Check } else { Icon::Start }
-                    .glyph(if on { theme.accent } else { theme.muted })
-                    .size(px(12.)),
-            )
-        })
-        .when(!compact, |b| b.child(div().truncate().child(label)))
 }

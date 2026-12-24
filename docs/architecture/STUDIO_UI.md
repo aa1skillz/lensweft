@@ -146,12 +146,26 @@ dates, variables and loops ahead of specialist operations. In the picker, promot
 steps that accept the preceding step’s output type. Suggestions never bind a value.
 Keep the catalog identity, version and existing form for every result.
 
-**Browse or type.** Search starts across the catalog, including unavailable items.
-Choosing a family also reveals its whole range. A checked filter is an explicit
-restriction. Clear it to widen the list without losing the query. One family name
+**Browse or type.** In Add action, search starts across the catalog, including
+unavailable items. Choosing a family also reveals its whole range. A checked filter
+is an explicit restriction. Clear it to widen the list without losing the query. One family name
 and chevron open one menu. Language belongs in Settings. Keep the action icon,
 name and availability wording consistent in both places. The panel uses compact
 rows for browsing and the picker gives each result a second line.
+
+**The Actions panel** is one search field, one filter button and one list. A row is
+36 DIP: the icon in its family colour and the name. One press chooses a row, two or
+Enter add it, and it can be dragged. The plus shows on the row under the pointer, on
+the focused and on the chosen one; touch has the chosen one. While the pointer is on
+the plus or the keyboard is on a row, the canvas and Steps show the place the step
+would go. That is a picture only: nothing is written and there is nothing to undo.
+The name of a row says the place too, as in “Trim text. Add after step 1”.
+
+The list starts with what runs and says no number while it is whole. The filter menu
+holds the families that have something to show and one switch, “Show actions that
+can’t run yet”, off at first. When a search also fits actions that cannot run, the
+end of the list offers that switch. Never say that a word is unknown to the app:
+search reads the aliases of the catalog.
 
 **Explain limits in words.** “Can add · Cannot run yet” means the step can be
 configured and saved. Properties repeats the limitation after insertion.

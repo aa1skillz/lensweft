@@ -23,6 +23,18 @@ fn repaint(cx: &mut VisualTestContext) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    // The list starts with what runs. A search for another action offers it.
+    let offer = "library-show-view-only";
+    if selector.starts_with("library-") && selector != offer && cx.debug_bounds(selector).is_none()
+    {
+        let offer = cx
+            .debug_bounds(offer)
+            .unwrap_or_else(|| panic!("missing {selector}"));
+        // The offer acts in the window that is in front.
+        cx.update(|w, _| w.activate_window());
+        cx.simulate_click(offer.center(), Default::default());
+        cx.run_until_parked();
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing painted Excel control {selector}"));
@@ -31,7 +43,11 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let visible =
         cx.update(|w, _| gpui::Bounds::new(gpui::point(px(0.), px(0.)), w.viewport_size()));
     assert!(visible.contains(&point), "clipped Excel control {selector}");
-    cx.simulate_click(point, Default::default());
+    if selector.starts_with("library-") {
+        library::double_click(cx, point);
+    } else {
+        cx.simulate_click(point, Default::default());
+    }
     repaint(cx);
 }
 

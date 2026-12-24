@@ -552,10 +552,16 @@ pub struct Studio {
     /// colours is taken over at once.
     follows_system_theme: bool,
     library_search: ActionSearch,
-    library_authorable_only: bool,
-    library_authorable_focus: FocusHandle,
-    library_runs: Option<bool>,
-    library_runnable_focus: FocusHandle,
+    /// Also show actions that this version cannot run.
+    library_show_all: bool,
+    /// The row last chosen by a press or by the keyboard.
+    library_selected: Option<(&'static str, u32)>,
+    /// The action whose plus is under the pointer.
+    library_aim: Option<(&'static str, u32)>,
+    /// The row that holds the keyboard, and the place on the canvas where a
+    /// step would go now. Both are settled once for each draw.
+    library_held: Option<(&'static str, u32)>,
+    library_goes: Option<String>,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
     library_families: library::Families,
@@ -754,13 +760,13 @@ impl Picker {
         }
     }
 
-    fn field(&self) -> AnyElement {
+    fn field(&self, theme: Theme) -> AnyElement {
         match &self.phase {
             Phase::Bindings(_) | Phase::Loop(_) => {
                 unreachable!("binding fields render together")
             }
             Phase::Search(search) => search
-                .field(self.filter.locale, "lensweft.action-picker.search")
+                .field(self.filter.locale, theme, "lensweft.action-picker.search")
                 .into_any_element(),
             Phase::Configure(_, input) => input.clone().into_any_element(),
         }
@@ -988,10 +994,11 @@ impl Studio {
             dark,
             follows_system_theme: true,
             library_search: ActionSearch::new(cx),
-            library_authorable_only: false,
-            library_authorable_focus: cx.focus_handle().tab_stop(true),
-            library_runs: None,
-            library_runnable_focus: cx.focus_handle().tab_stop(true),
+            library_show_all: false,
+            library_selected: None,
+            library_aim: None,
+            library_held: None,
+            library_goes: None,
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()
                 .results("")
@@ -1373,6 +1380,8 @@ impl Studio {
         self.typed_condition_editor = None;
         self.binding_lens = None;
         self.debugger = None;
+        self.library_selected = None;
+        self.library_aim = None;
         if self
             .property
             .as_ref()
@@ -3685,6 +3694,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let key = target.key();
+        // Where the action under the pointer or the keyboard would go.
+        let aimed = self.library_goes.as_deref() == Some(key.as_str());
         // A run keeps the workflow still, so nothing asks for a step then.
         let still = self.in_memory.is_none();
         let (last, words) = match place {
@@ -3727,13 +3738,24 @@ impl Studio {
                 (GapPlace::Line(ink, zoom), _) if !words => element
                     .justify_center()
                     .rounded_full()
-                    .child(flowchart_paint::gap(focus, ink, zoom, last, theme)),
+                    .child(flowchart_paint::gap(
+                        focus,
+                        ink,
+                        zoom,
+                        (last, self.library_preview(aimed)),
+                        theme,
+                    )),
                 (GapPlace::Line(_, zoom), _) => element
                     .justify_center()
                     .rounded_full()
                     .gap(px(4. * zoom))
-                    .bg(rgb(theme.node))
-                    .border_color(rgb(theme.control_outline))
+                    .bg(rgb(if aimed { theme.selection } else { theme.node }))
+                    .border_color(rgb(if aimed {
+                        theme.accent
+                    } else {
+                        theme.control_outline
+                    }))
+                    .when(aimed, |place| place.border_dashed())
                     .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
                     .whitespace_nowrap()
                     .child(Icon::Plus.glyph(theme.ink).size(px(14. * zoom.max(0.85))))
@@ -3748,7 +3770,7 @@ impl Studio {
                 ) => self.thin_gap(
                     element,
                     &slot,
-                    focus,
+                    (focus, aimed),
                     lands,
                     (level, below_branch),
                     (theme, cx),
@@ -3769,6 +3791,12 @@ impl Studio {
                                 .border_color(rgb(theme.control_outline))
                         })
                         .when(!end, |place| place.text_color(rgb(theme.muted)))
+                        .when(aimed, |place| {
+                            place
+                                .bg(rgb(theme.selection))
+                                .border_dashed()
+                                .border_color(rgb(theme.accent))
+                        })
                         .child(Icon::Plus.glyph(theme.ink).size(px(14.)))
                         .child(self.locale.label(add))
                 }
@@ -5067,7 +5095,7 @@ impl Studio {
                                 _ => {}
                             }
                         }))
-                        .child(div().flex_none().child(picker.field()))
+                        .child(div().flex_none().child(picker.field(theme)))
                         .child(
                             div()
                                 .flex()
@@ -5149,7 +5177,7 @@ impl Studio {
                                     locale.label(Msg::Required)
                                 )),
                         )
-                        .child(picker.field()),
+                        .child(picker.field(theme)),
                 )
             })
             // Keep validation feedback visible even when the last field is below the fold.
@@ -5302,6 +5330,7 @@ impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);
+        self.settle_library(window, cx);
         let screen = self.screen(window, cx);
         self.framed(screen, window, cx)
     }

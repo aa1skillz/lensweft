@@ -28,7 +28,7 @@ impl FieldReading {
 struct LibraryFieldsOrigin {
     search: FocusHandle,
     query: String,
-    authorable_only: bool,
+    show_all: bool,
 }
 
 pub(super) struct ActionPreview {
@@ -85,7 +85,7 @@ impl ActionPreview {
             library_search: library_caller.as_ref().map(|_| LibraryFieldsOrigin {
                 search: studio.library_search.focus_handle(cx),
                 query: studio.library_search.value(cx).to_owned(),
-                authorable_only: studio.library_authorable_only,
+                show_all: studio.library_show_all,
             }),
             caller: library_caller.unwrap_or_else(|| picker.result_focus(entry).clone()),
             query: input.value(cx).to_owned(),
@@ -234,7 +234,7 @@ impl Studio {
             || self.library_search.focus_handle(cx) != origin.search
             || self.library_search.is_composing(cx)
             || self.library_search.value(cx) != origin.query.as_str()
-            || self.library_authorable_only != origin.authorable_only
+            || self.library_show_all != origin.show_all
             || self
                 .document
                 .editable()
@@ -1332,6 +1332,8 @@ mod tests {
                     cx.simulate_click(control.center(), gpui::Modifiers::none());
                     settle(cx);
                 } else {
+                    // The filter comes first, as it is painted.
+                    press(cx, "tab");
                     press(cx, "tab");
                     press(cx, "enter");
                 }
@@ -1384,7 +1386,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn library_family_heading_focuses_first_filtered_action_without_staging_or_losing_search(
+    fn library_keys_reach_the_first_match_without_staging_or_losing_search(
         cx: &mut TestAppContext,
     ) {
         cx.update(|app| {
@@ -1417,18 +1419,12 @@ mod tests {
                 press(cx, "enter");
             }
             press(cx, "enter");
-            let filter = cx
-                .debug_bounds("library-can-add")
-                .expect("actual Can add filter");
-            cx.simulate_click(filter.center(), gpui::Modifiers::none());
-            settle(cx);
-            press(cx, "tab");
             cx.simulate_input("text.");
             settle(cx);
             let (search, selection, first, before, target) = cx.update(|w, c| {
                 let s = studio.read(c);
                 let search = s.library_search.focus_handle(c);
-                assert!(search.is_focused(w) && s.library_authorable_only);
+                assert!(search.is_focused(w) && !s.library_show_all);
                 assert_eq!(s.library_search.value(c), "text.");
                 let entries = s.library_results(c);
                 assert!(entries.len() > 1);
@@ -1448,34 +1444,28 @@ mod tests {
                 )
             });
             if !compact {
-                press(cx, "tab");
-                press(cx, "tab");
+                press(cx, "down");
+                press(cx, "down");
                 cx.update(|w, c| {
                     let s = studio.read(c);
                     assert!(s.library_rows[&("text.sanitize_filename", 1)].is_focused(w));
                 });
             }
-            let heading = cx
-                .debug_bounds("library-family-browse-Text")
-                .expect("an actionable filtered Library family needs a visible first-action heading control");
+            // Under a search the family name is a plain heading, no control.
+            assert!(cx.debug_bounds("library-family-fold-Text").is_none());
             cx.update(|w, _| {
-                let verb = locale.label(Msg::Source(
-                    "Focus the first action in",
-                    "Đưa tiêu điểm tới hành động đầu tiên trong",
-                ));
                 let title = locale.label(crate::catalog::Group::Text.labels());
-                let name = format!("{verb} {title}");
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["aria"]["role"] == "Button" && node["aria"]["label"] == name
-                }));
+                let named =
+                    |role: &str| {
+                        tree["nodes"].as_object().unwrap().values().any(|node| {
+                            node["aria"]["role"] == role && node["aria"]["label"] == title
+                        })
+                    };
+                assert!(named("Heading") && !named("Button"));
             });
-            let viewport = cx.update(|_, c| studio.read(c).library_scroll.bounds());
-            assert!(heading.size.width > px(0.) && heading.size.height > px(0.));
-            assert!(heading.top() >= viewport.top() && heading.bottom() <= viewport.bottom());
-            cx.simulate_click(heading.center(), gpui::Modifiers::none());
-            settle(cx);
+            press(cx, if compact { "down" } else { "home" });
             let row = cx
                 .debug_bounds("library-text.replace")
                 .expect("the actual first row");
@@ -1484,7 +1474,7 @@ mod tests {
                 let viewport = s.library_scroll.bounds();
                 assert!(first.is_focused(w) && first.is_rendered(w));
                 assert!(row.top() >= viewport.top() && row.bottom() <= viewport.bottom());
-                assert!(s.picker.is_none() && s.library_authorable_only);
+                assert!(s.picker.is_none() && !s.library_show_all);
                 assert_eq!(s.library_search.value(c), "text.");
                 assert_eq!(s.library_search.focus_handle(c), search);
                 assert_eq!(s.library_search.selection(c), selection);
@@ -1514,21 +1504,17 @@ mod tests {
             });
             press(cx, "ctrl-up");
             cx.update(|w, _| assert!(search.is_focused(w)));
-            let filter = cx.debug_bounds("library-can-add").unwrap();
-            cx.simulate_click(filter.center(), gpui::Modifiers::none());
-            settle(cx);
-            press(cx, "tab");
+            library::toggle_every_action(&studio, cx);
             press(cx, "ctrl-a");
             cx.simulate_input("browser.reload");
             settle(cx);
             cx.update(|_, c| {
                 let s = studio.read(c);
-                assert!(!s.library_authorable_only);
+                assert!(s.library_show_all);
                 let entries = s.library_results(c);
                 assert!(matches!(entries.as_slice(), [entry]
                     if entry.id == "browser.reload" && !entry.can_insert()));
             });
-            assert!(cx.debug_bounds("library-family-browse-Browser").is_none());
         }
     }
 
@@ -1580,17 +1566,11 @@ mod tests {
                 press(cx, "enter");
             }
             press(cx, "enter");
-            let can_add = cx
-                .debug_bounds("library-can-add")
-                .expect("actual Can add filter");
-            cx.simulate_click(can_add.center(), gpui::Modifiers::none());
-            settle(cx);
-            cx.update(|w, c| {
-                let s = studio.read(c);
-                assert!(s.library_authorable_only && s.library_authorable_focus.is_focused(w));
-            });
-            press(cx, "tab");
             cx.simulate_input(query);
+            settle(cx);
+            // Lookup cannot run yet. The list says so and offers it.
+            let offer = cx.debug_bounds("library-show-view-only").unwrap();
+            cx.simulate_click(offer.center(), gpui::Modifiers::none());
             settle(cx);
             let (source, row, slot, before) = cx.update(|w, c| {
                 let s = studio.read(c);
@@ -1613,7 +1593,7 @@ mod tests {
                 let bounds = cx
                     .debug_bounds("library-data.lookup")
                     .expect("exact editable Lookup row");
-                cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+                library::double_click(cx, bounds.center());
                 settle(cx);
             } else {
                 press(cx, "enter");
@@ -1677,7 +1657,7 @@ mod tests {
             }
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.picker.is_none() && s.library_authorable_only);
+                assert!(s.picker.is_none() && s.library_show_all);
                 assert_eq!(s.library_search.value(c), query);
                 assert_eq!(s.library_search.focus_handle(c), source);
                 let caller = if compact { &row } else { &source };

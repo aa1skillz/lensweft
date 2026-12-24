@@ -241,7 +241,11 @@ fn one_click_adds(cx: &mut TestAppContext, library: bool) {
                 s.canvas_controls.borrow()[&key].bounds.get().center()
             })
         };
-        cx.simulate_click(at, Default::default());
+        if library {
+            library::double_click(cx, at);
+        } else {
+            cx.simulate_click(at, Default::default());
+        }
         settle(cx);
         if open {
             assert_eq!(typed(&studio, cx), json!("typed"));
