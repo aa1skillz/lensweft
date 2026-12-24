@@ -11,13 +11,14 @@ use lensweft_editor::{
     workflow::{
         OpenedWorkflow,
         column_identity::{authoring_provider::StagedWire, saved::decode_for_run},
+        typed_table::CellCompare,
     },
 };
 use lensweft_runtime::{
     csv::DataTable,
     file_grants::FileGrants,
     runtime_v1::{
-        ColumnSummary, Failure, Host, Request, RunKey, StepPreview, Terminal, Value,
+        ColumnSummary, Failure, Host, Request, RunKey, StepCells, StepPreview, Terminal, Value,
         column_summary, preview_step,
     },
 };
@@ -47,15 +48,6 @@ const NO_ROWS: Msg = Msg::Source(
     "Không xem được các hàng ở đây. Hãy chạy quy trình để biết điều gì chặn lại.",
 );
 
-/// The three things that can happen to a row.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::studio) enum Pile {
-    Stay,
-    Go,
-    /// A rule could not read its cell there.
-    Unread,
-}
-
 pub(super) enum State {
     /// Nothing has been asked yet.
     Waiting,
@@ -68,21 +60,31 @@ pub(super) enum State {
 }
 
 pub(super) struct Shown {
-    /// The rows that come into the step.
-    pub(super) source: usize,
-    pub(super) stay: Option<(usize, RowsView)>,
-    pub(super) go: Option<(usize, RowsView)>,
-    /// Cells that a rule cannot read, and the first rows with one.
-    pub(super) unread: Option<(usize, RowsView)>,
-    /// Every row, as long as no rule is finished.
-    pub(super) every: RowsView,
+    /// How many rows come into the step.
+    pub(super) total: String,
+    /// Where the rows go. Empty as long as the settings are not finished.
+    pub(super) piles: Vec<Pile>,
+    /// Every row that comes in, when there are no piles.
+    pub(super) every: Option<RowsView>,
+    /// What else the user has to know.
+    pub(super) notes: Vec<SharedString>,
+}
+
+/// Rows with one fate, and how many there are.
+pub(super) struct Pile {
+    pub(super) id: &'static str,
+    pub(super) name: &'static str,
+    pub(super) count: usize,
+    pub(super) rows: RowsView,
+    pub(super) note: Option<&'static str>,
 }
 
 pub(super) struct Preview {
     pub(super) files: Option<Files>,
     pub(super) state: State,
     pub(super) shown: Option<Shown>,
-    pub(super) pile: Pile,
+    /// The pile that is open now.
+    pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
     /// Another number after every new choice of a file.
     selection: u64,
@@ -103,12 +105,13 @@ impl Drop for Preview {
 }
 
 struct Job {
-    /// Every row, the rows that stay and the rows that go.
+    /// The settings to try, one after the other.
     wires: Vec<StagedWire>,
     grants: Vec<FileGrants>,
     workflow: Id,
     step: Id,
-    output: Id,
+    /// The tables that the step gives.
+    outputs: Vec<Id>,
     selection: u64,
     inputs: HashMap<Id, Value>,
     columns: Vec<(ColumnRef, String)>,
@@ -117,9 +120,19 @@ struct Job {
     stop: StopSignal,
 }
 
+/// The workflows to run, the step and its tables.
+type Wires = (Vec<StagedWire>, Id, Vec<Id>);
+
 struct Made {
-    tables: Vec<Arc<DataTable>>,
+    /// What the step gave with each of the settings.
+    tables: Vec<Vec<Arc<DataTable>>>,
+    /// Cells that a rule cannot read, and the first rows with one.
     unread: (usize, Vec<usize>),
+    /// Of the last settings: the rows of the tables that came in, those of the
+    /// second table without a match, and the cells that were compared.
+    source_rows: Vec<usize>,
+    right_alone: Option<usize>,
+    cells: Vec<StepCells>,
 }
 
 enum Ending {
@@ -131,7 +144,13 @@ enum Ending {
 
 impl Job {
     fn run(mut self, kept: &mut StepPreview) -> Ending {
-        let mut tables = Vec::with_capacity(self.wires.len());
+        let mut made = Made {
+            tables: Vec::with_capacity(self.wires.len()),
+            unread: (0, Vec::new()),
+            source_rows: Vec::new(),
+            right_alone: None,
+            cells: Vec::new(),
+        };
         let deadline = Deadline::after(LONGEST).expect("valid fixed duration");
         let control = self.stop.control();
         for (wire, grants) in self.wires.iter().zip(&self.grants) {
@@ -151,7 +170,7 @@ impl Job {
                 today: crate::today::today(),
                 person: None,
             };
-            let mut run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
+            let run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
             match run.report.terminal {
                 Terminal::Succeeded => {}
                 Terminal::Stopped | Terminal::Cancelled => return Ending::Stopped,
@@ -163,19 +182,28 @@ impl Job {
             if !run.reached {
                 return Ending::NotReached;
             }
-            let mut outputs = run.report.outputs.drain(..);
-            let table = outputs.find_map(|(id, value)| match value {
-                Value::Table(table) if id == self.output => Some(table),
-                _ => None,
-            });
-            let Some(table) = table else {
+            let report = run.report;
+            let mut tables: Vec<_> = self.outputs.iter().map(|_| None).collect();
+            for (id, value) in report.outputs {
+                let at = self.outputs.iter().position(|output| *output == id);
+                if let (Some(at), Value::Table(table)) = (at, value) {
+                    tables[at] = Some(Arc::new(table));
+                }
+            }
+            let Some(tables) = tables.into_iter().collect() else {
                 return Ending::NotReached;
             };
-            tables.push(Arc::new(table));
+            made.tables.push(tables);
+            made.cells = report.cells;
+            made.cells.retain(|cells| cells.node == self.step);
+            if let Some(size) = report.tables.iter().find(|size| size.node == self.step) {
+                made.source_rows = size.source_rows.clone();
+                made.right_alone = size.right_alone;
+            }
         }
         let stopped = || control.check().is_err();
-        let mut unread = (0, Vec::new());
-        let every = &tables[0];
+        let unread = &mut made.unread;
+        let every = &made.tables[0][0];
         for (name, compare) in std::mem::take(&mut self.rules) {
             let Some(column) = every.columns().position(|column| column.name == name) else {
                 continue;
@@ -190,7 +218,7 @@ impl Job {
         if stopped() {
             return Ending::Stopped;
         }
-        Ending::Made(Made { tables, unread })
+        Ending::Made(made)
     }
 }
 
@@ -200,7 +228,7 @@ impl Preview {
             files: None,
             state: State::Waiting,
             shown: None,
-            pile: Pile::Stay,
+            pile: "",
             piles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             selection: 0,
             kept: Some(StepPreview::default()),
@@ -211,15 +239,15 @@ impl Preview {
         }
     }
 
-    /// The rows for the pile that is open now.
+    /// The pile that is open now. The first one, until the user chose.
+    pub(super) fn open_pile(&self) -> Option<&Pile> {
+        let piles = &self.shown.as_ref()?.piles;
+        piles.iter().find(|p| p.id == self.pile).or(piles.first())
+    }
+
     pub(super) fn rows(&self) -> Option<&RowsView> {
-        let shown = self.shown.as_ref()?;
-        let pile = match self.pile {
-            Pile::Stay => &shown.stay,
-            Pile::Go => &shown.go,
-            Pile::Unread => &shown.unread,
-        };
-        Some(pile.as_ref().map_or(&shown.every, |(_, rows)| rows))
+        let pile = self.open_pile().map(|pile| &pile.rows);
+        pile.or(self.shown.as_ref()?.every.as_ref())
     }
 
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
@@ -231,18 +259,148 @@ impl Preview {
     }
 }
 
-/// A Filter that every row passes, to see them before there is a rule.
-fn every_row(column: &Column) -> TypedCondition {
-    let rule = |operator| TypedRule {
-        column: column.reference.clone(),
-        compare: readings(column.kind)[0],
-        operator,
-        values: Vec::new(),
-    };
-    TypedCondition {
-        rule_match: RuleMatch::Any,
-        rows: MatchingRows::Keep,
-        rules: vec![rule(RuleOperator::IsEmpty), rule(RuleOperator::IsNotEmpty)],
+impl Kind {
+    /// The settings to try for the rows beside the form. The first ones of a
+    /// Filter let every row pass, so there are rows before there is a rule.
+    fn tries(&self, locale: Locale, cx: &App) -> Result<Vec<Config>, Msg> {
+        match self {
+            Self::Filter(filter) => {
+                let every = filter.every_row().ok_or(NO_ROWS)?;
+                let mut tries = vec![Config::Table(every)];
+                if let Ok(now) = filter.config(locale, cx) {
+                    let gone = Filter::turned_around(&now);
+                    tries.push(Config::Table(now));
+                    tries.extend(gone.map(Config::Table));
+                }
+                Ok(tries)
+            }
+            Self::Join(join) => match join.config(locale) {
+                Ok(now) => Ok(vec![Config::Join(now)]),
+                Err(problem) if problem.at == Spot::Columns => Err(join::SAME_NAME),
+                Err(_) => Err(join::CHOOSE_PAIR),
+            },
+        }
+    }
+
+    /// Why the step would stop, in the words of its settings.
+    fn failure_words(&self, failure: Failure, locale: Locale) -> Option<String> {
+        match (self, failure) {
+            (Self::Join(_), Failure::DuplicateKey) => Some(locale.label(join::SEVERAL).into()),
+            _ => run_results::data_message(failure, locale),
+        }
+    }
+
+    /// The rows as the user sees them.
+    fn shown(&self, made: Made, locale: Locale, view: View<'_>) -> Shown {
+        match self {
+            Self::Filter(_) => filter_rows(made, locale, view),
+            Self::Join(join) => join_rows(join, made, locale, view),
+        }
+    }
+}
+
+type View<'v> = &'v mut dyn FnMut(&Arc<DataTable>, Option<Vec<usize>>) -> RowsView;
+
+fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let every = &made.tables[0][0];
+    let total = locale.quantity(every.rows().len());
+    let mut piles = Vec::new();
+    let named = [
+        ("table-form-stay", say("Stay", "Giữ")),
+        ("table-form-go", say("Go", "Bỏ")),
+    ];
+    for ((id, name), tables) in named.into_iter().zip(&made.tables[1..]) {
+        piles.push(Pile {
+            id,
+            name,
+            count: tables[0].rows().len(),
+            rows: view(&tables[0], None),
+            note: None,
+        });
+    }
+    let sorted = !piles.is_empty();
+    let (cells, rows) = made.unread;
+    if sorted && cells > 0 {
+        piles.push(Pile {
+            id: "table-form-unread",
+            name: say("Could not read", "Không đọc được"),
+            count: cells,
+            rows: view(every, Some(rows)),
+            note: Some(say(
+                "A rule is not true for a cell that it cannot read. These are the first rows with one.",
+                "Quy tắc không đúng với ô mà nó không đọc được. Đây là những hàng đầu tiên có ô như vậy.",
+            )),
+        });
+    }
+    Shown {
+        total: match (sorted, locale) {
+            (true, Locale::En) => format!("of {total} rows"),
+            (true, Locale::Vi) => format!("trong {total} hàng"),
+            (false, Locale::En) => format!("{total} rows come in"),
+            (false, Locale::Vi) => format!("{total} hàng đi vào"),
+        },
+        piles,
+        every: (!sorted).then(|| view(every, None)),
+        notes: Vec::new(),
+    }
+}
+
+fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let [left, right] = join
+        .sides
+        .each_ref()
+        .map(|side| file_form::field_anatomy::bare(&side.name).to_owned());
+    let tables = &made.tables[0];
+    let named = [
+        ("table-form-joined", say("Result", "Kết quả")),
+        ("table-form-alone", say("No match", "Không khớp")),
+    ];
+    let piles = named
+        .into_iter()
+        .zip(tables)
+        .map(|((id, name), table)| Pile {
+            id,
+            name,
+            count: table.rows().len(),
+            rows: view(table, None),
+            note: None,
+        });
+    let piles = piles.collect();
+    let rows = made.source_rows.first().copied().unwrap_or_default();
+    let rows = locale.quantity(rows);
+    let mut notes = Vec::new();
+    if let Some(alone) = made.right_alone.filter(|alone| *alone > 0) {
+        let count = locale.quantity(alone);
+        notes.push(match locale {
+            Locale::En if alone == 1 => format!("1 row of {right} matches no row of {left}."),
+            Locale::En => format!("{count} rows of {right} match no row of {left}."),
+            Locale::Vi => format!("{count} hàng của {right} không khớp hàng nào của {left}."),
+        });
+    }
+    for one in made.cells.iter().flat_map(|step| &step.keys) {
+        if one.unfit == 0 {
+            continue;
+        }
+        let count = locale.quantity(one.unfit as usize);
+        let name = run_results::readable(&one.column);
+        let how = rules::reading_words(one.compare, locale);
+        notes.push(match locale {
+            Locale::En => {
+                format!("{count} cells of {name} cannot be read {how}, so they match nothing.")
+            }
+            Locale::Vi => format!("{count} ô của {name} không đọc được {how}, nên không khớp gì."),
+        });
+    }
+    Shown {
+        total: match locale {
+            Locale::En => format!("from {rows} rows of {left}"),
+            Locale::Vi => format!("từ {rows} hàng của {left}"),
+        },
+        piles,
+        every: None,
+        notes: notes.into_iter().map(SharedString::from).collect(),
     }
 }
 
@@ -289,8 +447,18 @@ impl Studio {
             return;
         }
         let locale = form.offer.locale;
-        let Some((wires, step, output)) = self.preview_wires(form, cx) else {
-            return;
+        let (wires, step, outputs) = match self.preview_wires(form, cx) {
+            Ok(Some(ready)) => ready,
+            Ok(None) => return,
+            Err(words) => {
+                let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
+                if let Some(form) = form {
+                    form.preview.state = State::None(locale.label(words).into());
+                    form.preview.shown = None;
+                    cx.notify();
+                }
+                return;
+            }
         };
         let Ok(OpenedWorkflow::Editable(staged)) = decode_for_run(&wires[0].bytes) else {
             return;
@@ -313,13 +481,7 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
-        let rules = form.rules.iter().filter_map(|rule| {
-            let chosen = rule.column.as_ref()?;
-            let mut offered = form.columns.iter();
-            let column = offered.find(|column| column.reference.same_column(chosen))?;
-            Some((column.caption.clone(), rule.compare))
-        });
-        let rules = rules.collect();
+        let rules = form.filter().map(Filter::readings).unwrap_or_default();
         let preview = &mut form.preview;
         preview.stop = stop.clone();
         if preview
@@ -380,7 +542,7 @@ impl Studio {
             grants,
             workflow,
             step,
-            output,
+            outputs,
             selection: preview.selection,
             inputs,
             columns,
@@ -406,58 +568,44 @@ impl Studio {
         .detach();
     }
 
-    /// The workflow with the step in it, for each of the results to show.
-    fn preview_wires(&self, form: &TableForm, cx: &App) -> Option<(Vec<StagedWire>, Id, Id)> {
+    /// The workflow with the step in it, for each of the settings to try, and
+    /// the tables that the step gives.
+    fn preview_wires(&self, form: &TableForm, cx: &App) -> Result<Option<Wires>, Msg> {
+        let tries = form.kind.tries(form.offer.locale, cx)?;
+        Ok(self.staged_wires(form, tries))
+    }
+
+    fn staged_wires(&self, form: &TableForm, tries: Vec<Config>) -> Option<Wires> {
         let locale = form.offer.locale;
-        let every = every_row(form.columns.first()?);
-        let mut conditions = vec![every];
-        if let Ok(TypedTableConfig::Filter(now)) = form.config(locale, cx) {
-            let other = match now.rows {
-                MatchingRows::Keep => MatchingRows::Remove,
-                MatchingRows::Remove => MatchingRows::Keep,
-            };
-            let gone = TypedCondition {
-                rows: other,
-                ..now.clone()
-            };
-            conditions.extend([now, gone]);
-        }
         let draft = self.document.editable()?;
-        // The name is not finished yet perhaps, and the rows do not need it.
-        let (output, declare) = match &form.result.variable {
-            Some(table) => (table.clone(), None),
-            None => {
-                let name = new_table_name(draft, locale);
-                let revision = draft.document().revision();
-                let table = draft.local_variable(revision, &name, Scalar::DataTable);
-                (table.id.clone(), Some(table))
-            }
-        };
-        let mut wires = Vec::with_capacity(3);
+        // A name is not finished yet perhaps, and the rows do not need it.
+        let mut declare = Vec::new();
+        let mut outputs = Vec::with_capacity(form.result.len());
+        for (at, (field, gives)) in form.result.iter().zip(form.kind.gives()).enumerate() {
+            outputs.push(field.variable.clone().unwrap_or_else(|| {
+                let name = new_table_name(draft, locale.label(gives.name));
+                let table = new_table(draft, at, name);
+                let id = table.id.clone();
+                declare.push(table);
+                id
+            }));
+        }
+        let mut wires = Vec::with_capacity(tries.len());
         let mut step = None;
-        for condition in conditions {
-            let config = TypedTableConfig::Filter(condition);
-            let staged = self.stage_table_form(form, &output, declare.clone(), config);
+        for config in tries {
+            let staged = self.stage_table_form(form, &outputs, declare.clone(), config);
             // Rules that are not finished have no rows of their own yet.
             let Ok((target, staged)) = staged else { break };
             step = Some(match target {
                 TypedTableTarget::Insert { node_id, .. } => node_id,
                 TypedTableTarget::Saved(target) => target.node_id,
             });
-            let known = &self.tabular_metadata.as_ref()?.attachment;
-            let wire = known.typed_table_wire(
-                draft.workflow_draft(),
-                &self.document_session,
-                &form.visit,
-                &form.lease,
-                &staged,
-            );
-            wires.push(wire.ok()?);
+            wires.push(self.table_form_wire(form, &staged)?);
         }
         if wires.len() == 2 {
             wires.pop();
         }
-        Some((wires, step?, output))
+        Some((wires, step?, outputs))
     }
 
     fn show_preview(
@@ -488,34 +636,15 @@ impl Studio {
             Ending::Stopped => return,
             Ending::NotReached => (none(NOT_REACHED), None),
             Ending::Failed(failure) => {
-                let words = run_results::data_message(failure, locale);
-                (
-                    words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into())),
-                    None,
-                )
+                let words = form.kind.failure_words(failure, locale);
+                let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
+                (state, None)
             }
             Ending::Made(made) => {
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
                     RowsView::new(table.clone(), rows, locale, window, cx)
                 };
-                let every = &made.tables[0];
-                let mut pile = |at: usize| {
-                    let table = made.tables.get(at)?;
-                    Some((table.rows().len(), view(table, None)))
-                };
-                let (stay, go) = (pile(1), pile(2));
-                let (cells, rows) = made.unread;
-                let unread = (cells > 0).then(|| (cells, view(every, Some(rows))));
-                if unread.is_none() && preview.pile == Pile::Unread {
-                    preview.pile = Pile::Stay;
-                }
-                let shown = Shown {
-                    source: every.rows().len(),
-                    stay,
-                    go,
-                    unread,
-                    every: view(every, None),
-                };
+                let shown = form.kind.shown(made, locale, &mut view);
                 (State::Shown, Some(shown))
             }
         };

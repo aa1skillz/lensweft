@@ -9,7 +9,10 @@ use lensweft_editor::{
         authoring_provider::{SavedColumn, SavedTableTarget},
         saved::keeps_names,
     },
-    workflow::typed_table::{TypedTableConfig, saved_typed_table},
+    workflow::{
+        typed_join::saved_typed_join,
+        typed_table::{TypedTableConfig, saved_typed_table},
+    },
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
@@ -46,6 +49,7 @@ const TABLE_STEPS: [&str; 6] = [
 /// Whether this step of version 2 has a form. The others only show what they do.
 pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
     matches!(saved_typed_table(node), Some(TypedTableConfig::Filter(_)))
+        || saved_typed_join(node).is_some()
 }
 
 /// A saved table step and the names of the inputs that hold its tables.
@@ -122,6 +126,29 @@ impl Picker {
                 .is_ok()
         });
         sources
+    }
+
+    /// The tables that a Join at this place can read. The one that is read first
+    /// gives the rows, and the closest one is looked through for matches.
+    pub(in crate::studio) fn join_tables(
+        &self,
+        draft: &Draft,
+        attached: &tabular_authoring::AttachedTabularMetadata,
+        session: &Rc<()>,
+    ) -> Vec<Id> {
+        let mut tables = self.table_sources(draft, attached, session);
+        tables.reverse();
+        let chosen = |id: &&Id| Some(*id) == self.table_choice.as_ref();
+        if let Some(at) = tables.iter().position(chosen) {
+            let chosen = tables.remove(at);
+            tables.insert(0, chosen);
+        }
+        // The closest of the others is the first guess for the matches.
+        if tables.len() > 2 {
+            let closest = tables.remove(tables.len() - 1);
+            tables.insert(1, closest);
+        }
+        tables.into_iter().cloned().collect()
     }
 
     // A saved operation is directed by its exact table binding. A new one
@@ -386,9 +413,7 @@ impl Studio {
                     unreachable!()
                 };
                 match action.id() {
-                    "data.join" => {
-                        s.reopen_join(node, w, c);
-                    }
+                    "data.join" => s.reopen_join(node, w, c),
                     "data.sort" => s.reopen_sort(node, w, c),
                     "data.group" | "data.deduplicate" => s.reopen_grouping(action.id(), node, w, c),
                     _ => s.reopen_predicate(action.id(), node, w, c),

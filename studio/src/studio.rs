@@ -102,8 +102,6 @@ mod flowchart_paint;
 mod flowchart_paint_test;
 #[path = "tabular_authoring/grouping.rs"]
 mod grouping_picker;
-#[path = "tabular_authoring/join.rs"]
-mod join_picker;
 #[cfg(test)]
 #[path = "lab_stop.rs"]
 mod lab_stop;
@@ -712,11 +710,10 @@ struct Picker {
     /// The form of a step on a table, in place of the popup.
     table_form: Option<table_form::TableForm>,
     grouping: Option<grouping_picker::GroupingPicker>,
-    join: Option<join_picker::JoinPicker>,
     grouping_offer_focus: [FocusHandle; 2],
     grouping_offer_epoch: std::cell::RefCell<[Option<Rc<grouping_picker::Offer>>; 2]>,
-    predicate_offer_focus: [FocusHandle; 2],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 2]>,
+    predicate_offer_focus: [FocusHandle; 3],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 3]>,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -753,7 +750,6 @@ impl Picker {
             || self.predicate.is_some()
             || self.table_form.is_some()
             || self.grouping.is_some()
-            || self.join.is_some()
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {
@@ -1119,7 +1115,6 @@ impl Studio {
                 || picker.sort.is_some()
                 || picker.predicate.is_some()
                 || picker.grouping.is_some()
-                || picker.join.is_some()
                 || picker.table_form.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
@@ -1711,7 +1706,6 @@ impl Studio {
             predicate: None,
             table_form: None,
             grouping: None,
-            join: None,
             grouping_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -2173,14 +2167,6 @@ impl Studio {
                 controls.extend([&picker.cancel, &picker.submit]);
                 cycle(&controls, window, cx);
                 sort.reveal_focus(window);
-                cx.notify();
-                return;
-            }
-            if let Some(join) = &picker.join {
-                let mut controls: Vec<_> = join.fields().iter().collect();
-                controls.extend([&picker.cancel, &picker.submit]);
-                cycle(&controls, window, cx);
-                join.reveal(window);
                 cx.notify();
                 return;
             }
@@ -4961,9 +4947,6 @@ impl Studio {
             .when_some(predicate, |form, predicate| {
                 form.child(self.native_predicate_fields(predicate, locale, theme, cx))
             })
-            .when_some(picker.join.as_ref(), |form, join| {
-                form.child(self.join_fields(picker, join, theme, cx))
-            })
             .when_some(grouping, |form, grouping| {
                 form.child(self.native_grouping_fields(grouping, theme, cx))
             })
@@ -5067,12 +5050,6 @@ impl Studio {
                             footer.child(crate::ui::dialog::primary_with_hover(
                                 theme,
                                 self.native_predicate_submit_button(picker, predicate, theme, cx),
-                            ))
-                        })
-                        .when_some(picker.join.as_ref(), |footer, join| {
-                            footer.child(crate::ui::dialog::primary_with_hover(
-                                theme,
-                                self.join_submit(picker, join, theme, cx),
                             ))
                         })
                         .when_some(grouping, |footer, grouping| {

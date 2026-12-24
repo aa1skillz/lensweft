@@ -2,6 +2,7 @@
 //! the values to ask with. The words here are the ones that Properties and the
 //! step cards use too.
 use super::*;
+use lensweft_editor::workflow::column_identity::TextColumnChoice;
 use lensweft_editor::workflow::typed_table::{
     CellCompare, DATE_PATTERNS, DatePattern, ExactNumber, NumberFormat, RuleOperator, RuleValue,
     Separator, TypedRule,
@@ -168,6 +169,24 @@ pub(super) struct Column {
     pub(super) reference: ColumnRef,
     pub(super) caption: String,
     pub(super) kind: Scalar,
+}
+
+impl Column {
+    pub(super) fn all(choices: &[TextColumnChoice<'_>]) -> Vec<Self> {
+        let all = choices.iter().map(|column| Self {
+            reference: column.reference().clone(),
+            caption: column.caption().to_owned(),
+            kind: column.kind(),
+        });
+        all.collect()
+    }
+
+    /// The place of a chosen column among those that are offered.
+    pub(super) fn find(offered: &[Self], chosen: Option<&ColumnRef>) -> Option<usize> {
+        let chosen = chosen?;
+        let mut all = offered.iter();
+        all.position(|column| column.reference.same_column(chosen))
+    }
 }
 
 /// A value of a rule: typed here, or taken from a variable during the run.

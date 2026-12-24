@@ -205,9 +205,6 @@ fn form_control(s: &Studio, c: &App, name: &str) -> FocusHandle {
         ])]
         .clone();
     }
-    if let Some(join) = &picker.join {
-        return join.fields()[at(&["join-left", "join-right", "join-add"])].clone();
-    }
     if let Some(predicate) = &picker.predicate {
         return predicate.focus_controls(c)[at(&[
             "native-predicate-column",
@@ -270,9 +267,9 @@ fn edit_of(kind: &str) -> Edit {
         "data.group" => grouping(&["North,Tea,1", "South,Ink,1", "North,Pen,1", "East,Cup,1"]),
         "data.deduplicate" => grouping(&["North,Tea", "South,Ink", "North,Pen", "East,Cup"]),
         _ => Edit {
-            controls: &["join-left", "join-add"],
-            submit: "join-submit",
-            shows: ["1. 1 · Region ↔ 2 · Name", "2. 2 · Item ↔ 1 · Code"],
+            controls: &[],
+            submit: "table-form-apply",
+            shows: ["Region = Name", "Item = Code"],
             rows: &["North,Tea,9", "East,Cup,7"],
         },
     }
@@ -280,7 +277,7 @@ fn edit_of(kind: &str) -> Edit {
 
 /// The form with rows beside it. It changes the workflow with one Apply.
 fn has_rows_beside(kind: &str) -> bool {
-    kind == "data.filter"
+    matches!(kind, "data.filter" | "data.join")
 }
 
 /// Whether the form shows the saved choice, and both once there are two.
@@ -293,8 +290,17 @@ fn shows(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str, both: 
     }
 }
 
-/// One more rule: Item is Tea.
-fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+/// One more rule: Item is Tea. Or one more pair: Item and Code.
+fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str) {
+    if kind == "data.join" {
+        presses::press(cx, "join-add-pair");
+        for (side, name) in ["Item", "Code"].into_iter().enumerate() {
+            let row = presses::offered(studio, cx, side, name);
+            let column = table_form::PairPart::Column(side);
+            presses::choose(studio, cx, table_form::Open::Pair(1, column), row);
+        }
+        return;
+    }
     presses::press(cx, "filter-add-rule");
     presses::choose(studio, cx, table_form::Open::Rule(1, table_form::Part::Column), 1);
     presses::write(studio, cx, 1, 0, "Tea");
@@ -346,9 +352,6 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         for last in [false, true] {
             let before = bytes(&studio, cx);
             open_form(&studio, cx, mouse);
-            if kind == "data.join" {
-                submit(cx); // Check with two empty tables.
-            }
             assert!(shows(&studio, cx, kind, false), "the saved choice is shown");
             assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
             for control in edit.controls {
@@ -368,7 +371,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
                 }
             }
             if has_rows_beside(kind) {
-                edit_rules(&studio, cx);
+                edit_rules(&studio, cx, kind);
             }
             assert!(shows(&studio, cx, kind, true), "both choices are shown");
             if !has_rows_beside(kind) {
@@ -404,9 +407,6 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         // A third Studio still knows both columns, and the run finds them.
         let (studio, cx) = reopen(app, &file, (locale, dark));
         open_form(&studio, cx, true);
-        if kind == "data.join" {
-            click(cx, edit.submit);
-        }
         assert!(shows(&studio, cx, kind, true));
         assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
         keys(cx, "escape");

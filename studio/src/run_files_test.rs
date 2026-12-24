@@ -218,7 +218,7 @@ mod run_files_journey {
         offer(cx, "data.filter", "picker-filter-authorized");
         // Region is not South, into the first table that is free.
         presses::first_rule(studio, cx, (0, 1), "South");
-        presses::choose(studio, cx, table_form::Open::Result, 0);
+        presses::choose(studio, cx, table_form::Open::Result(0), 0);
         assert_eq!(presses::apply(studio, cx), None);
         assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
 

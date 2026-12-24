@@ -10,10 +10,16 @@ use crate::studio::predicate_test::{
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{
     OpenedWorkflow,
-    typed_table::{DatePattern, NumberFormat},
+    typed_table::{
+        CellCompare, DatePattern, MatchingRows, NumberFormat, RuleMatch, RuleOperator, RuleValue,
+        TypedCondition, TypedTableConfig, saved_typed_table,
+    },
 };
 use serde_json::{Value, json};
 use std::time::Duration;
+
+#[path = "join_tests.rs"]
+mod join_tests;
 
 const APPLY: &str = "table-form-apply";
 const SIZES: [(f32, f32); 3] = [(1440., 900.), (1024., 768.), (640., 430.)];
@@ -51,7 +57,12 @@ fn problem(
     cx: &mut VisualTestContext,
 ) -> Option<(Option<usize>, &'static str)> {
     form(studio, cx, |form, _| {
-        form.problem.as_ref().map(|p| (p.rule, p.words))
+        let problem = form.problem.as_ref()?;
+        let at = match problem.at {
+            Spot::Item(at) => Some(at),
+            _ => None,
+        };
+        Some((at, problem.words))
     })
 }
 
@@ -78,7 +89,7 @@ fn fill(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     choose(studio, cx, part(0, Part::Reading), 2);
     choose(studio, cx, part(0, Part::Operator), 5);
     write(studio, cx, 0, 0, "1000");
-    choose(studio, cx, Open::Result, 0);
+    choose(studio, cx, Open::Result(0), 0);
 }
 
 #[gpui::test]
@@ -89,7 +100,10 @@ fn a_filter_with_two_rules_is_one_edit(cx: &mut TestAppContext) {
         open(cx);
         fill(&studio, cx);
         click(cx, "filter-add-rule");
-        assert_eq!(form(&studio, cx, |form, _| form.rules.len()), 2);
+        assert_eq!(
+            form(&studio, cx, |form, _| form.filter().unwrap().rules.len()),
+            2
+        );
         choose(&studio, cx, part(1, Part::Column), 0);
         choose(&studio, cx, part(1, Part::Reading), 6);
         choose(&studio, cx, part(1, Part::Operator), 6);
@@ -159,7 +173,9 @@ fn apply_says_what_is_missing_and_goes_there(cx: &mut TestAppContext) {
     open(cx);
     click(cx, APPLY);
     assert_eq!(problem(&studio, cx), Some((Some(0), "Choose a column")));
-    let column = form(&studio, cx, |form, _| form.rules[0].focus[0].clone());
+    let column = form(&studio, cx, |form, _| {
+        form.filter().unwrap().rules[0].focus[0].clone()
+    });
     cx.update(|w, _| assert!(column.is_focused(w)));
     assert!(cx.debug_bounds("rule-problem").is_some());
 
@@ -175,7 +191,9 @@ fn apply_says_what_is_missing_and_goes_there(cx: &mut TestAppContext) {
     let (rule, words) = problem(&studio, cx).unwrap();
     assert!(rule == Some(0) && words.contains("1234.5"), "{words}");
     let input = form(&studio, cx, |form, c| {
-        form.rules[0].values[0].input.focus_handle(c)
+        form.filter().unwrap().rules[0].values[0]
+            .input
+            .focus_handle(c)
     });
     cx.update(|w, _| assert!(input.is_focused(w), "the keyboard is where the number goes"));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
@@ -192,7 +210,7 @@ fn a_question_has_as_many_values_as_it_needs_and_keeps_what_was_typed(cx: &mut T
     open(cx);
     let typed = |cx: &mut VisualTestContext| {
         form(&studio, cx, |form, c| {
-            let values = form.rules[0].values.iter();
+            let values = form.filter().unwrap().rules[0].values.iter();
             let texts = values.map(|value| value.input.read(c).value().to_owned());
             texts.collect::<Vec<_>>()
         })
@@ -238,8 +256,8 @@ fn a_question_has_as_many_values_as_it_needs_and_keeps_what_was_typed(cx: &mut T
     );
     choose(&studio, cx, part(0, Part::Reading), 2);
     form(&studio, cx, |form, _| {
-        assert_eq!(form.rules[0].operator, RuleOperator::Is);
-        assert_eq!(form.rules[0].values.len(), 1);
+        assert_eq!(form.filter().unwrap().rules[0].operator, RuleOperator::Is);
+        assert_eq!(form.filter().unwrap().rules[0].values.len(), 1);
     });
 }
 
@@ -262,10 +280,10 @@ fn a_value_can_come_from_a_variable_of_the_right_type(cx: &mut TestAppContext) {
     choose(&studio, cx, part(0, Part::Column), 0);
     choose(&studio, cx, part(0, Part::Reading), 6);
     choose(&studio, cx, part(0, Part::Value(0)), 0);
-    choose(&studio, cx, Open::Result, 0);
+    choose(&studio, cx, Open::Result(0), 0);
     let variable = |cx: &mut VisualTestContext| {
         form(&studio, cx, |form, _| {
-            form.rules[0].values[0].variable.clone()
+            form.filter().unwrap().rules[0].values[0].variable.clone()
         })
     };
     assert_eq!(variable(cx).unwrap().as_str(), "day");
@@ -289,7 +307,7 @@ fn tables(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 fn name_result(studio: &Entity<Studio>, cx: &mut VisualTestContext, name: &str) {
-    let input = form(studio, cx, |form, c| form.result.input.focus_handle(c));
+    let input = form(studio, cx, |form, c| form.result[0].input.focus_handle(c));
     cx.update(|w, c| w.focus(&input, c));
     settle(cx);
     cx.simulate_keystrokes("ctrl-a backspace");
@@ -304,7 +322,7 @@ fn the_result_gets_its_own_table_in_the_same_edit(cx: &mut TestAppContext) {
     let before = (tables(&studio, cx), body(&studio, cx));
     open(cx);
     let name = form(&studio, cx, |form, c| {
-        form.result.input.read(c).value().to_owned()
+        form.result[0].input.read(c).value().to_owned()
     });
     assert_eq!(name, "Filtered rows");
     choose(&studio, cx, part(0, Part::Column), 0);
@@ -314,14 +332,11 @@ fn the_result_gets_its_own_table_in_the_same_edit(cx: &mut TestAppContext) {
         click(cx, APPLY);
         let problem = problem(&studio, cx).expect("it stays open");
         assert_eq!(problem, (None, Locale::En.label(words)));
-        assert!(form(&studio, cx, |form, _| form
-            .problem
-            .as_ref()
-            .unwrap()
-            .result));
+        let at = form(&studio, cx, |form, _| form.problem.as_ref().map(|p| p.at));
+        assert_eq!(at, Some(Spot::Result(0)));
         cx.update(|w, c| {
             let form = studio.read(c).table_form().unwrap();
-            assert!(form.result.input.focus_handle(c).is_focused(w));
+            assert!(form.result[0].input.focus_handle(c).is_focused(w));
         });
     }
     name_result(&studio, cx, "Rows from the north");
@@ -389,13 +404,16 @@ fn a_filter_of_version_1_opens_in_the_form_and_is_saved_as_version_2(cx: &mut Te
     let first = body(&studio, cx);
     click(cx, "saved-table-edit");
     form(&studio, cx, |form, c| {
-        let [rule] = &form.rules[..] else {
+        let [rule] = &form.filter().unwrap().rules[..] else {
             panic!("one rule")
         };
         assert_eq!(rule.operator, RuleOperator::Contains);
         assert_eq!(rule.values[0].input.read(c).value(), "North");
         assert!(rule.missing.is_some(), "it asks for the column again");
-        assert_eq!(form.result.variable.as_ref().map(Id::as_str), Some("valid"));
+        assert_eq!(
+            form.result[0].variable.as_ref().map(Id::as_str),
+            Some("valid")
+        );
     });
     // Looking changes nothing.
     exit(cx);
@@ -463,8 +481,14 @@ fn removing_a_rule_moves_the_keyboard_to_the_next_one(cx: &mut TestAppContext) {
     click(cx, "filter-add-rule");
     click(cx, "rule-1-remove");
     let (keys, next) = form(&studio, cx, |form, _| {
-        let keys: Vec<_> = form.rules.iter().map(|rule| rule.key).collect();
-        (keys, form.rules[1].focus[3].clone())
+        let keys: Vec<_> = form
+            .filter()
+            .unwrap()
+            .rules
+            .iter()
+            .map(|rule| rule.key)
+            .collect();
+        (keys, form.filter().unwrap().rules[1].focus[3].clone())
     });
     assert_eq!(keys, [0, 2]);
     cx.update(|w, _| assert!(next.is_focused(w)));
@@ -547,9 +571,18 @@ fn wait(cx: &mut VisualTestContext) {
 fn count(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> [Option<usize>; 4] {
     form(studio, cx, |form, _| {
         let shown = form.preview.shown.as_ref().expect("rows are shown");
-        let piles = [&shown.stay, &shown.go, &shown.unread];
-        let [stay, go, unread] = piles.map(|pile| pile.as_ref().map(|(count, _)| *count));
-        [Some(shown.source), stay, go, unread]
+        let pile = |id| {
+            let mut piles = shown.piles.iter();
+            piles.find(|pile| pile.id == id).map(|pile| pile.count)
+        };
+        let source = shown.total.chars().filter(char::is_ascii_digit);
+        let source: String = source.collect();
+        [
+            source.parse().ok(),
+            pile("table-form-stay"),
+            pile("table-form-go"),
+            pile("table-form-unread"),
+        ]
     })
 }
 

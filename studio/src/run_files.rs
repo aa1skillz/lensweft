@@ -514,13 +514,14 @@ impl Studio {
             .enumerate()
             .find(|(_, row)| !matches!(row.choice, Choice::Ready(_)))
             .map(|(index, row)| (index, row.first_focus().clone()));
-        if self.in_memory.is_none() {
+        let Some(panel) = self.in_memory.as_ref() else {
             if held && let Some((_, focus)) = next {
                 w.focus(&focus, c);
             }
             self.preview_file_settled(c);
-        } else if ready && held {
-            let panel = self.in_memory.as_ref().expect("current run setup");
+            return;
+        };
+        if ready && held {
             if let Some((row, focus)) = next {
                 // In a short window the next row can be below the fold.
                 panel

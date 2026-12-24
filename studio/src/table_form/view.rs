@@ -1,43 +1,41 @@
 //! How a table form looks: a heading that stays, the settings that scroll, and
 //! the buttons that stay. Every control names itself for a screen reader.
 use super::*;
-use crate::ui::parts::{Button, Density, Parts, State};
+use crate::ui::parts::{Button, Density, Parts};
 use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
 
-/// What stands above the first rule in the part that scrolls.
-pub(super) const BEFORE_RULES: usize = 2;
 const WIDTH: f32 = 468.;
 /// The part of a wide window that the sheet takes, with the rows in it.
 const SHARE: f32 = 0.66;
 const LEAST_ROWS: f32 = 400.;
-const REMOVE: f32 = 28.;
+pub(super) const REMOVE: f32 = 28.;
 
 /// What one list says, and what a choice in it does.
-struct Choices {
-    place: Open,
-    id: SharedString,
+pub(super) struct Choices {
+    pub(super) place: Open,
+    pub(super) id: SharedString,
     /// For a screen reader; the field shows only its value.
-    label: SharedString,
-    words: SharedString,
-    chosen: Option<usize>,
-    items: Vec<SharedString>,
+    pub(super) label: SharedString,
+    pub(super) words: SharedString,
+    pub(super) chosen: Option<usize>,
+    pub(super) items: Vec<SharedString>,
 }
 
 /// What stands around a field that is typed in or takes something that is there.
-struct Named {
-    place: Open,
-    id: SharedString,
-    label: SharedString,
-    button: &'static str,
-    gone: &'static str,
-    icon: Icon,
+pub(super) struct Named {
+    pub(super) place: Open,
+    pub(super) id: SharedString,
+    pub(super) label: SharedString,
+    pub(super) button: &'static str,
+    pub(super) gone: &'static str,
+    pub(super) icon: Icon,
     /// The row of the list that goes back to typing.
-    type_again: Option<&'static str>,
-    kind: Scalar,
-    items: Vec<(Id, String)>,
+    pub(super) type_again: Option<&'static str>,
+    pub(super) kind: Scalar,
+    pub(super) items: Vec<(Id, String)>,
 }
 
-type Pick = Rc<dyn Fn(&mut TableForm, usize, &mut Window, &mut Context<Studio>)>;
+pub(super) type Pick = Rc<dyn Fn(&mut TableForm, usize, &mut Window, &mut Context<Studio>)>;
 
 impl Studio {
     /// Where the sheet stands: at the right, so that the step stays in view
@@ -69,11 +67,10 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = self.theme();
-        let locale = form.offer.locale;
         let parts = Parts::new(theme, Density::Comfortable);
         let bounds = Self::table_form_bounds(window);
         let compact = Self::compact(window);
-        let (title, place) = self.table_form_heading(picker, locale);
+        let (title, place) = self.table_form_heading(picker, form);
         let sheet = div()
             .id("table-form")
             .debug_selector(|| "table-form".into())
@@ -93,7 +90,7 @@ impl Studio {
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::DIALOG_RADIUS))
             .shadow(theme.lifted())
-            .child(self.table_form_header(title, place, theme, locale, cx))
+            .child(self.table_form_header(form, title, place, theme, cx))
             .children(compact.then(|| self.form_tabs(form, theme, cx)))
             .child(
                 div()
@@ -101,7 +98,7 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .when(!compact || !form.shows_rows, |body| {
-                        let settings = self.filter_settings(form, parts, cx);
+                        let settings = self.table_form_settings(form, parts, cx);
                         body.child(
                             settings.when(!compact, |side| side.flex_none().w(px(WIDTH)).h_full()),
                         )
@@ -126,12 +123,13 @@ impl Studio {
 
     fn table_form_header(
         &self,
+        form: &TableForm,
         title: String,
         place: String,
         theme: Theme,
-        locale: Locale,
         cx: &Context<Self>,
     ) -> Div {
+        let locale = form.offer.locale;
         let close = locale.label(Msg::Source("Close without changes", "Đóng, không thay đổi"));
         div()
             .flex()
@@ -142,7 +140,7 @@ impl Studio {
             .py_3()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .child(library::step_tile(FILTER, theme))
+            .child(library::step_tile(form.kind.action(), theme))
             .child(
                 div()
                     .flex_1()
@@ -175,144 +173,6 @@ impl Studio {
             )
     }
 
-    fn filter_settings(
-        &self,
-        form: &TableForm,
-        parts: Parts<'static>,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let locale = form.offer.locale;
-        let theme = parts.theme;
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let head = |name: &'static str| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(name)
-        };
-        let compact = Parts::new(theme, Density::Compact);
-        let two = |name: &'static str, first: Stateful<Div>, second: Stateful<Div>| {
-            div().flex().items_center().gap_2().child(head(name)).child(
-                compact
-                    .segments(SharedString::from(name), name)
-                    .flex_none()
-                    .child(first)
-                    .child(second),
-            )
-        };
-        let [all, any, add, keep, remove] = &form.focus;
-        let segment = |id: &'static str, name, on, focus: &FocusHandle, set: fn(&mut TableForm)| {
-            compact
-                .segment(id, name, on)
-                .flex_auto()
-                .debug_selector(move || id.into())
-                .track_focus(focus)
-                .on_click(cx.listener(move |studio, _, window, cx| {
-                    studio.change_table_form(window, cx, |form, _, _| set(form));
-                }))
-        };
-        let every = form.rule_match == RuleMatch::All;
-        let kept = form.rows == MatchingRows::Keep;
-        let full = form.rules.len() >= MAX_TYPED_RULES;
-        let full_words = say(
-            "One step has at most 32 rules.",
-            "Một bước có tối đa 32 quy tắc.",
-        );
-        let add_words = say("Add a rule", "Thêm quy tắc");
-        div()
-            .id("table-form-settings")
-            .debug_selector(|| "table-form-settings".into())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&form.scroll)
-            .flex()
-            .flex_col()
-            .gap(px(metrics::SPACE_14))
-            .px_4()
-            .py_4()
-            .child(
-                parts
-                    .field_group(
-                        "table-form-source",
-                        say("Rows from", "Hàng lấy từ"),
-                        div().flex().child(file_form::field_anatomy::held(
-                            file_form::field_anatomy::bare(&form.source).to_owned(),
-                            Some(Scalar::DataTable),
-                            theme,
-                        )),
-                        None,
-                    )
-                    .flex_none(),
-            )
-            .child(
-                two(
-                    say("Rules", "Quy tắc"),
-                    segment("filter-all", say("All", "Tất cả"), every, all, |form| {
-                        form.rule_match = RuleMatch::All;
-                    }),
-                    segment("filter-any", say("Any", "Bất kỳ"), !every, any, |form| {
-                        form.rule_match = RuleMatch::Any;
-                    }),
-                )
-                .flex_none(),
-            )
-            .children(
-                form.rules
-                    .iter()
-                    .enumerate()
-                    .map(|(at, rule)| self.rule_card(form, at, rule, parts, cx)),
-            )
-            .child(
-                div().flex().flex_none().child(
-                    compact
-                        .state(if full {
-                            State::Disabled(full_words)
-                        } else {
-                            State::Rest
-                        })
-                        .button(
-                            "filter-add-rule",
-                            Button::Quiet,
-                            add_words,
-                            Some(Icon::Plus),
-                        )
-                        .debug_selector(|| "filter-add-rule".into())
-                        .track_focus(add)
-                        .when(!full, |button| {
-                            button.on_click(cx.listener(move |studio, _, window, cx| {
-                                studio.change_table_form(window, cx, |form, window, cx| {
-                                    let first = form.add_rule(locale, cx);
-                                    window.focus(&first, cx);
-                                    let last = form.rules.len() - 1;
-                                    form.scroll.scroll_to_item(BEFORE_RULES + last);
-                                });
-                            }))
-                        }),
-                ),
-            )
-            .child(
-                two(
-                    say("Matching rows", "Hàng khớp"),
-                    segment("filter-keep", say("Keep", "Giữ"), kept, keep, |form| {
-                        form.rows = MatchingRows::Keep;
-                    }),
-                    segment(
-                        "filter-remove",
-                        say("Remove", "Bỏ"),
-                        !kept,
-                        remove,
-                        |form| {
-                            form.rows = MatchingRows::Remove;
-                        },
-                    ),
-                )
-                .flex_none(),
-            )
-            .child(self.result_field(form, parts, cx).flex_none())
-    }
-
     /// Rules and Rows in place of each other, where both have no room.
     fn form_tabs(&self, form: &TableForm, theme: Theme, cx: &Context<Self>) -> Div {
         let locale = form.offer.locale;
@@ -339,7 +199,10 @@ impl Studio {
                 .segments("table-form-tabs", name)
                 .child(tab(
                     "table-form-rules",
-                    Msg::Source("Rules", "Quy tắc"),
+                    match form.kind {
+                        Kind::Filter(_) => Msg::Source("Rules", "Quy tắc"),
+                        Kind::Join(_) => Msg::Source("Settings", "Cài đặt"),
+                    },
                     false,
                     rules,
                 ))
@@ -427,62 +290,39 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        use preview::Pile;
-
         let locale = form.offer.locale;
         let preview = &form.preview;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let compact = Parts::new(theme, Density::Compact);
-        let total = locale.quantity(shown.source);
-        let piles = [
-            (
-                Pile::Stay,
-                "table-form-stay",
-                say("Stay", "Giữ"),
-                &shown.stay,
-            ),
-            (Pile::Go, "table-form-go", say("Go", "Bỏ"), &shown.go),
-            (
-                Pile::Unread,
-                "table-form-unread",
-                say("Could not read", "Không đọc được"),
-                &shown.unread,
-            ),
-        ];
-        let sorted = shown.stay.is_some();
-        let segments =
-            piles
-                .into_iter()
-                .zip(&preview.piles)
-                .filter_map(|((pile, id, name, rows), focus)| {
-                    let (count, _) = rows.as_ref()?;
-                    let words = format!("{name} {}", locale.quantity(*count));
-                    let on = preview.pile == pile;
-                    Some(
-                        compact
-                            .segment(id, words, on)
-                            .flex_auto()
-                            .debug_selector(move || id.into())
-                            .track_focus(focus)
-                            .on_click(cx.listener(move |studio, _, _, cx| {
-                                let form =
-                                    studio.picker.as_mut().and_then(|p| p.table_form.as_mut());
-                                if let Some(form) = form {
-                                    form.preview.pile = pile;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-                });
+        let open = preview.open_pile();
+        let piles = shown.piles.iter().zip(&preview.piles);
+        let segments = piles.map(|(pile, focus)| {
+            let id = pile.id;
+            let words = format!("{} {}", pile.name, locale.quantity(pile.count));
+            compact
+                .segment(id, words, open.is_some_and(|open| open.id == id))
+                .flex_auto()
+                .debug_selector(move || id.into())
+                .track_focus(focus)
+                .on_click(cx.listener(move |studio, _, _, cx| {
+                    let form = studio.picker.as_mut().and_then(|p| p.table_form.as_mut());
+                    if let Some(form) = form {
+                        form.preview.pile = id;
+                        cx.notify();
+                    }
+                }))
+        });
         let name = say("Rows to show", "Các hàng cần xem");
-        let words = match (sorted, locale) {
-            (true, Locale::En) => format!("of {total} rows"),
-            (true, Locale::Vi) => format!("trong {total} hàng"),
-            (false, Locale::En) => format!("{total} rows come in"),
-            (false, Locale::Vi) => format!("{total} hàng đi vào"),
+        let caption = |words: SharedString| {
+            div()
+                .flex_none()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(words)
         };
-        let unread = sorted && preview.pile == Pile::Unread && shown.unread.is_some();
-        let rows = preview.rows().filter(|_| sorted).unwrap_or(&shown.every);
+        let total = shown.total.clone();
+        let notes = shown.notes.iter().cloned();
+        let notes = notes.chain(open.and_then(|open| open.note).map(SharedString::from));
         div()
             .flex_1()
             .min_h_0()
@@ -496,7 +336,7 @@ impl Studio {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .when(sorted, |line| {
+                    .when(!shown.piles.is_empty(), |line| {
                         line.child(
                             compact
                                 .segments("table-form-piles", name)
@@ -505,37 +345,23 @@ impl Studio {
                         )
                     })
                     .child(
-                        div()
+                        caption(total.clone().into())
                             .id("table-form-total")
                             .debug_selector(|| "table-form-total".into())
                             .role(Role::Status)
-                            .aria_label(words.clone())
-                            .text_size(px(metrics::CAPTION))
-                            .text_color(rgb(theme.muted))
-                            .child(words),
+                            .aria_label(total),
                     )
                     .when(waits, |line| {
-                        line.child(
-                            div()
-                                .text_size(px(metrics::CAPTION))
-                                .text_color(rgb(theme.muted))
-                                .child(say("Working…", "Đang tính…")),
-                        )
+                        line.child(caption(say("Working…", "Đang tính…").into()))
                     }),
             )
-            .when(unread, |side| {
-                side.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(say(
-                            "A rule is not true for a cell that it cannot read. These are the first rows with one.",
-                            "Quy tắc không đúng với ô mà nó không đọc được. Đây là những hàng đầu tiên có ô như vậy.",
-                        )),
-                )
-            })
-            .child(
+            .children(notes.enumerate().map(|(at, words)| {
+                caption(words.clone())
+                    .id(("table-form-note", at))
+                    .role(Role::Note)
+                    .aria_label(words)
+            }))
+            .children(preview.rows().map(|rows| {
                 div()
                     .debug_selector(|| "table-form-table".into())
                     .flex_1()
@@ -544,28 +370,34 @@ impl Studio {
                     .border_1()
                     .border_color(rgb(theme.border))
                     .overflow_hidden()
-                    .child(rows.view(name)),
-            )
+                    .child(rows.view(name))
+            }))
     }
 
     fn result_field(
         &self,
         form: &TableForm,
+        at: usize,
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let say = |en, vi| form.offer.locale.label(Msg::Source(en, vi));
-        let label = say("Name for the result", "Tên của kết quả");
+        let locale = form.offer.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let label = locale.label(form.kind.gives()[at].label);
         let saved = self
             .picker
             .as_ref()
             .is_some_and(|p| p.saved_table.is_some());
+        let id = match at {
+            0 => "table-form-result",
+            _ => "table-form-rest",
+        };
         let field = self.typed_or_chosen(
             form,
-            &form.result,
+            &form.result[at],
             Named {
-                place: Open::Result,
-                id: "table-form-result".into(),
+                place: Open::Result(at),
+                id: id.into(),
                 label: label.into(),
                 button: say("Use a table that is there", "Dùng bảng đã có"),
                 gone: say("Table not found", "Không tìm thấy bảng"),
@@ -575,265 +407,115 @@ impl Studio {
                 kind: Scalar::DataTable,
                 items: form.results.clone(),
             },
-            |form| Some(&mut form.result),
+            move |form| form.result.get_mut(at),
             parts,
             cx,
         );
-        let problem = form.problem.as_ref().filter(|problem| problem.result);
-        parts.field_group(
-            "table-form-result-group",
-            label,
-            div().flex().flex_col().gap_1().child(field).children(
-                problem
-                    .map(|problem| problem_line("table-form-problem", problem.words, parts.theme)),
-            ),
-            None,
-        )
+        let problem = form.problem.as_ref();
+        let problem = problem.filter(|problem| problem.at == Spot::Result(at));
+        parts
+            .field_group(
+                SharedString::from(format!("{id}-group")),
+                label,
+                div().flex().flex_col().gap_1().child(field).children(
+                    problem.map(|problem| {
+                        problem_line("table-form-problem", problem.words, parts.theme)
+                    }),
+                ),
+                None,
+            )
+            .flex_none()
     }
 
-    fn rule_card(
+    /// The settings of the step, then a name for each thing that it gives.
+    fn table_form_settings(
         &self,
         form: &TableForm,
-        at: usize,
-        rule: &RuleRow,
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
-        let theme = parts.theme;
-        let key = rule.key;
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let name = format!("{} {}", say("Rule", "Quy tắc"), at + 1);
-        let problem = form.problem.as_ref().filter(|p| p.rule == Some(at));
-        let named = |part: &str| SharedString::from(format!("{name}, {part}"));
-        let id = |part: &str| SharedString::from(format!("rule-{key}-{part}"));
-
-        let column = form.columns.iter().position(|offered| {
-            let mut chosen = rule.column.iter();
-            chosen.any(|chosen| offered.reference.same_column(chosen))
-        });
-        let column_words = match (column, &rule.missing) {
-            (Some(at), _) => form.columns[at].caption.clone().into(),
-            (None, Some(missing)) => missing.clone().into(),
-            (None, None) => SharedString::from(locale.label(CHOOSE_COLUMN)),
+        let blocks = match &form.kind {
+            Kind::Filter(filter) => self.filter_settings(form, filter, parts, cx),
+            Kind::Join(join) => self.join_settings(form, join, parts, cx),
         };
-        let columns = Choices {
-            place: Open::Rule(key, Part::Column),
-            id: id("column"),
-            label: named(say("column", "cột")),
-            words: column_words,
-            chosen: column,
-            items: form
-                .columns
-                .iter()
-                .map(|c| c.caption.clone().into())
-                .collect(),
-        };
-        let choose_column: Pick = Rc::new(move |form, at, _, cx| {
-            let locale = form.offer.locale;
-            let TableForm { columns, rules, .. } = form;
-            let rule = rules.iter_mut().find(|rule| rule.key == key);
-            if let Some((rule, column)) = rule.zip(columns.get(at)) {
-                rule.choose_column(column, locale, cx);
-            }
-        });
-
-        let kind = column.map_or(Scalar::Text, |at| form.columns[at].kind);
-        let ways = readings(kind);
-        let reading = Choices {
-            place: Open::Rule(key, Part::Reading),
-            id: id("reading"),
-            label: named(say("how to read the cells", "cách đọc ô")),
-            words: rules::reading_words(rule.compare, locale).into(),
-            chosen: ways.iter().position(|way| *way == rule.compare),
-            items: ways
-                .iter()
-                .map(|way| rules::reading_words(*way, locale).into())
-                .collect(),
-        };
-        let choose_reading: Pick = Rc::new(move |form, at, _, cx| {
-            let locale = form.offer.locale;
-            if let Some((rule, way)) = form.rule_mut(key).zip(ways.get(at)) {
-                rule.read(*way, locale, cx);
-            }
-        });
-
-        let questions = rules::operators(rule.compare, rule.operator);
-        let compare = rule.compare;
-        let words = |operator| SharedString::from(operator_words(operator, compare, locale));
-        let operator = Choices {
-            place: Open::Rule(key, Part::Operator),
-            id: id("operator"),
-            label: named(say("comparison", "phép so sánh")),
-            words: words(rule.operator),
-            chosen: questions.iter().position(|one| *one == rule.operator),
-            items: questions.iter().map(|one| words(*one)).collect(),
-        };
-        let choose_operator: Pick = Rc::new(move |form, at, _, cx| {
-            let locale = form.offer.locale;
-            if let Some((rule, operator)) = form.rule_mut(key).zip(questions.get(at)) {
-                rule.ask(*operator, locale, cx);
-            }
-        });
-
-        let [column_focus, reading_focus, operator_focus, remove_focus] = &rule.focus;
-        let list = |choices, focus, pick| self.choice(form, choices, focus, parts, pick, cx);
-        let remove = format!("{} {name}", say("Remove", "Bỏ"));
-        let mut values = rule
-            .values
-            .iter()
-            .enumerate()
-            .map(|(value, _)| self.value_field(form, at, rule, value, parts, cx));
-        let several = rule.values.len() > 1;
-        let beside = (!several).then(|| values.next()).flatten();
-        let below: Vec<_> = values.collect();
+        let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
         div()
-            .id(id("card"))
-            .debug_selector(move || format!("rule-{key}"))
-            .role(Role::Group)
-            .aria_label(name.clone())
+            .id("table-form-settings")
+            .debug_selector(|| "table-form-settings".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&form.scroll)
             .flex()
-            .flex_none()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded(px(metrics::CARD_RADIUS))
-            .border_1()
-            .border_color(rgb(if problem.is_some() {
-                theme.danger
-            } else {
-                theme.border
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(list(
-                        columns,
-                        column_focus,
-                        choose_column,
-                    )))
-                    .child(div().w(px(164.)).flex_none().child(list(
-                        reading,
-                        reading_focus,
-                        choose_reading,
-                    )))
-                    .child(
-                        Parts::new(theme, Density::Compact)
-                            .button(
-                                id("remove"),
-                                Button::Icon,
-                                remove.clone(),
-                                Some(Icon::Close),
-                            )
-                            .debug_selector(move || format!("rule-{key}-remove"))
-                            .track_focus(remove_focus)
-                            .size(px(REMOVE))
-                            .p_0()
-                            .tooltip(commands::tip(theme, &remove))
-                            .on_click(cx.listener(move |studio, _, window, cx| {
-                                studio.change_table_form(window, cx, |form, window, cx| {
-                                    let at = form.rules.iter().position(|rule| rule.key == key);
-                                    let Some(at) = at else { return };
-                                    form.rules.remove(at);
-                                    // To the rule that took its place, or the one before.
-                                    let next = form.rules.get(at).or(form.rules.last());
-                                    let next = next.map_or(&form.focus[2], |rule| &rule.focus[3]);
-                                    window.focus(next, cx);
-                                });
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .map(|field| match beside {
-                                Some(_) => field.w(px(150.)).flex_none(),
-                                None => field.flex_1().min_w_0(),
-                            })
-                            .child(list(operator, operator_focus, choose_operator)),
-                    )
-                    .children(beside.map(|value| div().flex_1().min_w_0().child(value))),
-            )
-            .children(below)
-            .when(rule.takes_more_values(), |card| {
-                let words = say("Add a value", "Thêm giá trị");
-                card.child(
-                    div().flex().child(
-                        Parts::new(theme, Density::Compact)
-                            .button(id("add-value"), Button::Quiet, words, Some(Icon::Plus))
-                            .debug_selector(move || format!("rule-{key}-add-value"))
-                            .on_click(cx.listener(move |studio, _, window, cx| {
-                                studio.change_table_form(window, cx, |form, window, cx| {
-                                    let locale = form.offer.locale;
-                                    let Some(rule) = form.rule_mut(key) else {
-                                        return;
-                                    };
-                                    if rule.add_value(locale, cx)
-                                        && let Some(value) = rule.values.last()
-                                    {
-                                        let focus = value.input.focus_handle(cx);
-                                        window.focus(&focus, cx);
-                                    }
-                                });
-                            })),
-                    ),
-                )
-            })
-            .children(problem.map(|problem| problem_line("rule-problem", problem.words, theme)))
+            .gap(px(metrics::SPACE_14))
+            .px_4()
+            .py_4()
+            .children(blocks)
+            .children(results)
     }
 
-    /// A text field with a small button that puts a variable in its place.
-    fn value_field(
+    /// The table that comes in and cannot be changed here.
+    pub(super) fn source_block(
         &self,
-        form: &TableForm,
-        at: usize,
-        rule: &RuleRow,
-        value: usize,
+        label: &'static str,
+        source: &str,
         parts: Parts<'static>,
+    ) -> Stateful<Div> {
+        let name = file_form::field_anatomy::bare(source).to_owned();
+        let held = file_form::field_anatomy::held(name, Some(Scalar::DataTable), parts.theme);
+        parts
+            .field_group("table-form-source", label, div().flex().child(held), None)
+            .flex_none()
+    }
+
+    /// A heading and at its right the ways to go on.
+    pub(super) fn two_choices<const N: usize>(
+        &self,
+        name: &'static str,
+        choices: [Stateful<Div>; N],
+        theme: Theme,
+    ) -> Div {
+        let head = div()
+            .flex_1()
+            .min_w_0()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(name);
+        let segments = Parts::new(theme, Density::Compact)
+            .segments(SharedString::from(name), name)
+            .flex_none()
+            .children(choices);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(head)
+            .child(segments)
+    }
+
+    pub(super) fn choice_segment(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        on: bool,
+        focus: &FocusHandle,
+        set: impl Fn(&mut TableForm) + 'static,
         cx: &Context<Self>,
-    ) -> AnyElement {
-        let locale = form.offer.locale;
-        let key = rule.key;
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let field = &rule.values[value];
-        let name = match rule.operator {
-            RuleOperator::Between if value == 0 => say("first value", "giá trị đầu"),
-            RuleOperator::Between => say("last value", "giá trị cuối"),
-            _ => say("value", "giá trị"),
-        };
-        let mut label = format!("{} {}, {name}", say("Rule", "Quy tắc"), at + 1);
-        if rule.operator == RuleOperator::OneOf {
-            label += &format!(" {}", value + 1);
-        }
-        self.typed_or_chosen(
-            form,
-            field,
-            Named {
-                place: Open::Rule(key, Part::Value(value)),
-                id: format!("rule-{key}-value-{value}").into(),
-                label: label.into(),
-                button: say("Use a variable", "Dùng biến"),
-                gone: say("Variable not found", "Không tìm thấy biến"),
-                icon: Icon::Variable,
-                type_again: Some(say("Type a value", "Nhập giá trị")),
-                kind: rule.compare.variable_type(),
-                items: self.variables_for(rule.compare),
-            },
-            move |form| form.rule_mut(key)?.values.get_mut(value),
-            parts,
-            cx,
-        )
+    ) -> Stateful<Div> {
+        Parts::new(self.theme(), Density::Compact)
+            .segment(id, name, on)
+            .flex_auto()
+            .debug_selector(move || id.into())
+            .track_focus(focus)
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.change_table_form(window, cx, |form, _, _| set(form));
+            }))
     }
 
     /// A text field, and a small button that puts something the workflow has in
     /// its place.
-    fn typed_or_chosen(
+    pub(super) fn typed_or_chosen(
         &self,
         form: &TableForm,
         field: &ValueField,
@@ -925,7 +607,7 @@ impl Studio {
     }
 
     /// A field that shows its value and opens a list of others.
-    fn choice(
+    pub(super) fn choice(
         &self,
         form: &TableForm,
         choices: Choices,
@@ -1026,10 +708,7 @@ impl Studio {
     ) -> Div {
         let locale = form.offer.locale;
         let (cancel, apply) = (locale.label(Msg::Cancel), locale.label(Msg::Apply));
-        let problem = form
-            .problem
-            .as_ref()
-            .filter(|p| p.rule.is_none() && !p.result);
+        let problem = form.problem.as_ref().filter(|p| p.at == Spot::Form);
         let note = locale.label(Msg::Source(
             "The workflow changes when you press Apply",
             "Quy trình chỉ đổi khi bạn nhấn Áp dụng",
@@ -1083,43 +762,7 @@ impl Studio {
     }
 }
 
-impl TableForm {
-    /// The field that a list belongs to.
-    pub(super) fn field_focus(&self, place: Open) -> Option<FocusHandle> {
-        let Open::Rule(key, part) = place else {
-            return Some(self.result.focus.clone());
-        };
-        let rule = self.rules.iter().find(|rule| rule.key == key)?;
-        Some(match part {
-            Part::Column => rule.focus[0].clone(),
-            Part::Reading => rule.focus[1].clone(),
-            Part::Operator => rule.focus[2].clone(),
-            Part::Value(at) => rule.values.get(at)?.focus.clone(),
-        })
-    }
-
-    /// Bring the part with the keyboard into view.
-    pub(in crate::studio) fn reveal_focus(&self, window: &Window, cx: &App) {
-        let has = |stops: Vec<FocusHandle>| stops.iter().any(|stop| stop.is_focused(window));
-        let end = BEFORE_RULES + self.rules.len();
-        let at = if has(self.focus[..2].to_vec()) {
-            0
-        } else if let Some(at) = self.rules.iter().position(|rule| has(rule.stops(cx))) {
-            BEFORE_RULES + at
-        } else if self.focus[2].is_focused(window) {
-            end
-        } else if has(self.focus[3..5].to_vec()) {
-            end + 1
-        } else if has(self.result.stops(cx).collect()) {
-            end + 2
-        } else {
-            return;
-        };
-        self.scroll.scroll_to_item(at);
-    }
-}
-
-fn problem_line(id: &'static str, words: &'static str, theme: Theme) -> Stateful<Div> {
+pub(super) fn problem_line(id: &'static str, words: &'static str, theme: Theme) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())

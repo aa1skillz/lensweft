@@ -61,9 +61,6 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
             let before = bytes(&studio, cx);
             open_form(&studio, cx, true);
             let submit = edit_of(kind).submit;
-            if kind == "data.join" {
-                click(cx, submit); // Check with two empty tables.
-            }
             for name in lost {
                 let told = format!("{}: {name}", locale.label(MISSING));
                 assert!(says(cx, &told), "{kind}: {told}");
@@ -486,10 +483,6 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
         assert_eq!(bytes(&studio, cx), opened, "{kind}: no workflow edit");
         for _ in 0..2 {
             open_form(&studio, cx, true);
-            let edit = edit_of(kind);
-            if kind == "data.join" {
-                click(cx, edit.submit);
-            }
             assert!(shows(&studio, cx, kind, false), "{kind}");
             assert!(!says(cx, Locale::En.label(MISSING)), "{kind}");
             let form = says(cx, Locale::En.label(NOT_A_FILE));

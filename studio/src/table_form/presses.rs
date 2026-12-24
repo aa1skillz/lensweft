@@ -57,7 +57,9 @@ pub(in crate::studio) fn write(
     text: &str,
 ) {
     let input = form(studio, cx, |form, c| {
-        form.rules[rule].values[value].input.focus_handle(c)
+        form.filter().unwrap().rules[rule].values[value]
+            .input
+            .focus_handle(c)
     });
     cx.update(|w, c| w.focus(&input, c));
     settle(cx);
@@ -79,20 +81,33 @@ pub(in crate::studio) fn first_rule(
     write(studio, cx, 0, 0, value);
 }
 
-/// The name of the column in each rule, as the form shows it.
+/// The name of the column in each rule, or of the two columns in each pair, as
+/// the form shows them.
 pub(in crate::studio) fn columns(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
 ) -> Vec<String> {
-    form(studio, cx, |form, _| {
-        let named = |rule: &RuleRow| {
-            let mut offered = form.columns.iter();
-            let chosen = rule.column.as_ref()?;
-            let live = offered.find(|column| column.reference.same_column(chosen));
-            live.map(|column| column.caption.clone())
-                .or(rule.missing.clone())
-        };
-        form.rules.iter().filter_map(named).collect()
+    let named = |offered: &[Column], chosen: Option<&ColumnRef>, missing: &Option<String>| {
+        let live = Column::find(offered, chosen).map(|at| offered[at].caption.clone());
+        live.or(missing.clone()).unwrap_or_default()
+    };
+    form(studio, cx, |form, _| match &form.kind {
+        Kind::Filter(filter) => {
+            let rules = filter.rules.iter();
+            let names =
+                rules.map(|rule| named(&filter.table.columns, rule.column.as_ref(), &rule.missing));
+            names.collect()
+        }
+        Kind::Join(join) => {
+            let pair = |pair: &join::PairRow| {
+                let names = [0, 1].map(|side| {
+                    let chosen = pair.columns[side].as_ref();
+                    named(&join.sides[side].columns, chosen, &pair.missing[side])
+                });
+                names.join(" = ")
+            };
+            join.pairs.iter().map(pair).collect()
+        }
     })
 }
 
@@ -133,5 +148,18 @@ pub(in crate::studio) fn apply(
         s.table_form()
             .and_then(|form| form.problem.as_ref())
             .map(|problem| problem.words)
+    })
+}
+
+/// The place of a column in the list of the first or the second table.
+pub(in crate::studio) fn offered(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    side: usize,
+    name: &str,
+) -> usize {
+    form(studio, cx, |form, _| {
+        let mut columns = form.join().unwrap().sides[side].columns.iter();
+        columns.position(|column| column.caption == name).unwrap()
     })
 }
