@@ -8,7 +8,9 @@ use std::time::Duration;
 
 const NOTICE_TIME: Duration = Duration::from_secs(6);
 const GAP: f32 = 4.;
-const EDGE: f32 = 12.;
+/// The ends of the bar stand above the edges of the sheets.
+const EDGE: f32 = crate::workbench::m::GUTTER as f32;
+const NOTICE_INSET: f32 = 12.;
 /// Glyph, gap, both insets and borders around a caption.
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;
@@ -135,16 +137,16 @@ impl Studio {
         } else {
             (Icon::Info, theme.muted)
         };
-        let room = (canvas.w as f32 - 2. * EDGE).max(0.);
+        let room = (canvas.w as f32 - 2. * NOTICE_INSET).max(0.);
         Some(
             div()
                 .absolute()
-                .left(px(canvas.x as f32 + EDGE))
+                .left(px(canvas.x as f32 + NOTICE_INSET))
                 .w(px(room))
                 .bottom(px(shell.layout.chrome.status as f32
                     + reserve
                     + shell.canvas_bar()
-                    + EDGE))
+                    + NOTICE_INSET))
                 .flex()
                 .justify_center()
                 .child(

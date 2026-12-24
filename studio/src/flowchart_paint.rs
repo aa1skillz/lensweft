@@ -1,6 +1,11 @@
 //! Paint geometry for the mounted Flowchart. It operates on device-independent
 //! coordinates after zoom; it does not own graph layout or hit targets.
 
+/// From and to, in DIP after zoom.
+pub(super) type Line = ((f32, f32), (f32, f32));
+/// The tip and the two corners behind it.
+pub(super) type ArrowHead = [(f32, f32); 3];
+
 const WIRE_DIPS: f32 = 2.;
 const MIN_JOIN_DIPS: f32 = 6.;
 const SELECTION_RING: f32 = 2.;
@@ -97,31 +102,164 @@ pub(super) fn show_arrowheads(zoom: f32) -> bool {
     zoom >= 0.60
 }
 
-/// R4 design system: fixed 16-DIP dotted canvas with 0.65-DIP dot radius.
-/// One deterministic 512-DIP native SVG mask is cached and reused; only
-/// viewport tiles are emitted, independent of authored workflow extent.
-pub(super) fn grid(width: f32, height: f32, theme: super::Theme) -> gpui::Stateful<gpui::Div> {
-    use gpui::{InteractiveElement, ParentElement, Styled, div, px, rgb, svg};
-    const TILE: f32 = 512.;
-    let columns = (width.max(0.) / TILE).ceil() as usize;
-    let rows = (height.max(0.) / TILE).ceil() as usize;
+/// A 24 DIP target fits between two cards from here in.
+pub(super) fn slot_on_line(zoom: f32) -> bool {
+    zoom >= 0.75
+}
+
+/// The plus button of one gap: a small disc in the ink of the line it lies on.
+pub(super) fn plus(ink: u32, zoom: f32, theme: super::Theme) -> gpui::Div {
+    use gpui::{ParentElement, Styled, div, px, rgb};
+    let disc = (16. * zoom).clamp(14., 24.);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(disc))
+        .rounded_full()
+        .bg(rgb(theme.workspace))
+        .border_1()
+        .border_color(rgb(ink))
+        .child(super::Icon::Plus.glyph(ink).size(px(disc - 4.)))
+}
+
+const DOT_STEP: f32 = 24.;
+const DOT_DIPS: f32 = 2.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Dots {
+    /// Screen distance between two dots.
+    pub(super) step: f32,
+    pub(super) size: f32,
+    /// How much is left of every other dot, and of the dots between those.
+    pub(super) every_other: f32,
+    pub(super) between: f32,
+}
+
+/// The dots belong to the canvas, so they spread with zoom. On the way out the
+/// dots between go first and the rest follows, before they would run together
+/// into a grey ground. That also bounds how many a large window draws.
+pub(super) fn dots(zoom: f32) -> Option<Dots> {
+    let every_other = ((zoom - 0.45) / 0.2).min(1.);
+    (every_other > 0.).then(|| Dots {
+        step: DOT_STEP * zoom,
+        size: (DOT_DIPS * zoom).clamp(1., 3.),
+        every_other,
+        between: ((zoom - 0.75) / 0.25).clamp(0., 1.),
+    })
+}
+
+/// The dots that touch `view`, as places in the endless grid of the canvas.
+pub(super) fn dots_in_view(view: f32, origin: f32, dots: Dots) -> std::ops::RangeInclusive<i32> {
+    let half = dots.size / 2.;
+    let first = ((-origin - half) / dots.step).ceil() as i32;
+    let last = ((view - origin + half) / dots.step).floor() as i32;
+    first..=last
+}
+
+/// A fine dotted ground under the Flowchart. It moves and scales with the
+/// steps, and draws only the dots in view, whatever the size of the workflow.
+pub(super) fn grid(
+    scroll: gpui::ScrollHandle,
+    extent: (f32, f32),
+    zoom: f32,
+    theme: super::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement, ParentElement, Styled, canvas, div};
     div()
         .id("r4-flowchart-grid")
         .debug_selector(|| "r4-flowchart-grid".into())
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .children((0..rows).flat_map(move |row| {
-            (0..columns).map(move |column| {
-                svg()
-                    .data(include_bytes!("flowchart_grid.svg"))
-                    .absolute()
-                    .left(px(column as f32 * TILE))
-                    .top(px(row as f32 * TILE))
-                    .size(px(TILE))
-                    .text_color(rgb(theme.grid))
-            })
-        }))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    let offset = scroll.offset();
+                    let first = [
+                        (bounds.size.width, extent.0, offset.x),
+                        (bounds.size.height, extent.1, offset.y),
+                    ]
+                    .map(|(view, extent, offset)| {
+                        canvas_origin(view.into(), extent * zoom, offset.into())
+                    });
+                    paint_dots(bounds, first, zoom, theme, window);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+}
+
+/// Where the workflow starts in the view. `flowchart_frame` centres one that
+/// is smaller than the view, and scrolling moves a larger one.
+pub(super) fn canvas_origin(view: f32, extent: f32, offset: f32) -> f32 {
+    offset + (view - extent).max(0.) / 2.
+}
+
+/// `origin` is where the canvas starts, measured from the view.
+fn paint_dots(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    origin: [f32; 2],
+    zoom: f32,
+    theme: super::Theme,
+    window: &mut gpui::Window,
+) {
+    use gpui::{Bounds, Hsla, fill, point, px, rgb, size};
+    let Some(dots) = dots(zoom) else {
+        #[cfg(test)]
+        record_dots(None);
+        return;
+    };
+    let ink = Hsla::from(rgb(theme.grid));
+    let device = window.scale_factor();
+    let snap = |at: f32| (at * device).round() / device;
+    // GPUI cuts a larger rounded quad into five. At three device pixels nobody
+    // can tell a round dot from a square one.
+    let radius = if dots.size * device > 3. {
+        dots.size / 2.
+    } else {
+        0.
+    };
+    #[cfg(test)]
+    let mut drawn = 0;
+    // One layer, so no dot has to find its place among all the others.
+    window.paint_layer(|window| {
+        for row in dots_in_view(bounds.size.height.into(), origin[1], dots) {
+            for column in dots_in_view(bounds.size.width.into(), origin[0], dots) {
+                let left = if row % 2 == 0 && column % 2 == 0 {
+                    dots.every_other
+                } else {
+                    dots.between
+                };
+                if left <= 0. {
+                    continue;
+                }
+                let at = |origin: f32, place: i32| {
+                    px(snap(origin + place as f32 * dots.step - dots.size / 2.))
+                };
+                let place = bounds.origin + point(at(origin[0], column), at(origin[1], row));
+                window.paint_quad(
+                    fill(
+                        Bounds::new(place, size(px(dots.size), px(dots.size))),
+                        ink.opacity(left),
+                    )
+                    .corner_radii(px(radius)),
+                );
+                #[cfg(test)]
+                {
+                    drawn += 1;
+                }
+            }
+        }
+    });
+    #[cfg(test)]
+    record_dots(Some((
+        bounds.origin + point(px(origin[0]), px(origin[1])),
+        drawn,
+    )));
 }
 
 /// Selection is a ring outside the card, so the card's own border stays free
@@ -206,6 +344,25 @@ thread_local! {
 }
 
 #[cfg(test)]
+type PaintedDots = Option<(gpui::Point<gpui::Pixels>, usize)>;
+
+#[cfg(test)]
+thread_local! {
+    static LAST_DOTS: std::cell::Cell<PaintedDots> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn record_dots(dots: PaintedDots) {
+    LAST_DOTS.set(dots);
+}
+
+/// Where the dots started on the last draw, and how many there were.
+#[cfg(test)]
+pub(super) fn last_dots() -> PaintedDots {
+    LAST_DOTS.get()
+}
+
+#[cfg(test)]
 pub(super) fn record_paint(counts: PaintCounts) {
     LAST_PAINT.set(counts);
 }
@@ -243,6 +400,43 @@ mod tests {
         assert_eq!(caption_size(12., 0.75), 11.);
         assert_eq!(title_size(13., 1.), 13.);
         assert_eq!(caption_size(12., 1.), 12.);
+    }
+
+    #[test]
+    fn dots_spread_with_zoom_and_are_gone_far_out() {
+        for zoom in [0.4, 0.45] {
+            assert_eq!(dots(zoom), None);
+        }
+        let full = dots(1.).unwrap();
+        assert_eq!((full.step, full.size), (24., 2.));
+        assert_eq!((full.every_other, full.between), (1., 1.));
+        assert_eq!(dots(2.).unwrap().step, 48.);
+        // The dots between are gone before the rest starts to go.
+        let near = dots(0.75).unwrap();
+        assert_eq!((near.every_other, near.between), (1., 0.));
+        let far = dots(0.5).unwrap();
+        assert!(far.every_other > 0. && far.every_other < 0.5);
+    }
+
+    #[test]
+    fn dots_in_view_follow_the_canvas_and_stay_bounded() {
+        let near = dots(1.).unwrap();
+        assert_eq!(dots_in_view(100., 0., near), 0..=4);
+        assert_eq!(dots_in_view(100., -48., near), 2..=6);
+        assert_eq!(dots_in_view(100., 30., near), -1..=2);
+        // A workflow far to the left draws no more than one at the start.
+        assert_eq!(dots_in_view(100., -48_000., near), 2000..=2004);
+        for zoom in (45..=200).map(|percent| percent as f32 / 100.) {
+            let Some(dots) = dots(zoom) else { continue };
+            let count = |view| dots_in_view(view, 0., dots).count();
+            let all = count(2560.) * count(1340.);
+            let drawn = if dots.between > 0. {
+                all
+            } else {
+                all / 4 + 200
+            };
+            assert!(drawn < 12_000, "{drawn} dots at {zoom}");
+        }
     }
 
     #[test]

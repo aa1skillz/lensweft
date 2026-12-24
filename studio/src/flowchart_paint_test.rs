@@ -561,7 +561,9 @@ fn branch_names_stay_clear_of_every_wire_card_and_insertion_control(cx: &mut Tes
                         name.size.width > px(0.) && name.size.height >= px(11.),
                         "{at}"
                     );
-                    for ((x1, y1), (x2, y2)) in &graph.segments {
+                    for ((x1, y1), (x2, y2)) in
+                        graph.segments.iter().map(|line| (&line.from, &line.to))
+                    {
                         let (left, right) = (x1.min(*x2) * zoom - 1., x1.max(*x2) * zoom + 1.);
                         let (top, bottom) = (y1.min(*y2) * zoom - 1., y1.max(*y2) * zoom + 1.);
                         let wire = gpui::Bounds::from_corners(
@@ -577,6 +579,77 @@ fn branch_names_stay_clear_of_every_wire_card_and_insertion_control(cx: &mut Tes
                 }
                 assert!(!names[0].intersects(&names[1]));
             });
+        }
+    }
+}
+
+#[gpui::test]
+fn dots_stay_with_the_steps_and_plus_buttons_stay_clear_of_the_cards(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        crate::ui::init_studio_kit(app);
+        bind_keys(app);
+        crate::input::bind_keys(app);
+    });
+    for (orientation, width, height) in [
+        (Orientation::Vertical, 1440., 900.),
+        (Orientation::Horizontal, 1440., 900.),
+        (Orientation::Vertical, 640., 430.),
+    ] {
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(width), px(height)));
+        test.update(|w, _| w.activate_window());
+        test.simulate_keystrokes(if orientation == Orientation::Vertical {
+            "alt-1"
+        } else {
+            "alt-2"
+        });
+        for zoom in [2., 1., 0.8, 0.75, 0.6, 0.4] {
+            for scroll in [point(px(0.), px(0.)), point(px(-31.), px(-57.))] {
+                studio.update(test, |s, c| {
+                    s.camera = Camera::Manual(zoom);
+                    s.scroll.set_offset(scroll);
+                    c.notify();
+                });
+                test.run_until_parked();
+                test.update(|w, c| w.draw(c).clear(c));
+                let at = format!("{orientation:?} {width} {zoom} {scroll:?}");
+                test.update(|_, c| {
+                    let s = studio.read(c);
+                    let graph = Graph::new(s.document.editable().unwrap().root(), orientation);
+                    let controls = s.canvas_controls.borrow();
+                    let intake = Id::new("intake").unwrap();
+                    let card = graph
+                        .items
+                        .iter()
+                        .find(|item| matches!(&item.kind, Kind::Node(node, _) if node.id() == &intake))
+                        .unwrap();
+                    let start = controls["node-intake"].bounds.get().center()
+                        - point(
+                            px((card.origin.0 + card.size.0 / 2.) * zoom),
+                            px((card.origin.1 + card.size.1 / 2.) * zoom),
+                        );
+                    match super::flowchart_paint::last_dots() {
+                        Some((dots, drawn)) => {
+                            assert!(zoom > 0.45 && drawn > 0, "{at}");
+                            assert!((dots.x - start.x).abs() < px(0.6), "{at} {dots:?} {start:?}");
+                            assert!((dots.y - start.y).abs() < px(0.6), "{at} {dots:?} {start:?}");
+                        }
+                        None => assert_eq!(zoom, 0.4, "{at}"),
+                    }
+                    let (cards, gaps): (Vec<_>, Vec<_>) = controls
+                        .iter()
+                        .partition(|(key, _)| key.starts_with("node-"));
+                    assert_eq!((cards.len(), gaps.len()), (4, 7), "{at}");
+                    for (key, gap) in gaps {
+                        let gap = gap.bounds.get();
+                        assert!(gap.size.width >= px(22.) && gap.size.height >= px(22.), "{at}");
+                        for (_, card) in &cards {
+                            let clear = zoom < 0.75 || !gap.intersects(&card.bounds.get());
+                            assert!(clear, "{key} over a card at {at}");
+                        }
+                    }
+                });
+            }
         }
     }
 }

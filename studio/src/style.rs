@@ -14,7 +14,9 @@ pub mod metrics {
     pub const CONTROL_RADIUS: f32 = 8.;
     pub const GLYPH: f32 = 16.;
     pub const RAIL_GLYPH: f32 = 20.;
+    /// Cards, and the sheets that lie on the ground: panels, Canvas, Run dock.
     pub const CARD_RADIUS: f32 = 10.;
+    /// What floats above the sheets: dialogs, menus, popups.
     pub const DIALOG_RADIUS: f32 = 12.;
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
@@ -78,7 +80,7 @@ impl Theme {
         workspace: 0x1d2123,
         panel: 0x252a2c,
         titlebar: 0x0f1112,
-        canvas: 0x151819,
+        canvas: 0x181c1d,
         border: 0x353b3c,
         ink: 0xeef0ec,
         muted: 0xabb4af,
@@ -92,7 +94,7 @@ impl Theme {
         accent_on: 0x151719,
         success: 0x76d6a0,
         warning: 0xf3b967,
-        grid: 0x252a2c,
+        grid: 0x3a4143,
         control_outline: 0x828e89,
         meaningful_edge: 0x828e89,
     };
@@ -104,7 +106,7 @@ impl Theme {
         workspace: 0xffffff,
         panel: 0xf4f5f2,
         titlebar: 0xe9ebe7,
-        canvas: 0xf1f2ef,
+        canvas: 0xf8f9f7,
         border: 0xdcdfd9,
         ink: 0x151719,
         muted: 0x535a57,
@@ -118,7 +120,7 @@ impl Theme {
         accent_on: 0xffffff,
         success: 0x106437,
         warning: 0x7a4b0b,
-        grid: 0xdcdfd9,
+        grid: 0xc4c9c1,
         control_outline: 0x737b77,
         meaningful_edge: 0x737b77,
     };
@@ -160,6 +162,19 @@ impl Theme {
             (_, Family::Neutral) => (self.muted, self.panel),
         };
         Tone { ink, fill }
+    }
+
+    /// A line on the Canvas that carries this kind of value. Calmer than the
+    /// ink of the step it leaves, so the steps still lead.
+    pub fn wire(self, family: Family) -> u32 {
+        if family == Family::Neutral {
+            return self.meaningful_edge;
+        }
+        let ink = self.tone(family).ink;
+        [16, 8, 0].into_iter().fold(0, |mixed, shift| {
+            let channel = |rgb: u32| (rgb >> shift) & 0xff;
+            mixed | ((channel(ink) * 3 + channel(self.canvas)) / 4) << shift
+        })
     }
 }
 
@@ -623,7 +638,10 @@ mod tests {
             ] {
                 let tone = t.tone(family);
                 assert!(contrast(tone.ink, tone.fill) >= 4.5, "{family:?} tile");
-                assert!(contrast(tone.ink, t.canvas) >= 3., "{family:?} connector");
+                for (on, surface) in [("canvas", t.canvas), ("plus button", t.workspace)] {
+                    let ratio = contrast(t.wire(family), surface);
+                    assert!(ratio >= 3., "{name}: {family:?} line on {on} is {ratio:.2}");
+                }
             }
             for fill in [t.run, t.run_hover, t.run_pressed()] {
                 assert!(contrast(t.on_run, fill) >= 4.5);
@@ -751,12 +769,12 @@ mod tests {
             (
                 Theme::DARK,
                 0xeef0ec,
-                [0x151719, 0x76d6a0, 0xf3b967, 0x252a2c, 0x828e89, 0x828e89],
+                [0x151719, 0x76d6a0, 0xf3b967, 0x3a4143, 0x828e89, 0x828e89],
             ),
             (
                 Theme::LIGHT,
                 0x151719,
-                [0xffffff, 0x106437, 0x7a4b0b, 0xdcdfd9, 0x737b77, 0x737b77],
+                [0xffffff, 0x106437, 0x7a4b0b, 0xc4c9c1, 0x737b77, 0x737b77],
             ),
         ] {
             assert_eq!(

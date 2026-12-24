@@ -22,18 +22,18 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
     let path = s.read_with(cx, |s, _| s.preferences.as_ref().unwrap().dir.join(FILE));
     for cancel in 0..7 {
-        cx.simulate_mouse_down(pos(266.), MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(pos(306.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_down(pos(260.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(pos(300.), MouseButton::Left, Default::default());
         assert_eq!(s.read_with(cx, |s, _| s.workbench.drag.unwrap().live), 288);
         assert!(!path.exists());
         match cancel {
             0 => cx.simulate_keystrokes("escape"),
-            1 => cx.simulate_mouse_move(pos(307.), None, Default::default()),
+            1 => cx.simulate_mouse_move(pos(301.), None, Default::default()),
             2 => cx.simulate_mouse_up(pos(-20.), MouseButton::Left, Default::default()),
             3 => cx.simulate_resize(size(px(1000.), px(768.))),
             4 => cx.update(|w, c| s.update(c, |s, c| s.toggle_focus(w, c))),
             5 => cx.simulate_event(gpui::MouseExitEvent {
-                position: pos(306.),
+                position: pos(300.),
                 pressed_button: Some(MouseButton::Left),
                 modifiers: Default::default(),
             }),
@@ -44,7 +44,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
             s.read_with(cx, |s, _| s.workbench.drag.is_none()),
             "{cancel}"
         );
-        cx.simulate_mouse_up(pos(306.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(pos(300.), MouseButton::Left, Default::default());
         if cancel == 4 {
             cx.simulate_keystrokes("escape");
         }
@@ -52,7 +52,7 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(!path.exists());
     }
-    cx.simulate_mouse_up(pos(306.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(pos(300.), MouseButton::Left, Default::default());
     assert_eq!(
         snapshot(&path),
         json!({"version":1,"docks":{"left":{"open":true,"size":288},"right":{"open":true,"size":310}}})
@@ -77,20 +77,20 @@ fn preview_cancel_and_commit(cx: &mut TestAppContext) {
         248
     );
     cx.simulate_keystrokes("enter");
-    cx.simulate_click(pos(1038.), Default::default());
+    cx.simulate_click(pos(1044.), Default::default());
     cx.simulate_keystrokes("shift-left");
     assert_eq!(
         s.read_with(cx, |s, _| s.workbench.pref(Side::Right).size),
         342
     );
     cx.simulate_event(gpui::MouseDownEvent {
-        position: pos(1006.),
+        position: pos(1012.),
         button: MouseButton::Left,
         modifiers: Default::default(),
         click_count: 2,
         first_mouse: false,
     });
-    cx.simulate_mouse_up(pos(1006.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(pos(1012.), MouseButton::Left, Default::default());
     s.read_with(cx, |s, _| {
         assert_eq!(s.workbench.prefs, State::default().prefs);
         assert_eq!(s.preferences.as_ref().unwrap().writes, 6);
@@ -105,19 +105,19 @@ fn deactivation_busy_and_drawers_never_publish(cx: &mut TestAppContext) {
         s.update(c, |s, _| s.file_busy = true);
     });
     cx.run_until_parked();
-    cx.simulate_mouse_down(pos(266.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_down(pos(260.), MouseButton::Left, Default::default());
     cx.update(|_, c| {
         s.update(c, |s, _| {
             assert!(s.workbench.drag.is_none());
             s.file_busy = false;
         })
     });
-    cx.simulate_mouse_down(pos(266.), MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(pos(336.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_down(pos(260.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(pos(330.), MouseButton::Left, Default::default());
     assert!(s.read_with(cx, |s, _| s.workbench.drag.is_some()));
     cx.deactivate_window();
     assert!(s.read_with(cx, |s, _| s.workbench.drag.is_none()));
-    cx.simulate_mouse_up(pos(336.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(pos(330.), MouseButton::Left, Default::default());
     for width in [640., 911., 1366.] {
         cx.simulate_resize(size(px(width), px(512.)));
         cx.run_until_parked();
@@ -296,7 +296,7 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
         };
         let before = snapshot(cx);
         assert_eq!(before.4, orientation);
-        cx.simulate_click(pos(266.), Default::default());
+        cx.simulate_click(pos(260.), Default::default());
         cx.simulate_keystrokes("right enter");
         cx.update(|w, c| {
             s.update(c, |s, c| {
@@ -345,9 +345,9 @@ fn forced_inspector_during_ime_keeps_closed_preference(cx: &mut TestAppContext) 
         })
     });
     cx.run_until_parked();
-    cx.simulate_mouse_down(pos(1038.), MouseButton::Left, Default::default());
-    cx.simulate_mouse_move(pos(940.), MouseButton::Left, Default::default());
-    cx.simulate_mouse_up(pos(940.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_down(pos(1044.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_move(pos(946.), MouseButton::Left, Default::default());
+    cx.simulate_mouse_up(pos(946.), MouseButton::Left, Default::default());
     cx.simulate_resize(size(px(911.), px(512.)));
     cx.run_until_parked();
     cx.update(|w, c| {
@@ -380,7 +380,7 @@ fn read_only_workflow_allows_only_local_resize_and_stale_writer_stops(cx: &mut T
         })
     });
     cx.run_until_parked();
-    cx.simulate_click(pos(1038.), Default::default());
+    cx.simulate_click(pos(1044.), Default::default());
     cx.simulate_keystrokes("left");
     let file = dir.join(FILE);
     assert_eq!(snapshot(&file)["docks"]["right"]["size"], 318);
@@ -559,7 +559,7 @@ fn too_large_after_edit_or_race_during_staging_preserves_file() {
 #[gpui::test]
 fn splitter_has_nine_dip_hit_target_on_both_sides(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
-    for (side, start) in [(Side::Left, 261.), (Side::Right, 1034.)] {
+    for (side, start) in [(Side::Left, 255.), (Side::Right, 1039.)] {
         for offset in -1..=9 {
             let p = pos(start + offset as f32 + 0.5);
             cx.simulate_mouse_down(p, MouseButton::Left, Default::default());

@@ -2289,7 +2289,7 @@ fn render_impl(
             .flex()
             .flex_col()
             .bg(rgb(theme.workspace))
-            .rounded_b(px(metrics::DIALOG_RADIUS))
+            .rounded_b(px(metrics::CARD_RADIUS))
     } else {
         dialog_shell("runtime-run-results", title, theme)
     };

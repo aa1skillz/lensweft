@@ -59,12 +59,26 @@ fn cached_layout_matches_recursive_layout() {
             let new = Graph::new(draft.root(), orientation);
             assert_eq!(old.orientation, new.orientation);
             assert_eq!(old.size, new.size);
-            assert_eq!(old.segments, new.segments);
-            assert_eq!(old.arrows, new.arrows);
+            let id = |source: Source| source.map(|node| node.id().clone());
+            let segments = |graph: &Graph| {
+                let lines = graph.segments.iter();
+                lines
+                    .map(|line| (line.from, line.to, id(line.source)))
+                    .collect::<Vec<_>>()
+            };
+            let arrows = |graph: &Graph| {
+                let arrows = graph.arrows.iter().chain(&graph.returns);
+                arrows
+                    .map(|arrow| (arrow.tip, id(arrow.source)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(segments(&old), segments(&new));
+            assert_eq!(arrows(&old), arrows(&new));
             assert_eq!(old.items.len(), new.items.len());
             for (a, b) in old.items.iter().zip(&new.items) {
                 assert_eq!(a.origin, b.origin);
                 assert_eq!(a.size, b.size);
+                assert_eq!(id(a.source), id(b.source));
                 match (&a.kind, &b.kind) {
                     (Kind::Start, Kind::Start)
                     | (Kind::End, Kind::End)

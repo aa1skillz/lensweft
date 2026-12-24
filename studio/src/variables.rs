@@ -11,6 +11,7 @@ use std::{collections::HashSet, rc::Rc};
 
 #[path = "variables/data.rs"]
 mod data;
+pub(super) use data::tile as type_tile;
 
 #[path = "variables/schema_columns.rs"]
 mod schema_columns;
