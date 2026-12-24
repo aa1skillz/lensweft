@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) use view::{row_words, took_words};
 #[path = "results_view.rs"]
 mod view;
 
@@ -80,7 +81,7 @@ pub(super) struct Results {
     summary: Summary,
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
-    page: Page,
+    pub(super) page: Page,
     items: Vec<(Item, FocusHandle)>,
     item: Option<Item>,
     rows: Option<RowsView>,
@@ -427,9 +428,13 @@ impl Studio {
         if let Some(results) = &mut self.results {
             results.sheet = false;
             results.show_item();
-            let focus = results.first_focus(false, cx);
+            let focus = match results.page {
+                Page::Results => results.first_focus(false, cx),
+                page => results.focus.pages[page as usize].clone(),
+            };
             window.focus(&focus, cx);
         }
+        self.open_run_list(window, cx);
         cx.notify();
     }
 
@@ -451,6 +456,9 @@ impl Studio {
 
     /// Escape goes up one level. False when there is nothing to close here.
     pub(super) fn dismiss_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.dismiss_clearing(window, cx) {
+            return true;
+        }
         if self.results_open {
             self.leave_results(window, cx);
             return true;
@@ -496,6 +504,9 @@ impl Studio {
             }
         }
         window.focus(&results.focus.pages[page as usize], cx);
+        if page == Page::Earlier {
+            self.visit_run_list(cx);
+        }
         cx.notify();
     }
 

@@ -102,7 +102,6 @@ pub(super) struct Panel {
     launch: FocusHandle,
     back: FocusHandle,
     setup_scroll: ScrollHandle,
-    setup_history_focus: FocusHandle,
     dock_toggle: FocusHandle,
     dock_chip: FocusHandle,
     collapsed: bool,
@@ -803,7 +802,6 @@ impl Studio {
             launch,
             back,
             setup_scroll: ScrollHandle::new(),
-            setup_history_focus: c.focus_handle().tab_stop(true),
             dock_toggle: c.focus_handle().tab_stop(true),
             dock_chip: c.focus_handle().tab_stop(true),
             collapsed: false,
@@ -867,6 +865,10 @@ impl Studio {
                         w.focus(&origin, c);
                     }
                 });
+            }
+            // What was in the view Results went when the run began.
+            if self.results_open && self.results.is_none() {
+                self.visit_run_list(c);
             }
             c.notify();
         }
@@ -1040,6 +1042,7 @@ impl Studio {
         panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
+        self.own_runs.begin(entry.workflow());
         panel.active = Some(Active {
             visit,
             receipt: receipt.clone(),
@@ -1219,18 +1222,12 @@ impl Studio {
             && finished.generation == generation.get()
             && active.visit.finish(self, receipt, generation)
         {
-            // Only this accepted terminal publication can retain metadata.
-            // No retired/disconnected callback, blocked Studio check or
-            // unobserved cancellation can invent an archive outcome.
-            run_results::RunHistory::record(
-                &mut self.in_memory_history,
-                &self.document_session,
+            active.entry.finish(
+                self.document.editable(),
                 &finished,
                 active.requested_stop,
+                self.locale,
             );
-            active
-                .entry
-                .finish(self.document.editable(), &finished, self.locale);
             let ended = results::Ended {
                 identity: active.identity,
                 report: finished,
@@ -1915,35 +1912,19 @@ impl Studio {
         let click_back = back.clone();
         let click_action = action.clone();
         let enabled = !panel.unsupported_inputs;
-        let setup_history =
-            run_results::RunHistory::current(&self.in_memory_history, &self.document_session);
-        let history_focus = panel.setup_history_focus.clone();
-        let history_scroll = panel.setup_scroll.clone();
-        // Child places in the scrolled setup: inputs, files heading, files,
-        // the info line, then the history.
+        // Child places in the scrolled setup: inputs, files heading, files.
         let first_file = panel.inputs.len() + 1;
         let file_count = panel.files.len();
-        let mut rows: Vec<_> = panel
+        let rows: Vec<_> = panel
             .files
             .controls()
             .map(|(row, focus)| (first_file + row, focus))
             .collect();
         let file_focus: Vec<_> = rows.iter().map(|(_, focus)| focus.clone()).collect();
-        if setup_history.is_some() {
-            let files = if file_count == 0 { 0 } else { file_count + 1 };
-            rows.push((
-                panel.inputs.len() + files + usize::from(!info.is_empty()),
-                history_focus.clone(),
-            ));
-        }
-        let ready_to_run = setup_history.is_none()
-            && info.is_empty()
-            && panel.inputs.is_empty()
-            && file_count == 0;
+        let ready_to_run = info.is_empty() && panel.inputs.is_empty() && file_count == 0;
         let order: Vec<_> = input_focus
             .into_iter()
             .chain(file_focus)
-            .chain(setup_history.is_some().then_some(history_focus.clone()))
             .chain(enabled.then_some(action_focus.clone()))
             .chain(Some(back.clone()))
             .collect();
@@ -2067,28 +2048,6 @@ impl Studio {
                                 "Không cần nhập gì thêm. Nhấn Chạy để bắt đầu.",
                             ),
                         ))
-                    })
-                    .when_some(setup_history, |body, history| {
-                        body.child(
-                            run_results::RunHistory::to_view(Some(history), l, theme)
-                                .track_focus(&history_focus)
-                                .aria_keyshortcuts("PageUp PageDown Home End")
-                                .focus_visible(move |style| theme.focus_ring(style))
-                                .on_key_down(move |event, w, c| {
-                                    if history_focus.is_focused(w)
-                                        && !event.is_held
-                                        && event.keystroke.modifiers == Modifiers::default()
-                                        && run_results::scroll_reading(
-                                            &history_scroll,
-                                            &event.keystroke.key,
-                                            w,
-                                        )
-                                    {
-                                        w.prevent_default();
-                                        c.stop_propagation();
-                                    }
-                                }),
-                        )
                     }),
             )
             .child(
@@ -3163,17 +3122,11 @@ mod tests {
                     assert_eq!(d.document().body().len(), 1);
                     assert_ne!(d.workflow_bytes(), before.0);
                     assert!(s.last_report().is_some());
-                    assert!(
-                        run_results::RunHistory::current(&s.in_memory_history, &s.document_session)
-                            .is_some()
-                    );
                 });
                 assert!(test.debug_bounds("results-sheet").is_some());
                 assert!(test.debug_bounds("run-results-old").is_some());
                 open_run_setup(&studio, test);
                 draw(test);
-                assert!(test.debug_bounds("run-session-history").is_some());
-                assert!(test.debug_bounds("run-history-attempt-1").is_some());
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")
                         .is_none()
@@ -3238,28 +3191,16 @@ mod tests {
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // Run setup knows the run before, not what it gave.
+            // Run setup does not show what the run before gave.
             open_run_setup(&studio, test);
             draw(test);
-            assert!(test.debug_bounds("run-session-history").is_some());
             // The run that was stopped above is the first.
             let last = if shortcut { 2 } else { 1 };
             assert_eq!(studio.read_with(test, |s, _| s.in_memory_generation), last);
-            let attempt =
-                |number: u64| -> &'static str { format!("run-history-attempt-{number}").leak() };
-            assert!(test.debug_bounds(attempt(last)).is_some());
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
                     .is_none()
             );
-            test.simulate_keystrokes("shift-tab pagedown");
-            draw(test);
-            test.update(|w, c| {
-                let panel = studio.read(c).in_memory.as_ref().unwrap();
-                assert!(panel.setup_history_focus.is_focused(w));
-            });
-            test.simulate_keystrokes("tab");
-            draw(test);
             studio.update_in(test, |s, w, c| {
                 s.invoke_in_memory_run(&old_launch, w, c);
                 s.invoke_in_memory_back(&old_back, w, c);
@@ -3274,10 +3215,7 @@ mod tests {
             let earlier = test.debug_bounds("results-tab-earlier").unwrap();
             test.simulate_click(earlier.center(), Modifiers::default());
             draw(test);
-            let current = test.debug_bounds(attempt(last + 1)).unwrap();
-            let previous = test.debug_bounds(attempt(last)).unwrap();
-            assert!(current.bottom() <= previous.top());
-            assert!(current.size.height >= px(26.) && previous.size.height >= px(26.));
+            assert!(test.debug_bounds("results-earlier").is_some());
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
                     .is_none()
@@ -3344,12 +3282,11 @@ mod tests {
                     panic!("exact saved wire");
                 };
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                assert!(s.in_memory_history.is_none() && s.last_report().is_none());
+                assert!(s.last_report().is_none());
             });
             draw(test);
             open_run_setup(&studio, test);
             draw(test);
-            assert!(test.debug_bounds("run-session-history").is_none());
             test.simulate_keystrokes("escape");
             draw(test);
         }

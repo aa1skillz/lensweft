@@ -158,6 +158,9 @@ mod log_and_wait {
             let inputs = json!({"code":text("NO_INVOICE"),"message":text("Ask the supplier")});
             let raise = step("raise", "queue.raise_business", 1, inputs);
             let (studio, cx) = mount(app, json!([raise]), locale, (1440., 900.));
+            let kept = tempfile::tempdir().unwrap();
+            let log = Rc::new(crate::run_log::Keeper::open(kept.path().into()));
+            studio.update(cx, |s, _| s.run_log = Some(log.clone()));
             cx.simulate_keystrokes("ctrl-f5");
             loop_finish(cx);
             studio.read_with(cx, |s, _| {
@@ -175,13 +178,41 @@ mod log_and_wait {
             assert!(tree.contains(ended) && tree.contains(reason));
             click_on(cx, "results-open");
             loop_draw(cx);
+            assert!(log.flush(Duration::from_secs(10)));
             click_on(cx, "results-tab-earlier");
+            cx.executor().advance_clock(Duration::from_secs(1));
             loop_draw(cx);
-            assert!(cx.debug_bounds("run-history-attempt-1").is_some());
+            assert!(cx.debug_bounds("run-list-row-0").is_some());
             let tree = loop_tree(cx);
-            assert!(tree.contains(&format!("1, {ended}")), "History");
+            assert!(tree.contains(&format!("{ended} ")), "Earlier runs: {ended}");
             assert!(!tree.contains(failed), "{failed}");
         }
+    }
+
+    #[gpui::test]
+    fn a_run_that_ends_while_it_is_being_stopped_is_a_stopped_one(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, json!([log("say", "done")]), Locale::En, (1440., 900.));
+        let kept = tempfile::tempdir().unwrap();
+        let list = Rc::new(crate::run_log::Keeper::open(kept.path().into()));
+        studio.update(cx, |s, _| s.run_log = Some(list.clone()));
+        cx.simulate_keystrokes("ctrl-f5");
+        let hold = studio.read_with(cx, |s, _| {
+            s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
+        });
+        hold.set(true);
+        // The workflow is over, but the window does not know yet.
+        cx.executor().advance_clock(Duration::from_millis(300));
+        loop_draw(cx);
+        cx.simulate_keystrokes("shift-f5");
+        hold.set(false);
+        loop_finish(cx);
+        assert!(loop_tree(cx).contains("Stopped, "));
+        assert!(list.flush(Duration::from_secs(10)));
+        let runs = list.snapshot().runs;
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!((run.end, run.error), (crate::run_log::End::Stopped, None));
+        assert_eq!((run.rows_read, run.rows_made), (None, None));
     }
 
     #[gpui::test]

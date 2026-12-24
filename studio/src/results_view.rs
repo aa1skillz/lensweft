@@ -328,6 +328,9 @@ impl Studio {
             .bg(rgb(theme.workspace))
             .rounded(px(metrics::CARD_RADIUS));
         let Some(results) = &self.results else {
+            if self.has_run_list() {
+                return page.child(self.run_list_view(width, theme, cx));
+            }
             let words = say(
                 "Run the workflow to see its results here.",
                 "Hãy chạy quy trình để xem kết quả ở đây.",
@@ -347,23 +350,7 @@ impl Studio {
                 .results_and_viewer(results, true, list, theme, cx)
                 .into_any_element(),
             Page::Steps => self.run_steps(results, wide, theme, cx).into_any_element(),
-            Page::Earlier => div()
-                .id("results-earlier")
-                .debug_selector(|| "results-earlier".into())
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px_4()
-                .py_3()
-                .child(run_results::RunHistory::to_view(
-                    run_results::RunHistory::current(
-                        &self.in_memory_history,
-                        &self.document_session,
-                    ),
-                    locale,
-                    theme,
-                ))
-                .into_any_element(),
+            Page::Earlier => self.run_list_view(width, theme, cx),
         };
         page.child(
             div()

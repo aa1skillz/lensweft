@@ -652,6 +652,8 @@ impl Studio {
             STOP_FIRST
         } else if self.results.is_some() {
             Msg::Source("What the last run gave", "Kết quả của lượt chạy gần nhất")
+        } else if self.run_log.is_some() {
+            Msg::Source("Earlier runs", "Lượt chạy trước")
         } else {
             Msg::Source(
                 "Run the workflow to see its results",

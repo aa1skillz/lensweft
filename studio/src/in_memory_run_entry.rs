@@ -170,14 +170,29 @@ impl Entry {
         }
     }
 
+    pub(super) fn workflow(&self) -> &str {
+        &self.workflow
+    }
+
     /// The run begins. Before that nothing goes into the list.
     pub(super) fn listed(mut self, log: Option<&Rc<Keeper>>) -> Self {
         self.log = log.cloned();
         self
     }
 
-    pub(super) fn finish(&mut self, draft: Option<&Draft>, report: &RunReport, locale: Locale) {
-        let (end, error) = end(report.terminal);
+    /// `stopped`: the user asked to stop. A run that came to its end all the
+    /// same is a stopped one, as in Results.
+    pub(super) fn finish(
+        &mut self,
+        draft: Option<&Draft>,
+        report: &RunReport,
+        stopped: bool,
+        locale: Locale,
+    ) {
+        let (end, error) = match end(report.terminal) {
+            (End::Finished, _) if stopped => (End::Stopped, None),
+            ended => ended,
+        };
         // Where the run was, when it did not come to its end.
         let running = || {
             let last = report.events.last();

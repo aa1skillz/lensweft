@@ -1,6 +1,6 @@
-//! The words for a run that ended, what the user gave it, and the runs of this
-//! session. `results` shows them.
-use super::{in_memory_run::ExecutionStatus, run_rows};
+//! The words for a run that ended and what the user gave it. `results` shows
+//! them.
+use super::run_rows;
 use crate::{
     catalog::{Locale, Msg},
     style::{Theme, metrics},
@@ -14,9 +14,7 @@ use lensweft_runtime::{
     limits::{Excess, Quantity},
     runtime_v1::{Failure, RunReport, Terminal as NativeTerminal, Value},
 };
-use std::rc::Rc;
 
-const HISTORY_LIMIT: usize = 8;
 const TEXT_CHARACTER_LIMIT: usize = 160;
 
 fn bounded_text(text: &str) -> (String, bool) {
@@ -230,127 +228,6 @@ pub(super) fn render_sent_inputs(
             });
     }
     group
-}
-
-/// R4 session-lifetime archive of exact observed terminal metadata only.
-/// No RunReport, event payload, value, duration or persistence is retained.
-pub(super) struct RunHistory {
-    session: Rc<()>,
-    entries: Vec<AttemptMetadata>,
-}
-
-#[derive(Clone, Copy)]
-struct AttemptMetadata {
-    generation: u64,
-    terminal: NativeTerminal,
-    stop_requested: bool,
-}
-
-impl RunHistory {
-    pub(super) fn record(
-        archive: &mut Option<Self>,
-        session: &Rc<()>,
-        report: &RunReport,
-        stop_requested: bool,
-    ) {
-        Self::record_metadata(
-            archive,
-            session,
-            AttemptMetadata {
-                generation: report.generation,
-                terminal: report.terminal,
-                stop_requested,
-            },
-        );
-    }
-
-    fn record_metadata(archive: &mut Option<Self>, session: &Rc<()>, entry: AttemptMetadata) {
-        if archive
-            .as_ref()
-            .is_none_or(|a| !Rc::ptr_eq(&a.session, session))
-        {
-            *archive = Some(Self {
-                session: session.clone(),
-                entries: Vec::new(),
-            });
-        }
-        let archive = archive.as_mut().expect("current session archive");
-        if archive
-            .entries
-            .iter()
-            .any(|previous| previous.generation == entry.generation)
-        {
-            return;
-        }
-        archive.entries.insert(0, entry);
-        archive.entries.truncate(HISTORY_LIMIT);
-    }
-
-    pub(super) fn current<'a>(archive: &'a Option<Self>, session: &Rc<()>) -> Option<&'a Self> {
-        archive.as_ref().filter(|a| Rc::ptr_eq(&a.session, session))
-    }
-
-    pub(super) fn to_view(archive: Option<&Self>, locale: Locale, theme: Theme) -> Stateful<Div> {
-        let title = label(
-            locale,
-            "Recent runs · since this workflow was opened",
-            "Các lượt gần đây · từ khi mở quy trình",
-        );
-        let mut group = div()
-            .id("run-session-history")
-            .debug_selector(|| "run-session-history".into())
-            .role(Role::List)
-            .aria_label(title)
-            .aria_description(label(
-                locale,
-                "Only how each run ended is kept, not its time or values.",
-                "Chỉ giữ cách mỗi lượt kết thúc, không giữ thời gian hay giá trị.",
-            ))
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .child(run_rows::heading(
-                theme,
-                label(
-                    locale,
-                    "Runs since this workflow was opened",
-                    "Các lượt chạy từ khi mở quy trình",
-                ),
-                None,
-            ));
-        let entries = archive.map_or(&[][..], |a| a.entries.as_slice());
-        if entries.is_empty() {
-            return group.child(
-                div()
-                    .id("run-session-history-empty")
-                    .role(Role::Status)
-                    .child(label(
-                        locale,
-                        "No finished runs yet",
-                        "Chưa có lượt chạy nào kết thúc",
-                    )),
-            );
-        }
-        for entry in entries {
-            let ended = match entry.terminal {
-                NativeTerminal::Succeeded if entry.stop_requested => ExecutionStatus::Stopped,
-                terminal => ExecutionStatus::ended(terminal),
-            };
-            let (outcome, tone) = (ended.label(locale), ended.tone(theme));
-            let caption = format!(
-                "{} {}",
-                label(locale, "Run", "Lượt chạy"),
-                locale.quantity(entry.generation as usize)
-            );
-            let selector = format!("run-history-attempt-{}", entry.generation);
-            group = group.child(
-                run_rows::row(selector.clone(), selector, format!("{caption}, {outcome}"))
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(caption))
-                    .child(run_rows::badge(theme, outcome, tone)),
-            );
-        }
-        group
-    }
 }
 
 /// Why the run did not come to its end. None for a run that did, or that the
@@ -816,65 +693,5 @@ mod tests {
             problem(End::TimedOut, Locale::En),
             Some("The run reached its time limit.")
         );
-    }
-
-    #[test]
-    fn observed_terminal_archive_is_bounded_exact_and_session_local() {
-        let session = std::rc::Rc::new(());
-        let other = std::rc::Rc::new(());
-        let mut archive = None;
-        for generation in 1..=10 {
-            super::RunHistory::record_metadata(
-                &mut archive,
-                &session,
-                super::AttemptMetadata {
-                    generation,
-                    terminal: super::NativeTerminal::Succeeded,
-                    stop_requested: false,
-                },
-            );
-        }
-        let current = super::RunHistory::current(&archive, &session).unwrap();
-        assert_eq!(
-            current
-                .entries
-                .iter()
-                .map(|entry| entry.generation)
-                .collect::<Vec<_>>(),
-            vec![10, 9, 8, 7, 6, 5, 4, 3]
-        );
-        assert!(super::RunHistory::current(&archive, &other).is_none());
-        super::RunHistory::record_metadata(
-            &mut archive,
-            &session,
-            super::AttemptMetadata {
-                generation: 10,
-                terminal: super::NativeTerminal::Cancelled,
-                stop_requested: true,
-            },
-        );
-        assert_eq!(
-            super::RunHistory::current(&archive, &session)
-                .unwrap()
-                .entries[0]
-                .terminal,
-            super::NativeTerminal::Succeeded
-        );
-        super::RunHistory::record_metadata(
-            &mut archive,
-            &other,
-            super::AttemptMetadata {
-                generation: 11,
-                terminal: super::NativeTerminal::Stopped,
-                stop_requested: true,
-            },
-        );
-        assert!(super::RunHistory::current(&archive, &session).is_none());
-        let entries = &super::RunHistory::current(&archive, &other)
-            .unwrap()
-            .entries;
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].generation, 11);
-        assert_eq!(entries[0].terminal, super::NativeTerminal::Stopped);
     }
 }

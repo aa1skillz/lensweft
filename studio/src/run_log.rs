@@ -5,24 +5,21 @@
 //!
 //! A run only hands an entry over. One thread per window owns the file, so a
 //! slow, locked, full or damaged disk delays and fails nothing but the list.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the page that shows the list comes separately")
-)]
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Runs are kept only by a Studio in which the user can see the list, turn it
-/// off and clear it. The page that does so makes this true.
-pub(crate) const SHOWN: bool = cfg!(test);
 const FILE: &str = "run-log.json";
 const LOCK: &str = "run-log.lock";
 const STAGE: &str = ".run-log-";
@@ -199,6 +196,8 @@ enum Command {
 
 pub(crate) struct RunLog {
     commands: mpsc::Sender<Command>,
+    /// A request to read is on its way, so another one would change nothing.
+    asked: Arc<AtomicBool>,
     shared: Arc<Mutex<Snapshot>>,
 }
 
@@ -208,8 +207,10 @@ impl RunLog {
     pub(crate) fn open(dir: PathBuf) -> Self {
         let (commands, inbox) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Snapshot::default()));
+        let asked = Arc::new(AtomicBool::new(false));
         let writer = Writer {
             dir,
+            asked: asked.clone(),
             saved: None,
             pending: Pending::default(),
             shared: shared.clone(),
@@ -221,7 +222,11 @@ impl RunLog {
         {
             hold(&shared).problem = Some(Problem::Unavailable);
         }
-        Self { commands, shared }
+        Self {
+            commands,
+            asked,
+            shared,
+        }
     }
 
     /// Hands one ended run over. Never waits, never fails.
@@ -243,7 +248,9 @@ impl RunLog {
 
     /// Reads what other windows saved.
     pub(crate) fn refresh(&self) {
-        self.send(Command::Refresh);
+        if !self.asked.swap(true, Ordering::AcqRel) {
+            self.send(Command::Refresh);
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
@@ -323,6 +330,11 @@ fn millis(time: SystemTime) -> u64 {
 
 fn whole_millis(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
+}
+
+/// The name under which the runs of this workflow are in the list.
+pub(crate) fn name_of(workflow: &str) -> String {
+    tidy(workflow)
 }
 
 /// One bounded line. The caller passes a name. If a full path arrives anyway,
@@ -582,6 +594,7 @@ impl Pending {
 
 struct Writer {
     dir: PathBuf,
+    asked: Arc<AtomicBool>,
     /// The last content that could be read.
     saved: Option<Log>,
     pending: Pending,
@@ -618,7 +631,8 @@ impl Writer {
                     self.pending.clear = Some(at);
                     self.pending.runs.clear();
                 }
-                Ok(Command::Refresh) | Err(Timeout) => (),
+                Ok(Command::Refresh) => self.asked.store(false, Ordering::Release),
+                Err(Timeout) => (),
                 Ok(Command::Flush(done)) => {
                     if !self.pending.is_empty() {
                         problem = self.sync();

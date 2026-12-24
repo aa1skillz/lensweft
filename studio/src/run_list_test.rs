@@ -1,0 +1,407 @@
+use super::*;
+use crate::run_log::{Files, Keeper, Step};
+use gpui::{Entity, TestAppContext, VisualTestContext, size};
+use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+
+const FLOW: &str = "Unpaid orders";
+const HOUR: Duration = Duration::from_secs(60 * 60);
+
+fn run(workflow: &str, ago: Duration, end: End) -> Run {
+    let failed = matches!(end, End::Failed);
+    Run {
+        workflow: workflow.into(),
+        started: SystemTime::now() - ago,
+        duration: Duration::from_millis(400),
+        end,
+        step: failed.then(|| Step {
+            number: 2,
+            name: "Read the orders".into(),
+        }),
+        error: failed.then_some(Error::Column),
+        files: Files::of(vec!["orders.csv".into(), "customers.csv".into()], false),
+        rows_read: (!failed).then_some(1200),
+        rows_made: (!failed).then_some(33 + ago.as_secs() / 3600),
+    }
+}
+
+/// The workflow `FLOW` with these runs in the list.
+fn listed(
+    app: &mut TestAppContext,
+    extent: (f32, f32),
+    runs: Vec<Run>,
+) -> (Entity<Studio>, tempfile::TempDir, &mut VisualTestContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(extent.0), px(extent.1)));
+    cx.simulate_accessibility_activation();
+    let kept = tempfile::tempdir().unwrap();
+    studio.update_in(cx, |s, w, c| {
+        w.activate_window();
+        let doc = WorkflowDocument::with_variables(Id::new("flow").unwrap(), 0, vec![], vec![]);
+        let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc.unwrap()));
+        s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+        let file = kept.path().join(format!("{FLOW}.lwflow"));
+        s.document.editable_mut().unwrap().save_as(&file).unwrap();
+        let log = Keeper::open(kept.path().into());
+        for run in runs {
+            log.record(run);
+        }
+        s.run_log = Some(log.into());
+        assert!(s.run_log.as_ref().unwrap().flush(Duration::from_secs(10)));
+    });
+    (studio, kept, cx)
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+    }
+}
+
+fn look(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    for _ in 0..2 {
+        let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+        assert!(log.flush(Duration::from_secs(10)));
+        cx.executor().advance_clock(LOOK_AGAIN);
+        settle(cx);
+    }
+}
+
+fn open(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, w, c| s.open_results(w, c));
+    look(studio, cx);
+}
+
+fn press(cx: &mut VisualTestContext, name: &'static str) {
+    let at = cx.debug_bounds(name).expect(name).center();
+    cx.simulate_click(at, Modifiers::default());
+    settle(cx);
+}
+
+fn says(cx: &mut VisualTestContext, text: &str) -> bool {
+    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+}
+
+fn name(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
+    studio.read_with(cx, |s, _| s.workflow_name())
+}
+
+fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> usize {
+    studio.read_with(cx, |s, _| s.run_list.as_ref().unwrap().chosen)
+}
+
+#[gpui::test]
+fn the_runs_of_this_workflow_are_listed_and_the_keyboard_walks_them(app: &mut TestAppContext) {
+    let runs = vec![
+        run(FLOW, HOUR * 50, End::Finished),
+        run(FLOW, HOUR * 26, End::Failed),
+        run("another", HOUR, End::Finished),
+        run(FLOW, HOUR * 25, End::Stopped),
+    ];
+    let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
+    assert_eq!(name(&studio, cx), FLOW);
+    open(&studio, cx);
+    // Without a run in this window the list is all there is, and it has the
+    // keyboard.
+    assert!(cx.debug_bounds("run-list-row-2").is_some());
+    assert!(
+        cx.debug_bounds("run-list-row-3").is_none(),
+        "another workflow"
+    );
+    assert!(cx.debug_bounds("results-tabs").is_none());
+    cx.update(|w, c| {
+        let list = studio.read(c).run_list.as_ref().unwrap();
+        assert!(list.focus.list.is_focused(w));
+    });
+    assert!(says(cx, "All 3") && says(cx, "Problems 1"));
+    assert!(says(cx, "Failed at step 2"));
+    assert!(says(cx, "orders.csv and 1 more"));
+    assert!(says(cx, "1,200 rows read"));
+    // The details follow the keyboard.
+    assert_eq!(chosen(&studio, cx), 0);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_eq!(chosen(&studio, cx), 1);
+    assert!(says(cx, "Step 2: Read the orders"));
+    assert!(says(
+        cx,
+        "A table does not have a column that the step needs"
+    ));
+    cx.simulate_keystrokes("end down");
+    cx.run_until_parked();
+    assert_eq!(chosen(&studio, cx), 2);
+    cx.simulate_keystrokes("home");
+    cx.run_until_parked();
+    // The failed run between them has no rows to compare with.
+    assert!(says(cx, "25 fewer than the last time it succeeded"));
+    press(cx, "run-list-problems");
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+    assert!(cx.debug_bounds("run-list-row-1").is_none());
+    press(cx, "run-list-all");
+    press(cx, "run-list-row-2");
+    assert_eq!(chosen(&studio, cx), 2);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("results-page").is_none());
+}
+
+#[gpui::test]
+fn a_run_of_another_window_comes_in_and_the_chosen_one_stays(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![]);
+    open(&studio, cx);
+    assert!(says(cx, "No run of this workflow is in the list."));
+    assert!(cx.debug_bounds("run-list-all").is_none());
+    let other = Keeper::open(kept.path().into());
+    let add = |ago| {
+        other.record(run(FLOW, ago, End::Finished));
+        assert!(other.flush(Duration::from_secs(10)));
+    };
+    add(HOUR * 2);
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+    add(HOUR);
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-1").is_some());
+    assert_eq!(chosen(&studio, cx), 1, "still the same run");
+}
+
+#[gpui::test]
+fn the_list_is_turned_off_and_removed_only_after_a_question(app: &mut TestAppContext) {
+    let runs = vec![
+        run(FLOW, HOUR, End::Finished),
+        run("another", HOUR, End::Finished),
+    ];
+    let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
+    let kept = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
+        let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+        assert!(log.flush(Duration::from_secs(10)));
+        let snapshot = log.snapshot();
+        (snapshot.runs.len(), snapshot.recording)
+    };
+    open(&studio, cx);
+    press(cx, "run-list-keep");
+    assert_eq!(kept(&studio, cx), (2, Some(false)));
+    look(&studio, cx);
+    assert_eq!(kept(&studio, cx), (2, Some(false)), "the runs stay");
+    // The keyboard is not on the answer that removes, and Escape is a no.
+    press(cx, "run-list-clear");
+    assert!(says(
+        cx,
+        "Remove the runs of all workflows from this computer?"
+    ));
+    cx.update(|w, c| {
+        let list = studio.read(c).run_list.as_ref().unwrap();
+        assert!(list.focus.answers[1].is_focused(w));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("run-list-remove").is_none());
+    assert!(cx.debug_bounds("results-page").is_some());
+    assert_eq!(kept(&studio, cx).0, 2);
+    press(cx, "run-list-clear");
+    press(cx, "run-list-remain");
+    assert_eq!(kept(&studio, cx).0, 2);
+    press(cx, "run-list-clear");
+    press(cx, "run-list-remove");
+    look(&studio, cx);
+    assert_eq!(kept(&studio, cx), (0, Some(false)));
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+    assert!(says(cx, "The list is off, so no runs are added to it."));
+    press(cx, "run-list-keep");
+    look(&studio, cx);
+    assert_eq!(kept(&studio, cx), (0, Some(true)));
+    assert!(says(cx, "No run of this workflow is in the list."));
+}
+
+#[gpui::test]
+fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestAppContext) {
+    // Another new workflow with the same first name ran yesterday.
+    let (studio, kept, cx) = listed(
+        app,
+        (1440., 900.),
+        vec![run(FLOW, HOUR * 24, End::Finished)],
+    );
+    studio.update_in(cx, |s, w, c| {
+        let say = lensweft_editor::Action::catalog(
+            "system.log",
+            1,
+            lensweft_editor::Bindings {
+                inputs: [(
+                    "message".into(),
+                    lensweft_editor::Input::Text(" done ".into()),
+                )]
+                .into(),
+                outputs: Default::default(),
+            },
+        );
+        let step = lensweft_editor::Node::Action {
+            id: Id::new("say").unwrap(),
+            action: say.unwrap(),
+        };
+        let id = Id::new("flow").unwrap();
+        let doc = WorkflowDocument::with_variables(id, 0, vec![step], vec![]);
+        let draft = WorkflowDraft::new(FLOW, EditorSession::new(doc.unwrap()));
+        s.replace_document(Document::Editable(Box::new(Draft::new(draft))), "", w, c);
+    });
+    open(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+    assert!(says(cx, "No run of this workflow is in the list."));
+    cx.simulate_keystrokes("ctrl-f5");
+    for _ in 0..200 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            break;
+        }
+    }
+    press(cx, "results-tab-earlier");
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+    assert!(cx.debug_bounds("run-list-row-1").is_none());
+    assert!(says(cx, "Today") && says(cx, "Succeeded"));
+    studio.update(cx, |s, _| {
+        let file = kept.path().join("Orders of May.lwflow");
+        s.document.editable_mut().unwrap().save_as(&file).unwrap();
+    });
+    look(&studio, cx);
+    assert!(says(cx, "Runs of Orders of May"));
+    assert!(
+        cx.debug_bounds("run-list-row-0").is_some(),
+        "its first run stays"
+    );
+}
+
+#[gpui::test]
+fn problems_are_not_shown_alone_when_the_list_is_gone(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (1440., 900.), vec![run(FLOW, HOUR, End::Failed)]);
+    open(&studio, cx);
+    press(cx, "run-list-problems");
+    press(cx, "run-list-clear");
+    press(cx, "run-list-remove");
+    look(&studio, cx);
+    assert!(says(cx, "No run of this workflow is in the list."));
+    let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+    log.record(run(FLOW, Duration::ZERO, End::Finished));
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+}
+
+#[gpui::test]
+fn the_list_fits_every_window(app: &mut TestAppContext) {
+    let many = |at: u32| {
+        run(
+            FLOW,
+            HOUR * (at + 1),
+            [End::Finished, End::Failed][at as usize % 2],
+        )
+    };
+    let (studio, _kept, cx) = listed(app, (1440., 900.), (0..60).map(many).collect());
+    open(&studio, cx);
+    // The widths on each side of every column that comes or goes.
+    let widths = [
+        1440., 1200., 1116., 1100., 950., 940., 760., 720., 700., 640., 616., 600.,
+    ];
+    let extents = widths.map(|width| (width, 430.));
+    for extent in extents.into_iter().chain([(1440., 900.), (420., 400.)]) {
+        cx.simulate_resize(size(px(extent.0), px(extent.1)));
+        look(&studio, cx);
+        let inside = |cx: &mut VisualTestContext, name: &'static str| {
+            let at = cx
+                .debug_bounds(name)
+                .unwrap_or_else(|| panic!("{name} at {extent:?}"));
+            assert!(
+                at.origin.x >= px(0.) && at.right() <= px(extent.0) && at.bottom() <= px(extent.1),
+                "{name} at {extent:?}: {at:?}"
+            );
+            at
+        };
+        for name in [
+            "run-list",
+            "run-list-foot",
+            "run-list-keep",
+            "run-list-clear",
+            "run-list-all",
+        ] {
+            inside(cx, name);
+        }
+        let row = inside(cx, "run-list-row-0");
+        assert!(row.size.height == px(ROW) && row.size.width >= px(380.));
+        let ended = inside(cx, "run-list-ended-0").size.width;
+        assert!(ended >= px(150.), "{extent:?}: {ended:?}");
+        let details = cx.debug_bounds("run-details").is_some();
+        assert_eq!(details, extent.0 >= WITH_DETAILS, "{extent:?}");
+        // The reason of a failed run is there at every size.
+        press(cx, "run-list-row-1");
+        look(&studio, cx);
+        assert!(says(cx, "A table does not have a column"), "{extent:?}");
+        if !details {
+            inside(cx, "run-list-why");
+        }
+        press(cx, "run-list-row-0");
+        // Only what is in sight is drawn.
+        assert!(cx.debug_bounds("run-list-row-59").is_none());
+        press(cx, "run-list-clear");
+        inside(cx, "run-list-remove");
+        inside(cx, "run-list-remain");
+        press(cx, "run-list-remain");
+    }
+}
+
+#[test]
+fn a_time_reads_as_people_say_it() {
+    let zone = TimeZone::fixed(jiff::tz::offset(7));
+    let at = |text: &str| SystemTime::from(text.parse::<Timestamp>().unwrap());
+    let clock = Clock {
+        zone,
+        utc: false,
+        today: jiff::civil::date(2026, 3, 1),
+    };
+    let words = |text, locale| {
+        let (day, time) = clock.words(at(text), locale);
+        format!("{day} {time}")
+    };
+    use Locale::{En, Vi};
+    // 17:30 in UTC is after midnight here.
+    assert_eq!(words("2026-02-28T17:30:00Z", En), "Today 12:30 AM");
+    assert_eq!(words("2026-02-28T17:30:00Z", Vi), "Hôm nay 00:30");
+    assert_eq!(words("2026-02-28T05:05:00Z", En), "Yesterday 12:05 PM");
+    assert_eq!(words("2026-02-28T05:05:00Z", Vi), "Hôm qua 12:05");
+    assert_eq!(words("2026-02-03T08:14:00Z", En), "Feb 3 3:14 PM");
+    assert_eq!(words("2026-02-03T08:14:00Z", Vi), "3/2 15:14");
+    assert_eq!(words("2025-12-22T01:14:00Z", En), "Dec 22, 2025 8:14 AM");
+    assert_eq!(words("2025-12-22T01:14:00Z", Vi), "22/12/2025 08:14");
+    let unknown = Clock {
+        zone: TimeZone::UTC,
+        utc: true,
+        today: clock.today,
+    };
+    let (_, time) = unknown.words(at("2026-02-03T08:14:00Z"), En);
+    assert_eq!(time, "8:14 AM UTC");
+}
+
+#[test]
+fn a_number_that_is_not_known_is_not_compared() {
+    use Locale::{En, Vi};
+    assert_eq!(change(Some(5), None, En), None);
+    assert_eq!(change(None, Some(5), En), None);
+    let words = |now, before| change(Some(now), Some(before), En).unwrap();
+    assert_eq!(
+        words(1500, 300),
+        "1,200 more than the last time it succeeded"
+    );
+    assert_eq!(words(3, 5), "2 fewer than the last time it succeeded");
+    assert_eq!(words(5, 5), "The same as the last time it succeeded");
+    assert_eq!(
+        change(Some(3), Some(5), Vi).unwrap(),
+        "Ít hơn lần thành công trước 2"
+    );
+}

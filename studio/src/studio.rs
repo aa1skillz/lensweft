@@ -184,6 +184,8 @@ mod reorder;
 mod result_export;
 #[path = "results.rs"]
 mod results;
+#[path = "run_list.rs"]
+mod run_list;
 #[path = "run_presentation.rs"]
 mod run_presentation;
 #[path = "run_results.rs"]
@@ -548,7 +550,8 @@ pub struct Studio {
     /// The view Results shows in place of the flowchart or the steps.
     results_open: bool,
     in_memory_generation: u64,
-    in_memory_history: Option<run_results::RunHistory>,
+    run_list: Option<run_list::RunList>,
+    own_runs: run_list::OwnRuns,
     /// When the user left a run that gave no report.
     run_left: Option<std::time::Instant>,
     run_log: Option<Rc<crate::run_log::Keeper>>,
@@ -975,7 +978,8 @@ impl Studio {
             results: None,
             results_open: false,
             in_memory_generation: 0,
-            in_memory_history: None,
+            run_list: None,
+            own_runs: Default::default(),
             run_left: None,
             run_log: None,
             comfortable: false,
@@ -1415,7 +1419,8 @@ impl Studio {
         self.in_memory = None;
         self.results = None;
         self.results_open = false;
-        self.in_memory_history = None;
+        self.run_list = None;
+        self.own_runs = Default::default();
         self.typed_condition_editor = None;
         self.binding_lens = None;
         self.debugger = None;
