@@ -549,6 +549,8 @@ pub struct Studio {
     results_open: bool,
     in_memory_generation: u64,
     in_memory_history: Option<run_results::RunHistory>,
+    /// When the user left a run that gave no report.
+    run_left: Option<std::time::Instant>,
     run_log: Option<Rc<crate::run_log::Keeper>>,
     comfortable: bool,
     locale: Locale,
@@ -974,6 +976,7 @@ impl Studio {
             results_open: false,
             in_memory_generation: 0,
             in_memory_history: None,
+            run_left: None,
             run_log: None,
             comfortable: false,
             locale: Locale::En,
@@ -3839,7 +3842,7 @@ impl Studio {
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let mark = self
-            .run_observation_mark(&id)
+            .running_mark(&id)
             .map(|mark| flowchart_card::RunMark {
                 kind: "node",
                 label: mark.label(self.locale),

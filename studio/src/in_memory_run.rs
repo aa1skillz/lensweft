@@ -10,7 +10,6 @@ use lensweft_runtime::{
 use lensweft_wait::Deadline;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::VecDeque,
     num::NonZeroU64,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -25,8 +24,8 @@ pub(super) mod files;
 #[path = "run_pause.rs"]
 mod pause;
 
-#[path = "in_memory_run_observer.rs"]
-mod observer;
+#[path = "run_progress.rs"]
+mod progress;
 
 #[path = "in_memory_run_entry.rs"]
 mod entry;
@@ -101,15 +100,11 @@ pub(super) struct Panel {
     pin: DraftPin,
     origin: FocusHandle,
     launch: FocusHandle,
-    stop: FocusHandle,
     back: FocusHandle,
     setup_scroll: ScrollHandle,
     setup_history_focus: FocusHandle,
     dock_toggle: FocusHandle,
     dock_chip: FocusHandle,
-    reveal_observation: FocusHandle,
-    observe: FocusHandle,
-    observing: bool,
     collapsed: bool,
     forced_compact: bool,
     dock_return: Option<FocusHandle>,
@@ -123,7 +118,7 @@ pub(super) struct Panel {
     #[cfg(test)]
     observation_batch_limit: Rc<std::cell::Cell<usize>>,
     #[cfg(test)]
-    worker_pause: Rc<RefCell<Option<observer::WorkerPause>>>,
+    worker_pause: Rc<RefCell<Option<progress::WorkerPause>>>,
     active: Option<Active>,
 }
 
@@ -219,12 +214,12 @@ impl ExecutionStatus {
     fn detail(self, locale: Locale) -> Option<&'static str> {
         let (en, vi) = match self {
             Self::Stopping => (
-                "Stop requested. A request is not yet a result.",
-                "Đã yêu cầu dừng. Yêu cầu chưa phải là kết quả.",
+                "The run ends as soon as it can.",
+                "Lượt chạy sẽ kết thúc sớm nhất có thể.",
             ),
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => (
-                "Editing waits until this run finishes or you stop it.",
-                "Hãy chờ lượt chạy xong hoặc dừng nó rồi mới sửa.",
+                "You can edit again when the run ends.",
+                "Bạn sửa tiếp được khi lượt chạy kết thúc.",
             ),
             Self::Setup => (
                 "Values stay in this run. The draft does not change.",
@@ -250,9 +245,9 @@ impl ExecutionStatus {
 }
 
 impl Panel {
-    /// What can take the keyboard while a run is on, the way to Stop first.
-    pub(super) fn key_stops(&self) -> [&FocusHandle; 4] {
-        [&self.launch, &self.stop, &self.back, &self.dock_toggle]
+    /// What can take the keyboard here when its control went away.
+    pub(super) fn key_stops(&self) -> [&FocusHandle; 3] {
+        [&self.launch, &self.back, &self.dock_toggle]
     }
 
     pub(super) fn execution_status(&self, studio: &Studio) -> Option<ExecutionStatus> {
@@ -275,17 +270,19 @@ impl Panel {
             Stopping
         } else if active.waiting.is_some() {
             Waiting
-        } else if active
-            .latest()
-            .is_some_and(|u| matches!(u.event.phase, Phase::Started | Phase::Iteration { .. }))
-        {
-            Running
-        } else if active.latest().is_some() {
+        } else if active.progress.ended() {
             AwaitingReport
+        } else if active.progress.latest().is_some() {
+            Running
         } else {
             Checking
         })
     }
+    /// Whether the run has begun, and not only its setup.
+    pub(super) fn runs(&self) -> bool {
+        self.active.is_some()
+    }
+
     pub(super) fn current(&self, studio: &Studio) -> bool {
         self.pin.matches(studio)
     }
@@ -295,7 +292,7 @@ impl Panel {
     pub(super) fn loop_reported(&self, node: &Id) -> bool {
         self.active
             .as_ref()
-            .is_some_and(|active| active.loops.has(node))
+            .is_some_and(|active| active.progress.loops.has(node))
     }
 
     pub(super) fn loop_progress(&self, studio: &Studio, node: &Id) -> Option<String> {
@@ -304,7 +301,7 @@ impl Panel {
             return None;
         }
         let loops = loop_progress::loops_around(studio.document.editable()?, node);
-        loop_progress::text(&active.loops.of(&loops), studio.locale)
+        loop_progress::text(&active.progress.loops.of(&loops), studio.locale)
     }
 
     fn compact(&self, window: &Window) -> bool {
@@ -316,25 +313,17 @@ impl Panel {
     }
 
     fn expanded_default_focus(&self, c: &App) -> FocusHandle {
-        if let Some(active) = &self.active {
-            if active.requested_stop || active.disconnected {
-                self.back.clone()
-            } else {
-                self.stop.clone()
-            }
-        } else {
-            self.inputs
-                .first()
-                .map(|input| input.field.focus_handle(c))
-                .or_else(|| self.files.first_focus())
-                .unwrap_or_else(|| {
-                    if self.unsupported_inputs {
-                        self.back.clone()
-                    } else {
-                        self.launch.clone()
-                    }
-                })
-        }
+        self.inputs
+            .first()
+            .map(|input| input.field.focus_handle(c))
+            .or_else(|| self.files.first_focus())
+            .unwrap_or_else(|| {
+                if self.unsupported_inputs {
+                    self.back.clone()
+                } else {
+                    self.launch.clone()
+                }
+            })
     }
 }
 
@@ -344,12 +333,8 @@ struct Active {
     workflow: Id,
     revision: u64,
     identity: RunIdentity,
-    /// The newest received step events, oldest first.
-    observed: VecDeque<StepUpdate>,
-    /// The bounded channel dropped at least one event before a received one.
-    missed_events: bool,
-    loops: loop_progress::Position,
-    /// Written by the worker, so a full inbox cannot lose a wait.
+    /// The steps, and what each of them has reported.
+    progress: progress::Progress,
     pause: pause::Pause,
     /// The wait on screen and its whole seconds left.
     waiting: Option<(Id, u64)>,
@@ -362,52 +347,27 @@ struct Active {
     started: Instant,
 }
 
-impl Active {
-    fn latest(&self) -> Option<&StepUpdate> {
-        self.observed.back()
-    }
+/// The mark of a step during a run: it runs now, or it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RunningMark {
+    Now,
+    Done,
 }
 
-/// One truthful mark from the latest admitted observation only. The live
-/// event channel can be lossy, so do not infer other nodes' state or timing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct NodeObservationMark(pub(super) Phase);
-
-impl NodeObservationMark {
+impl RunningMark {
     pub(super) fn label(self, locale: Locale) -> &'static str {
-        let (en, vi) = match self.0 {
-            Phase::Started => ("Latest: step started", "Mới nhất: bước bắt đầu"),
-            Phase::Completed => ("Latest: step completed", "Mới nhất: bước hoàn tất"),
-            Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
-                ("Loop iteration", "Lượt lặp")
-            }
-            Phase::Selected(lensweft_editor::Branch::Then) => {
-                ("Latest: took the Yes branch", "Mới nhất: đã chọn nhánh Thì")
-            }
-            Phase::Selected(lensweft_editor::Branch::Else) => {
-                ("Latest: took the No branch", "Mới nhất: đã chọn nhánh Khác")
-            }
-        };
-        locale.label(Msg::Source(en, vi))
+        locale.label(match self {
+            Self::Now => Msg::Source("Running", "Đang chạy"),
+            Self::Done => Msg::Source("Completed", "Đã xong"),
+        })
     }
+
     pub(super) fn glyph(self, theme: Theme) -> (Icon, u32) {
-        match self.0 {
-            Phase::Completed => (Icon::Check, theme.success),
-            Phase::Started => (Icon::Start, theme.accent),
-            Phase::Iteration { .. } | Phase::Selected(_) => (Icon::Right, theme.accent),
+        match self {
+            Self::Now => (Icon::Start, theme.accent),
+            Self::Done => (Icon::Check, theme.success),
         }
     }
-}
-
-/// Explicit navigation receipt from one actual, already admitted observation.
-/// No change to selection, workflow, zoom, execution or output publication.
-#[derive(Clone)]
-struct LiveReveal {
-    identity: RunIdentity,
-    ordinal: usize,
-    node: Id,
-    view: View,
-    focus: FocusHandle,
 }
 
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
@@ -457,7 +417,6 @@ impl Studio {
     fn invoke_toolbar_stop(
         &mut self,
         identity: RunIdentity,
-        painted: &FocusHandle,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -465,17 +424,14 @@ impl Studio {
             || !self.runtime_run_trigger.is_rendered(w)
             || !self.toolbar_stop_available()
             || !self.in_memory.as_ref().is_some_and(|panel| {
-                &panel.stop == painted
-                    && panel
-                        .active
-                        .as_ref()
-                        .is_some_and(|a| a.identity == identity)
+                panel
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.identity == identity)
             })
         {
             return;
         }
-        // Same canonical guarded RunVisit request_stop as the dock Stop.
-        // No second signal, execution authority or outcome is created.
         self.stop_in_memory(w, c);
     }
 
@@ -519,8 +475,6 @@ impl Studio {
             .locale
             .label(Msg::Source("Stop · Shift+F5", "Dừng · Shift+F5"));
         let identity = active.identity;
-        let painted = panel.stop.clone();
-        let keyboard = painted.clone();
         Some(
             button(
                 theme,
@@ -542,7 +496,12 @@ impl Studio {
             .child(Icon::Stop.glyph(theme.danger))
             .child(label)
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(c.listener(move |s, _, w, c| s.invoke_toolbar_stop(identity, &painted, w, c)))
+            .on_click(c.listener(move |s, event: &gpui::ClickEvent, w, c| {
+                // The second half of a double click on Run lands here.
+                if event.click_count() < 2 {
+                    s.invoke_toolbar_stop(identity, w, c);
+                }
+            }))
             .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
                 if !event.is_held
                     && ((event.keystroke.modifiers == Modifiers::default()
@@ -550,7 +509,7 @@ impl Studio {
                         || (event.keystroke.modifiers == Modifiers::shift()
                             && event.keystroke.key == "f5"))
                 {
-                    s.invoke_toolbar_stop(identity, &keyboard, w, c);
+                    s.invoke_toolbar_stop(identity, w, c);
                     w.prevent_default();
                     c.stop_propagation();
                 }
@@ -619,7 +578,8 @@ impl Studio {
         theme: Theme,
         c: &Context<Self>,
     ) -> Option<(AnyElement, f32, bool)> {
-        let p = self.in_memory.as_ref()?;
+        // During a run the list of its steps says it.
+        let p = self.in_memory.as_ref().filter(|p| p.active.is_none())?;
         let phase = p.execution_status(self)?;
         let title = phase.label(self.locale);
         let width = if wide { 176. } else { 36. };
@@ -709,130 +669,6 @@ impl Studio {
         }
     }
 
-    fn live_reveal_receipt(&self, panel: &Panel) -> Option<LiveReveal> {
-        if !panel.current(self) {
-            return None;
-        }
-        let active = panel.active.as_ref()?;
-        if active.disconnected {
-            return None;
-        }
-        let event = active.latest()?;
-        let draft = self.document.editable()?;
-        // The incumbent sequence lookup handles nested authored nodes. No
-        // synthetic target or cross-document selection is manufactured.
-        draft.sequence_edge(&event.event.node, false)?;
-        Some(LiveReveal {
-            identity: active.identity,
-            ordinal: event.ordinal,
-            node: event.event.node.clone(),
-            view: draft.view,
-            focus: panel.reveal_observation.clone(),
-        })
-    }
-
-    fn reveal_live_observation(
-        &mut self,
-        painted: &LiveReveal,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active() || !painted.focus.is_rendered(w) {
-            return;
-        }
-        let Some(current) = self
-            .in_memory
-            .as_ref()
-            .and_then(|p| self.live_reveal_receipt(p))
-        else {
-            return;
-        };
-        if current.identity != painted.identity
-            || current.ordinal != painted.ordinal
-            || current.node != painted.node
-            || current.view != painted.view
-            || current.focus != painted.focus
-        {
-            return;
-        }
-        let bounds = self
-            .canvas_controls
-            .borrow()
-            .get(&format!("node-{}", current.node.as_str()))
-            .filter(|control| {
-                control.drawn
-                    && control.node.as_ref() == Some(&current.node)
-                    && control.focus.is_rendered(w)
-            })
-            .map(|control| control.bounds.get());
-        let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
-            return;
-        };
-        let aperture = self.clear_view();
-        if aperture.is_empty()
-            || [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                .iter()
-                .any(|v| !f32::from(*v).is_finite())
-        {
-            return;
-        }
-        // Don't steal the user's pan when the exact node is already visible.
-        // Existing canonical reveal adjusts only the actual scroll aperture.
-        if bounds.left() < aperture.left()
-            || bounds.right() > aperture.right()
-            || bounds.top() < aperture.top()
-            || bounds.bottom() > aperture.bottom()
-        {
-            self.reveal(bounds, w);
-            c.notify();
-        }
-    }
-
-    fn live_reveal_control(
-        &self,
-        panel: &Panel,
-        wide: bool,
-        theme: Theme,
-        c: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let painted = self.live_reveal_receipt(panel)?;
-        let click = painted.clone();
-        let key = painted.clone();
-        let name = self
-            .locale
-            .label(Msg::Source("Show the latest step", "Hiện bước mới nhất"));
-        let caption = self.locale.label(Msg::Source("Show step", "Hiện bước"));
-        Some(
-            button(
-                theme,
-                (
-                    ElementId::from(&painted.focus),
-                    "runtime-v1-reveal-observed",
-                ),
-            )
-            .debug_selector(|| "runtime-v1-reveal-observed".into())
-            .track_focus(&painted.focus)
-            .aria_label(name)
-            .tooltip(super::commands::tip(theme, name))
-            .when(!wide, |d| d.w(px(metrics::BUTTON)).justify_center())
-            .when(wide, |d| d.px_2().child(caption))
-            .child(Icon::Canvas.glyph(theme.accent))
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-            .on_click(c.listener(move |s, _, w, c| s.reveal_live_observation(&click, w, c)))
-            .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                if !e.is_held
-                    && key.focus.is_focused(w)
-                    && e.keystroke.modifiers == Modifiers::default()
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    s.reveal_live_observation(&key, w, c);
-                    w.prevent_default();
-                    c.stop_propagation();
-                }
-            })),
-        )
-    }
-
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
         self.results_summary()?.terminal_mark(node)
     }
@@ -842,17 +678,15 @@ impl Studio {
         self.results_summary()?.taken(node)
     }
 
-    pub(super) fn run_observation_mark(&self, node: &Id) -> Option<NodeObservationMark> {
-        let panel = self.in_memory.as_ref()?;
-        if !panel.current(self) {
-            return None;
+    /// The mark of a step while a run is on.
+    pub(super) fn running_mark(&self, node: &Id) -> Option<RunningMark> {
+        let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
+        let active = panel.active.as_ref().filter(|a| !a.disconnected)?;
+        match active.progress.stage(node)? {
+            progress::Stage::Now => Some(RunningMark::Now),
+            progress::Stage::Done => Some(RunningMark::Done),
+            progress::Stage::Waiting | progress::Stage::NotNeeded => None,
         }
-        let active = panel.active.as_ref()?;
-        if active.disconnected {
-            return None;
-        }
-        let observed = active.latest()?;
-        (observed.event.node == *node).then_some(NodeObservationMark(observed.event.phase))
     }
 
     pub(super) fn can_open_in_memory(&self, c: &App) -> bool {
@@ -967,15 +801,11 @@ impl Studio {
             pin,
             origin: w.focused(c).unwrap_or_else(|| self.focus.clone()),
             launch,
-            stop: c.focus_handle().tab_stop(true),
             back,
             setup_scroll: ScrollHandle::new(),
             setup_history_focus: c.focus_handle().tab_stop(true),
             dock_toggle: c.focus_handle().tab_stop(true),
             dock_chip: c.focus_handle().tab_stop(true),
-            reveal_observation: c.focus_handle().tab_stop(true),
-            observe: c.focus_handle().tab_stop(true),
-            observing: false,
             collapsed: false,
             forced_compact: !Panel::can_expand(w),
             dock_return: None,
@@ -987,7 +817,7 @@ impl Studio {
             #[cfg(test)]
             hold_terminal_delivery: Rc::new(std::cell::Cell::new(false)),
             #[cfg(test)]
-            observation_batch_limit: Rc::new(std::cell::Cell::new(16)),
+            observation_batch_limit: Rc::new(std::cell::Cell::new(usize::MAX)),
             #[cfg(test)]
             worker_pause: Rc::default(),
             active: None,
@@ -1042,10 +872,9 @@ impl Studio {
         }
     }
 
-    fn invoke_in_memory_action(
+    fn invoke_in_memory_run(
         &mut self,
         painted: &FocusHandle,
-        stopping: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -1053,24 +882,13 @@ impl Studio {
             && painted.is_rendered(w)
             && self.in_memory.as_ref().is_some_and(|panel| {
                 panel.current(self)
-                    && if stopping {
-                        &panel.stop == painted
-                            && panel.active.as_ref().is_some_and(|active| {
-                                !active.requested_stop && !active.disconnected
-                            })
-                    } else {
-                        &panel.launch == painted
-                            && panel.active.is_none()
-                            && panel.authored_check.is_none()
-                            && !panel.unsupported_inputs
-                    }
+                    && &panel.launch == painted
+                    && panel.active.is_none()
+                    && panel.authored_check.is_none()
+                    && !panel.unsupported_inputs
             });
         if valid {
-            if stopping {
-                self.stop_in_memory(w, c);
-            } else {
-                self.start_in_memory(w, c);
-            }
+            self.start_in_memory(w, c);
         }
     }
 
@@ -1232,9 +1050,11 @@ impl Studio {
                 attempt: NonZeroU64::MIN,
                 revision: hash,
             },
-            observed: VecDeque::new(),
-            missed_events: false,
-            loops: loop_progress::Position::default(),
+            progress: progress::Progress::new(
+                self.document.editable().expect("matching draft pin"),
+                self.locale,
+                c,
+            ),
             pause,
             waiting: None,
             sent_inputs,
@@ -1245,7 +1065,6 @@ impl Studio {
             started: c.background_executor().now(),
         });
         self.results = None;
-        let stop = panel.stop.clone();
         #[cfg(test)]
         let hold_terminal_delivery = panel.hold_terminal_delivery.clone();
         #[cfg(test)]
@@ -1253,11 +1072,13 @@ impl Studio {
         #[cfg(test)]
         let hold = panel.worker_pause.take();
         self.in_memory = Some(panel);
-        w.focus(&stop, c);
+        // Run on the bar is Stop now, in the same place.
+        w.focus(&self.runtime_run_trigger.clone(), c);
         c.notify();
         // The immutable wire and synthetic/user-provided values stay in memory.
         // The Runtime coordinator performs whole-document preflight before any step.
-        let (events, observations) = mpsc::sync_channel(16);
+        // The report keeps every event as well, so this list is no larger.
+        let (events, observations) = mpsc::channel();
         let (terminal, report) = mpsc::sync_channel(1);
         let deadline = Deadline::after(Duration::from_secs(seconds)).expect("valid fixed duration");
         let executor = c.background_executor().clone();
@@ -1287,8 +1108,7 @@ impl Studio {
                     #[cfg(test)]
                     let ordinal = update.ordinal;
                     waits.observe(&update.event);
-                    // A full inbox drops the event. It never blocks the run.
-                    let _ = events.try_send(update);
+                    let _ = events.send(update);
                     #[cfg(test)]
                     if let Some(hold) = &hold {
                         hold.pass(ordinal);
@@ -1327,7 +1147,7 @@ impl Studio {
                 #[cfg(test)]
                 let observation_limit = observation_batch_limit.get();
                 #[cfg(not(test))]
-                let observation_limit = 16;
+                let observation_limit = usize::MAX;
                 let updates: Vec<_> = observations.try_iter().take(observation_limit).collect();
                 let continuing = this.update_in(cx, |s, w, c| {
                     s.apply_in_memory_observation(
@@ -1376,12 +1196,13 @@ impl Studio {
                 || update.revision != active.revision
                 || update.generation != generation.get()
                 || active
+                    .progress
                     .latest()
                     .is_some_and(|last| update.ordinal <= last.ordinal)
             {
                 continue;
             }
-            active.observe(update);
+            active.progress.observe(update);
             changed = true;
         }
         let waiting = active.pause.left();
@@ -1389,6 +1210,9 @@ impl Studio {
             active.waiting = waiting;
             changed = true;
         }
+        let took = c.background_executor().now();
+        let took = took.duration_since(active.started);
+        changed |= active.progress.tick(took, active.requested_stop);
         if let Some(finished) = completed
             && finished.workflow_id == active.workflow
             && finished.revision == active.revision
@@ -1407,13 +1231,12 @@ impl Studio {
             active
                 .entry
                 .finish(self.document.editable(), &finished, self.locale);
-            let now = c.background_executor().now();
             let ended = results::Ended {
                 identity: active.identity,
                 report: finished,
                 stopped: active.requested_stop,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
-                took: now.duration_since(active.started),
+                took,
                 direct: active.direct,
                 pin: panel.pin,
             };
@@ -1425,6 +1248,7 @@ impl Studio {
             active.disconnected = true;
             active.entry.lost();
             active.sent_inputs.clear();
+            active.progress.shown = true;
             w.focus(&panel.back, c);
             changed = true;
         }
@@ -1447,6 +1271,8 @@ impl Studio {
         {
             active.requested_stop = true;
             active.sent_inputs.clear();
+            // The way out shows from now on.
+            active.progress.shown = true;
             w.focus(&panel.back, c);
             c.notify();
         }
@@ -1542,28 +1368,19 @@ impl Studio {
             .execution_status(self)
             .expect("current compact Run visit");
         let status = phase.label(l);
-        let stoppable = panel
-            .active
-            .as_ref()
-            .is_some_and(|active| !active.requested_stop && !active.disconnected);
         let can_expand = !panel.forced_compact;
         let expand = panel.dock_toggle.clone();
         let key_expand = expand.clone();
         let click_expand = expand.clone();
-        let stop = panel.stop.clone();
-        let key_stop = stop.clone();
-        let click_stop = stop.clone();
         let back = panel.back.clone();
         let key_back = back.clone();
         let click_back = back.clone();
         let order = can_expand
             .then_some(expand.clone())
             .into_iter()
-            .chain(stoppable.then_some(stop.clone()))
             .chain(Some(back.clone()))
             .collect();
         let expand_label = msg("Expand Run dock", "Mở rộng vùng Chạy");
-        let stop_label = msg("Stop", "Dừng");
         let back_label = msg("Back", "Quay lại");
         let line = div()
             .id("runtime-v1-compact-line")
@@ -1577,11 +1394,7 @@ impl Studio {
             .gap_1()
             .px_2()
             .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                if e.keystroke.key == "f5" && e.keystroke.modifiers == Modifiers::shift() {
-                    if stoppable && !e.is_held {
-                        s.invoke_in_memory_action(&key_stop, true, w, c);
-                    }
-                } else if e.keystroke.modifiers == Modifiers::default()
+                if e.keystroke.modifiers == Modifiers::default()
                     && !e.is_held
                     && e.keystroke.key == "escape"
                 {
@@ -1592,8 +1405,6 @@ impl Studio {
                 {
                     if can_expand && key_expand.is_focused(w) {
                         s.toggle_in_memory_dock(&key_expand, true, w, c);
-                    } else if stoppable && key_stop.is_focused(w) {
-                        s.invoke_in_memory_action(&key_stop, true, w, c);
                     } else if key_back.is_focused(w) {
                         s.invoke_in_memory_back(&key_back, w, c);
                     } else {
@@ -1616,15 +1427,7 @@ impl Studio {
                     .items_center()
                     .gap_2()
                     .child(phase.icon().glyph(phase.tone(theme)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(match panel.time_left(self) {
-                                Some(left) => format!("{status} · {left}"),
-                                None => status.to_owned(),
-                            }),
-                    ),
+                    .child(div().min_w_0().truncate().child(status)),
             )
             .when(can_expand, |line| {
                 line.child(
@@ -1654,20 +1457,6 @@ impl Studio {
                             "Tăng kích thước cửa sổ để mở vùng Chạy",
                         ))
                         .child(msg("Resize to expand", "Tăng kích thước")),
-                )
-            })
-            .when(stoppable, |line| {
-                line.child(
-                    button(theme, (ElementId::from(&stop), "run-dock-stop"))
-                        .debug_selector(|| "run-dock-stop".into())
-                        .track_focus(&stop)
-                        .aria_label(stop_label)
-                        .aria_keyshortcuts("Shift+F5")
-                        .px_2()
-                        .child(stop_label)
-                        .on_click(c.listener(move |s, _, w, c| {
-                            s.invoke_in_memory_action(&click_stop, true, w, c)
-                        })),
                 )
             })
             .child(
@@ -1712,40 +1501,15 @@ impl Studio {
             .expect("current Run dock visit");
         let phase_label = phase.label(l);
         let detail = phase.detail(l);
-        // Not part of the live status: it would be read out every second.
-        let time_left = panel.time_left(self);
-        let meta = if let Some(active) = &panel.active {
-            format!(
-                "{} #{} · {} {}",
-                l.label(Msg::Source("Run", "Lượt chạy")),
-                active.identity.run.get(),
-                l.label(Msg::Source("revision", "phiên bản")),
-                active.revision
-            )
-        } else {
-            l.label(Msg::Source(
-                "Current draft · not run yet",
-                "Bản nháp hiện tại · chưa chạy",
-            ))
-            .to_owned()
-        };
+        let meta = l.label(Msg::Source("Not run yet", "Chưa chạy")).to_owned();
         if !compact {
             order.insert(0, toggle.clone());
-        }
-        if self.toolbar_stop_available() {
-            order.push(self.runtime_run_trigger.clone());
         }
         if self.toolbar_can_expand_dock() {
             order.push(panel.dock_chip.clone());
         }
         if self.bar_run_ready() {
             order.push(self.runtime_run_trigger.clone());
-        }
-        if !compact && self.live_reveal_receipt(panel).is_some() {
-            order.push(panel.reveal_observation.clone());
-        }
-        if !compact && panel.observer_available() {
-            order.push(panel.observe.clone());
         }
         let dock_height = if compact {
             44_f32.min(height)
@@ -1895,20 +1659,15 @@ impl Studio {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(phase_label),
                             )
-                            .when_some(
-                                time_left
-                                    .or(detail.map(str::to_owned))
-                                    .filter(|_| !narrow_head),
-                                |text, detail| {
-                                    text.child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(metrics::CAPTION))
-                                            .text_color(rgb(theme.muted))
-                                            .child(detail),
-                                    )
-                                },
-                            ),
+                            .when_some(detail.filter(|_| !narrow_head), |text, detail| {
+                                text.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(metrics::CAPTION))
+                                        .text_color(rgb(theme.muted))
+                                        .child(detail),
+                                )
+                            }),
                     );
                 let collapse_label = l.label(Msg::Source("Collapse Run dock", "Thu gọn vùng Chạy"));
                 let collapse = button(theme, (ElementId::from(&toggle), "run-dock-collapse"))
@@ -2058,15 +1817,6 @@ impl Studio {
             .child(
                 div()
                     .id("runtime-v1-run-designer")
-                    // Stop has its key wherever the keyboard is during a run.
-                    .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
-                        let key = &e.keystroke;
-                        let stops = key.key == "f5" && key.modifiers == Modifiers::shift();
-                        if stops && !e.is_held && w.is_window_active() {
-                            s.stop_in_memory(w, c);
-                            c.stop_propagation();
-                        }
-                    }))
                     .debug_selector(|| "runtime-v1-run-designer".into())
                     .relative()
                     .flex()
@@ -2117,7 +1867,10 @@ impl Studio {
         let theme = self.theme();
         let l = self.locale;
         let msg = |en, vi| l.label(Msg::Source(en, vi));
-        let title = msg("Run in memory", "Chạy trong bộ nhớ");
+        if let Some(active) = &panel.active {
+            return self.running_view(panel, active, window, c);
+        }
+        let title = msg("Run setup", "Thiết lập lượt chạy");
         if panel.compact(window) {
             let (line, order) = self.compact_run_line(panel, c);
             return self.in_memory_dock_host(
@@ -2140,33 +1893,12 @@ impl Studio {
                 None,
             );
         }
-        let active = panel.active.as_ref();
-        let action = if active.is_some() {
-            &panel.stop
-        } else {
-            &panel.launch
-        };
-        let action_label = if active.is_some() {
-            msg("Stop", "Dừng")
-        } else {
-            msg("Run", "Chạy")
-        };
+        let action = &panel.launch;
+        let action_label = msg("Run", "Chạy");
         let info = if panel.unsupported_inputs {
             msg(
                 "Use up to 256 referenced inputs of type Text, Boolean, Integer or Date.",
                 "Dùng tối đa 256 đầu vào được tham chiếu thuộc kiểu Text, Boolean, Integer hoặc Date.",
-            )
-        } else if active.is_some_and(|a| a.disconnected) {
-            msg(
-                "No final report was received",
-                "Chưa nhận được kết quả cuối",
-            )
-        } else if active.is_some_and(|a| a.requested_stop) {
-            msg("Stop requested", "Đã yêu cầu dừng")
-        } else if active.is_some() {
-            msg(
-                "Checking the workflow, then running it",
-                "Đang kiểm tra rồi chạy quy trình",
             )
         } else {
             // The dock heading already says that values stay in this run.
@@ -2182,12 +1914,9 @@ impl Studio {
         let key_back = back.clone();
         let click_back = back.clone();
         let click_action = action.clone();
-        let stopping = active.is_some();
-        let enabled = !panel.unsupported_inputs
-            && active.is_none_or(|a| !a.requested_stop && !a.disconnected);
+        let enabled = !panel.unsupported_inputs;
         let setup_history =
-            run_results::RunHistory::current(&self.in_memory_history, &self.document_session)
-                .filter(|_| active.is_none());
+            run_results::RunHistory::current(&self.in_memory_history, &self.document_session);
         let history_focus = panel.setup_history_focus.clone();
         let history_scroll = panel.setup_scroll.clone();
         // Child places in the scrolled setup: inputs, files heading, files,
@@ -2207,13 +1936,10 @@ impl Studio {
                 history_focus.clone(),
             ));
         }
-        let ready_to_run = active.is_none()
-            && setup_history.is_none()
+        let ready_to_run = setup_history.is_none()
             && info.is_empty()
             && panel.inputs.is_empty()
             && file_count == 0;
-        // A live run has no text field, so its keys may scroll the steps.
-        let live_scroll = panel.setup_scroll.clone();
         let order: Vec<_> = input_focus
             .into_iter()
             .chain(file_focus)
@@ -2235,12 +1961,7 @@ impl Studio {
             .rounded_b(px(metrics::CARD_RADIUS))
             .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
                 if e.keystroke.modifiers == Modifiers::shift() && e.keystroke.key == "f5" {
-                    // Only the exact, still-rendered Stop control can request
-                    // cancellation. Setup, repeats, stale and terminal visits
-                    // cannot turn this shortcut into another Run or Draft Test.
-                    if !e.is_held && enabled && stopping {
-                        s.invoke_in_memory_action(&action_focus, true, w, c);
-                    }
+                    // Nothing runs yet, and the key of Stop never starts a run.
                 } else if e.keystroke.modifiers == Modifiers::default()
                     && !e.is_held
                     && e.keystroke.key == "escape"
@@ -2252,17 +1973,14 @@ impl Studio {
                     && !e.is_held
                     && matches!(e.keystroke.key.as_str(), "enter" | "space")
                 {
-                    s.invoke_in_memory_action(&action_focus, stopping, w, c);
+                    s.invoke_in_memory_run(&action_focus, w, c);
                 } else if key_back.is_focused(w)
                     && e.keystroke.modifiers == Modifiers::default()
                     && !e.is_held
                     && matches!(e.keystroke.key.as_str(), "enter" | "space")
                 {
                     s.invoke_in_memory_back(&key_back, w, c);
-                } else if !(stopping
-                    && e.keystroke.modifiers == Modifiers::default()
-                    && run_results::scroll_reading(&live_scroll, &e.keystroke.key, w))
-                {
+                } else {
                     return;
                 }
                 w.prevent_default();
@@ -2371,59 +2089,6 @@ impl Studio {
                                     }
                                 }),
                         )
-                    })
-                    .when_some(active.filter(|_| panel.observing), |body, active| {
-                        body.child(self.observed_steps(active, theme))
-                    })
-                    .when_some(active, |body, active| {
-                        body.child(run_results::render_sent_inputs(
-                            &active.sent_inputs,
-                            !active.requested_stop
-                                && !active.disconnected
-                                && panel.pin.matches(self),
-                            l,
-                            theme,
-                        ))
-                    })
-                    .when_some(
-                        active.filter(|_| !panel.observing).and_then(Active::latest),
-                        |body, update| {
-                            let waiting = active
-                                .and_then(|active| active.waiting.as_ref())
-                                .map(|(node, _)| node);
-                            let node = waiting.unwrap_or(&update.event.node);
-                            let stable = node.as_str().to_owned();
-                            let phase = match update.event.phase {
-                                _ if waiting.is_some() => msg("Waiting", "Đang chờ"),
-                                Phase::Started => msg("Executing", "Đang chạy"),
-                                Phase::Completed => msg("Step completed", "Đã xong bước"),
-                                Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
-                                Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
-                            };
-                            let mut text = format!("{phase} · {stable}");
-                            if let Some(progress) = panel.loop_progress(self, node) {
-                                text.push_str(" · ");
-                                text.push_str(&progress);
-                            }
-                            body.child(
-                                div()
-                                    .id("runtime-v1-current-step")
-                                    .debug_selector(|| "runtime-v1-current-step".into())
-                                    .role(Role::Status)
-                                    .aria_label(text.clone())
-                                    .child(text),
-                            )
-                        },
-                    )
-                    .when_some(panel.time_left(self), |body, left| {
-                        body.child(
-                            div()
-                                .id("runtime-v1-time-left")
-                                .debug_selector(|| "runtime-v1-time-left".into())
-                                .role(Role::Label)
-                                .aria_label(left.clone())
-                                .child(left),
-                        )
                     }),
             )
             .child(
@@ -2434,13 +2099,6 @@ impl Studio {
                     .flex()
                     .gap_2()
                     .justify_end()
-                    .children(self.live_reveal_control(
-                        panel,
-                        f32::from(window_frame::screen_size(window).width) >= 700.,
-                        theme,
-                        c,
-                    ))
-                    .children(self.observer_toggle(panel, theme, c))
                     .child(
                         button(theme, (ElementId::from(&back), "runtime-v1-back"))
                             .track_focus(&back)
@@ -2456,28 +2114,13 @@ impl Studio {
                                 .debug_selector(|| "runtime-v1-submit".into())
                                 .track_focus(action)
                                 .px_3()
-                                .when(stopping, |control| {
-                                    control
-                                        .aria_keyshortcuts("Shift+F5")
-                                        .tooltip(super::commands::tip(
-                                            theme,
-                                            msg("Stop · Shift+F5", "Dừng · Shift+F5"),
-                                        ))
-                                        .border_1()
-                                        .border_color(rgb(theme.danger))
-                                        .text_color(rgb(theme.danger))
-                                        .hover(move |style| style.bg(rgb(theme.hover)))
-                                })
-                                .when(!stopping, |control| {
-                                    control
-                                        .bg(rgb(theme.run))
-                                        .text_color(rgb(theme.on_run))
-                                        .hover(move |style| style.bg(rgb(theme.run_hover)))
-                                        .child(Icon::Start.glyph(theme.on_run))
-                                })
+                                .bg(rgb(theme.run))
+                                .text_color(rgb(theme.on_run))
+                                .hover(move |style| style.bg(rgb(theme.run_hover)))
+                                .child(Icon::Start.glyph(theme.on_run))
                                 .child(action_label)
                                 .on_click(c.listener(move |s, _, w, c| {
-                                    s.invoke_in_memory_action(&click_action, stopping, w, c)
+                                    s.invoke_in_memory_run(&click_action, w, c)
                                 })),
                         )
                     }),
@@ -2542,9 +2185,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
-        app: &mut TestAppContext,
-    ) {
+    fn a_step_of_the_run_comes_into_sight_and_nothing_else_changes(app: &mut TestAppContext) {
         app.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
@@ -2641,7 +2282,7 @@ mod tests {
                 )
             });
             hold.set(true);
-            limit.set(1);
+            limit.set(0);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             draw(test);
@@ -2651,34 +2292,19 @@ mod tests {
             });
             draw(test);
             let start = studio.read_with(test, |s, _| s.scroll.offset());
-            let receipt =
-                |s: &Studio, _: &App| s.in_memory.as_ref().and_then(|p| s.live_reveal_receipt(p));
-            for _ in 0..12 {
-                if studio.read_with(test, receipt).is_some() {
-                    break;
-                }
-                test.executor().advance_clock(Duration::from_millis(20));
-                draw(test);
-            }
-            let retired = studio
-                .read_with(test, receipt)
-                .expect("first real observed event");
-            assert_eq!(retired.node, id("trim_0"));
+            // A run that ends at once would only blink.
+            assert!(test.debug_bounds("run-progress").is_none());
             limit.set(16);
-            for _ in 0..16 {
-                if studio
-                    .read_with(test, receipt)
-                    .is_some_and(|r| r.node == id("trim_7") && r.ordinal == 15)
-                {
-                    break;
-                }
+            for _ in 0..12 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
             }
-            let latest = studio
-                .read_with(test, receipt)
-                .expect("latest real observation");
-            assert_eq!((latest.node.clone(), latest.ordinal), (id("trim_7"), 15));
+            let latest = studio.read_with(test, |s, _| {
+                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                let latest = active.progress.latest().unwrap();
+                (latest.event.node.clone(), latest.ordinal)
+            });
+            assert_eq!(latest, (id("trim_7"), 15), "every event of the run came");
             let target = |s: &Studio| {
                 (
                     s.canvas_controls
@@ -2690,31 +2316,20 @@ mod tests {
                     s.scroll.bounds(),
                 )
             };
-            studio.update_in(test, |s, w, c| {
+            studio.read_with(test, |s, _| {
                 let (node, aperture) = target(s);
                 assert!(
                     node.bottom() > aperture.bottom(),
-                    "actual last observed node must be outside initial aperture"
+                    "the last step is out of sight"
                 );
-                assert_eq!(s.scroll.offset(), start, "no automatic follow from trace");
-                s.reveal_live_observation(&retired, w, c);
-                assert_eq!(
-                    s.scroll.offset(),
-                    start,
-                    "retired event cannot pan a newer trace"
-                );
+                assert_eq!(s.scroll.offset(), start, "the flowchart does not follow");
             });
-            let show = test
-                .debug_bounds("runtime-v1-reveal-observed")
-                .expect("actual live reveal");
             if locale == Locale::En {
-                test.simulate_click(show.center(), Default::default());
+                let row = test.debug_bounds("run-progress-step-trim_7").unwrap();
+                test.simulate_click(row.center(), Default::default());
             } else {
-                // Existing dock Stop, Back, toolbar Stop, then explicit reveal.
-                test.simulate_keystrokes("tab tab tab");
-                draw(test);
-                test.update(|w, _| assert!(latest.focus.is_focused(w)));
-                test.simulate_keystrokes("enter");
+                // Stop has the keyboard, and the list is one Tab further.
+                test.simulate_keystrokes("tab enter");
             }
             draw(test);
             let moved = studio.read_with(test, |s, c| {
@@ -2735,7 +2350,7 @@ mod tests {
                     snapshot(s, c) == before,
                     "workflow, Undo, selection and Camera are unchanged"
                 );
-                s.reveal_live_observation(&latest, w, c);
+                s.progress_key_for_test("enter", w, c);
                 assert_eq!(
                     s.scroll.offset(),
                     moved,
@@ -2751,7 +2366,7 @@ mod tests {
             });
             draw(test);
             if studio.read_with(test, |s, _| s.clear_view() != s.scroll.bounds()) {
-                studio.update_in(test, |s, w, c| s.reveal_live_observation(&latest, w, c));
+                studio.update_in(test, |s, w, c| s.progress_key_for_test("enter", w, c));
                 draw(test);
                 studio.read_with(test, |s, _| {
                     let (node, clear) = (target(s).0, s.clear_view());
@@ -2768,11 +2383,8 @@ mod tests {
                     break;
                 }
             }
-            assert!(test.debug_bounds("runtime-v1-reveal-observed").is_none());
-            studio.update_in(test, |s, w, c| {
-                let offset = s.scroll.offset();
-                s.reveal_live_observation(&latest, w, c);
-                assert_eq!(s.scroll.offset(), offset);
+            assert!(test.debug_bounds("run-progress").is_none());
+            studio.read_with(test, |s, c| {
                 assert!(
                     snapshot(s, c) == before,
                     "workflow, Undo, selection and Camera are unchanged"
@@ -3222,6 +2834,49 @@ mod tests {
                 assert!(test.debug_bounds("runtime-v1-run-dock").is_some());
                 assert!(test.debug_bounds("designer-runtime-status").is_some());
                 assert!(test.debug_bounds("runtime-v1-run").is_some());
+                if chip {
+                    // Collapsed, the setup keeps one line and its place on the bar.
+                    let collapsed = |s: &Studio, _: &App| s.in_memory.as_ref().unwrap().collapsed;
+                    test.simulate_keystrokes("ctrl-j");
+                    draw(test);
+                    let line = test.debug_bounds("runtime-v1-compact-line").unwrap();
+                    assert!(line.size.height > px(0.) && line.size.height <= px(44.));
+                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
+                    assert_eq!(dock.size.height, px(44.));
+                    assert!(test.debug_bounds("run-dock-expand").is_some());
+                    assert!(studio.read_with(test, collapsed));
+                    let chip = studio
+                        .read_with(test, |s, _| s.in_memory.as_ref().unwrap().dock_chip.clone());
+                    let hit = test
+                        .debug_bounds("designer-runtime-open")
+                        .expect("the chip of the collapsed setup");
+                    let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+                    assert!(bar.contains(&hit.center()));
+                    let wide = locale == Locale::En;
+                    assert_eq!(hit.size.width, px(if wide { 176. } else { 36. }));
+                    let caption = "designer-runtime-caption";
+                    assert_eq!(test.debug_bounds(caption).is_some(), wide);
+                    if wide {
+                        test.simulate_click(hit.center(), Modifiers::default());
+                    } else {
+                        test.update(|w, c| w.focus(&chip, c));
+                        test.simulate_keystrokes("enter");
+                    }
+                    draw(test);
+                    assert!(test.debug_bounds("designer-runtime-open").is_none());
+                    let status = test.debug_bounds("designer-runtime-status").unwrap();
+                    assert_eq!(status.size.width, px(if wide { 176. } else { 36. }));
+                    assert!(!studio.read_with(test, collapsed));
+                    // The smallest window keeps the line and the way back.
+                    let before = test.update(|w, _| w.viewport_size());
+                    test.simulate_resize(size(px(352.), px(260.)));
+                    draw(test);
+                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
+                    assert_eq!(dock.size.height, px(44.));
+                    assert!(test.debug_bounds("run-dock-expand").is_none());
+                    test.simulate_resize(before);
+                    draw(test);
+                }
                 hold.set(true);
                 let limit = studio.read_with(test, |s, _| {
                     s.in_memory
@@ -3240,19 +2895,15 @@ mod tests {
                     for _ in 0..12 {
                         draw(test);
                         if studio.read_with(test, |s, _| {
-                            s.run_observation_mark(&id("trim_order"))
-                                == Some(NodeObservationMark(Phase::Started))
+                            s.running_mark(&id("trim_order")) == Some(RunningMark::Now)
                         }) {
                             break;
                         }
                         test.executor().advance_clock(Duration::from_millis(20));
                     }
                     studio.read_with(test, |s, _| {
-                        assert_eq!(
-                            s.run_observation_mark(&id("trim_order")),
-                            Some(NodeObservationMark(Phase::Started))
-                        );
-                        assert!(s.run_observation_mark(&id("replace_order")).is_none());
+                        assert_eq!(s.running_mark(&id("trim_order")), Some(RunningMark::Now));
+                        assert!(s.running_mark(&id("replace_order")).is_none());
                     });
                     assert!(test.debug_bounds("r4-run-node-mark-trim_order").is_some());
                     assert!(
@@ -3271,6 +2922,7 @@ mod tests {
                             .active
                             .as_ref()
                             .unwrap()
+                            .progress
                             .latest()
                             .is_some_and(|u| {
                                 u.event.node == id("replace_order")
@@ -3280,6 +2932,8 @@ mod tests {
                         break;
                     }
                 }
+                test.executor().advance_clock(Duration::from_millis(200));
+                draw(test);
                 assert_eq!(
                     studio.read_with(test, |s, _| s
                         .in_memory
@@ -3298,73 +2952,68 @@ mod tests {
                 if marks {
                     studio.read_with(test, |s, _| {
                         assert_eq!(
-                            s.run_observation_mark(&id("replace_order")),
-                            Some(NodeObservationMark(Phase::Completed))
+                            s.running_mark(&id("replace_order")),
+                            Some(RunningMark::Done)
                         );
-                        assert!(s.run_observation_mark(&id("trim_order")).is_none());
+                        assert_eq!(
+                            s.running_mark(&id("trim_order")),
+                            Some(RunningMark::Done),
+                            "a step that is done keeps its mark"
+                        );
                     });
                     assert!(
                         test.debug_bounds("r4-run-node-mark-replace_order")
                             .is_some()
                     );
-                    assert!(test.debug_bounds("r4-run-node-mark-trim_order").is_none());
+                    assert!(test.debug_bounds("r4-run-node-mark-trim_order").is_some());
                     test.update(|w, _| {
                         assert!(
                             w.debug_a11y_tree_json()
                                 .unwrap()
-                                .contains(NodeObservationMark(Phase::Completed).label(locale))
+                                .contains(RunningMark::Done.label(locale))
                         )
                     });
                 }
                 if chip {
-                    // Collapsed, the run keeps one line and its place on the bar.
-                    let visit = |s: &Studio, _: &App| {
-                        let panel = s.in_memory.as_ref().unwrap();
-                        (panel.active.as_ref().unwrap().identity, panel.collapsed)
-                    };
-                    let (identity, _) = studio.read_with(test, visit);
-                    test.simulate_keystrokes("ctrl-j");
-                    draw(test);
-                    let line = test.debug_bounds("runtime-v1-compact-line").unwrap();
-                    assert!(line.size.height > px(0.) && line.size.height <= px(44.));
-                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
-                    assert_eq!(dock.size.height, px(44.));
-                    assert!(test.debug_bounds("run-dock-expand").is_some());
-                    assert_eq!(studio.read_with(test, visit), (identity, true));
-                    let chip = studio
-                        .read_with(test, |s, _| s.in_memory.as_ref().unwrap().dock_chip.clone());
-                    let hit = test
-                        .debug_bounds("designer-runtime-open")
-                        .expect("actual collapsed Run status chip");
-                    let bar = test.debug_bounds("studio-document-titlebar").unwrap();
-                    assert!(bar.contains(&hit.center()));
-                    let wide = locale == Locale::En;
-                    assert_eq!(hit.size.width, px(if wide { 176. } else { 36. }));
-                    let caption = "designer-runtime-caption";
-                    assert_eq!(test.debug_bounds(caption).is_some(), wide);
-                    if wide {
-                        test.simulate_click(hit.center(), Modifiers::default());
-                    } else {
-                        test.update(|w, c| w.focus(&chip, c));
-                        test.simulate_keystrokes("enter");
+                    // The list takes the place of Properties, or lies below the
+                    // flowchart. The smallest window keeps one line, and Stop.
+                    for (width, height, list) in [
+                        (1440., 900., true),
+                        (800., 600., true),
+                        (640., 430., true),
+                        (640., 400., false),
+                        (352., 260., false),
+                    ] {
+                        test.simulate_resize(size(px(width), px(height)));
+                        test.executor().advance_clock(Duration::from_millis(200));
+                        draw(test);
+                        let at = format!("{width}x{height}");
+                        let view = test.debug_bounds("run-progress").expect("the run");
+                        let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+                        let stop = test.debug_bounds("runtime-v1-toolbar-stop").expect("Stop");
+                        assert!(bar.contains(&stop.center()) && stop.right() <= px(width));
+                        assert!(view.top() >= bar.bottom(), "{at}");
+                        assert!(view.bottom() <= px(height) && view.right() <= px(width));
+                        assert!(view.left() >= px(0.), "{at}");
+                        let steps = test.debug_bounds("run-progress-steps");
+                        assert_eq!(steps.is_some(), list, "{at}");
+                        assert!(test.debug_bounds("run-progress-time").is_some());
+                        assert!(test.debug_bounds("runtime-v1-run-dock").is_none());
+                        if list {
+                            let row = test.debug_bounds("run-progress-step-trim_order");
+                            assert!(view.contains(&row.unwrap().center()), "{at}");
+                        } else {
+                            assert_eq!(view.size.height, px(44.), "{at}");
+                        }
+                        // No chip on the bar says it a second time.
+                        assert!(test.debug_bounds("designer-runtime-status").is_none());
                     }
-                    draw(test);
-                    assert!(test.debug_bounds("designer-runtime-open").is_none());
-                    let status = test.debug_bounds("designer-runtime-status").unwrap();
-                    assert_eq!(status.size.width, px(if wide { 176. } else { 36. }));
-                    assert_eq!(studio.read_with(test, visit), (identity, false));
-                    // The smallest window keeps the line and a way to Stop.
-                    test.simulate_resize(size(px(352.), px(260.)));
-                    draw(test);
-                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
-                    assert_eq!(dock.size.height, px(44.));
-                    assert!(test.debug_bounds("run-dock-expand").is_none());
                     test.simulate_resize(size(px(1024.), px(768.)));
                     draw(test);
                 }
                 let old_stop = studio.read_with(test, |s, _| {
                     let p = s.in_memory.as_ref().unwrap();
-                    (p.active.as_ref().unwrap().identity, p.stop.clone())
+                    p.active.as_ref().unwrap().identity
                 });
                 if toolbar_stop {
                     let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
@@ -3377,8 +3026,7 @@ mod tests {
                     if locale == Locale::En {
                         test.simulate_click(stop.center(), Modifiers::default());
                     } else {
-                        test.simulate_keystrokes("tab tab");
-                        draw(test);
+                        // Run was here, so the keyboard is on Stop already.
                         test.update(|w, c| {
                             assert!(studio.read(c).runtime_run_trigger.is_focused(w))
                         });
@@ -3392,7 +3040,7 @@ mod tests {
                     assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
                     assert!(test.debug_bounds("runtime-v1-toolbar-stopping").is_some());
                     studio.update_in(test, |s, w, c| {
-                        s.invoke_toolbar_stop(old_stop.0, &old_stop.1, w, c);
+                        s.invoke_toolbar_stop(old_stop, w, c);
                         assert!(
                             s.in_memory
                                 .as_ref()
@@ -3427,7 +3075,7 @@ mod tests {
                             .is_none()
                     );
                     assert!(studio.read_with(test, |s, _| {
-                        s.run_observation_mark(&id("replace_order")).is_none()
+                        s.running_mark(&id("replace_order")).is_none()
                     }));
                 }
                 assert!(
@@ -3447,7 +3095,7 @@ mod tests {
                 draw(test);
                 if toolbar_stop {
                     studio.update_in(test, |s, w, c| {
-                        s.invoke_toolbar_stop(old_stop.0, &old_stop.1, w, c);
+                        s.invoke_toolbar_stop(old_stop, w, c);
                         assert!(s.in_memory.as_ref().unwrap().active.is_none());
                     });
                 }
@@ -3613,7 +3261,7 @@ mod tests {
             test.simulate_keystrokes("tab");
             draw(test);
             studio.update_in(test, |s, w, c| {
-                s.invoke_in_memory_action(&old_launch, false, w, c);
+                s.invoke_in_memory_run(&old_launch, w, c);
                 s.invoke_in_memory_back(&old_back, w, c);
                 assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
             });

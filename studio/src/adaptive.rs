@@ -133,8 +133,9 @@ impl Studio {
         // A smaller window can take the control that had the keyboard during a
         // run. The run goes on, so its keys have to as well.
         if let Some(panel) = &self.in_memory {
-            let stops = panel.key_stops();
-            let stop = stops.iter().find(|stop| stop.is_rendered(window));
+            let stops = panel.key_stops().into_iter();
+            let mut stops = stops.chain([&self.runtime_run_trigger]);
+            let stop = stops.find(|stop| stop.is_rendered(window));
             let held = window
                 .focused(cx)
                 .is_some_and(|held| held.is_rendered(window));
@@ -529,6 +530,8 @@ impl Studio {
             (Panel::Actions, _) => self
                 .actions_panel(self.document.editable(), theme, cx)
                 .into_any_element(),
+            // The list of the run lies here, above the locked workbench.
+            (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
             (Panel::Properties, Document::Editable(draft)) => {
                 self.properties_panel(draft, theme, cx).into_any_element()
             }

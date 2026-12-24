@@ -206,7 +206,7 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         let (resume, worker_resume) = mpsc::channel();
         studio.read_with(test, |s, _| {
             let panel = s.in_memory.as_ref().unwrap();
-            *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+            *panel.worker_pause.borrow_mut() = Some(progress::WorkerPause {
                 after: HELD - 1,
                 reached,
                 resume: worker_resume,
@@ -230,19 +230,19 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         studio.read_with(test, |s, _| {
             assert_eq!(progress(s, "outer").as_deref(), Some(second));
             assert_eq!(progress(s, "swap").as_deref(), Some(second));
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            assert!(!active.missed_events && s.last_report().is_none());
+            assert!(s.last_report().is_none());
         });
         assert!(loop_tree(test).contains(second), "live text on screen");
 
-        // The observer shows the newest six: events 10 to 15.
-        click_on(test, "runtime-v1-observe");
+        // The list of the steps says the same.
+        test.executor().advance_clock(Duration::from_millis(200));
         loop_draw(test);
         let title = locale.label(crate::catalog::LOOP_TITLE);
-        let row = |number: usize, round: &str| format!("{number} · {title} · outer · {round}");
+        let running = ExecutionStatus::Running.label(locale);
+        let row = |round: &str| format!(". {title}. {running}. {round}");
         let shown = loop_tree(test);
-        assert!(shown.contains(&row(14, second)), "the observer names item 2");
-        assert!(!shown.contains(&row(6, first)));
+        assert!(shown.contains(&row(second)), "the list names item 2");
+        assert!(!shown.contains(&row(first)));
 
         test.simulate_keystrokes("shift-f5");
         test.run_until_parked();

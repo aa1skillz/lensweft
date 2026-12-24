@@ -12,7 +12,7 @@ use gpui::{
 use lensweft_runtime::{
     ReadError,
     limits::{Excess, Quantity},
-    runtime_v1::{Failure, Phase, RunReport, Terminal as NativeTerminal, Value},
+    runtime_v1::{Failure, RunReport, Terminal as NativeTerminal, Value},
 };
 use std::rc::Rc;
 
@@ -461,30 +461,6 @@ pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// One wording for the live observer and the terminal trace. A loop's own
-/// event names its item number and total.
-pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
-    match phase {
-        Phase::Started => label(locale, "Started", "Đã bắt đầu"),
-        Phase::Completed => label(locale, "Completed", "Đã hoàn tất"),
-        Phase::Iteration { number, total } => {
-            return super::loop_progress::text(&[(number, total)], locale)
-                .unwrap_or_default()
-                .into();
-        }
-        Phase::Selected(lensweft_editor::Branch::Body) => {
-            label(locale, "Loop iteration", "Lượt lặp")
-        }
-        Phase::Selected(lensweft_editor::Branch::Then) => {
-            label(locale, "Took Yes", "Đã chọn nhánh Thì")
-        }
-        Phase::Selected(lensweft_editor::Branch::Else) => {
-            label(locale, "Took No", "Đã chọn nhánh Khác")
-        }
-    }
-    .into()
 }
 
 /// Structured values as readable JSON. None for a scalar.

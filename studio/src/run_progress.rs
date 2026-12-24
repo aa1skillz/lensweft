@@ -1,0 +1,762 @@
+//! A run that is on: the steps of the workflow, the one that runs now, and for
+//! how long the run has been on. It says only what the run has reported, never
+//! a value and never a guess.
+use super::*;
+use crate::ui::parts::{Button, Density, Parts};
+use crate::workbench::{Mode, Side};
+use lensweft_editor::Branch;
+
+/// A run that ends sooner shows only what it gave, so nothing blinks.
+const SHOWN_AFTER: Duration = Duration::from_millis(200);
+/// Enough for a workflow that people read. The rest is told by its number.
+const MAX_LINES: usize = 256;
+
+/// One step, as the workflow was when the run began.
+struct Line {
+    id: Id,
+    title: String,
+    number: usize,
+    is_loop: bool,
+    /// The loops around it, the outermost first.
+    loops: Vec<Id>,
+    /// The conditions around it, the branch it stands in, and how many of its
+    /// loops are around the condition too.
+    arms: Vec<(Id, Branch, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Waiting,
+    Now,
+    Done,
+    /// The condition around it took the other branch.
+    NotNeeded,
+}
+
+impl Stage {
+    pub(super) fn label(self, locale: Locale) -> &'static str {
+        locale.label(match self {
+            Self::Waiting => Msg::Source("Waiting", "Đang chờ"),
+            Self::Now => Msg::Source("Running", "Đang chạy"),
+            Self::Done => Msg::Source("Completed", "Đã xong"),
+            Self::NotNeeded => Msg::Source("Not needed", "Không cần chạy"),
+        })
+    }
+}
+
+pub(super) struct Progress {
+    lines: Vec<Line>,
+    /// How many steps the list leaves out.
+    more: usize,
+    /// What each step reported last, and as which event of the run.
+    reported: HashMap<Id, (usize, Phase)>,
+    taken: HashMap<Id, (usize, Branch)>,
+    /// The event with which each loop began its present round.
+    rounds: HashMap<Id, usize>,
+    latest: Option<StepUpdate>,
+    pub(super) loops: loop_progress::Position,
+    seconds: u64,
+    pub(super) shown: bool,
+    list: FocusHandle,
+    chosen: Option<usize>,
+    scroll: ScrollHandle,
+    /// The list goes along with the run until the user moves in it.
+    follows: bool,
+}
+
+fn lines(draft: &Draft, locale: Locale) -> (Vec<Line>, usize) {
+    struct Walk<'a> {
+        draft: &'a Draft,
+        locale: Locale,
+        lines: Vec<Line>,
+        count: usize,
+    }
+    impl Walk<'_> {
+        fn nodes(&mut self, nodes: &[Node], loops: &[Id], arms: &[(Id, Branch, usize)]) {
+            for node in nodes {
+                self.count += 1;
+                let is_loop = matches!(node, Node::ForEach { .. });
+                if self.lines.len() < MAX_LINES {
+                    self.lines.push(Line {
+                        id: node.id().clone(),
+                        title: self.draft.localized_title(node, self.locale).to_owned(),
+                        number: self.count,
+                        is_loop,
+                        loops: loops.to_vec(),
+                        arms: arms.to_vec(),
+                    });
+                }
+                for (branch, nodes) in node.arms() {
+                    let (mut loops, mut arms) = (loops.to_vec(), arms.to_vec());
+                    if is_loop {
+                        loops.push(node.id().clone());
+                    } else {
+                        arms.push((node.id().clone(), branch, loops.len()));
+                    }
+                    self.nodes(nodes, &loops, &arms);
+                }
+            }
+        }
+    }
+    let mut walk = Walk {
+        draft,
+        locale,
+        lines: Vec::new(),
+        count: 0,
+    };
+    walk.nodes(draft.document().body(), &[], &[]);
+    let more = walk.count - walk.lines.len();
+    (walk.lines, more)
+}
+
+impl Progress {
+    pub(super) fn new(draft: &Draft, locale: Locale, c: &App) -> Self {
+        let (lines, more) = lines(draft, locale);
+        Self {
+            lines,
+            more,
+            reported: HashMap::new(),
+            taken: HashMap::new(),
+            rounds: HashMap::new(),
+            latest: None,
+            loops: loop_progress::Position::default(),
+            seconds: 0,
+            shown: false,
+            list: c.focus_handle().tab_stop(true),
+            chosen: None,
+            scroll: ScrollHandle::new(),
+            follows: true,
+        }
+    }
+
+    pub(super) fn latest(&self) -> Option<&StepUpdate> {
+        self.latest.as_ref()
+    }
+
+    pub(super) fn observe(&mut self, update: StepUpdate) {
+        let (node, ordinal) = (&update.event.node, update.ordinal);
+        self.loops.observe(&update.event);
+        match update.event.phase {
+            Phase::Selected(branch) => {
+                self.taken.insert(node.clone(), (ordinal, branch));
+            }
+            Phase::Started | Phase::Iteration { .. } => {
+                self.rounds.insert(node.clone(), ordinal);
+            }
+            Phase::Completed => {}
+        }
+        self.reported
+            .insert(node.clone(), (ordinal, update.event.phase));
+        let moved = self.latest.as_ref().is_none_or(|l| l.event.node != *node);
+        if moved && self.follows {
+            let at = self.lines.iter().position(|line| line.id == *node);
+            self.scroll.scroll_to_item(at.unwrap_or_default());
+        }
+        self.latest = Some(update);
+    }
+
+    pub(super) fn time(&self) -> String {
+        clock(self.seconds)
+    }
+
+    /// Every step on the way has reported its end, so only the report is left.
+    pub(super) fn ended(&self) -> bool {
+        let last = self.lines.iter().rfind(|line| {
+            // Of the lines in no loop and no branch.
+            line.loops.is_empty() && line.arms.is_empty()
+        });
+        let last = last.filter(|_| self.more == 0);
+        last.is_some_and(|line| self.line_stage(line) == Stage::Done)
+    }
+
+    /// The time that the panel says. True when it says another one now.
+    pub(super) fn tick(&mut self, took: Duration, stopping: bool) -> bool {
+        let shown = self.shown || stopping || took >= SHOWN_AFTER;
+        let changed = shown != self.shown || took.as_secs() != self.seconds;
+        (self.shown, self.seconds) = (shown, took.as_secs());
+        changed
+    }
+
+    fn line_stage(&self, line: &Line) -> Stage {
+        // What a loop said in an earlier round says nothing about this one.
+        let round = |loops: &[Id]| {
+            let rounds = loops.iter().filter_map(|id| self.rounds.get(id));
+            rounds.max().copied().unwrap_or_default()
+        };
+        let since = round(&line.loops);
+        let own = self.reported.get(&line.id).filter(|(at, _)| *at >= since);
+        match own {
+            Some((_, Phase::Completed)) => Stage::Done,
+            Some(_) => Stage::Now,
+            None => {
+                let other = line.arms.iter().any(|(id, own, loops)| {
+                    let since = round(&line.loops[..*loops]);
+                    let taken = self.taken.get(id).filter(|(at, _)| *at >= since);
+                    taken.is_some_and(|(_, branch)| branch != own)
+                });
+                // A loop that is over does not come back for it.
+                let over = line.loops.iter().enumerate().any(|(at, id)| {
+                    let since = round(&line.loops[..at]);
+                    let own = self.reported.get(id).filter(|(at, _)| *at >= since);
+                    matches!(own, Some((_, Phase::Completed)))
+                });
+                match other || over {
+                    true => Stage::NotNeeded,
+                    false => Stage::Waiting,
+                }
+            }
+        }
+    }
+
+    pub(super) fn stage(&self, node: &Id) -> Option<Stage> {
+        let line = self.lines.iter().find(|line| line.id == *node)?;
+        Some(self.line_stage(line))
+    }
+}
+
+/// "0:07", "12:30" or "1:02:03".
+fn clock(seconds: u64) -> String {
+    let (hours, minutes, rest) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+    match hours {
+        0 => format!("{minutes}:{rest:02}"),
+        _ => format!("{hours}:{minutes:02}:{rest:02}"),
+    }
+}
+
+/// Where the progress of a run is.
+#[derive(Clone, Copy, PartialEq)]
+enum Room {
+    /// In place of Properties.
+    Beside,
+    /// Over the lower part of the flowchart, this high.
+    Below(f32),
+    /// One line, in a window with no room for a list.
+    Line,
+}
+
+const LINE: f32 = 44.;
+
+impl Studio {
+    fn progress_room(&self, shell: &Shell, window: &Window) -> Option<Room> {
+        let progress = &self.in_memory.as_ref()?.active.as_ref()?.progress;
+        if !progress.shown {
+            return None;
+        }
+        let height = f32::from(window_frame::screen_size(window).height);
+        let docked = shell.layout.panel(Side::Right).mode == Mode::Docked;
+        Some(match docked && !shell.layout.focus {
+            true => Room::Beside,
+            false if height >= 430. => Room::Below((height * 0.38).clamp(168., 280.).floor()),
+            false => Room::Line,
+        })
+    }
+
+    /// Whether Properties makes place for the run.
+    pub(in crate::studio) fn progress_beside(&self) -> bool {
+        self.in_memory
+            .as_ref()
+            .and_then(|panel| panel.active.as_ref())
+            .is_some_and(|active| active.progress.shown)
+    }
+
+    /// The workbench during a run: it can be seen and not edited.
+    pub(super) fn running_view(
+        &self,
+        panel: &Panel,
+        active: &Active,
+        window: &Window,
+        c: &Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme();
+        let mut shell = self.measure_shell(window, c.text_scale_factor());
+        // An open drawer would take the place of the list.
+        shell.layout.drawer = None;
+        let gap = shell.layout.chrome.status;
+        let room = self.progress_room(&shell, window);
+        let below = match room {
+            Some(Room::Below(height)) => height,
+            Some(Room::Line) => LINE,
+            _ => 0.,
+        };
+        let reserve = if below > 0. { below + gap as f32 } else { 0. };
+        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
+        let canvas = shell.layout.canvas;
+        let right = shell.layout.panel(Side::Right).size as f32;
+        let actions = shell.layout.panel(Side::Left);
+        let actions = match actions.mode {
+            Mode::Docked => (actions.size + 2 * shell.layout.gutter) as f32,
+            _ => 0.,
+        };
+        self.canvas_controls
+            .borrow_mut()
+            .values_mut()
+            .for_each(|control| control.drawn = false);
+        let place = div().absolute().bottom(px(gap as f32));
+        let place = match room {
+            Some(Room::Beside) => place
+                .top_0()
+                .right(px(shell.layout.gutter as f32))
+                .w(px(right)),
+            _ => place
+                .left(px(canvas.x as f32))
+                .w(px(canvas.w as f32))
+                .h(px(below)),
+        };
+        let surface = room.map(|room| {
+            place.child(TabPlace::Below.wrap(self.progress_view(panel, active, room, theme, c)))
+        });
+        // On the bar, Run cannot be pressed before the visit is over.
+        let mut stops = Vec::new();
+        stops.extend(
+            self.toolbar_stop_available()
+                .then(|| self.runtime_run_trigger.clone()),
+        );
+        stops.extend([active.progress.list.clone(), panel.back.clone()]);
+        let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
+            w.prevent_default();
+            c.stop_propagation();
+        };
+        div()
+            .id("runtime-v1-run-designer")
+            .debug_selector(|| "runtime-v1-run-designer".into())
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .bg(rgb(theme.ground))
+            .text_color(rgb(theme.ink))
+            .font_family(adaptive::FAMILY)
+            .text_size(px(metrics::BODY))
+            .line_height(px(18.))
+            .capture_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
+                s.running_key(&stops, event, w, c);
+            }))
+            .child(self.shell_bar(&shell, theme, c))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.editor_body_above(&shell, theme, reserve, c))
+                    .child(
+                        div()
+                            .id("runtime-v1-readonly-designer-scrim")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, still)
+                            .on_mouse_down(MouseButton::Right, still)
+                            // Actions cannot be used now, and looks like it.
+                            .when(actions > 0., |scrim| {
+                                let veil = gpui::Hsla::from(rgb(theme.ground)).opacity(0.55);
+                                scrim.child(
+                                    div().absolute().left_0().w(px(actions)).h_full().bg(veil),
+                                )
+                            }),
+                    )
+                    .children(surface),
+            )
+            .into_any_element()
+    }
+
+    /// Tab stays with the controls of the run, and Stop has its key wherever
+    /// the keyboard is.
+    fn running_key(
+        &mut self,
+        stops: &[FocusHandle],
+        event: &KeyDownEvent,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        let plain = key.modifiers == Modifiers::default();
+        let shift = key.modifiers == Modifiers::shift();
+        let stops: Vec<_> = stops.iter().filter(|stop| stop.is_rendered(w)).collect();
+        let at = stops.iter().position(|stop| stop.is_focused(w));
+        match key.key.as_str() {
+            "f5" if shift => {
+                if !event.is_held && w.is_window_active() {
+                    self.stop_in_memory(w, c);
+                }
+            }
+            // A press on Stop that lasts must not close what comes in its place.
+            "enter" | "space" if event.is_held => {}
+            "escape" if plain => {
+                if !event.is_held {
+                    self.leave_lost_run(w, c);
+                }
+            }
+            "tab" if plain || shift => {
+                let step = if shift { stops.len().max(1) - 1 } else { 1 };
+                let next = at.map_or(0, |at| (at + step) % stops.len());
+                if let Some(stop) = stops.get(next) {
+                    w.focus(stop, c);
+                }
+            }
+            // A key of the locked workbench brings the keyboard back.
+            _ if at.is_none() => {
+                if let Some(stop) = stops.first() {
+                    w.focus(stop, c);
+                }
+            }
+            _ => return,
+        }
+        w.prevent_default();
+        c.stop_propagation();
+    }
+
+    /// Stop was asked for, or the run is lost: there may never be a report, so
+    /// the user can go without it.
+    fn can_leave_lost_run(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            let active = panel.active.as_ref();
+            panel.current(self)
+                && active.is_some_and(|active| active.requested_stop || active.disconnected)
+        })
+    }
+
+    fn leave_lost_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if w.is_window_active() && self.can_leave_lost_run() {
+            self.run_left = Some(c.background_executor().now());
+            self.close_in_memory(w, c);
+        }
+    }
+
+    fn progress_view(
+        &self,
+        panel: &Panel,
+        active: &Active,
+        room: Room,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let status = panel
+            .execution_status(self)
+            .expect("the run of this workflow");
+        let progress = &active.progress;
+        let time = progress.time();
+        let line = room == Room::Line;
+        // In one line, the step says more than the word for the run.
+        let step = progress.latest.as_ref().filter(|_| line);
+        let step = step.and_then(|latest| {
+            let mut lines = progress.lines.iter();
+            Some(
+                lines
+                    .find(|line| line.id == latest.event.node)?
+                    .title
+                    .clone(),
+            )
+        });
+        let words = match step {
+            Some(step) => format!("{}: {step}", status.label(locale)),
+            None => status.label(locale).to_owned(),
+        };
+        let left = panel.time_left(self).filter(|_| line);
+        let mut close = self.can_leave_lost_run().then(|| {
+            let close = say("Close without a result", "Đóng, không chờ kết quả");
+            parts
+                .button("runtime-v1-back", Button::Secondary, close, None)
+                .debug_selector(|| "runtime-v1-back".into())
+                .flex_none()
+                .track_focus(&panel.back)
+                .on_click(c.listener(|s, _, w, c| s.leave_lost_run(w, c)))
+        });
+        let note = status.detail(locale).filter(|_| !line);
+        let head = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .h(px(LINE))
+            .px_4()
+            .child(run_rows::disc(status.icon(), status.tone(theme)))
+            .child(
+                div()
+                    .id("run-progress-status")
+                    .debug_selector(|| "run-progress-status".into())
+                    .role(Role::Status)
+                    .aria_label(words.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(metrics::TITLE))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(words),
+            )
+            // Not in the status: they would be read out every second.
+            .children(left.map(|left| parts.caption(left).flex_none()))
+            .child(
+                div()
+                    .id("run-progress-time")
+                    .debug_selector(|| "run-progress-time".into())
+                    .role(Role::Label)
+                    .aria_label(format!("{} {time}", say("Time so far", "Đã chạy")))
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(time),
+            )
+            .children(line.then(|| close.take()).flatten());
+        div()
+            .id("run-progress")
+            .debug_selector(|| "run-progress".into())
+            .role(Role::Group)
+            .aria_label(say("The run", "Lượt chạy"))
+            .occlude()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(theme.workspace))
+            .rounded(px(metrics::CARD_RADIUS))
+            .child(head)
+            .children(note.map(|note| {
+                parts
+                    .caption(note)
+                    .flex_none()
+                    .px_4()
+                    .pb_2()
+                    .whitespace_normal()
+            }))
+            .when(!line, |view| {
+                view.child(self.progress_lines(panel, active, theme, c))
+                    .children(close.map(|close| div().flex().flex_none().p_3().child(close)))
+            })
+    }
+
+    fn progress_lines(
+        &self,
+        panel: &Panel,
+        active: &Active,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let progress = &active.progress;
+        let parts = Parts::new(theme, Density::Compact);
+        let waiting = active.waiting.as_ref().map(|(node, _)| node);
+        let left = panel.time_left(self);
+        let rows = progress.lines.iter().enumerate().map(|(at, line)| {
+            let stage = progress.line_stage(line);
+            let now = stage == Stage::Now;
+            let round = [line.id.clone()];
+            let round = progress.loops.of(&round);
+            let words = match stage {
+                Stage::Done | Stage::Waiting => None,
+                Stage::Now if waiting == Some(&line.id) => left.clone(),
+                Stage::Now if line.is_loop && !round.is_empty() => {
+                    loop_progress::text(&round, locale)
+                }
+                Stage::Now | Stage::NotNeeded => Some(stage.label(locale).to_owned()),
+            };
+            let mark = match stage {
+                Stage::Done => Icon::Check.glyph(theme.success).into_any_element(),
+                Stage::Now => Icon::Start.glyph(theme.accent).into_any_element(),
+                Stage::Waiting | Stage::NotNeeded => div()
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(line.number.to_string())
+                    .into_any_element(),
+            };
+            let said = words.clone().filter(|_| stage != Stage::NotNeeded);
+            let mut name = format!("{}. {}. {}", line.number, line.title, stage.label(locale));
+            if let Some(said) = said.filter(|said| said != stage.label(locale)) {
+                name.push_str(". ");
+                name.push_str(&said);
+            }
+            let quiet = matches!(stage, Stage::Waiting | Stage::NotNeeded);
+            let selector = format!("run-progress-step-{}", line.id.as_str());
+            let depth = line.loops.len() + line.arms.len();
+            div()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::ListItem)
+                .aria_label(name)
+                .aria_selected(progress.chosen == Some(at))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .h(px(metrics::ROW_COMPACT))
+                .px_2()
+                .pl(px(8. + 12. * depth.min(6) as f32))
+                .rounded(px(metrics::CONTROL_RADIUS))
+                .hover(move |row| row.bg(rgb(theme.hover)))
+                .when(progress.chosen == Some(at), |row| {
+                    row.bg(rgb(theme.selection)).aria_active_descendant()
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .justify_center()
+                        .w(px(20.))
+                        .child(mark),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .when(now, |title| title.font_weight(FontWeight::SEMIBOLD))
+                        .when(quiet, |title| title.text_color(rgb(theme.muted)))
+                        .child(line.title.clone()),
+                )
+                .children(
+                    words.map(|words| parts.caption(words).flex_none().max_w(px(160.)).truncate()),
+                )
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .on_click(c.listener(move |s, _, w, c| s.show_running_step(at, w, c)))
+        });
+        let more = (progress.more > 0).then(|| {
+            let more = locale.quantity(progress.more);
+            parts
+                .caption(match locale {
+                    Locale::En => format!("{more} more steps are not listed."),
+                    Locale::Vi => format!("Còn {more} bước không liệt kê ở đây."),
+                })
+                .px_2()
+                .py_1()
+        });
+        div()
+            .id("run-progress-steps")
+            .debug_selector(|| "run-progress-steps".into())
+            .role(Role::List)
+            .aria_label(locale.label(Msg::Source("Steps of this run", "Các bước của lượt chạy")))
+            .track_focus(&progress.list)
+            .focus_visible(move |style| theme.focus_ring(style))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .mx_2()
+            .mb_2()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .overflow_y_scroll()
+            .track_scroll(&progress.scroll)
+            .on_scroll(c.listener(|s, _, _, _| {
+                if let Some(progress) = s.progress_mut() {
+                    progress.follows = false;
+                }
+            }))
+            .on_key_down(c.listener(|s, event: &KeyDownEvent, w, c| {
+                if event.keystroke.modifiers == Modifiers::default()
+                    && s.progress_key(&event.keystroke.key, w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }))
+            .children(rows)
+            .children(more)
+    }
+
+    fn progress_key(&mut self, key: &str, w: &mut Window, c: &mut Context<Self>) -> bool {
+        let Some(progress) = self.progress_mut() else {
+            return false;
+        };
+        let Some(last) = progress.lines.len().checked_sub(1) else {
+            return false;
+        };
+        let now = progress.latest.as_ref().and_then(|latest| {
+            let mut lines = progress.lines.iter();
+            lines.position(|line| line.id == latest.event.node)
+        });
+        let at = progress.chosen.or(now);
+        let next = match (key, at) {
+            ("down", Some(at)) => (at + 1).min(last),
+            ("up", Some(at)) => at.saturating_sub(1),
+            ("home" | "down" | "up", _) => 0,
+            ("end", _) => last,
+            ("enter" | "space", Some(at)) => at,
+            _ => return false,
+        };
+        self.show_running_step(next, w, c);
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn progress_key_for_test(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
+        assert!(self.progress_key(key, w, c));
+    }
+
+    fn progress_mut(&mut self) -> Option<&mut Progress> {
+        let active = self.in_memory.as_mut()?.active.as_mut()?;
+        Some(&mut active.progress)
+    }
+
+    /// Bring the step of this line into sight. The run and the selection stay.
+    fn show_running_step(&mut self, at: usize, w: &mut Window, c: &mut Context<Self>) {
+        let Some(progress) = self.progress_mut() else {
+            return;
+        };
+        let Some(line) = progress.lines.get(at) else {
+            return;
+        };
+        let node = line.id.clone();
+        progress.chosen = Some(at);
+        progress.follows = false;
+        progress.scroll.scroll_to_item(at);
+        c.notify();
+        let controls = self.canvas_controls.borrow();
+        let control = controls.get(&format!("node-{}", node.as_str()));
+        let control = control.filter(|control| control.drawn && control.focus.is_rendered(w));
+        let bounds = control.map(|control| control.bounds.get());
+        drop(controls);
+        let Some(bounds) = bounds.filter(|bounds| !bounds.is_empty()) else {
+            return;
+        };
+        // A step that is in sight does not move what the user looks at.
+        let clear = self.clear_view();
+        let inside = bounds.left() >= clear.left()
+            && bounds.right() <= clear.right()
+            && bounds.top() >= clear.top()
+            && bounds.bottom() <= clear.bottom();
+        if !clear.is_empty() && !inside {
+            self.reveal(bounds, w);
+        }
+    }
+}
+
+/// Holds the real worker after one event until the test lets it go on.
+#[cfg(test)]
+pub(super) struct WorkerPause {
+    pub(super) after: usize,
+    pub(super) reached: mpsc::Sender<()>,
+    pub(super) resume: mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl WorkerPause {
+    pub(super) fn pass(&self, ordinal: usize) {
+        if ordinal == self.after {
+            let _ = self.reached.send(());
+            // A failed test drops its sender; the worker then just finishes.
+            let _ = self.resume.recv();
+        }
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn the_time_of_a_run_reads_as_a_clock() {
+        let shown = [0, 7, 60, 750, 3_723].map(clock);
+        assert_eq!(shown, ["0:00", "0:07", "1:00", "12:30", "1:02:03"]);
+    }
+}

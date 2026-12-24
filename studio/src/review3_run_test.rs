@@ -54,7 +54,7 @@ fn review3_live_inner_loop_drops_the_number_of_the_previous_outer_item(app: &mut
         let (resume, worker_resume) = mpsc::channel();
         studio.read_with(test, |s, _| {
             let panel = s.in_memory.as_ref().unwrap();
-            *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+            *panel.worker_pause.borrow_mut() = Some(progress::WorkerPause {
                 after: 14,
                 reached,
                 resume: worker_resume,
@@ -71,7 +71,7 @@ fn review3_live_inner_loop_drops_the_number_of_the_previous_outer_item(app: &mut
         }
         let (inner, latest) = studio.read_with(test, |s, _| {
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let latest = active.latest().unwrap().event.node.as_str().to_owned();
+            let latest = active.progress.latest().unwrap().event.node.as_str().to_owned();
             (s.run_loop_progress(&Id::new("inner").unwrap()), latest)
         });
         resume.send(()).expect("the worker still waits");

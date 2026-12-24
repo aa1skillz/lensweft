@@ -156,7 +156,7 @@ fn stop_ends_a_run_on_a_large_file_soon_and_keeps_nothing(app: &mut TestAppConte
         let (resume, worker_resume) = mpsc::channel();
         studio.read_with(cx, |s, _| {
             let panel = s.in_memory.as_ref().unwrap();
-            *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+            *panel.worker_pause.borrow_mut() = Some(progress::WorkerPause {
                 after,
                 reached,
                 resume: worker_resume,

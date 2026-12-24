@@ -773,9 +773,12 @@ impl Studio {
             .flex_1()
             .min_h_0()
             .min_w_0()
+            // The ring stands clear of the edges of the sheet.
+            .m_1()
+            .rounded(px(metrics::CONTROL_RADIUS))
             .gap_3()
-            .px_4()
-            .py_3()
+            .px_3()
+            .py_2()
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .on_key_down(move |event, w, c| {

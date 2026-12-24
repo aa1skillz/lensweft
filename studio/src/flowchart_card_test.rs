@@ -1,15 +1,13 @@
 use super::*;
 use crate::studio::{
     flowchart_paint::take_gaps,
-    in_memory_run::{NodeObservationMark, run_summary::TerminalMark},
+    in_memory_run::{RunningMark, run_summary::TerminalMark},
 };
 use gpui::{Render, TestAppContext, VisualTestContext};
 use lensweft_editor::{
-    Action, Branch, EditorSession, Id, WorkflowDocument,
+    Action, EditorSession, Id, WorkflowDocument,
     workflow::{OpenedWorkflow, WorkflowDraft, decode},
 };
-
-use lensweft_runtime::runtime_v1::Phase;
 
 fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
@@ -47,14 +45,11 @@ fn open(
 
 /// Every mark a run can leave on a step, and no mark.
 fn marks(theme: Theme) -> Vec<(&'static str, Option<RunMark>)> {
-    let live = |phase| {
-        let mark = NodeObservationMark(phase);
-        RunMark {
-            kind: "node",
-            label: mark.label(Locale::En),
-            glyph: mark.glyph(theme),
-            ended: false,
-        }
+    let live = |mark: RunningMark| RunMark {
+        kind: "node",
+        label: mark.label(Locale::En),
+        glyph: mark.glyph(theme),
+        ended: false,
     };
     let after = |mark: TerminalMark| RunMark {
         kind: "terminal",
@@ -64,8 +59,8 @@ fn marks(theme: Theme) -> Vec<(&'static str, Option<RunMark>)> {
     };
     vec![
         ("plain", None),
-        ("running", Some(live(Phase::Started))),
-        ("branch", Some(live(Phase::Selected(Branch::Then)))),
+        ("running", Some(live(RunningMark::Now))),
+        ("done", Some(live(RunningMark::Done))),
         ("succeeded", Some(after(TerminalMark::Completed))),
         ("failed", Some(after(TerminalMark::Failed))),
         ("raised", Some(after(TerminalMark::Raised))),
@@ -118,12 +113,15 @@ impl Render for Gallery {
 fn every_state_of_a_card_is_readable_beside_the_selection(cx: &mut TestAppContext) {
     set_up(cx);
     for theme in [Theme::LIGHT, Theme::DARK] {
-        // Two marks with the same sign would differ by colour only.
-        let looks: std::collections::HashSet<_> = marks(theme)
-            .iter()
-            .filter_map(|(_, mark)| mark.map(|mark| mark.glyph.0.asset()))
-            .collect();
-        assert_eq!(looks.len(), marks(theme).len() - 1);
+        // Two marks with the same sign would differ by colour only. A step that
+        // is done has one word and one sign, during the run and after it.
+        let all = marks(theme);
+        let of = |part: fn(RunMark) -> &'static str| {
+            let marks = all.iter().filter_map(|(_, mark)| mark.map(part));
+            marks.collect::<std::collections::HashSet<_>>().len()
+        };
+        assert_eq!(of(|mark| mark.glyph.0.asset()), of(|mark| mark.label));
+        assert_eq!(of(|mark| mark.label), all.len() - 2);
         for zoom in [0.4, 0.75, 1., 2.] {
             let (_, cx) = cx.add_window_view(|_, c| Gallery {
                 theme,

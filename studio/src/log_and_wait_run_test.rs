@@ -51,11 +51,9 @@ mod log_and_wait {
             let at = format!("{width}x{height}");
             let buttons = cx.debug_bounds("window-buttons").expect("window buttons");
             assert_eq!((buttons.top(), buttons.right()), (px(0.), px(width)), "{at}");
-            assert_eq!(cx.debug_bounds("window-strip").is_some(), height < 430., "{at}");
-            let stop = ["runtime-v1-toolbar-stop", "run-dock-stop", "runtime-v1-submit"]
-                .into_iter()
-                .find_map(|id| cx.debug_bounds(id))
-                .unwrap_or_else(|| panic!("{at}: no Stop"));
+            assert!(cx.debug_bounds("window-strip").is_none(), "{at}: the bar stays");
+            let stop = cx.debug_bounds("runtime-v1-toolbar-stop");
+            let stop = stop.unwrap_or_else(|| panic!("{at}: no Stop"));
             assert!(stop.bottom() <= px(height) && !stop.intersects(&buttons), "{at}: {stop:?}");
             assert!(stop.right() + px(12.) <= buttons.left() || stop.top() >= buttons.bottom());
         }
@@ -83,7 +81,7 @@ mod log_and_wait {
             let (resume, worker_resume) = mpsc::channel();
             studio.read_with(cx, |s, _| {
                 *s.in_memory.as_ref().unwrap().worker_pause.borrow_mut() =
-                    Some(observer::WorkerPause {
+                    Some(progress::WorkerPause {
                         after: 0,
                         reached,
                         resume: worker_resume,
@@ -106,7 +104,9 @@ mod log_and_wait {
                 cx.executor().advance_clock(Duration::from_millis(20));
                 loop_draw(cx);
             }
-            assert!(cx.debug_bounds("runtime-v1-time-left").is_some());
+            cx.executor().advance_clock(Duration::from_millis(200));
+            loop_draw(cx);
+            assert!(cx.debug_bounds("run-progress-step-hold").is_some());
             let shown = studio.read_with(cx, |s, _| {
                 s.in_memory.as_ref().unwrap().time_left(s).unwrap()
             });
@@ -124,7 +124,7 @@ mod log_and_wait {
             );
             loop_finish(cx);
             assert!(loop_tree(cx).contains(ExecutionStatus::Stopped.label(locale)));
-            assert!(cx.debug_bounds("runtime-v1-time-left").is_none());
+            assert!(cx.debug_bounds("run-progress").is_none());
             assert!(cx.debug_bounds("result-viewer").is_some());
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(cx.debug_bounds("run-log-entry-2").is_none());

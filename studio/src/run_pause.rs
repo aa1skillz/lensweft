@@ -1,5 +1,5 @@
-//! The Wait step that a live run is in. The worker writes it directly, because
-//! the bounded event inbox may drop the one event that says a wait began.
+//! The Wait step that a live run is in. The worker writes it directly, with the
+//! moment at which the wait ends.
 use super::*;
 use lensweft_editor::{Input, workflow::WaitDurationMillis};
 

@@ -407,6 +407,7 @@ impl Studio {
     /// come just after the run ended by itself.
     pub(super) fn stop_was_just_here(&self, cx: &App) -> bool {
         let ended = self.results.as_ref().map(|results| results.ended);
+        let ended = ended.max(self.run_left);
         ended.is_some_and(|ended| {
             cx.background_executor().now().duration_since(ended) < RUN_AFTER_STOP
         })

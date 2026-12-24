@@ -153,7 +153,7 @@ mod review_l1 {
         let (resume, worker_resume) = mpsc::channel();
         studio.read_with(cx, |s, _| {
             let panel = s.in_memory.as_ref().unwrap();
-            *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+            *panel.worker_pause.borrow_mut() = Some(progress::WorkerPause {
                 after: 0,
                 reached,
                 resume: worker_resume,
@@ -233,7 +233,7 @@ mod review_l1 {
             let (resume, worker_resume) = mpsc::channel();
             studio.read_with(cx, |s, _| {
                 let panel = s.in_memory.as_ref().unwrap();
-                *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+                *panel.worker_pause.borrow_mut() = Some(progress::WorkerPause {
                     after: held_at,
                     reached,
                     resume: worker_resume,
@@ -263,8 +263,10 @@ mod review_l1 {
                 state != ExecutionStatus::Waiting && left.is_none(),
                 "STILL_WAITING at {held_at}: {left:?}"
             );
-            assert!(cx.debug_bounds("runtime-v1-time-left").is_none());
-            assert!(!loop_tree(cx).contains("Waiting ·"));
+            cx.executor().advance_clock(Duration::from_millis(200));
+            loop_draw(cx);
+            assert!(cx.debug_bounds("run-progress-step-w").is_some());
+            assert!(!loop_tree(cx).contains(" s left"));
             resume.send(()).unwrap();
             assert_eq!(
                 worker_reached.recv_timeout(Duration::from_secs(5)),
