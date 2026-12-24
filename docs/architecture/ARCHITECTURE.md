@@ -117,6 +117,16 @@ The name is now stored in the last token, after the issued identity: `column_<pr
 - **Finding the saved choice.** A form shows the saved columns as they are. Each is found by its identity, else by the same issued identity and the same name, else by its name when exactly one column has it. A column that is missing, or whose name is unclear, is named as such, and the form does not stage until the user removes it or corrects the columns. Nothing is put in its place. A column without a saved name is found by its identity only.
 - **Limits.** Names over 80 UTF-8 bytes stay in the session only, because Group, Join and Deduplicate accept tokens of at most 128 bytes. The columns of one step share 4096 bytes. When its names do not fit, the step is saved without any of them, so a name never lowers the number of columns a step can use. Studio says so when the step is saved and in its Properties. After reopening, a run refuses a step that lacks even one name, before any step starts, and its columns must be chosen again.
 
+## Typed Sort and Filter (version 2)
+
+`data.sort@1` and `data.filter@1` compare cells as exact text and stay as they are. In `data.sort@2` and `data.filter@2` each key or rule also says how it reads its column: Text (exact or ignoring case), Number (with its decimal and group sign) or Date (one of the three Parse Date patterns). The step holds this choice. A run never looks at the region of the computer and never guesses. The contract is in `crates/lensweft-editor/src/workflow/typed_table.rs`, the run in `crates/lensweft-runtime/src/runtime_v1/table/typed.rs`.
+
+- **Cells that do not fit.** They are never dropped and never compared as text. Sort puts them after all others, in both directions and in their old order. In Filter a rule is false for such a cell, also "is not"; only "is empty" and "is not empty" look at every cell. The run report counts the empty and the not fitting cells of each key or rule; for "is empty" and "is not empty" every cell fits.
+- **Numbers.** Compared exactly at any length. One leading `-` is allowed. Group signs must be in the right places. Any other sign, a space, a no-break space or a currency does not fit.
+- **Text.** Every cell fits, also an empty one. Ignoring case uses the Unicode default case folding, the same on every computer.
+- **Values of a rule.** Typed in a plain form (`-1234.5`, `2026-01-31`) or taken from a variable: Text for Text, Integer for Number, Date for Date.
+- **Editing.** Only through the live columns, with one Undo. A version 1 step becomes version 2 only when the user applies such an edit. The present Studio forms still make version 1; Studio shows the settings of a version 2 step as text.
+
 ## Target direction (PROPOSED)
 
 The V2.1 direction is modular and additive. These are design intentions, not implemented capability; each needs review, ADR where it changes a boundary, and independent acceptance.

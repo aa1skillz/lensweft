@@ -1,0 +1,248 @@
+//! What a saved Sort or Filter of version 2 does, in words. It is shown and not
+//! changed here: the forms for version 2 do not exist yet.
+use super::saved;
+use crate::studio::*;
+use lensweft_editor::Variable;
+use lensweft_editor::workflow::{
+    column_identity::{ColumnRef, SortDirection},
+    typed_table::{
+        CellCompare, MatchingRows, RuleMatch, RuleOperator, RuleValue, Separator, TypedTableConfig,
+        saved_typed_table,
+    },
+};
+
+const READ_ONLY: Msg = Msg::Source(
+    "This step runs as shown. This version of Studio cannot change it yet.",
+    "Bước này chạy đúng như hiển thị. Phiên bản Studio này chưa sửa được bước.",
+);
+const WRONG_CELLS_SORT: Msg = Msg::Source(
+    "Cells that do not fit the comparison come last, in their old order.",
+    "Ô không khớp kiểu so sánh nằm ở cuối, giữ thứ tự cũ.",
+);
+const WRONG_CELLS_FILTER: Msg = Msg::Source(
+    "A rule is not true for a cell that does not fit its comparison.",
+    "Quy tắc không đúng với ô không khớp kiểu so sánh.",
+);
+
+fn compare_label(compare: CellCompare, locale: Locale) -> String {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let sign = |sign: Separator| match sign {
+        Separator::Dot => ".",
+        Separator::Comma => ",",
+    };
+    match compare {
+        CellCompare::Text { ignore_case: false } => say("text", "văn bản").into(),
+        CellCompare::Text { ignore_case: true } => say(
+            "text, ignoring upper and lower case",
+            "văn bản, không phân biệt chữ hoa và chữ thường",
+        )
+        .into(),
+        CellCompare::Number(format) => {
+            let decimal = sign(format.decimal());
+            let mut label = format!(
+                "{} \"{decimal}\"",
+                say("number, decimal sign", "số, dấu thập phân")
+            );
+            if let Some(group) = format.group() {
+                let group = sign(group);
+                label += &format!(", {} \"{group}\"", say("group sign", "dấu phân nhóm"));
+            }
+            label
+        }
+        CellCompare::Date(pattern) => {
+            format!("{} {}", say("date", "ngày"), pattern.as_str())
+        }
+    }
+}
+
+fn operator_label(operator: RuleOperator, locale: Locale) -> &'static str {
+    use RuleOperator as O;
+    locale.label(match operator {
+        O::Is => Msg::Source("is", "là"),
+        O::IsNot => Msg::Source("is not", "không là"),
+        O::Less => Msg::Source("is less than", "nhỏ hơn"),
+        O::AtMost => Msg::Source("is at most", "không quá"),
+        O::Greater => Msg::Source("is greater than", "lớn hơn"),
+        O::AtLeast => Msg::Source("is at least", "ít nhất là"),
+        O::Between => Msg::Source("is between", "nằm trong khoảng"),
+        O::Contains => Msg::Source("contains", "chứa"),
+        O::StartsWith => Msg::Source("starts with", "bắt đầu bằng"),
+        O::EndsWith => Msg::Source("ends with", "kết thúc bằng"),
+        O::OneOf => Msg::Source("is one of", "là một trong"),
+        O::IsEmpty => Msg::Source("is empty", "trống"),
+        O::IsNotEmpty => Msg::Source("is not empty", "không trống"),
+    })
+}
+
+/// Longer lists of values end with a count, so that one rule stays readable.
+const SHOWN_VALUES: usize = 5;
+
+fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let column = |column: &ColumnRef| match column.saved_name() {
+        Some(name) => name.to_owned(),
+        None => locale.label(saved::MISSING).to_owned(),
+    };
+    let value = |value: &RuleValue| match value {
+        RuleValue::Literal(text) => format!("\"{text}\""),
+        RuleValue::Variable(id) => {
+            let variable = variables.iter().find(|variable| &variable.id == id);
+            let name = variable.map_or(id.as_str(), |variable| &variable.name);
+            format!("{} {name}", say("variable", "biến"))
+        }
+    };
+    match config {
+        TypedTableConfig::Sort(keys) => {
+            let mut lines: Vec<_> = keys
+                .iter()
+                .enumerate()
+                .map(|(n, key)| {
+                    let direction = match key.direction {
+                        SortDirection::Asc => say("ascending", "tăng dần"),
+                        SortDirection::Desc => say("descending", "giảm dần"),
+                    };
+                    let compare = compare_label(key.compare, locale);
+                    format!("{}. {}: {direction}, {compare}", n + 1, column(&key.column))
+                })
+                .collect();
+            lines.push(locale.label(WRONG_CELLS_SORT).into());
+            lines
+        }
+        TypedTableConfig::Filter(condition) => {
+            let head = match (condition.rows, condition.rule_match) {
+                (MatchingRows::Keep, RuleMatch::All) => say(
+                    "Keep rows for which all rules are true",
+                    "Giữ dòng khi mọi quy tắc đều đúng",
+                ),
+                (MatchingRows::Keep, RuleMatch::Any) => say(
+                    "Keep rows for which any rule is true",
+                    "Giữ dòng khi có ít nhất một quy tắc đúng",
+                ),
+                (MatchingRows::Remove, RuleMatch::All) => say(
+                    "Remove rows for which all rules are true",
+                    "Bỏ dòng khi mọi quy tắc đều đúng",
+                ),
+                (MatchingRows::Remove, RuleMatch::Any) => say(
+                    "Remove rows for which any rule is true",
+                    "Bỏ dòng khi có ít nhất một quy tắc đúng",
+                ),
+            };
+            let mut lines = vec![head.to_owned()];
+            for (n, rule) in condition.rules.iter().enumerate() {
+                let operator = operator_label(rule.operator, locale);
+                let mut line = format!("{}. {} {operator}", n + 1, column(&rule.column));
+                let shown: Vec<_> = rule.values.iter().take(SHOWN_VALUES).map(value).collect();
+                if !shown.is_empty() {
+                    let and = if rule.operator == RuleOperator::Between {
+                        say(" and ", " đến ")
+                    } else {
+                        ", "
+                    };
+                    line += &format!(" {}", shown.join(and));
+                }
+                let more = rule.values.len() - shown.len();
+                if more > 0 {
+                    line += &format!(" {} {more}", say("and more:", "và thêm:"));
+                }
+                line += &format!(" ({})", compare_label(rule.compare, locale));
+                lines.push(line);
+            }
+            lines.push(locale.label(WRONG_CELLS_FILTER).into());
+            lines
+        }
+    }
+}
+
+impl Studio {
+    pub(in crate::studio) fn typed_table_summary(
+        &self,
+        draft: &Draft,
+        action: &Action,
+    ) -> Option<AnyElement> {
+        let Action::Catalog(node) = action else {
+            return None;
+        };
+        let config = saved_typed_table(node)?;
+        let lines = lines(&config, draft.document().variables(), self.locale);
+        let line = |text: String| div().whitespace_normal().child(text);
+        let panel = div()
+            .id("typed-table-summary")
+            .debug_selector(|| "typed-table-summary".into())
+            .role(Role::Note)
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_2()
+            .children(lines.into_iter().map(line))
+            .child(line(self.locale.label(READ_ONLY).into()));
+        Some(panel.into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lensweft_editor::workflow::typed_table::{
+        DatePattern, NumberFormat, TypedCondition, TypedRule, TypedSortKey,
+    };
+    use lensweft_editor::{Scalar, Scope};
+
+    #[test]
+    fn a_typed_step_is_told_in_words() {
+        let column = |name: &str| {
+            let token = format!("column_p_0000000000000007:{name}");
+            let table = Id::new("rows").unwrap();
+            ColumnRef::new(table, "p".into(), "s".into(), "r".into(), token).unwrap()
+        };
+        let number = NumberFormat::new(Separator::Comma, Some(Separator::Dot)).unwrap();
+        let sort = TypedTableConfig::Sort(vec![TypedSortKey {
+            column: column("Số tiền"),
+            direction: SortDirection::Desc,
+            compare: CellCompare::Number(number),
+        }]);
+        assert_eq!(
+            lines(&sort, &[], Locale::En)[0],
+            "1. Số tiền: descending, number, decimal sign \",\", group sign \".\""
+        );
+        assert_eq!(
+            lines(&sort, &[], Locale::Vi)[0],
+            "1. Số tiền: giảm dần, số, dấu thập phân \",\", dấu phân nhóm \".\""
+        );
+        let variable = Variable {
+            id: Id::new("since").unwrap(),
+            name: "First day".into(),
+            ty: Scalar::Date,
+            scope: Scope::Input,
+        };
+        let literal = |text: &str| RuleValue::Literal(text.into());
+        let filter = TypedTableConfig::Filter(TypedCondition {
+            rule_match: RuleMatch::Any,
+            rows: MatchingRows::Remove,
+            rules: vec![
+                TypedRule {
+                    column: column("Due"),
+                    compare: CellCompare::Date(DatePattern::new("dd/MM/yyyy").unwrap()),
+                    operator: RuleOperator::Between,
+                    values: vec![
+                        RuleValue::Variable(variable.id.clone()),
+                        literal("2026-12-31"),
+                    ],
+                },
+                TypedRule {
+                    column: column("Town"),
+                    compare: CellCompare::Text { ignore_case: true },
+                    operator: RuleOperator::OneOf,
+                    values: (0..7).map(|n| literal(&n.to_string())).collect(),
+                },
+            ],
+        });
+        assert_eq!(
+            lines(&filter, &[variable], Locale::En)[..3],
+            [
+                "Remove rows for which any rule is true",
+                "1. Due is between variable First day and \"2026-12-31\" (date dd/MM/yyyy)",
+                "2. Town is one of \"0\", \"1\", \"2\", \"3\", \"4\" and more: 2 (text, ignoring upper and lower case)",
+            ]
+        );
+    }
+}

@@ -10,20 +10,20 @@ use super::ColumnRef;
 use crate::workflow::{
     absolute_destination, decode_owned, deduplicate_binding as dedup,
     group_join::{group, join},
-    predicate, read_regular, sort_binding, v1, JsonLiteral, OpenedWorkflow, WorkflowError,
-    MAX_WORKFLOW_BYTES,
+    predicate, read_regular, sort_binding, typed_table, v1, JsonLiteral, OpenedWorkflow,
+    WorkflowError, MAX_WORKFLOW_BYTES,
 };
 use crate::{Action, Bindings, CatalogAction, Id, Input, Node, WorkflowDocument};
 
 /// Explicitly opt into the native table Properties route. This accepts only
-/// exact v1 forms; generic Open retains unsupported actions byte for byte.
+/// exact table forms; generic Open retains unsupported actions byte for byte.
 pub fn open_for_authoring(path: impl AsRef<Path>) -> Result<OpenedWorkflow, WorkflowError> {
     let path = absolute_destination(path.as_ref())?;
     let bytes = read_regular(&path)?;
     decode_owned(bytes, Some(path), true)
 }
 
-/// The same exact v1 forms from pinned bytes, for a run of this revision. The
+/// The same exact table forms from pinned bytes, for a run of this revision. The
 /// column identities stay untrusted: the host must still resolve each one.
 pub fn decode_for_run(bytes: &[u8]) -> Result<OpenedWorkflow, WorkflowError> {
     if bytes.len() > MAX_WORKFLOW_BYTES {
@@ -107,6 +107,11 @@ pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
     }
     let table = variable("table")?;
     let columns: Vec<_> = match node.id {
+        _ if typed_table::is_typed_table(node.id, node.version) => {
+            let config = typed_table::saved_typed_table(node)?;
+            let columns = config.columns().into_iter();
+            columns.map(|(column, _)| column.clone()).collect()
+        }
         sort_binding::SORT_ID => sort_binding::saved_sort_keys(node)?
             .into_iter()
             .map(|k| k.column)
@@ -158,6 +163,7 @@ pub(super) fn reserved_providers(doc: &WorkflowDocument) -> HashSet<String> {
 
 pub(in crate::workflow) fn project(
     id: &str,
+    version: u32,
     inputs: &Map<String, Value>,
     outputs: &Map<String, Value>,
 ) -> Option<Action> {
@@ -179,6 +185,10 @@ pub(in crate::workflow) fn project(
         join::ID => (join::ID, join::join_v1_fields()?.to_vec()),
         _ => return None,
     };
+    // Version 2 has the same fields as version 1 and other literals in them.
+    if version != 1 && !typed_table::is_typed_table(id, version) {
+        return None;
+    }
     let mut bindings = Bindings::default();
     let mut sort_columns = None;
     let mut destinations = HashSet::new();
@@ -210,7 +220,7 @@ pub(in crate::workflow) fn project(
     }
     let node = CatalogAction {
         id,
-        version: 1,
+        version,
         bindings,
         sort_columns,
     };

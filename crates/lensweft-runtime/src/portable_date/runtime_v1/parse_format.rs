@@ -21,14 +21,14 @@ pub fn supports_v1_date_pattern(value: &str) -> bool {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Pattern {
+pub(crate) enum Pattern {
     Iso,
     DayFirst,
     MonthFirst,
 }
 
 impl Pattern {
-    fn token(value: &str) -> Result<Self, Error> {
+    pub(crate) fn token(value: &str) -> Result<Self, Error> {
         match value {
             ISO => Ok(Self::Iso),
             DAY_FIRST => Ok(Self::DayFirst),
@@ -37,7 +37,7 @@ impl Pattern {
         }
     }
 
-    fn parse(self, text: &str) -> Option<Date> {
+    pub(crate) fn parse(self, text: &str) -> Option<Date> {
         let month_first = match self {
             Self::Iso => return Date::from_wire(text),
             Self::DayFirst => false,

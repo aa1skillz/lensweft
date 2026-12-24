@@ -1,0 +1,193 @@
+{
+  "body": [
+    {
+      "action": "data.sort",
+      "id": "one",
+      "inputs": {
+        "columns": {
+          "kind": "literal",
+          "value": {
+            "type": "List",
+            "value": [
+              {
+                "type": "Record",
+                "value": {
+                  "column": {
+                    "type": "Record",
+                    "value": {
+                      "column_id": {
+                        "type": "Text",
+                        "value": "column_session_3_0000000000000003:Số lượng"
+                      },
+                      "provider_id": {
+                        "type": "Text",
+                        "value": "session_3"
+                      },
+                      "schema_id": {
+                        "type": "Text",
+                        "value": "schema_session_3_0000000000000001"
+                      },
+                      "schema_revision": {
+                        "type": "Text",
+                        "value": "revision_session_3_0000000000000002"
+                      },
+                      "table_id": {
+                        "type": "Text",
+                        "value": "orders"
+                      }
+                    }
+                  },
+                  "direction": {
+                    "type": "Text",
+                    "value": "asc"
+                  }
+                }
+              },
+              {
+                "type": "Record",
+                "value": {
+                  "column": {
+                    "type": "Record",
+                    "value": {
+                      "column_id": {
+                        "type": "Text",
+                        "value": "column_session_3_0000000000000004:Ngày"
+                      },
+                      "provider_id": {
+                        "type": "Text",
+                        "value": "session_3"
+                      },
+                      "schema_id": {
+                        "type": "Text",
+                        "value": "schema_session_3_0000000000000001"
+                      },
+                      "schema_revision": {
+                        "type": "Text",
+                        "value": "revision_session_3_0000000000000002"
+                      },
+                      "table_id": {
+                        "type": "Text",
+                        "value": "orders"
+                      }
+                    }
+                  },
+                  "direction": {
+                    "type": "Text",
+                    "value": "asc"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "table": {
+          "id": "orders",
+          "kind": "variable"
+        }
+      },
+      "kind": "action",
+      "outputs": {
+        "table": "first"
+      },
+      "version": 1
+    },
+    {
+      "action": "data.filter",
+      "id": "two",
+      "inputs": {
+        "condition": {
+          "kind": "literal",
+          "value": {
+            "type": "JSON",
+            "value": {
+              "all": [
+                {
+                  "column": {
+                    "column_id": "column_session_3_0000000000000003:Số lượng",
+                    "provider_id": "session_3",
+                    "schema_id": "schema_session_3_0000000000000001",
+                    "schema_revision": "revision_session_3_0000000000000002",
+                    "table_id": "orders"
+                  },
+                  "op": "eq",
+                  "text": "100"
+                },
+                {
+                  "column": {
+                    "column_id": "column_session_3_0000000000000003:Số lượng",
+                    "provider_id": "session_3",
+                    "schema_id": "schema_session_3_0000000000000001",
+                    "schema_revision": "revision_session_3_0000000000000002",
+                    "table_id": "orders"
+                  },
+                  "op": "ne",
+                  "text": "9"
+                },
+                {
+                  "column": {
+                    "column_id": "column_session_3_0000000000000004:Ngày",
+                    "provider_id": "session_3",
+                    "schema_id": "schema_session_3_0000000000000001",
+                    "schema_revision": "revision_session_3_0000000000000002",
+                    "table_id": "orders"
+                  },
+                  "op": "starts_with",
+                  "text": " 1"
+                },
+                {
+                  "column": {
+                    "column_id": "column_session_3_0000000000000004:Ngày",
+                    "provider_id": "session_3",
+                    "schema_id": "schema_session_3_0000000000000001",
+                    "schema_revision": "revision_session_3_0000000000000002",
+                    "table_id": "orders"
+                  },
+                  "op": "contains",
+                  "text": "/2026"
+                }
+              ]
+            }
+          }
+        },
+        "table": {
+          "id": "orders",
+          "kind": "variable"
+        }
+      },
+      "kind": "action",
+      "outputs": {
+        "table": "second"
+      },
+      "version": 1
+    }
+  ],
+  "layout": {
+    "positions": {}
+  },
+  "name": "Names",
+  "resources": [],
+  "revision": 9,
+  "schema_version": 1,
+  "subflows": [],
+  "variables": [
+    {
+      "id": "orders",
+      "name": "orders",
+      "scope": "input",
+      "type": "DataTable"
+    },
+    {
+      "id": "first",
+      "name": "first",
+      "scope": "local",
+      "type": "DataTable"
+    },
+    {
+      "id": "second",
+      "name": "second",
+      "scope": "output",
+      "type": "DataTable"
+    }
+  ],
+  "workflow_id": "work"
+}

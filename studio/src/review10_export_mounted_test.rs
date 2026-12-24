@@ -27,6 +27,7 @@ impl Review10<'_> {
                 refused_column: None,
                 log: Default::default(),
                 business_reason: None,
+                cells: Vec::new(),
                 events: Vec::new(),
                 outputs: vec![(Id::new("table").unwrap(), Value::Table(table))],
             };

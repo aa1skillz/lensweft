@@ -38,7 +38,8 @@ pub use predicate_visit::{
     GroupingSavedStage, GroupingSchemaLease, GroupingStage, GroupingTargets,
     NativeGroupingOperation, NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
     PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget,
-    StagedGrouping, StagedPredicate, StagedSavedGrouping, StagedSavedPredicate,
+    StagedGrouping, StagedPredicate, StagedSavedGrouping, StagedSavedPredicate, StagedTypedTable,
+    TypedTableApplyIssue, TypedTableLease, TypedTableStage, TypedTableTarget, TypedTableVisit,
 };
 mod sort_visit;
 pub use sort_visit::{

@@ -253,6 +253,7 @@ pub struct AuthenticatedSchema<'a> {
 pub struct TextColumnChoice<'a> {
     caption: &'a str,
     reference: ColumnRef,
+    kind: Scalar,
 }
 
 impl<'a> TextColumnChoice<'a> {
@@ -263,18 +264,34 @@ impl<'a> TextColumnChoice<'a> {
     pub fn reference(&self) -> &ColumnRef {
         &self.reference
     }
+
+    pub fn kind(&self) -> Scalar {
+        self.kind
+    }
 }
 
 impl AuthenticatedSchema<'_> {
     /// Available non-null Text choices in the original issuer order.
     pub fn text_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
+        self.column_choices(|kind| kind == Scalar::Text)
+    }
+
+    /// The same for a typed comparison, which can also read whole numbers.
+    pub fn typed_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
+        self.column_choices(|kind| matches!(kind, Scalar::Text | Scalar::Integer))
+    }
+
+    fn column_choices(
+        &self,
+        accepts: impl Fn(Scalar) -> bool,
+    ) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
         if !readable_table(self.document, self.table_id) {
             return Err(ColumnIdentityError::InvalidTable);
         }
         self.verify_column_ids()?;
         self.columns
             .iter()
-            .filter(|column| column.available && column.kind == Scalar::Text && !column.nullable)
+            .filter(|column| column.available && accepts(column.kind) && !column.nullable)
             .map(|column| {
                 Ok(TextColumnChoice {
                     caption: column
@@ -287,6 +304,7 @@ impl AuthenticatedSchema<'_> {
                         self.schema_revision.into(),
                         column.id.to_string(),
                     )?,
+                    kind: column.kind,
                 })
             })
             .collect()
@@ -437,7 +455,26 @@ pub fn verify_text_columns(
     current: Option<&AuthenticatedSchema<'_>>,
     columns: &[ColumnRef],
 ) -> Result<(), ColumnIdentityError> {
-    verify_columns(document, table, current, columns.iter(), false)
+    verify_columns(
+        document,
+        table,
+        current,
+        columns.iter(),
+        false,
+        |_, kind| kind == Scalar::Text,
+    )
+}
+
+/// The same for typed comparisons. `accepts` tells whether the column at this
+/// place may have this kind; the caller checks repeated columns.
+pub(super) fn verify_typed_columns<'a>(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: &AuthenticatedSchema<'_>,
+    columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
+    accepts: impl Fn(usize, Scalar) -> bool,
+) -> Result<(), ColumnIdentityError> {
+    verify_columns(document, table, Some(current), columns, false, accepts)
 }
 
 fn verify_columns<'a>(
@@ -446,6 +483,7 @@ fn verify_columns<'a>(
     current: Option<&AuthenticatedSchema<'_>>,
     columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
     unique_keys: bool,
+    accepts: impl Fn(usize, Scalar) -> bool,
 ) -> Result<(), ColumnIdentityError> {
     if !(1..=MAX_COLUMNS).contains(&columns.len()) {
         return Err(ColumnIdentityError::InvalidCount);
@@ -471,7 +509,7 @@ fn verify_columns<'a>(
     // Validate the provider's schema, never resolving an ambiguous ID.
     current.verify_column_ids()?;
     let mut seen = HashSet::new();
-    for requested in columns {
+    for (index, requested) in columns.enumerate() {
         if unique_keys && !seen.insert(requested.issued()) {
             return Err(ColumnIdentityError::DuplicateKey);
         }
@@ -480,7 +518,7 @@ fn verify_columns<'a>(
             .iter()
             .find(|column| column.available && current.is_column(column, requested))
             .ok_or(ColumnIdentityError::ColumnUnavailable)?;
-        if verified.kind != Scalar::Text || verified.nullable {
+        if !accepts(index, verified.kind) || verified.nullable {
             return Err(ColumnIdentityError::UnsupportedColumn);
         }
     }
@@ -496,7 +534,9 @@ pub fn verify_ordered_text_keys(
     current: Option<&AuthenticatedSchema<'_>>,
     columns: &[ColumnRef],
 ) -> Result<(), ColumnIdentityError> {
-    verify_columns(document, table, current, columns.iter(), true)
+    verify_columns(document, table, current, columns.iter(), true, |_, kind| {
+        kind == Scalar::Text
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -533,6 +573,7 @@ pub fn verify_sort_keys(
         current,
         keys.iter().map(|key| &key.column),
         true,
+        |_, kind| kind == Scalar::Text,
     )
 }
 
@@ -563,11 +604,17 @@ pub fn verify_distinct_writable_tables(
     if first == second {
         return Err(ColumnIdentityError::DestinationCollision);
     }
-    let writable = |scope| matches!(scope, Scope::Local | Scope::Output);
-    if !declared_table(document, first, writable) || !declared_table(document, second, writable) {
+    if !writable_table(document, first) || !writable_table(document, second) {
         return Err(ColumnIdentityError::InvalidDestination);
     }
     Ok(())
+}
+
+/// A declared table that a step may write.
+pub(super) fn writable_table(document: &WorkflowDocument, id: &Id) -> bool {
+    declared_table(document, id, |scope| {
+        matches!(scope, Scope::Local | Scope::Output)
+    })
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use super::{
     text_compare::MemoryTextCompare,
     text_index::TextIndexV1,
     text_transform::TextTransform,
-    Budget, Columns, Failure, Value, MAX_LOG_ENTRY_BYTES,
+    Budget, Columns, Failure, KeyCells, Value, MAX_LOG_ENTRY_BYTES,
 };
 use crate::portable_date::{
     runtime_v1::{
@@ -328,7 +328,7 @@ impl<'a> Operation<'a> {
             Family::Read => Self::Read(ReadOperation::admit(action, |id| {
                 variables.get(id).copied()
             })?),
-            Family::Table => Self::Table(TableOperation::admit(id, node, columns)?),
+            Family::Table => Self::Table(TableOperation::admit((id, version), node, columns)?),
             Family::Date => Self::Date(
                 DateOperation::admit(action, variables)?,
                 destination("date")?,
@@ -450,7 +450,7 @@ impl<'a> Operation<'a> {
         }
     }
 
-    pub(super) fn references(&self) -> Vec<(&'a Id, Scalar)> {
+    pub(super) fn references(&self) -> Vec<(&Id, Scalar)> {
         let mut refs = Vec::new();
         match self {
             Self::Log(message) => {
@@ -467,7 +467,10 @@ impl<'a> Operation<'a> {
             }
             Self::Wait(_) => {}
             Self::Read(a) => refs.extend(a.reference()),
-            Self::Table(a) => refs.extend(a.sources().map(|id| (id, Scalar::DataTable))),
+            Self::Table(a) => {
+                refs.extend(a.sources().map(|id| (id, Scalar::DataTable)));
+                refs.extend(a.rule_variables());
+            }
             Self::SetText(_) => {}
             Self::Set(a) => refs.extend(a.source().map(|id| (id, a.kind()))),
             Self::Extract(a) => refs.extend(a.source_id().map(|id| (id, Scalar::Json))),
@@ -536,6 +539,7 @@ impl<'a> Operation<'a> {
         values: &HashMap<Id, Value>,
         files: &dyn FileHost,
         budget: &Budget<'_>,
+        cells: &mut Vec<KeyCells>,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let text_check = || budget.poll().map_err(TextError::Wait);
         let date_check = || budget.poll().map_err(DateError::Wait);
@@ -560,7 +564,7 @@ impl<'a> Operation<'a> {
                 };
                 return single(a.evaluate(read, files, budget)?);
             }
-            Self::Table(a) => return a.evaluate(values, || budget.check()),
+            Self::Table(a) => return a.evaluate(host, values, cells, || budget.check()),
             Self::SetText(a) => Value::Text(a.evaluate(text_check)?),
             Self::ListText(a) => return single(a.evaluate(host, values, text_check)?),
             Self::Date(a, destination) => {
