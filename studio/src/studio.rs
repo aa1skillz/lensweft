@@ -5478,21 +5478,7 @@ fn button(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 fn button_base(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .focusable()
-        .tab_stop(true)
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(metrics::BUTTON))
-        .flex_none()
-        .rounded(px(metrics::CONTROL_RADIUS))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .cursor_pointer()
-        .focus_visible(move |style| theme.focus_ring(style))
+    ui::parts::action_base(theme, id)
 }
 
 fn toggled(active: bool) -> Toggled {

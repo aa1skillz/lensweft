@@ -111,6 +111,14 @@ impl Theme {
         meaningful_edge: 0x737b77,
     };
 
+    pub fn primary_hover(self) -> u32 {
+        if self.ink == Self::DARK.ink {
+            0xd8ded9
+        } else {
+            PRIMARY_HOVER
+        }
+    }
+
     pub fn tone(self, family: Family) -> Tone {
         let (ink, fill) = match (self.ink == Self::DARK.ink, family) {
             (false, Family::Table) => (0x07665f, 0xdcf0ec),
@@ -718,5 +726,70 @@ mod tests {
         }
         assert_eq!(PRIMARY_TEXT, 0xffffff);
         assert_ne!(PRIMARY_TEXT, Theme::DARK.accent_on);
+    }
+}
+
+#[cfg(test)]
+mod adoption {
+    use std::path::Path;
+
+    // Track the remaining pre-design-system values, including nested modules.
+    // The limits only decrease as screens adopt components.
+    #[test]
+    fn screen_style_budget() {
+        fn walk(dir: &Path, radius: &mut usize, text: &mut usize) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if !path.ends_with("ui") {
+                        walk(&path, radius, text);
+                    }
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("style.rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                for (index, line) in source.lines().enumerate() {
+                    let code = line.split("//").next().unwrap().replace(' ', "");
+                    for suffix in code.split("0x").skip(1) {
+                        let hex = suffix
+                            .chars()
+                            .take_while(|c| c.is_ascii_hexdigit() || *c == '_')
+                            .filter(|c| *c != '_')
+                            .count();
+                        // Filesystem identifiers are not colours.
+                        if matches!(hex, 6 | 8)
+                            && !(path.ends_with("csv_receipt.rs") && code.contains("fstatfs("))
+                        {
+                            panic!(
+                                "{}:{}: move the colour to style.rs",
+                                path.display(),
+                                index + 1
+                            );
+                        }
+                    }
+                    for (needle, count) in [
+                        (".rounded(px(", &mut *radius),
+                        (".text_size(px(", &mut *text),
+                    ] {
+                        *count += code
+                            .split(needle)
+                            .skip(1)
+                            .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                            .count();
+                    }
+                    *radius += code.matches(".rounded_md()").count();
+                }
+            }
+        }
+        let (mut radius, mut text) = (0, 0);
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut radius,
+            &mut text,
+        );
+        assert!(radius <= 4, "{radius} raw radii");
+        assert!(text <= 3, "{text} raw text sizes");
     }
 }
