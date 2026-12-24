@@ -687,7 +687,7 @@ impl Studio {
                             .aria_label(search)
                             .aria_keyshortcuts("Control+K")
                             .tooltip(tip(theme, &format!("{search} Ctrl+K")))
-                            .child(Icon::Lookup.glyph(theme.ink))
+                            .child(Icon::Search.glyph(theme.ink))
                             .on_click(|_, w, c| w.dispatch_action(Box::new(SearchCommands), c)),
                     )
                     .when(self.document.editable().is_some(), |tools| {

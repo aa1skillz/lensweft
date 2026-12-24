@@ -315,6 +315,7 @@ pub enum Icon {
     Toggle,
     More,
     Mark,
+    Search,
 }
 
 impl Icon {
@@ -411,6 +412,8 @@ impl Icon {
             Self::Toggle => "toggle.svg",
             Self::More => "ellipsis.svg",
             Self::Mark => "mark.svg",
+            // Lucide, from the pinned gpui-kit-assets.
+            Self::Search => "search.svg",
         }
     }
 
@@ -545,6 +548,7 @@ assets!(
     "toggle.svg",
     "ellipsis.svg",
     "mark.svg",
+    "search.svg",
 );
 
 #[cfg(test)]

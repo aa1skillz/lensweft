@@ -2437,6 +2437,8 @@ impl Studio {
                             .child(
                                 div()
                                     .relative()
+                                    .flex()
+                                    .flex_col()
                                     .flex_1()
                                     .min_h_0()
                                     .min_w_0()

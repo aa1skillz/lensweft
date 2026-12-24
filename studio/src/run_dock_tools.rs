@@ -299,6 +299,7 @@ impl Studio {
         Some(
             div()
                 .id("run-dock-tools")
+                .rounded_t(px(metrics::DIALOG_RADIUS))
                 .debug_selector(|| "run-dock-tools".into())
                 .flex()
                 .flex_none()
