@@ -1250,11 +1250,38 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
             "A file in this folder has a name that is not valid text, so the list would be incomplete. Rename that file, then try again.",
             "Một tệp trong thư mục có tên không phải văn bản hợp lệ nên danh sách sẽ bị thiếu. Hãy đổi tên tệp đó rồi thử lại.",
         ),
+        ReadError::InvalidEncoding { byte } => {
+            let position = locale.quantity(byte + 1);
+            return match locale {
+                Locale::En => format!(
+                    "The text cannot be read at byte {position}. Check the Encoding setting."
+                ),
+                Locale::Vi => {
+                    format!("Không thể đọc văn bản tại byte {position}. Hãy kiểm tra mục Bảng mã.")
+                }
+            };
+        }
+        ReadError::EncodingMark => label(
+            locale,
+            "The file’s byte-order mark does not match the selected encoding, or is missing from a UTF-16 file. Check the Encoding setting.",
+            "Dấu thứ tự byte không khớp với bảng mã đã chọn hoặc bị thiếu trong tệp UTF-16. Hãy kiểm tra mục Bảng mã.",
+        ),
         ReadError::InvalidUtf8 => label(
             locale,
             "The file is not UTF-8 text. Save it as UTF-8, then try again.",
             "Tệp không phải văn bản UTF-8. Hãy lưu lại dạng UTF-8 rồi thử lại.",
         ),
+        ReadError::CsvDelimiter(delimiter) => {
+            let suggested = super::file_form::csv_delimiter_label(delimiter, locale);
+            return match locale {
+                Locale::En => format!(
+                    "A comma makes one column of this file. Choose {suggested} in Delimiter and run again. If one column is right, choose Comma there."
+                ),
+                Locale::Vi => format!(
+                    "Dấu phẩy chỉ tạo một cột từ tệp này. Hãy chọn {suggested} trong mục Dấu phân cách rồi chạy lại. Nếu một cột là đúng, hãy chọn dấu phẩy ở đó."
+                ),
+            };
+        }
         ReadError::InvalidCsv => label(
             locale,
             "The file is not a valid CSV table. Check for repeated or empty column names, unclosed quotes and rows of a different length.",
@@ -1302,6 +1329,12 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
     let number = |value: u64| locale.quantity(usize::try_from(value).unwrap_or(usize::MAX));
     let (found, limit) = (number(excess.found), number(excess.limit));
     match (excess.what, locale) {
+        (Quantity::DecodedBytes, Locale::En) => format!(
+            "The decoded text has {found} bytes. This step reads at most {limit}. Split the file into smaller ones."
+        ),
+        (Quantity::DecodedBytes, Locale::Vi) => format!(
+            "Văn bản sau giải mã có {found} byte. Bước này đọc tối đa {limit} byte. Hãy chia thành các tệp nhỏ hơn."
+        ),
         (Quantity::FileBytes, Locale::En) => format!(
             "The file has {found} bytes. This step reads at most {limit}. Split the file into smaller ones."
         ),
@@ -1362,13 +1395,13 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::UnsupportedOption("encoding") => label(
             locale,
-            "Set Encoding to utf-8. This version reads no other encoding.",
-            "Đặt Encoding là utf-8. Phiên bản này chưa đọc bảng mã khác.",
+            "Choose one of the listed encodings in Encoding. This version reads no other.",
+            "Hãy chọn một bảng mã có trong mục Bảng mã. Phiên bản này chưa đọc bảng mã khác.",
         ),
         Failure::UnsupportedOption("delimiter") => label(
             locale,
-            "Set Delimiter to a comma. This version reads no other delimiter.",
-            "Đặt Delimiter là dấu phẩy. Phiên bản này chưa đọc dấu phân cách khác.",
+            "Choose one of the listed delimiters in Delimiter. This version reads no other.",
+            "Hãy chọn một dấu có trong mục Dấu phân cách. Phiên bản này chưa đọc dấu phân cách khác.",
         ),
         Failure::UnsupportedOption("sheet") => label(
             locale,

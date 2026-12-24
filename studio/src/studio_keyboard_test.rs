@@ -1692,17 +1692,16 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     let before = draft(studio, cx).document().clone();
     window.focus(&studio.read(cx).library_search.focus_handle(cx), cx);
     press(window, cx, &["ctrl-a", "c", "s", "v", "enter"]);
-    // All three inputs have both literal and variable controls, and the
-    // path has its file dialog. Check both
-    // ends of the scroll area before changing any bindings.
+    // The path has a literal, its file dialog and a variable control; the
+    // delimiter and the encoding are one choice each. Check both ends of the scroll area before changing any bindings.
     for (key, field) in [("tab", 3), ("shift-tab", 0)] {
-        press(window, cx, &[key; 7]);
+        press(window, cx, &[key; 5]);
         window.refresh();
         window.draw(cx).clear(cx);
         let super::Phase::Bindings(form) = &studio.read(cx).picker.as_ref().unwrap().phase else {
             panic!()
         };
-        assert!(form.controls(cx)[if field == 3 { 7 } else { 0 }].is_focused(window));
+        assert!(form.controls(cx)[if field == 3 { 5 } else { 0 }].is_focused(window));
         let viewport = form.scroll.bounds();
         let bounds = form.scroll.bounds_for_item(field + 2).unwrap();
         let y = form.scroll.offset().y;
@@ -1711,12 +1710,12 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
             "{field} {bounds:?} at {y:?} outside {viewport:?}"
         );
     }
-    // Choose the path input, set literal delimiter, select encoding input.
+    // Choose the path input, then the semicolon and UTF-16.
     press(
         window,
         cx,
         &[
-            "tab", "tab", "space", "tab", ";", "tab", "tab", "tab", "space", "tab",
+            "tab", "tab", "space", "tab", "space", "space", "tab", "space", "space", "tab",
         ],
     );
     // Skip the local table in favor of the identically named output.
@@ -1752,10 +1751,7 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         Input::Variable(Id::new("path_in").unwrap())
     );
     assert_eq!(bindings.inputs["delimiter"], Input::Text(";".into()));
-    assert_eq!(
-        bindings.inputs["encoding"],
-        Input::Variable(Id::new("encoding_in").unwrap())
-    );
+    assert_eq!(bindings.inputs["encoding"], Input::Text("utf-16".into()));
     assert_eq!(bindings.outputs["table"].as_str(), "output_rows");
     let lensweft_editor::workflow::OpenedWorkflow::Editable(reopened) =
         lensweft_editor::workflow::decode(&d.workflow_bytes()).unwrap()

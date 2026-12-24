@@ -595,6 +595,24 @@ impl LiteralEditor {
         }
     }
 
+    pub(super) fn new_csv_path(
+        field: &Field,
+        prior: Option<&Input>,
+        theme: Theme,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let kind = LiteralKind::FilePath;
+        let value = kind.seed(prior);
+        let name = label(field, locale);
+        Self {
+            kind,
+            preserve_empty: false,
+            input: cx.new(|cx| TextInput::file_path(theme, &value, name, window, cx)),
+        }
+    }
+
     /// Preserve an already-authored Write Text target as opaque text; no chooser.
     pub(super) fn new_saved_file_write_text_path(
         field: &Field,

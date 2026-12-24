@@ -12625,7 +12625,6 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
     let (studio, cx) = setup(cx);
     cx.simulate_accessibility_activation();
     let long = format!("encoding_{}", "x".repeat(80));
-    let escaped = "\"".repeat(48);
     let text = |value: &str| json!({"kind":"literal","value":{"type":"Text","value":value}});
     let reference = |id: &str| json!({"kind":"variable","id":id});
     let (key, selector, locale, delimiter, encoding, oversized_wire, oversized, fitting) =
@@ -12645,11 +12644,11 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
                 "delimiter",
                 "file-edit-1",
                 Locale::En,
-                text("A"),
+                text(","),
                 text("utf-8"),
-                text(&escaped),
-                Input::Text(escaped.clone()),
-                text("B"),
+                text("\t"),
+                Input::Text("\t".into()),
+                text("|"),
             )
         };
     let mut seed = json!({
@@ -12669,7 +12668,9 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
             "outputs":{"table":"rows"}}]
     });
     let overhead = serde_json::to_vec(&seed).unwrap().len();
-    seed["layout"]["groups"][0]["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - overhead - 2));
+    let raw_slack = if reference_mode { 2 } else { 0 };
+    seed["layout"]["groups"][0]["name"] =
+        json!("n".repeat(MAX_WORKFLOW_BYTES - overhead - raw_slack));
     let mut overflow = seed.clone();
     overflow["revision"] = json!(8);
     overflow["body"][0]["inputs"][key] = oversized_wire;
@@ -12682,7 +12683,10 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
     };
     let original = draft.to_bytes().unwrap();
     let original_history = draft.editor().history_state();
-    assert_eq!(original.len(), MAX_WORKFLOW_BYTES - 1);
+    assert_eq!(
+        original.len(),
+        MAX_WORKFLOW_BYTES - usize::from(reference_mode)
+    );
     // Stock and candidate must both contain D118. Use the
     // actual encoder and same ID/literal independently of which UI is mounted.
     assert_eq!(
@@ -12731,31 +12735,31 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
             ),
             (&FieldRole::Input, key, &FieldType::Text, false)
         );
-        assert_eq!(
-            row.choices
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>(),
-            ["enc_a", long.as_str(), "enc_b"]
-        );
-        let focus = if reference_mode {
+        if reference_mode {
+            assert_eq!(
+                row.choices
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+                ["enc_a", long.as_str(), "enc_b"]
+            );
             assert_eq!(row.selected().unwrap().0.as_str(), "enc_a");
             assert!(
                 row.variable_focus().is_none(),
                 "existing generic reference control"
             );
-            row.focus.clone()
         } else {
-            row.literal().unwrap().focus_handle(app)
-        };
+            assert!(row.choices.is_empty() && row.literal().is_none());
+            assert_eq!(row.option(), Some(","));
+        }
+        let focus = row.focus.clone();
         assert!(focus.is_rendered(w));
         w.focus(&focus, app);
     });
     if reference_mode {
         cx.simulate_keystrokes("space");
     } else {
-        cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_input(&escaped);
+        cx.simulate_keystrokes("space space");
     }
     cx.run_until_parked();
     assert!(snapshot(&studio, cx) == before);
@@ -12779,17 +12783,11 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
             assert_eq!(row.selected().unwrap().0.as_str(), long);
             assert!(row.focus.is_focused(w), "retry stays on the live Text declaration chooser");
         } else {
-            let input = row.literal().unwrap();
-            assert_eq!(input.read(app).value(), escaped);
-            assert!(input.focus_handle(app).is_focused(w), "retry stays in the same literal Text input");
+            assert_eq!(row.option(), Some("\t"));
+            assert!(row.focus.is_focused(w), "retry stays on the same fixed choice");
         }
     });
-    if reference_mode {
-        cx.simulate_keystrokes("space");
-    } else {
-        cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_input("B");
-    }
+    cx.simulate_keystrokes("space");
     cx.run_until_parked();
     assert!(snapshot(&studio, cx) == before);
     click(cx, "commit-insert");
@@ -16294,7 +16292,15 @@ fn saved_csv_read_encoding_search_keeps_the_existing_optional_field_lifecycle(
     mount(cx, Locale::En, &seed);
     let omitted = snapshot(&studio, cx);
     click(cx, opener);
-    selection(cx, None);
+    studio.read_with(cx, |s, _| {
+        let row = &binding_form(s).rows[0];
+        assert_eq!(row.index, 0, "the omitted option shows its default");
+        assert_eq!(row.options, CsvReadOption::Encoding.ids());
+        assert!(
+            row.literal().is_none(),
+            "the now-unbound field offers fixed choices"
+        );
+    });
     assert!(cx.debug_bounds("binding-source-filter").is_none());
     click(cx, "commit-insert");
     assert_eq!(snapshot(&studio, cx), omitted);
@@ -16487,7 +16493,9 @@ fn saved_csv_read_delimiter_search_preserves_tab_and_the_other_fields(cx: &mut T
                       "delimiter":text("\t"),"encoding":text("utf-8")},
             "outputs":{"table":"rows"}}]
     });
-    let authored_bytes = serde_json::to_vec(&seed).unwrap();
+    let mut legacy = seed.clone();
+    legacy["body"][0]["inputs"]["delimiter"] = json!({"kind":"variable","id":"delimiter_a"});
+    let authored_bytes = serde_json::to_vec(&legacy).unwrap();
     let OpenedWorkflow::Editable(mut editor_control) = decode(&authored_bytes).unwrap() else {
         panic!("existing authoring-only CSV profile");
     };
@@ -16536,12 +16544,27 @@ fn saved_csv_read_delimiter_search_preserves_tab_and_the_other_fields(cx: &mut T
         cx.run_until_parked();
         select(cx, 0);
     };
-    mount(cx, Locale::Vi, &seed);
-    let before = snapshot(&studio, cx);
     let delimiter = "file-edit-1";
+    mount(cx, Locale::Vi, &seed);
+    let literal_tab = snapshot(&studio, cx);
+    click(cx, delimiter);
+    studio.read_with(cx, |s, _| {
+        let row = &binding_form(s).rows[0];
+        assert_eq!(row.option(), Some("\t"));
+        assert!(row.choices.is_empty() && row.literal().is_none());
+    });
+    click(cx, "commit-insert");
+    assert_eq!(
+        snapshot(&studio, cx),
+        literal_tab,
+        "unchanged literal TAB is still a no-op"
+    );
+
+    mount(cx, Locale::Vi, &legacy);
+    let before = snapshot(&studio, cx);
     let alternate = "binding-source-match-delimiter_b";
     let selection = |cx: &mut VisualTestContext, expected: Option<&str>| {
-        studio.read_with(cx, |s, app| {
+        studio.read_with(cx, |s, _| {
             let form = binding_form(s);
             let [row] = form.rows.as_slice() else {
                 panic!("one directed saved Delimiter field");
@@ -16567,18 +16590,10 @@ fn saved_csv_read_delimiter_search_preserves_tab_and_the_other_fields(cx: &mut T
             );
             assert_ne!(row.choices[0].1, row.choices[1].1);
             assert_eq!(row.selected().map(|(id, _)| id.as_str()), expected);
-            if expected.is_none() {
-                assert_eq!(row.literal().unwrap().read(app).value(), "\t");
-            }
         });
     };
     let search = |cx: &mut VisualTestContext| {
         click(cx, delimiter);
-        selection(cx, None);
-        assert!(cx.debug_bounds("binding-source-filter").is_none());
-        focus_csv_write_row(&studio, cx, 0);
-        cx.simulate_keystrokes("space");
-        cx.run_until_parked();
         selection(cx, Some("delimiter_a"));
         assert!(
             cx.debug_bounds("binding-source-filter").is_some(),
@@ -16636,20 +16651,6 @@ fn saved_csv_read_delimiter_search_preserves_tab_and_the_other_fields(cx: &mut T
 
     search(cx);
     click(cx, alternate);
-    focus_csv_write_row(&studio, cx, 0);
-    cx.simulate_keystrokes("space");
-    cx.run_until_parked();
-    selection(cx, None);
-    assert!(cx.debug_bounds("binding-source-filter").is_none());
-    click(cx, "commit-insert");
-    assert_eq!(
-        snapshot(&studio, cx),
-        before,
-        "unchanged literal TAB is still a no-op"
-    );
-
-    search(cx);
-    click(cx, alternate);
     selection(cx, Some("delimiter_b"));
     click(cx, "commit-insert");
     let mut expected = before.0.clone();
@@ -16673,7 +16674,7 @@ fn saved_csv_read_delimiter_search_preserves_tab_and_the_other_fields(cx: &mut T
     undone["revision"] = json!(9);
     assert_eq!(snapshot(&studio, cx), (undone, before.1));
     click(cx, delimiter);
-    selection(cx, None);
+    selection(cx, Some("delimiter_a"));
     click(cx, "cancel-insert");
 
     mount(cx, Locale::En, &expected);
@@ -20105,7 +20106,7 @@ fn saved_csv_read_optional_presence_fixture(
         assert_eq!((&before.0, before.1), (&imported, 0));
         assert!(cx.debug_bounds("edit-all-fields").is_some());
         click(cx, opener);
-        studio.read_with(cx, |s, app| {
+        studio.read_with(cx, |s, _| {
             let form = binding_form(s);
             let [row] = form.rows.as_slice() else {
                 panic!("one exact saved optional field");
@@ -20121,29 +20122,33 @@ fn saved_csv_read_optional_presence_fixture(
                 ),
                 (&FieldRole::Input, option, &FieldType::Text, false)
             );
-            assert_eq!(
-                row.choices
-                    .iter()
-                    .map(|(id, _)| id.as_str())
-                    .collect::<Vec<_>>(),
-                ["text_a", "text_b"]
-            );
             assert!(row.new_local.is_none());
+            assert!(row.literal().is_none());
             if deliberate_clear {
-                assert_eq!(row.selected().unwrap().0.as_str(), "text_b");
-                assert!(row.literal().is_none());
-            } else {
-                assert!(row.selected().is_none());
                 assert_eq!(
-                    row.literal()
-                        .expect("existing blank field")
-                        .read(app)
-                        .value(),
-                    ""
+                    row.choices
+                        .iter()
+                        .map(|(id, _)| id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["text_a", "text_b"]
                 );
+                assert_eq!(row.selected().unwrap().0.as_str(), "text_b");
+            } else {
+                assert!(row.selected().is_none() && row.choices.is_empty());
+                let choices = CsvReadOption::exact(row.field).unwrap();
+                assert_eq!(row.options, choices.ids());
+                if preserve_imported {
+                    assert_eq!(row.read_choice_original, Some(Input::Text(String::new())));
+                    assert_eq!(
+                        row.index,
+                        row.options.len() + 1,
+                        "an imported empty ID remains present"
+                    );
+                } else {
+                    assert_eq!(row.index, 0, "omission selects the default");
+                }
             }
         });
-
         if deliberate_clear {
             // Exercise the established CSV saved Single Value/empty position
             // after an explicit reference. This is deliberately different
