@@ -48,8 +48,11 @@ const TABLE_STEPS: [&str; 6] = [
 
 /// Whether this step of version 2 has a form. The others only show what they do.
 pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
-    matches!(saved_typed_table(node), Some(TypedTableConfig::Filter(_)))
-        || saved_typed_join(node).is_some()
+    let table = saved_typed_table(node);
+    matches!(
+        table,
+        Some(TypedTableConfig::Filter(_) | TypedTableConfig::Sort(_))
+    ) || saved_typed_join(node).is_some()
 }
 
 /// A saved table step and the names of the inputs that hold its tables.
@@ -414,7 +417,6 @@ impl Studio {
                 };
                 match action.id() {
                     "data.join" => s.reopen_join(node, w, c),
-                    "data.sort" => s.reopen_sort(node, w, c),
                     "data.group" | "data.deduplicate" => s.reopen_grouping(action.id(), node, w, c),
                     _ => s.reopen_predicate(action.id(), node, w, c),
                 }

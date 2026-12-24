@@ -282,10 +282,21 @@ impl Preview {
 impl Kind {
     /// The settings to try for the rows beside the form. The first ones of a
     /// Filter let every row pass, so there are rows before there is a rule.
-    fn tries(&self, locale: Locale, cx: &App) -> Result<Vec<Config>, Msg> {
+    /// A saved step can only be tried as what it is, so until its settings are
+    /// finished it says what is missing.
+    fn tries(&self, saved: bool, locale: Locale, cx: &App) -> Result<Vec<Config>, &'static str> {
+        let say = |words: Msg| locale.label(words);
+        let one = |table: &OneTable, now: Result<_, Problem>| match now {
+            Ok(now) => Ok(vec![Config::Table(now)]),
+            Err(problem) if saved => Err(problem.words),
+            // The rows as they come in.
+            Err(_) => Ok(vec![Config::Table(
+                table.every_row().ok_or_else(|| say(NO_ROWS))?,
+            )]),
+        };
         match self {
             Self::Filter(filter) => {
-                let every = filter.every_row().ok_or(NO_ROWS)?;
+                let every = filter.table.every_row().ok_or_else(|| say(NO_ROWS))?;
                 let mut tries = vec![Config::Table(every)];
                 if let Ok(now) = filter.config(locale, cx) {
                     let gone = Filter::turned_around(&now);
@@ -294,10 +305,11 @@ impl Kind {
                 }
                 Ok(tries)
             }
+            Self::Sort(sort) => one(&sort.table, sort.config(locale)),
             Self::Join(join) => match join.config(locale) {
                 Ok(now) => Ok(vec![Config::Join(now)]),
-                Err(problem) if problem.at == Spot::Columns => Err(join::SAME_NAME),
-                Err(_) => Err(join::CHOOSE_PAIR),
+                Err(problem) if problem.at == Spot::Columns => Err(say(join::SAME_NAME)),
+                Err(_) => Err(say(join::CHOOSE_PAIR)),
             },
         }
     }
@@ -316,10 +328,12 @@ impl Kind {
         }
     }
 
-    /// The rows as the user sees them.
-    fn shown(&self, made: Made, locale: Locale, view: View<'_>) -> Shown {
+    /// The rows as the user sees them. Until the settings are `set`, those are
+    /// the rows that come in.
+    fn shown(&self, made: Made, set: bool, locale: Locale, view: View<'_>) -> Shown {
         match self {
             Self::Filter(_) => filter_rows(made, locale, view),
+            Self::Sort(_) => sorted_rows(set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
         }
     }
@@ -369,6 +383,63 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
         piles,
         every: (!sorted).then(|| view(every, None)),
         notes: Vec::new(),
+    }
+}
+
+/// Every row in its new place, or as it comes in while there is no order yet.
+fn sorted_rows(sorted: bool, made: Made, locale: Locale, view: View<'_>) -> Shown {
+    let table = &made.tables[0][0];
+    let one = table.rows().len() == 1;
+    let total = locale.quantity(table.rows().len());
+    let mut notes = Vec::new();
+    let keys = made.cells.iter().flat_map(|step| &step.keys);
+    for (at, one) in keys.enumerate() {
+        let count = one.unfit + one.empty;
+        // Every cell is a text, also one with nothing in it.
+        let is_text = matches!(one.compare, CellCompare::Text { .. });
+        if !sorted || is_text || count == 0 {
+            continue;
+        }
+        let count = locale.quantity(count as usize);
+        let name = run_results::readable(&one.column);
+        let how = rules::reading_words(one.compare, locale);
+        // A later column only gives the order of rows that agree before it.
+        let last = locale.label(match at {
+            0 => Msg::Source("come last", "đứng cuối"),
+            _ => Msg::Source(
+                "come last among those that agree in the columns before",
+                "đứng cuối trong số các hàng giống nhau ở những cột trước",
+            ),
+        });
+        notes.push(match (locale, one.unfit) {
+            (Locale::En, 0) => format!("Rows with nothing in {name} {last}: {count}."),
+            (Locale::En, _) => {
+                format!("Rows whose {name} cannot be read {how} {last}: {count}.")
+            }
+            (Locale::Vi, 0) => format!("Hàng không có gì ở {name} {last}: {count}."),
+            (Locale::Vi, _) => {
+                format!("Hàng có {name} không đọc được {how} {last}: {count}.")
+            }
+        });
+    }
+    Shown {
+        total: match (sorted, locale) {
+            (true, Locale::En) if one => "1 row in the new order".to_owned(),
+            (false, _) => rows_in(table.rows().len(), locale),
+            (true, Locale::En) => format!("{total} rows in the new order"),
+            (true, Locale::Vi) => format!("{total} hàng theo thứ tự mới"),
+        },
+        piles: Vec::new(),
+        every: Some(view(table, None)),
+        notes: notes.into_iter().map(SharedString::from).collect(),
+    }
+}
+
+fn rows_in(count: usize, locale: Locale) -> String {
+    match (locale, count) {
+        (Locale::En, 1) => "1 row comes in".to_owned(),
+        (Locale::En, _) => format!("{} rows come in", locale.quantity(count)),
+        (Locale::Vi, _) => format!("{} hàng đi vào", locale.quantity(count)),
     }
 }
 
@@ -617,7 +688,11 @@ impl Studio {
     fn preview_wires(&self, form: &TableForm, cx: &App) -> Result<Wires, SharedString> {
         let locale = form.offer.locale;
         let say = |words: Msg| SharedString::from(locale.label(words));
-        let tries = form.kind.tries(locale, cx).map_err(say)?;
+        let saved = self
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.saved_table.is_some());
+        let tries = form.kind.tries(saved, locale, cx)?;
         let draft = self.document.editable().ok_or_else(|| say(NO_ROWS))?;
         // A name is not finished yet perhaps, and the rows do not need it.
         let mut declare = Vec::new();
@@ -695,11 +770,12 @@ impl Studio {
                 (state, None)
             }
             Ending::Made(made) => {
+                let set = form.kind.config(locale, cx).is_ok();
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
                     RowsView::new(table.clone(), rows, locale, window, cx)
                 };
                 let rounds = made.rounds;
-                let mut shown = form.kind.shown(made, locale, &mut view);
+                let mut shown = form.kind.shown(made, set, locale, &mut view);
                 if asked_later {
                     shown.notes.push(locale.label(ASKED_LATER).into());
                 }

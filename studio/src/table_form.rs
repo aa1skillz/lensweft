@@ -1,7 +1,7 @@
 //! The form of a step that works on tables: a heading, the settings, the rows
 //! that the step would give, and the buttons. It opens for a new step and for
 //! one that is there, and the workflow changes once, when Apply is pressed.
-//! What each step asks is in its own file: `filter.rs`, `join.rs`.
+//! What each step asks is in its own file: `filter.rs`, `sort.rs`, `join.rs`.
 use super::*;
 use crate::catalog::Msg;
 use gpui::Subscription;
@@ -12,8 +12,8 @@ use lensweft_editor::{
         column_identity::{
             ColumnRef,
             authoring_provider::{
-                StagedTypedJoin, StagedTypedTable, StagedWire, TypedJoinStage, TypedTableStage,
-                TypedTableTarget,
+                StagedTypedJoin, StagedTypedTable, StagedWire, TypedJoinStage,
+                TypedTableApplyIssue, TypedTableStage, TypedTableTarget,
             },
         },
     },
@@ -25,6 +25,8 @@ use tabular_authoring::saved::{STALE, column_label};
 mod filter;
 #[path = "table_form/join.rs"]
 mod join;
+#[path = "table_form/one_table.rs"]
+mod one_table;
 #[cfg(test)]
 #[path = "table_form/presses.rs"]
 pub(super) mod presses;
@@ -32,6 +34,8 @@ pub(super) mod presses;
 mod preview;
 #[path = "table_form/rules.rs"]
 mod rules;
+#[path = "table_form/sort.rs"]
+mod sort;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "table_form/tests.rs"]
 mod tests;
@@ -40,9 +44,11 @@ mod view;
 use filter::Filter;
 use join::Join;
 pub(super) use join::PairPart;
+use one_table::OneTable;
 use preview::Preview;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
+use sort::Sort;
 use view::REMOVE;
 
 const CHOOSE_COLUMN: Msg = Msg::Source("Choose a column", "Chọn cột");
@@ -64,7 +70,7 @@ const RESULT_GONE: Msg = Msg::Source(
 /// The one list that is open in the form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Open {
-    /// The part of the rule with this key.
+    /// The part of the rule or the sort key with this key.
     Rule(usize, Part),
     /// The part of the pair of columns with this key.
     Pair(usize, PairPart),
@@ -78,7 +84,7 @@ pub(super) enum Open {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Spot {
     Form,
-    /// The rule or the pair at this place.
+    /// The rule, the sort key or the pair at this place.
     Item(usize),
     /// The columns to add.
     Columns,
@@ -94,6 +100,7 @@ struct Problem {
 /// The step that the form is for, with its own settings.
 enum Kind {
     Filter(Box<Filter>),
+    Sort(Box<Sort>),
     Join(Box<Join>),
 }
 
@@ -134,6 +141,7 @@ impl Kind {
     fn action(&self) -> &'static str {
         match self {
             Self::Filter(_) => "data.filter",
+            Self::Sort(_) => "data.sort",
             Self::Join(_) => "data.join",
         }
     }
@@ -141,6 +149,7 @@ impl Kind {
     fn name(&self) -> Msg {
         match self {
             Self::Filter(_) => Msg::Source("Filter rows", "Lọc hàng"),
+            Self::Sort(_) => sort::NAME,
             Self::Join(_) => join::NAME,
         }
     }
@@ -148,6 +157,7 @@ impl Kind {
     fn gives(&self) -> &'static [Gives] {
         match self {
             Self::Filter(_) => &filter::GIVES,
+            Self::Sort(_) => &sort::GIVES,
             Self::Join(_) => &join::GIVES,
         }
     }
@@ -156,6 +166,7 @@ impl Kind {
     fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         match self {
             Self::Filter(filter) => filter.blocks(cx),
+            Self::Sort(sort) => sort.blocks(),
             Self::Join(join) => join.blocks(),
         }
     }
@@ -163,7 +174,7 @@ impl Kind {
     fn is_composing(&self, cx: &App) -> bool {
         match self {
             Self::Filter(filter) => filter.is_composing(cx),
-            Self::Join(_) => false,
+            Self::Sort(_) | Self::Join(_) => false,
         }
     }
 
@@ -171,6 +182,7 @@ impl Kind {
     fn config(&self, locale: Locale, cx: &App) -> Result<Config, Problem> {
         match self {
             Self::Filter(filter) => filter.config(locale, cx).map(Config::Table),
+            Self::Sort(sort) => sort.config(locale).map(Config::Table),
             Self::Join(join) => join.config(locale).map(Config::Join),
         }
     }
@@ -179,7 +191,26 @@ impl Kind {
     fn wrong_part(&self, at: usize, cx: &App) -> Option<FocusHandle> {
         match self {
             Self::Filter(filter) => filter.wrong_part(at, cx),
+            Self::Sort(sort) => sort.wrong_part(at),
             Self::Join(join) => join.wrong_part(at),
+        }
+    }
+
+    /// The table of a step that reads only one.
+    fn one_table(&self) -> Option<&OneTable> {
+        match self {
+            Self::Filter(filter) => Some(&filter.table),
+            Self::Sort(sort) => Some(&sort.table),
+            Self::Join(_) => None,
+        }
+    }
+
+    /// Why the program did not take the settings.
+    fn refused(&self, issue: TypedTableApplyIssue, locale: Locale) -> Problem {
+        match self {
+            Self::Filter(filter) => filter.refused(issue, locale),
+            Self::Sort(sort) => sort.refused(issue, locale),
+            Self::Join(_) => Problem::form(STALE, locale),
         }
     }
 }
@@ -231,35 +262,46 @@ impl TableForm {
     fn filter(&self) -> Option<&Filter> {
         match &self.kind {
             Kind::Filter(filter) => Some(filter),
-            Kind::Join(_) => None,
+            _ => None,
         }
     }
 
     fn filter_mut(&mut self) -> Option<&mut Filter> {
         match &mut self.kind {
             Kind::Filter(filter) => Some(filter),
-            Kind::Join(_) => None,
+            _ => None,
+        }
+    }
+
+    fn sort_mut(&mut self) -> Option<&mut Sort> {
+        match &mut self.kind {
+            Kind::Sort(sort) => Some(sort),
+            _ => None,
         }
     }
 
     fn join(&self) -> Option<&Join> {
         match &self.kind {
             Kind::Join(join) => Some(join),
-            Kind::Filter(_) => None,
+            _ => None,
         }
     }
 
     fn join_mut(&mut self) -> Option<&mut Join> {
         match &mut self.kind {
             Kind::Join(join) => Some(join),
-            Kind::Filter(_) => None,
+            _ => None,
         }
     }
 
     /// The field that a list belongs to.
     fn field_focus(&self, place: Open) -> Option<FocusHandle> {
         match place {
-            Open::Rule(key, part) => self.filter()?.part_focus(key, part),
+            Open::Rule(key, part) => match &self.kind {
+                Kind::Filter(filter) => filter.part_focus(key, part),
+                Kind::Sort(sort) => sort.part_focus(key, part),
+                Kind::Join(_) => None,
+            },
             Open::Pair(key, part) => self.join()?.part_focus(key, part),
             Open::Source(at) => self.join()?.source_focus(at),
             Open::Result(at) => Some(self.result.get(at)?.focus.clone()),
@@ -300,8 +342,8 @@ impl Studio {
         };
         let locale = offer.locale;
         let sources = match &kind {
-            Kind::Filter(_) => vec![offer.table.clone()],
             Kind::Join(join) => join.sources().map(Clone::clone).to_vec(),
+            _ => vec![offer.table.clone()],
         };
         let results = predicate_picker::result_tables(draft, &sources);
         let names: Vec<_> = kind
@@ -334,8 +376,8 @@ impl Studio {
         };
         // The first thing that has to be chosen.
         let first = match &form.kind {
-            Kind::Filter(_) => form.kind.wrong_part(0, cx),
             Kind::Join(join) => join.first_focus(),
+            _ => form.kind.wrong_part(0, cx),
         };
         let first = first.or_else(|| form.stops(cx).into_iter().nth(2));
         if let Some(first) = first {
@@ -406,10 +448,10 @@ impl Studio {
                     && self.document.editable().is_some_and(|draft| {
                         let draft = draft.workflow_draft();
                         let session = &self.document_session;
-                        match &form.kind {
-                            Kind::Filter(one) => one.table.holds(attached, draft, session),
-                            Kind::Join(join) => join.holds(attached, draft, session),
-                        }
+                        let one = form.kind.one_table();
+                        let one = one.is_none_or(|table| table.holds(attached, draft, session));
+                        let two = form.join();
+                        one && two.is_none_or(|join| join.holds(attached, draft, session))
                     })
             })
     }
@@ -457,9 +499,11 @@ impl Studio {
         if let Some(attached) = &mut self.tabular_metadata
             && Rc::ptr_eq(&attached.lease, &form.offer.lease)
         {
-            match &form.kind {
-                Kind::Filter(one) => one.table.retire(attached),
-                Kind::Join(join) => join.retire(attached),
+            if let Some(table) = form.kind.one_table() {
+                table.retire(attached);
+            }
+            if let Some(join) = form.join() {
+                join.retire(attached);
             }
         }
     }
@@ -569,18 +613,20 @@ impl Studio {
         let workflow = draft.workflow_draft();
         let session = &self.document_session;
         let staged = match (&form.kind, config, tables) {
-            (Kind::Filter(filter), Config::Table(config), [table]) => {
+            (kind, Config::Table(config), [table]) => {
                 let request = TypedTableStage {
                     target: target.clone(),
                     destination: table.clone(),
                     declare,
                     config,
                 };
-                let of = &filter.table;
+                let of = kind
+                    .one_table()
+                    .ok_or_else(|| Problem::form(STALE, locale))?;
                 known
                     .stage_typed_table(workflow, session, &of.visit, &of.lease, request)
                     .map(Staged::Table)
-                    .map_err(|issue| filter.refused(issue, locale))?
+                    .map_err(|issue| kind.refused(issue, locale))?
             }
             (Kind::Join(join), Config::Join(config), [table, alone]) => {
                 let request = TypedJoinStage {
@@ -605,8 +651,8 @@ impl Studio {
         let draft = self.document.editable()?.workflow_draft();
         let session = &self.document_session;
         match (&form.kind, staged) {
-            (Kind::Filter(filter), Staged::Table(staged)) => {
-                let of = &filter.table;
+            (kind, Staged::Table(staged)) => {
+                let of = kind.one_table()?;
                 known
                     .typed_table_wire(draft, session, &of.visit, &of.lease, staged)
                     .ok()
@@ -643,11 +689,11 @@ impl Studio {
         let workflow = draft.workflow_draft_mut();
         let session = &self.document_session;
         match (&form.kind, staged) {
-            (Kind::Filter(filter), Staged::Table(staged)) => {
-                let of = &filter.table;
+            (kind, Staged::Table(staged)) => {
+                let of = kind.one_table().ok_or_else(stale)?;
                 known
                     .apply_typed_table(workflow, session, &of.visit, &of.lease, &target, staged)
-                    .map_err(|issue| filter.refused(issue, locale))?;
+                    .map_err(|issue| kind.refused(issue, locale))?;
             }
             (Kind::Join(join), Staged::Join(staged)) => {
                 known

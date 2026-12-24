@@ -223,15 +223,9 @@ mod run_files_journey {
         assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
 
         offer(cx, "data.sort", "picker-sort-authorized");
-        for control in [
-            "sort-picker-add-key",
-            "sort-picker-destination",
-            "sort-picker-destination",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            click(cx, control);
-        }
+        // The second table that is free.
+        presses::first_key(studio, cx, 0, 1);
+        assert_eq!(presses::apply(studio, cx), None);
     }
 
     fn setup(cx: &mut VisualTestContext) {

@@ -1,7 +1,7 @@
 //! How a table form looks: a heading that stays, the settings that scroll, and
 //! the buttons that stay. Every control names itself for a screen reader.
 use super::*;
-use crate::ui::parts::{Button, Density, Parts};
+use crate::ui::parts::{Button, Density, Parts, State};
 use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
 
 const WIDTH: f32 = 468.;
@@ -201,7 +201,7 @@ impl Studio {
                     "table-form-rules",
                     match form.kind {
                         Kind::Filter(_) => Msg::Source("Rules", "Quy tắc"),
-                        Kind::Join(_) => Msg::Source("Settings", "Cài đặt"),
+                        Kind::Sort(_) | Kind::Join(_) => Msg::Source("Settings", "Cài đặt"),
                     },
                     false,
                     rules,
@@ -436,6 +436,7 @@ impl Studio {
     ) -> Stateful<Div> {
         let blocks = match &form.kind {
             Kind::Filter(filter) => self.filter_settings(form, filter, parts, cx),
+            Kind::Sort(sort) => self.sort_settings(form, sort, parts, cx),
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
         };
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
@@ -507,20 +508,71 @@ impl Studio {
 
     pub(super) fn choice_segment(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         name: &'static str,
         on: bool,
         focus: &FocusHandle,
         set: impl Fn(&mut TableForm) + 'static,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let id: SharedString = id.into();
         Parts::new(self.theme(), Density::Compact)
-            .segment(id, name, on)
+            .segment(id.clone(), name, on)
             .flex_auto()
             .debug_selector(move || id.into())
             .track_focus(focus)
             .on_click(cx.listener(move |studio, _, window, cx| {
                 studio.change_table_form(window, cx, |form, _, _| set(form));
+            }))
+    }
+
+    /// The button under a list that adds one more item. `full` says why there
+    /// can be no more.
+    pub(super) fn add_button(
+        &self,
+        id: &'static str,
+        words: &'static str,
+        full: Option<&'static str>,
+        focus: &FocusHandle,
+        add: impl Fn(&mut TableForm, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        let state = full.map_or(State::Rest, State::Disabled);
+        let button = Parts::new(self.theme(), Density::Compact)
+            .state(state)
+            .button(id, Button::Quiet, words, Some(Icon::Plus))
+            .debug_selector(move || id.into())
+            .track_focus(focus)
+            .when(full.is_none(), |button| {
+                button.on_click(cx.listener(move |studio, _, window, cx| {
+                    studio.change_table_form(window, cx, &add);
+                }))
+            });
+        div().flex().flex_none().child(button)
+    }
+
+    /// A small button of one item, such as Remove.
+    pub(super) fn item_button(
+        &self,
+        id: String,
+        words: String,
+        icon: gpui::Svg,
+        focus: &FocusHandle,
+        act: impl Fn(&mut TableForm, &mut Window, &mut Context<Self>) + 'static,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = self.theme();
+        let tip = commands::tip(theme, &words);
+        Parts::new(theme, Density::Compact)
+            .button(SharedString::from(id.clone()), Button::Icon, words, None)
+            .debug_selector(move || id)
+            .track_focus(focus)
+            .size(px(REMOVE))
+            .p_0()
+            .child(icon)
+            .tooltip(tip)
+            .on_click(cx.listener(move |studio, _, window, cx| {
+                studio.change_table_form(window, cx, &act);
             }))
     }
 
@@ -775,6 +827,23 @@ impl Studio {
                     })),
             )
     }
+}
+
+/// The frame of one item of a list: a rule, a pair of columns or a sort key.
+pub(super) fn item_card(id: String, name: String, wrong: bool, theme: Theme) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || id)
+        .role(Role::Group)
+        .aria_label(name)
+        .flex()
+        .flex_none()
+        .flex_col()
+        .gap_2()
+        .p_3()
+        .rounded(px(metrics::CARD_RADIUS))
+        .border_1()
+        .border_color(rgb(if wrong { theme.danger } else { theme.border }))
 }
 
 pub(super) fn problem_line(

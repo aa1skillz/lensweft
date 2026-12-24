@@ -7,6 +7,7 @@ use lensweft_editor::workflow::typed_table::{
     CellCompare, DATE_PATTERNS, DatePattern, ExactNumber, NumberFormat, RuleOperator, RuleValue,
     Separator, TypedRule,
 };
+use one_table::Chosen;
 
 /// The room for the small button in a field.
 const BESIDE: f32 = 36.;
@@ -294,10 +295,7 @@ pub(in crate::studio) enum Part {
 pub(super) struct RuleRow {
     /// Stays the same when other rules go, for the ids of the controls.
     pub(super) key: usize,
-    /// None until the user chose one.
-    pub(super) column: Option<ColumnRef>,
-    /// Said of a column that is not among those of the table.
-    pub(super) missing: Option<String>,
+    pub(super) chosen: Chosen,
     pub(super) compare: CellCompare,
     pub(super) operator: RuleOperator,
     pub(super) values: Vec<ValueField>,
@@ -309,8 +307,7 @@ impl RuleRow {
     pub(super) fn new(key: usize, locale: Locale, cx: &mut Context<Studio>) -> Self {
         let mut row = Self {
             key,
-            column: None,
-            missing: None,
+            chosen: Chosen::default(),
             compare: CellCompare::Text { ignore_case: false },
             operator: RuleOperator::Is,
             values: Vec::new(),
@@ -327,7 +324,7 @@ impl RuleRow {
         cx: &mut Context<Studio>,
     ) -> Self {
         let mut row = Self::new(key, locale, cx);
-        row.column = Some(rule.column);
+        row.chosen.column = Some(rule.column);
         row.compare = rule.compare;
         row.operator = rule.operator;
         let values = rule.values.into_iter();
@@ -403,8 +400,7 @@ impl RuleRow {
         locale: Locale,
         cx: &mut Context<Studio>,
     ) {
-        self.column = Some(column.reference.clone());
-        self.missing = None;
+        self.chosen.set(column);
         let readings = readings(column.kind);
         if !readings.contains(&self.compare) {
             self.read(readings[0], locale, cx);
@@ -428,7 +424,7 @@ impl RuleRow {
 
     pub(super) fn rule(&self, cx: &App) -> Option<TypedRule> {
         Some(TypedRule {
-            column: self.column.clone()?,
+            column: self.chosen.column.clone()?,
             compare: self.compare,
             operator: self.operator,
             values: self

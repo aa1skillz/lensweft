@@ -1,5 +1,6 @@
 //! Independent review: keyboard ownership and unsaved choices of table forms.
 use super::*;
+use crate::studio::table_form::presses;
 
 fn define_columns(cx: &mut VisualTestContext, captions: &[&str]) {
     click(cx, "define-columns-source");
@@ -58,23 +59,17 @@ fn closing_the_window_asks_before_dropping_a_saved_step_edit(app: &mut TestAppCo
         "native-grouping-submit",
         "native-grouping-remove-key",
     ];
-    let sort = [
-        "sort-picker-add-key",
-        "sort-picker-destination",
-        "sort-picker-submit",
-        "sort-picker-submit",
-        "sort-picker-remove-key",
-    ];
-    for (id, offer, [add, output, stage, apply, change]) in [
-        ("data.group", "picker-group-authorized", group),
-        ("data.sort", "picker-sort-authorized", sort),
+    for (id, offer) in [
+        ("data.group", "picker-group-authorized"),
+        ("data.sort", "picker-sort-authorized"),
     ] {
         let (studio, cx) = fixture(app, Locale::En);
         define_columns(cx, &["Alpha", "Beta"]);
         choose(cx, id, offer);
-        click(cx, add);
-        click(cx, output);
+        let [add, output, stage, apply, remove] = group;
         if id == "data.group" {
+            click(cx, add);
+            click(cx, output);
             let alias = cx.debug_bounds("native-grouping-alias").unwrap();
             cx.simulate_click(
                 gpui::point(alias.center().x, alias.bottom() - px(10.)),
@@ -82,9 +77,12 @@ fn closing_the_window_asks_before_dropping_a_saved_step_edit(app: &mut TestAppCo
             );
             cx.simulate_input("Count");
             settle(cx);
+            click(cx, stage);
+            click(cx, apply);
+        } else {
+            presses::first_key(&studio, cx, 0, 0);
+            assert_eq!(presses::apply(&studio, cx), None);
         }
-        click(cx, stage);
-        click(cx, apply);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("table.lwflow");
         cx.simulate_keystrokes("ctrl-shift-s");
@@ -95,7 +93,11 @@ fn closing_the_window_asks_before_dropping_a_saved_step_edit(app: &mut TestAppCo
             settle(cx);
         }
         click(cx, "saved-table-edit");
-        click(cx, change);
+        if id == "data.group" {
+            click(cx, remove);
+        } else {
+            presses::press(cx, "sort-0-remove");
+        }
         studio.read_with(cx, |s, _| {
             assert!(s.picker.is_some() && !s.document.editable().unwrap().is_dirty());
         });

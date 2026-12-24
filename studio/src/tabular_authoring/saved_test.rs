@@ -19,16 +19,6 @@ fn insert(
     cx.simulate_input(id);
     settle(cx);
     match id {
-        "data.sort" => {
-            click(cx, "picker-sort-authorized");
-            click(cx, "sort-picker-column");
-            click(cx, "sort-picker-direction");
-            click(cx, "sort-picker-add-key");
-            click(cx, "sort-picker-column");
-            click(cx, "sort-picker-add-key");
-            click(cx, "sort-picker-destination");
-            ("sort-picker-submit", "sort-picker-remove-key")
-        }
         "data.group" | "data.deduplicate" => {
             let group = id == "data.group";
             click(
@@ -186,12 +176,6 @@ fn journey(app: &mut TestAppContext, id: &str) {
                 assert_eq!(rules[0]["text"], FIRST_TEXT);
                 &rules[0]["column"]["column_id"]
             }
-            "data.sort" => {
-                let keys = inputs["columns"]["value"]["value"].as_array().unwrap();
-                assert_eq!(keys.len(), 1);
-                assert_eq!(keys[0]["value"]["direction"]["value"], "desc");
-                &keys[0]["value"]["column"]["value"]["column_id"]["value"]
-            }
             _ => {
                 if id == "data.group" {
                     assert_eq!(node["outputs"]["table"], "errors");
@@ -228,10 +212,6 @@ fn journey(app: &mut TestAppContext, id: &str) {
 #[gpui::test]
 fn validate(app: &mut TestAppContext) {
     journey(app, "data.validate");
-}
-#[gpui::test]
-fn sort(app: &mut TestAppContext) {
-    journey(app, "data.sort");
 }
 #[gpui::test]
 fn group(app: &mut TestAppContext) {

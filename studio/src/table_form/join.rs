@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     catalog::fold_search,
-    ui::parts::{Button, Density, Parts, State},
+    ui::parts::{Density, Parts},
 };
 use lensweft_editor::{
     Input,
@@ -21,7 +21,7 @@ use lensweft_editor::{
 };
 use rules::{reading_words, readings};
 use tabular_authoring::AttachedTabularMetadata;
-use view::{Choices, Pick, problem_line};
+use view::{Choices, Pick, item_card, problem_line};
 
 /// The blocks of the settings above the first pair.
 const BEFORE_PAIRS: usize = 2;
@@ -736,7 +736,6 @@ impl Studio {
         let locale = form.offer.locale;
         let theme = parts.theme;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let compact = Parts::new(theme, Density::Compact);
         let heading = div()
             .flex_none()
             .font_weight(FontWeight::SEMIBOLD)
@@ -750,34 +749,21 @@ impl Studio {
                 .into_any_element()
         });
         let full = join.pairs.len() >= MAX_JOIN_PAIRS;
-        let more = compact
-            .state(if full {
-                State::Disabled(say(
-                    "One step has at most 8 pairs.",
-                    "Một bước có tối đa 8 cặp.",
-                ))
-            } else {
-                State::Rest
-            })
-            .button(
-                "join-add-pair",
-                Button::Quiet,
-                say("And another pair of columns", "Và một cặp cột nữa"),
-                Some(Icon::Plus),
-            )
-            .debug_selector(|| "join-add-pair".into())
-            .track_focus(&join.add_focus)
-            .when(!full, |button| {
-                button.on_click(cx.listener(move |studio, _, window, cx| {
-                    studio.change_table_form(window, cx, |form, window, cx| {
-                        let Some(join) = form.join_mut() else { return };
-                        let first = join.add_pair(cx);
-                        let last = join.pairs.len() - 1;
-                        window.focus(&first, cx);
-                        form.scroll.scroll_to_item(BEFORE_PAIRS + last);
-                    });
-                }))
-            });
+        let full = full.then(|| say("One step has at most 8 pairs.", "Một bước có tối đa 8 cặp."));
+        let more = self.add_button(
+            "join-add-pair",
+            say("And another pair of columns", "Và một cặp cột nữa"),
+            full,
+            &join.add_focus,
+            |form, window, cx| {
+                let Some(join) = form.join_mut() else { return };
+                let first = join.add_pair(cx);
+                let last = join.pairs.len() - 1;
+                window.focus(&first, cx);
+                form.scroll.scroll_to_item(BEFORE_PAIRS + last);
+            },
+            cx,
+        );
         let set = |change: fn(&mut Join)| {
             move |form: &mut TableForm| {
                 if let Some(join) = form.join_mut() {
@@ -846,7 +832,7 @@ impl Studio {
         ];
         blocks.extend(pairs);
         blocks.extend([
-            div().flex().flex_none().child(more).into_any_element(),
+            more.into_any_element(),
             alone.into_any_element(),
             several.into_any_element(),
             self.columns_block(form, join, theme, cx).into_any_element(),
@@ -1032,67 +1018,48 @@ impl Studio {
             }
             _ => reading(1),
         };
-        let remove = format!("{} {name}", say("Remove", "Bỏ"));
-        let remove = compact
-            .button(
-                id("remove"),
-                Button::Icon,
-                remove.clone(),
-                Some(Icon::Close),
-            )
-            .debug_selector(move || format!("pair-{key}-remove"))
-            .track_focus(&pair.focus[5])
-            .size(px(REMOVE))
-            .p_0()
-            .tooltip(commands::tip(theme, &remove))
-            .on_click(cx.listener(move |studio, _, window, cx| {
-                studio.change_table_form(window, cx, |form, window, cx| {
-                    let Some(join) = form.join_mut() else { return };
-                    let Some(at) = join.pairs.iter().position(|pair| pair.key == key) else {
-                        return;
-                    };
-                    join.pairs.remove(at);
-                    // To the pair that took its place, or the one before.
-                    let next = join.pairs.get(at).or(join.pairs.last());
-                    let next = next.map_or(&join.add_focus, |pair| &pair.focus[5]);
-                    window.focus(next, cx);
-                });
-            }));
+        let remove = self.item_button(
+            format!("pair-{key}-remove"),
+            format!("{} {name}", say("Remove", "Bỏ")),
+            Icon::Close.glyph(theme.ink),
+            &pair.focus[5],
+            move |form, window, cx| {
+                let Some(join) = form.join_mut() else { return };
+                let Some(at) = join.pairs.iter().position(|pair| pair.key == key) else {
+                    return;
+                };
+                join.pairs.remove(at);
+                // To the pair that took its place, or the one before.
+                let next = join.pairs.get(at).or(join.pairs.last());
+                let next = next.map_or(&join.add_focus, |pair| &pair.focus[5]);
+                window.focus(next, cx);
+            },
+            cx,
+        );
         let line = || div().flex().items_center().gap_2();
         let gap = || div().w(px(REMOVE)).flex_none();
-        div()
-            .id(id("card"))
-            .debug_selector(move || format!("pair-{key}"))
-            .role(Role::Group)
-            .aria_label(name.clone())
-            .flex()
-            .flex_none()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded(px(metrics::CARD_RADIUS))
-            .border_1()
-            .border_color(rgb(if problem.is_some() {
-                theme.danger
-            } else {
-                theme.border
-            }))
-            .child(
-                line()
-                    .child(column(0))
-                    .child(div().flex_none().text_color(rgb(theme.muted)).child("="))
-                    .child(column(1))
-                    .child(remove),
-            )
-            .child(
-                line()
-                    .child(reading(0))
-                    // As wide as the sign above.
-                    .child(div().flex_none().opacity(0.).child("="))
-                    .child(second)
-                    .child(gap()),
-            )
-            .children(problem.map(|problem| problem_line("pair-problem", problem.words, theme)))
+        item_card(
+            format!("pair-{key}"),
+            name.clone(),
+            problem.is_some(),
+            theme,
+        )
+        .child(
+            line()
+                .child(column(0))
+                .child(div().flex_none().text_color(rgb(theme.muted)).child("="))
+                .child(column(1))
+                .child(remove),
+        )
+        .child(
+            line()
+                .child(reading(0))
+                // As wide as the sign above.
+                .child(div().flex_none().opacity(0.).child("="))
+                .child(second)
+                .child(gap()),
+        )
+        .children(problem.map(|problem| problem_line("pair-problem", problem.words, theme)))
     }
 
     fn columns_block(

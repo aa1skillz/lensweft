@@ -4,12 +4,6 @@ use std::{
     rc::Rc,
 };
 
-use lensweft_editor::workflow::column_identity::authoring_provider::{
-    NativeSortSchemaAttachment, SortConsumerVisit, SortSchemaLease,
-};
-use lensweft_editor::workflow::sort_binding::{
-    SortBindingIssue, SortInsertIssue, SortInsertion, sort_authoring_fields,
-};
 use lensweft_editor::workflow::{
     self, DraftEditError, OpenedWorkflow, ReadOnlyReason, ReadOnlyWorkflow, WorkflowDraft,
     WorkflowError,
@@ -809,30 +803,6 @@ impl Draft {
         variable: Variable,
     ) -> Result<(), DraftEditError> {
         self.insert_configured_with_diagnostic(&target.slot, action, Some(variable))
-    }
-
-    pub(super) fn insert_native_sort(
-        &mut self,
-        target: &Target,
-        attachment: &mut NativeSortSchemaAttachment,
-        (source, destination, literal): (&Id, &Id, &str),
-        (session, visit, lease): (&Rc<()>, &SortConsumerVisit, &SortSchemaLease),
-    ) -> Result<(), SortInsertIssue> {
-        let fields = sort_authoring_fields()
-            .ok_or(SortInsertIssue::Binding(SortBindingIssue::Descriptor))?;
-        let node_id = self.fresh_authored_id("sort", self.document().revision());
-        let request = SortInsertion {
-            slot: target.slot.clone(),
-            node_id: node_id.clone(),
-            fields,
-            literal,
-            source,
-            destination,
-        };
-        attachment.apply_sort(&mut self.workflow, request, session, visit, lease)?;
-        self.additional_steps.clear();
-        self.selected = Some(node_id);
-        Ok(())
     }
 
     pub(super) fn insert_excel_session_action(

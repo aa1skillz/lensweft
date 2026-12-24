@@ -197,14 +197,6 @@ fn form_control(s: &Studio, c: &App, name: &str) -> FocusHandle {
         return picker.submit.clone();
     }
     let at = |names: &[&str]| names.iter().position(|known| *known == name).unwrap();
-    if let Some(sort) = &picker.sort {
-        return sort.fields()[at(&[
-            "sort-picker-column",
-            "sort-picker-direction",
-            "sort-picker-add-key",
-        ])]
-        .clone();
-    }
     if let Some(predicate) = &picker.predicate {
         return predicate.focus_controls(c)[at(&[
             "native-predicate-column",
@@ -253,15 +245,9 @@ fn edit_of(kind: &str) -> Edit {
         },
         "data.validate" => predicate(&["North,Tea"]),
         "data.sort" => Edit {
-            // The first press turns the saved key around.
-            controls: &[
-                "sort-picker-direction",
-                "sort-picker-column",
-                "sort-picker-direction",
-                "sort-picker-add-key",
-            ],
-            submit: "sort-picker-submit",
-            shows: ["1. 1 · Region", "2. 2 · Item"],
+            controls: &[],
+            submit: "table-form-apply",
+            shows: ["Region", "Item"],
             rows: &["South,Ink", "North,Pen", "North,Tea", "East,Cup"],
         },
         "data.group" => grouping(&["North,Tea,1", "South,Ink,1", "North,Pen,1", "East,Cup,1"]),
@@ -277,7 +263,7 @@ fn edit_of(kind: &str) -> Edit {
 
 /// The form with rows beside it. It changes the workflow with one Apply.
 fn has_rows_beside(kind: &str) -> bool {
-    matches!(kind, "data.filter" | "data.join")
+    matches!(kind, "data.filter" | "data.sort" | "data.join")
 }
 
 /// Whether the form shows the saved choice, and both once there are two.
@@ -290,7 +276,8 @@ fn shows(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str, both: 
     }
 }
 
-/// One more rule: Item is Tea. Or one more pair: Item and Code.
+/// One more rule: Item is Tea. One more pair: Item and Code. Or the saved key
+/// from Z to A, and then Item.
 fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str) {
     if kind == "data.join" {
         presses::press(cx, "join-add-pair");
@@ -299,6 +286,12 @@ fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str) {
             let column = table_form::PairPart::Column(side);
             presses::choose(studio, cx, table_form::Open::Pair(1, column), row);
         }
+        return;
+    }
+    if kind == "data.sort" {
+        presses::press(cx, "sort-0-down");
+        presses::press(cx, "sort-add-key");
+        presses::choose(studio, cx, table_form::Open::Rule(1, table_form::Part::Column), 1);
         return;
     }
     presses::press(cx, "filter-add-rule");
@@ -473,7 +466,7 @@ fn a_reopened_join_is_edited_at_once_and_runs(app: &mut TestAppContext) {
 /// A choice that cannot be found is named, and nothing is put in its place.
 #[gpui::test]
 fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestAppContext) {
-    use crate::studio::tabular_authoring::saved::{MISSING, RESELECT};
+    use crate::studio::tabular_authoring::saved::MISSING;
     let folder = folder();
     let file = folder.path().join("flow.lwflow");
     let unclear = Msg::Source("Name fits more than one column", "Tên khớp nhiều cột");
@@ -492,13 +485,10 @@ fn a_missing_or_unclear_saved_column_is_named_and_not_replaced(app: &mut TestApp
             resize(cx, bounds);
             open_form(&studio, cx, false);
             assert!(says(cx, &told), "{told}");
-            assert!(says(cx, locale.label(RESELECT)));
             let before = bytes(&studio, cx);
-            press(&studio, cx, "Stage", |s, c| {
-                form_control(s, c, "sort-picker-submit")
-            });
-            assert!(says(cx, locale.label(RESELECT)), "Stage refuses it");
-            assert!(cx.debug_bounds("sort-picker-staged").is_none());
+            let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
+            assert_eq!(presses::apply(&studio, cx), Some(choose), "Apply refuses it");
+            assert!(says(cx, choose), "and says what to do");
             assert_eq!(bytes(&studio, cx), before);
         }
 
@@ -545,15 +535,11 @@ fn names_can_be_added_to_those_of_the_workflow(app: &mut TestAppContext) {
         click(cx, "schema-apply");
         keys(cx, "escape");
         open_form(&studio, cx, false);
-        for control in [
-            "sort-picker-column",
-            "sort-picker-column",
-            "sort-picker-add-key",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            press(&studio, cx, control, |s, c| form_control(s, c, control));
-        }
+        presses::press(cx, "sort-add-key");
+        let column = table_form::Open::Rule(1, table_form::Part::Column);
+        presses::choose(&studio, cx, column, 2);
+        assert_eq!(presses::columns(&studio, cx), ["Region", "Price"]);
+        assert_eq!(presses::apply(&studio, cx), None);
         assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
         // The step is saved with the live columns now. More names change
         // nothing for it either.
@@ -564,7 +550,7 @@ fn names_can_be_added_to_those_of_the_workflow(app: &mut TestAppContext) {
         click(cx, "schema-apply");
         keys(cx, "escape");
         open_form(&studio, cx, false);
-        assert!(says(cx, "1. 1 · Region") && says(cx, "2. 3 · Price"));
+        assert_eq!(presses::columns(&studio, cx), ["Region", "Price"]);
         assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
     }
 }
@@ -688,25 +674,16 @@ fn a_dropped_key_of_a_join_result_can_be_chosen_again(app: &mut TestAppContext) 
         })
     };
     let before = zip(cx);
-    for control in [
-        "sort-picker-remove-key",
-        "sort-picker-submit",
-        "sort-picker-submit",
-    ] {
-        click(cx, control);
-    }
+    presses::press(cx, "sort-1-remove");
+    assert_eq!(presses::apply(&studio, cx), None);
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
     open_form(&studio, cx, true);
     let after = zip(cx);
     for (column, _) in &after {
         assert!(before.iter().any(|(old, _)| old.same_identity(column)));
     }
-    let mut offered = false;
-    for _ in 0..6 {
-        click(cx, "sort-picker-column");
-        offered |= says(cx, "4 · Zip");
-    }
-    assert!(offered, "Zip is offered");
+    let offered = presses::all_columns(&studio, cx);
+    assert!(offered.contains(&"Zip".to_owned()), "Zip is offered");
 }
 
 /// Apply without a change makes the names of the workflow the definition of

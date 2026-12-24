@@ -129,8 +129,6 @@ mod predicate_picker;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_predicate_test.rs"]
 mod predicate_test;
-#[path = "sort_picker.rs"]
-mod sort_picker;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "studio_sort_test.rs"]
 mod sort_test;
@@ -703,8 +701,6 @@ struct Picker {
     /// The table a new table step reads, when the user chose another one.
     table_choice: Option<Id>,
     table_choice_focus: FocusHandle,
-    sort: Option<sort_picker::SortPicker>,
-    sort_offer_focus: FocusHandle,
     typed_if: picker_typed_if::IfOffer,
     predicate: Option<predicate_picker::PredicatePicker>,
     /// The form of a step on a table, in place of the popup.
@@ -712,8 +708,8 @@ struct Picker {
     grouping: Option<grouping_picker::GroupingPicker>,
     grouping_offer_focus: [FocusHandle; 2],
     grouping_offer_epoch: std::cell::RefCell<[Option<Rc<grouping_picker::Offer>>; 2]>,
-    predicate_offer_focus: [FocusHandle; 3],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 3]>,
+    predicate_offer_focus: [FocusHandle; 4],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 4]>,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -746,10 +742,7 @@ impl Picker {
     }
 
     fn authorizing_tabular_insert(&self) -> bool {
-        self.sort.is_some()
-            || self.predicate.is_some()
-            || self.table_form.is_some()
-            || self.grouping.is_some()
+        self.predicate.is_some() || self.table_form.is_some() || self.grouping.is_some()
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {
@@ -1112,7 +1105,6 @@ impl Studio {
         self.leave_inline(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
-                || picker.sort.is_some()
                 || picker.predicate.is_some()
                 || picker.grouping.is_some()
                 || picker.table_form.is_some()
@@ -1410,9 +1402,6 @@ impl Studio {
             .is_some_and(Picker::authorizing_tabular_insert)
             && let Some(picker) = self.picker.take()
         {
-            if let Some(sort) = &picker.sort {
-                self.retire_native_sort(sort);
-            }
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
             }
@@ -1697,8 +1686,6 @@ impl Studio {
             saved_table: None,
             table_choice: None,
             table_choice_focus: cx.focus_handle().tab_stop(true),
-            sort: None,
-            sort_offer_focus: cx.focus_handle().tab_stop(true),
             typed_if: picker_typed_if::IfOffer::new(
                 DraftPin::current(self).expect("editable picker"),
                 cx,
@@ -1738,9 +1725,6 @@ impl Studio {
     ) {
         if let Some(picker) = self.picker.take() {
             let composing = picker.is_composing(cx);
-            if let Some(sort) = &picker.sort {
-                self.retire_native_sort(sort);
-            }
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
             }
@@ -2163,14 +2147,6 @@ impl Studio {
             return;
         }
         if let Some(picker) = &self.picker {
-            if let Some(sort) = &picker.sort {
-                let mut controls: Vec<_> = sort.fields().iter().collect();
-                controls.extend([&picker.cancel, &picker.submit]);
-                cycle(&controls, window, cx);
-                sort.reveal_focus(window);
-                cx.notify();
-                return;
-            }
             if let Some(grouping) = &picker.grouping {
                 let mut owned = grouping.focus_controls(cx);
                 owned.extend([picker.cancel.clone(), picker.submit.clone()]);
@@ -4727,10 +4703,6 @@ impl Studio {
         let preview = picker.action_preview.as_ref();
         let searching = picker.searching() && preview.is_none();
         let locale = picker.filter.locale;
-        let sort = picker.sort.as_ref();
-        let sort_offer = searching
-            .then(|| self.native_sort_offer_button(picker, theme, cx))
-            .flatten();
         let predicate = picker.predicate.as_ref();
         let predicate_offers = if searching {
             self.native_predicate_offer_buttons(picker, theme, cx)
@@ -4748,14 +4720,11 @@ impl Studio {
             picker.grouping_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
-        let table_choice =
-            (sort_offer.is_some() || !predicate_offers.is_empty() || !grouping_offers.is_empty())
-                .then(|| self.table_choice_button(picker, theme, cx))
-                .flatten();
+        let table_choice = (!predicate_offers.is_empty() || !grouping_offers.is_empty())
+            .then(|| self.table_choice_button(picker, theme, cx))
+            .flatten();
         let show_regular_results = typed_if.is_none()
-            && ((sort_offer.is_none()
-                && predicate_offers.is_empty()
-                && grouping_offers.is_empty())
+            && ((predicate_offers.is_empty() && grouping_offers.is_empty())
                 || !picker.search_results(cx).is_empty());
         let edit = match &picker.phase {
             _ if picker.saved_table.is_some() => Some(
@@ -4819,7 +4788,6 @@ impl Studio {
         // Steps that this place and these words can take beside the actions.
         let offers = (typed_if.is_some()
             || table_choice.is_some()
-            || sort_offer.is_some()
             || !predicate_offers.is_empty()
             || !grouping_offers.is_empty())
         .then(|| {
@@ -4831,7 +4799,6 @@ impl Studio {
                 .pt_1()
                 .children(typed_if)
                 .children(table_choice)
-                .children(sort_offer)
                 .children(predicate_offers)
                 .children(grouping_offers)
         });
@@ -4942,9 +4909,6 @@ impl Studio {
             .when_some(preview, |form, preview| {
                 form.child(self.picker_action_schema(preview, theme, cx))
             })
-            .when_some(sort, |form, sort| {
-                form.child(self.native_sort_fields(sort, locale, theme, cx))
-            })
             .when_some(predicate, |form, predicate| {
                 form.child(self.native_predicate_fields(predicate, locale, theme, cx))
             })
@@ -5041,12 +5005,6 @@ impl Studio {
                                     }
                                 })),
                         )
-                        .when_some(sort, |footer, sort| {
-                            footer.child(crate::ui::dialog::primary_with_hover(
-                                theme,
-                                self.native_sort_submit_button(picker, sort, theme, cx),
-                            ))
-                        })
                         .when_some(predicate, |footer, predicate| {
                             footer.child(crate::ui::dialog::primary_with_hover(
                                 theme,

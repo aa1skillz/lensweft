@@ -10,7 +10,7 @@ const PAYMENTS: &str =
     "Order,Amount,Paid on\nA-1 ,1500,2026-12-01\nA-4,3,2026-12-02\nB-9,5,2026-12-03\n";
 
 /// Two steps that read a file each, with the columns of both known.
-fn two_files<'a>(
+pub(super) fn two_files<'a>(
     app: &'a mut TestAppContext,
     dir: &std::path::Path,
     texts: [&str; 2],

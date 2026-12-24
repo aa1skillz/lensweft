@@ -20,6 +20,8 @@ use std::time::Duration;
 
 #[path = "join_tests.rs"]
 mod join_tests;
+#[path = "sort_tests.rs"]
+mod sort_tests;
 
 const APPLY: &str = "table-form-apply";
 const SIZES: [(f32, f32); 3] = [(1440., 900.), (1024., 768.), (640., 430.)];
@@ -409,7 +411,10 @@ fn a_filter_of_version_1_opens_in_the_form_and_is_saved_as_version_2(cx: &mut Te
         };
         assert_eq!(rule.operator, RuleOperator::Contains);
         assert_eq!(rule.values[0].input.read(c).value(), "North");
-        assert!(rule.missing.is_some(), "it asks for the column again");
+        assert!(
+            rule.chosen.missing.is_some(),
+            "it asks for the column again"
+        );
         assert_eq!(
             form.result[0].variable.as_ref().map(Id::as_str),
             Some("valid")
@@ -702,7 +707,7 @@ fn escape_closes_the_open_list_before_the_form(cx: &mut TestAppContext) {
     settle(cx);
     form(&studio, cx, |form, _| {
         assert!(form.open.is_none());
-        assert!(form.filter().unwrap().rules[0].column.is_some());
+        assert!(form.filter().unwrap().rules[0].chosen.column.is_some());
     });
     cx.update(|w, _| assert!(field.is_focused(w)));
     cx.simulate_keystrokes("escape");

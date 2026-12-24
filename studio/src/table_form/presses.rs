@@ -94,8 +94,19 @@ pub(in crate::studio) fn columns(
     form(studio, cx, |form, _| match &form.kind {
         Kind::Filter(filter) => {
             let rules = filter.rules.iter();
+            let names = rules.map(|rule| {
+                named(
+                    &filter.table.columns,
+                    rule.chosen.column.as_ref(),
+                    &rule.chosen.missing,
+                )
+            });
+            names.collect()
+        }
+        Kind::Sort(sort) => {
+            let keys = sort.keys.iter().map(|row| &row.chosen);
             let names =
-                rules.map(|rule| named(&filter.table.columns, rule.column.as_ref(), &rule.missing));
+                keys.map(|one| named(&sort.table.columns, one.column.as_ref(), &one.missing));
             names.collect()
         }
         Kind::Join(join) => {
@@ -165,4 +176,41 @@ pub(in crate::studio) fn offered(
         let mut columns = form.join().unwrap().sides[side].columns.iter();
         columns.position(|column| column.caption == name).unwrap()
     })
+}
+
+/// The columns that a list of the form offers, for a step with one table.
+pub(in crate::studio) fn all_columns(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+) -> Vec<String> {
+    form(studio, cx, |form, _| {
+        let table = form.kind.one_table().expect("one table comes in");
+        table
+            .columns
+            .iter()
+            .map(|column| column.caption.clone())
+            .collect()
+    })
+}
+
+/// The first key of a new Sort, and its result in a table that is there.
+pub(in crate::studio) fn first_key(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    column: usize,
+    result: usize,
+) {
+    choose(studio, cx, Open::Rule(0, Part::Column), column);
+    choose(studio, cx, Open::Result(0), result);
+}
+
+/// The program takes back the right to use the columns of this form.
+pub(in crate::studio) fn revoke(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update(cx, |s, c| {
+        let form = s.picker.as_ref().and_then(|p| p.table_form.as_ref());
+        let visit = &form.unwrap().kind.one_table().unwrap().visit;
+        let known = &mut s.tabular_metadata.as_mut().unwrap().attachment;
+        known.revoke_typed_table_visit(visit);
+        c.notify();
+    });
 }
