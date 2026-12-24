@@ -323,3 +323,92 @@ fn an_open_menu_leaves_the_bar_free_and_stays_below_it(app: &mut TestAppContext)
         cx.update(|w, c| assert!(studio.read(c).file_trigger.is_focused(w)));
     }
 }
+
+#[gpui::test]
+fn a_docked_data_lens_lies_below_the_one_bar(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    let (studio, cx) = open(app);
+    let bytes = include_bytes!("../samples/typed-provenance.lwflow");
+    let OpenedWorkflow::Editable(doc) = decode(bytes).unwrap() else {
+        panic!("the sample can be edited")
+    };
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(doc))), "", w, c);
+        w.activate_window();
+    });
+    // 650 is less than the lens needs below a row of 32.
+    for (width, height) in [(1440., 900.), (1024., 768.), (960., 650.)] {
+        let at = format!("{width}x{height}");
+        show(cx, width, height);
+        let card = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["node-replace"].bounds.get()
+        });
+        cx.simulate_click(card.center(), Default::default());
+        draw(cx);
+        if cx.debug_bounds("binding-lens-0").is_none() {
+            studio.update_in(cx, |s, w, c| s.toggle_panel(Panel::Properties, w, c));
+            draw(cx);
+        }
+        const BAR: [&str; 7] = [
+            "studio-document-titlebar",
+            "file-trigger",
+            "active-document-title",
+            "designer-canvas-view-tabs",
+            "search-commands",
+            "runtime-v1-run",
+            "window-buttons",
+        ];
+        let before = BAR.map(|id| cx.debug_bounds(id));
+        let field = bounds(cx, "binding-lens-0");
+        cx.simulate_click(field.center(), Default::default());
+        // Not one frame with a second row.
+        for _ in 0..3 {
+            cx.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            assert!(cx.debug_bounds("window-strip").is_none(), "{at}");
+        }
+        draw(cx);
+        assert_eq!(BAR.map(|id| cx.debug_bounds(id)), before, "{at}");
+        let bar = bounds(cx, "studio-document-titlebar");
+        assert_eq!(bar.size.width, px(width), "{at}");
+        let lens = bounds(cx, "binding-lens-side-dock");
+        let workbench = bounds(cx, "binding-lens-authored-workbench");
+        let canvas = bounds(cx, "designer-canvas-header");
+        assert_eq!((lens.top(), workbench.top()), (bar.bottom(), bar.bottom()));
+        assert_eq!((lens.right(), lens.bottom()), (px(width), px(height)));
+        assert_eq!(workbench.right(), lens.left(), "{at}");
+        assert!(canvas.right() <= lens.left(), "{at}");
+        // The window moves and closes; the workflow waits for the lens.
+        assert_eq!(
+            bounds(cx, "binding-lens-bar-scrim").size,
+            size(px(width), bar.size.height)
+        );
+        let names = button_names(cx);
+        for name in ["Minimize", "Maximize", "Close"] {
+            assert!(names.iter().any(|n| n == name), "{at}: {name}");
+        }
+        let run = bounds(cx, "runtime-v1-run");
+        cx.simulate_click(run.center(), Default::default());
+        draw(cx);
+        studio.read_with(cx, |s, _| {
+            assert!(s.in_memory.is_none() && s.binding_lens.is_some(), "{at}");
+        });
+        // Over the whole window it has no bar, so the row is back.
+        let toggle = bounds(cx, "binding-lens-presentation-toggle");
+        cx.simulate_click(toggle.center(), Default::default());
+        draw(cx);
+        assert!(cx.debug_bounds("window-strip").is_some(), "{at}");
+        assert!(cx.debug_bounds("binding-lens-side-dock").is_none(), "{at}");
+        let toggle = bounds(cx, "binding-lens-presentation-toggle");
+        cx.simulate_click(toggle.center(), Default::default());
+        draw(cx);
+        assert!(cx.debug_bounds("window-strip").is_none(), "{at}");
+        assert!(cx.debug_bounds("binding-lens-side-dock").is_some(), "{at}");
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| s.binding_lens.is_none()));
+        assert_eq!(BAR.map(|id| cx.debug_bounds(id)), before, "{at}");
+    }
+}

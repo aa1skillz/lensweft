@@ -5149,6 +5149,9 @@ impl Studio {
         } else {
             self.measure_shell(window, scale)
         };
+        // The bar stays as it is when the lens takes a part of the workbench.
+        let lens_width = self.docked_lens_width(window);
+        let bar_shell = lens_width.map(|_| self.measure_shell(window, scale));
         use palette::Command as Cmd;
         let root = div()
             .id("lensweft-studio")
@@ -5384,10 +5387,18 @@ impl Studio {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.shell_bar(&shell, theme, cx))
-                    .child(self.editor_body(&shell, theme, cx))
-                    .children(log_recheck)
-                    .children(run_recheck),
+                    .child(self.shell_bar(bar_shell.as_ref().unwrap_or(&shell), theme, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .when_some(lens_width, |below, width| below.pr(px(width)))
+                            .child(self.editor_body(&shell, theme, cx))
+                            .children(log_recheck)
+                            .children(run_recheck),
+                    ),
             )
             .when(self.menu.is_some(), |root| {
                 root.child(

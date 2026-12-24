@@ -86,7 +86,10 @@ impl Studio {
         }
         self.smart_layout_preview.is_none()
             && self.typed_json_edit.is_none()
-            && self.binding_lens.is_none()
+            && self
+                .binding_lens
+                .as_ref()
+                .is_none_or(|panel| self.binding_lens_is_contextual(panel, window))
             && self.live_presentation.is_none()
             && self.test_panel.is_none()
             && self.debugger.is_none()
