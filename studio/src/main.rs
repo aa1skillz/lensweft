@@ -43,6 +43,7 @@ pub mod inspection {
     include!("ui/inspection_heading_tests.rs");
 }
 mod model;
+mod run_log;
 mod saved_date_parse;
 mod studio;
 pub mod style;
