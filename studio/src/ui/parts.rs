@@ -2,7 +2,9 @@
 //! focus handles and commands. Keep the actual editor, menu and table entities
 //! alive across state changes. Never bind a command to an unavailable control.
 use crate::style::{Family, Icon, Theme, metrics};
-use gpui::{Div, ElementId, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb};
+use gpui::{
+    AppContext, Div, ElementId, FontWeight, Role, SharedString, Stateful, div, prelude::*, px, rgb,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Density {
@@ -77,74 +79,76 @@ impl<'a> Parts<'a> {
         }
     }
 
-    // The explicit states share the same fills as GPUI pointer/keyboard states.
-    // In particular the focus mark never participates in layout.
-    fn finish(
-        self,
-        item: Stateful<Div>,
-        interactive: bool,
-        solid: Option<Button>,
-    ) -> Stateful<Div> {
+    fn focus(self, mut item: Stateful<Div>) -> Stateful<Div> {
+        let t = self.theme;
+        if self.state == State::Focus {
+            let current = std::mem::take(item.style());
+            *item.style() = t.outline(current);
+        }
+        item.focus_visible(move |s| t.outline(s))
+    }
+
+    fn unavailable(self, item: Stateful<Div>, reason: &str) -> Stateful<Div> {
+        let t = self.theme;
+        let reason = SharedString::from(reason.to_owned());
+        item.aria_description(reason.clone())
+            .tooltip(move |_, cx| cx.new(|_| Tip(t, reason.clone())).into())
+            .text_color(rgb(t.muted))
+    }
+
+    fn pressable(self, item: Stateful<Div>, solid: Option<Button>) -> Stateful<Div> {
         let t = self.theme;
         let (hover, pressed) = match solid {
             Some(Button::Primary) => (t.primary_hover(), t.ink),
-            Some(Button::Run) => (t.run_hover, t.run),
+            Some(Button::Run) => (t.run_hover, t.run_pressed()),
             _ => (t.hover, t.selection),
         };
-        let focus = move |style| {
-            if solid.is_some() {
-                t.primary_focus_ring(style)
-            } else {
-                t.focus_ring(style)
-            }
-        };
-        let item = item.when(interactive && self.state.available(), |item| {
-            item.focusable()
-                .tab_stop(true)
-                .cursor_pointer()
-                .hover(move |style| style.bg(rgb(hover)))
-                .active(move |style| style.bg(rgb(pressed)))
-                .focus_visible(focus)
-        });
         match self.state {
-            State::Rest => item,
-            State::Hover => item.bg(rgb(hover)),
-            State::Pressed => item.bg(rgb(pressed)),
-            State::Focus => item.map(|mut item| {
-                let current = std::mem::take(item.style());
-                *item.style() = focus(current);
-                item
-            }),
-            State::Disabled(reason) | State::Busy(reason) | State::Error(reason) => {
-                let (icon, color) = match self.state {
-                    State::Busy(_) => (Icon::Hourglass, t.muted),
-                    State::Error(_) => (Icon::Warning, t.danger),
-                    _ => (Icon::Lock, t.muted),
-                };
-                let reason = SharedString::from(reason.to_owned());
-                item.aria_description(reason.clone())
-                    .bg(rgb(t.panel))
-                    .text_color(rgb(color))
-                    .when(color == t.danger, |item| {
-                        item.border_1().border_color(rgb(color))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .min_w_0()
-                            .gap_1()
-                            .child(icon.glyph(color).flex_none())
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(metrics::CAPTION))
-                                    .child(reason),
-                            ),
-                    )
+            State::Disabled(reason) | State::Busy(reason) => {
+                self.unavailable(item.bg(rgb(t.panel)), reason)
             }
+            _ => self.focus(
+                item.focusable()
+                    .tab_stop(true)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(hover)))
+                    .active(move |s| s.bg(rgb(pressed)))
+                    .when(self.state == State::Hover, |item| item.bg(rgb(hover)))
+                    .when(self.state == State::Pressed, |item| item.bg(rgb(pressed))),
+            ),
         }
+    }
+
+    /// Keep the glyph slot present in every state, including while busy.
+    pub fn action_icon(self, kind: Button, icon: Icon) -> Div {
+        let t = self.theme;
+        let ink = match kind {
+            _ if !self.state.available() => t.muted,
+            Button::Primary => t.accent_on,
+            Button::Run => t.on_run,
+            _ => t.ink,
+        };
+        div()
+            .flex_none()
+            .size(px(metrics::GLYPH))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_else(
+                matches!(self.state, State::Busy(_)),
+                |d| d.child(self.spinner()),
+                |d| d.child(icon.glyph(ink)),
+            )
+    }
+
+    pub fn spinner(self) -> Div {
+        div()
+            .flex_none()
+            .size(px(14.))
+            .rounded_full()
+            .border_2()
+            .border_t_0()
+            .border_color(rgb(self.theme.muted))
     }
 
     pub fn action(
@@ -160,14 +164,7 @@ impl<'a> Parts<'a> {
             .min_h(px(self.height()))
             .min_w_0()
             .justify_center()
-            .when(
-                kind == Button::Icon
-                    && !matches!(
-                        self.state,
-                        State::Disabled(_) | State::Busy(_) | State::Error(_)
-                    ),
-                |item| item.w(px(self.height())),
-            )
+            .when(kind == Button::Icon, |item| item.w(px(self.height())))
             .when(kind != Button::Icon, |item| item.px_2())
             .when(kind == Button::Secondary, |item| {
                 item.border_color(rgb(t.control_outline))
@@ -180,7 +177,7 @@ impl<'a> Parts<'a> {
             })
             .font_weight(FontWeight::MEDIUM);
         let solid = matches!(kind, Button::Primary | Button::Run).then_some(kind);
-        self.finish(base, self.state.available(), solid)
+        self.pressable(base, solid)
     }
 
     pub fn segments(
@@ -188,7 +185,7 @@ impl<'a> Parts<'a> {
         id: impl Into<ElementId>,
         name: impl Into<SharedString>,
     ) -> Stateful<Div> {
-        let bar = div()
+        div()
             .id(id)
             .role(Role::Group)
             .aria_label(name)
@@ -198,8 +195,7 @@ impl<'a> Parts<'a> {
             .gap_1()
             .p(px(3.))
             .rounded(px(metrics::CARD_RADIUS))
-            .bg(rgb(self.theme.border));
-        self.finish(bar, false, None)
+            .bg(rgb(self.theme.border))
     }
 
     pub fn segment(
@@ -216,13 +212,14 @@ impl<'a> Parts<'a> {
             } else {
                 gpui::Toggled::False
             })
+            .flex_1()
             .min_h(px(self.height() - 4.))
             .min_w_0()
             .when(selected && self.state == State::Rest, |item| {
                 item.bg(rgb(t.workspace)).shadow_sm()
             })
             .when(selected, |item| item.font_weight(FontWeight::SEMIBOLD))
-            .child(div().min_w_0().child(name))
+            .child(div().min_w_0().truncate().child(name))
     }
 
     /// Native editors own the text role, selection, composition and focus.
@@ -232,11 +229,7 @@ impl<'a> Parts<'a> {
         label: impl Into<SharedString>,
         editor: impl IntoElement,
     ) -> Stateful<Div> {
-        self.finish(
-            self.field_base(id, label, Role::Group).child(editor),
-            false,
-            None,
-        )
+        self.field_base(id, label, Role::Group).child(editor)
     }
 
     fn field_base(
@@ -246,7 +239,7 @@ impl<'a> Parts<'a> {
         role: Role,
     ) -> Stateful<Div> {
         let t = self.theme;
-        div()
+        let field = div()
             .id(id)
             .role(role)
             .aria_label(label)
@@ -260,7 +253,20 @@ impl<'a> Parts<'a> {
             .border_color(rgb(t.control_outline))
             .rounded(px(metrics::CONTROL_RADIUS))
             .bg(rgb(t.workspace))
-            .text_color(rgb(t.ink))
+            .text_color(rgb(t.ink));
+        let field = match self.state {
+            State::Disabled(reason) | State::Busy(reason) => {
+                return self.unavailable(field.bg(rgb(t.panel)), reason);
+            }
+            State::Error(reason) => field
+                .aria_description(reason.to_owned())
+                .border_color(rgb(t.danger)),
+            State::Hover | State::Pressed => field.border_color(rgb(t.ink)),
+            _ => field.hover(move |s| s.border_color(rgb(t.ink))),
+        };
+        self.focus(field.when(role != Role::Group, |d| {
+            d.focusable().tab_stop(true).cursor_pointer()
+        }))
     }
 
     pub fn choice_field(
@@ -271,13 +277,11 @@ impl<'a> Parts<'a> {
         open: bool,
     ) -> Stateful<Div> {
         let value = value.into();
-        let item = self
-            .field_base(id, label, Role::ComboBox)
+        self.field_base(id, label, Role::ComboBox)
             .aria_expanded(open)
             .aria_value(value.clone())
             .child(div().min_w_0().flex_1().truncate().child(value))
-            .child(Icon::Expanded.glyph(self.theme.muted).flex_none());
-        self.finish(item, true, None)
+            .child(Icon::Expanded.glyph(self.theme.muted).flex_none())
     }
 
     /// The caller supplies display-safe text. Do not derive a path or a grant.
@@ -290,8 +294,7 @@ impl<'a> Parts<'a> {
     ) -> Stateful<Div> {
         let file = file.into();
         let folder = folder.into();
-        let item = self
-            .field_base(id, label, Role::Button)
+        self.field_base(id, label, Role::Button)
             .py_1()
             .aria_value(format!("{file} · {folder}"))
             .child(Icon::File.glyph(self.theme.muted).flex_none())
@@ -302,8 +305,7 @@ impl<'a> Parts<'a> {
                     .child(div().truncate().font_weight(FontWeight::MEDIUM).child(file))
                     .child(self.caption(folder)),
             )
-            .child(Icon::Edit.glyph(self.theme.muted).flex_none());
-        self.finish(item, true, None)
+            .child(Icon::Edit.glyph(self.theme.muted).flex_none())
     }
 
     pub fn field_group(
@@ -313,25 +315,65 @@ impl<'a> Parts<'a> {
         input: impl IntoElement,
         help: Option<SharedString>,
     ) -> Stateful<Div> {
+        self.labeled(id, label, None, input, help)
+    }
+
+    pub fn labeled(
+        self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        optional: Option<SharedString>,
+        input: impl IntoElement,
+        help: Option<SharedString>,
+    ) -> Stateful<Div> {
         let label = label.into();
-        let item = div()
+        div()
             .id(id)
             .role(Role::Group)
             .aria_label(label.clone())
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(px(metrics::FIELD_GAP))
             .child(
                 div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
                     .min_w_0()
-                    .line_height(px(20.))
+                    .line_height(px(metrics::BODY_LINE))
                     .font_weight(FontWeight::MEDIUM)
-                    .child(label),
+                    .child(label)
+                    .when_some(optional, |d, mark| d.child(self.caption(mark))),
             )
             .child(input)
-            .when_some(help, |item, text| item.child(self.caption(text)));
-        self.finish(item, false, None)
+            .when_else(
+                matches!(self.state, State::Error(_)),
+                |item| {
+                    let State::Error(reason) = self.state else {
+                        return item;
+                    };
+                    item.child(
+                        div()
+                            .id("error")
+                            .role(Role::Alert)
+                            .aria_label(reason.to_owned())
+                            .flex()
+                            .gap_1()
+                            .text_size(px(metrics::CAPTION))
+                            .line_height(px(metrics::CAPTION_LINE))
+                            .text_color(rgb(self.theme.danger))
+                            .child(Icon::Warning.glyph(self.theme.danger).flex_none())
+                            .child(div().min_w_0().child(reason.to_owned())),
+                    )
+                },
+                |item| {
+                    item.when_some(help, |item, text| {
+                        item.child(self.caption(text).whitespace_normal())
+                    })
+                },
+            )
     }
 
     pub fn caption(self, text: impl Into<SharedString>) -> Div {
@@ -339,6 +381,7 @@ impl<'a> Parts<'a> {
             .min_w_0()
             .truncate()
             .text_size(px(metrics::CAPTION))
+            .line_height(px(metrics::CAPTION_LINE))
             .text_color(rgb(self.theme.muted))
             .child(text.into())
     }
@@ -367,18 +410,14 @@ impl<'a> Parts<'a> {
         icon: Icon,
         family: Family,
     ) -> Stateful<Div> {
-        self.finish(
-            div()
-                .id(id)
-                .role(Role::Image)
-                .aria_label(name)
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(self.tile(icon, family)),
-            false,
-            None,
-        )
+        div()
+            .id(id)
+            .role(Role::Image)
+            .aria_label(name)
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(self.tile(icon, family))
     }
 
     pub fn row(
@@ -403,7 +442,7 @@ impl<'a> Parts<'a> {
             .min_h(px(self.height()))
             .px_1()
             .rounded(px(metrics::CONTROL_RADIUS));
-        self.finish(item, interactive, None)
+        item.when(interactive, |d| self.pressable(d, None))
     }
 
     pub fn section(self, id: impl Into<ElementId>, name: impl Into<SharedString>) -> Stateful<Div> {
@@ -426,7 +465,7 @@ impl<'a> Parts<'a> {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             );
-        self.finish(item, false, None)
+        item
     }
 
     pub fn surface(
@@ -456,7 +495,8 @@ impl<'a> Parts<'a> {
             .bg(rgb(t.workspace))
             .text_color(rgb(t.ink))
             .when(kind == Surface::Badge, |item| {
-                item.flex_row()
+                item.flex_none()
+                    .flex_row()
                     .items_center()
                     .gap_1()
                     .bg(rgb(t.selection))
@@ -477,7 +517,7 @@ impl<'a> Parts<'a> {
             .when(matches!(kind, Surface::Sheet | Surface::Panel), |item| {
                 item.shadow_sm()
             });
-        self.finish(item, false, None)
+        item
     }
 
     pub fn progress(
@@ -515,7 +555,7 @@ impl<'a> Parts<'a> {
                     ),
             )
             .child(format!("{percent}%"));
-        self.finish(item, false, None)
+        item
     }
 }
 
@@ -541,3 +581,20 @@ fn bare_action(id: impl Into<ElementId>) -> Stateful<Div> {
         .border_1()
         .border_color(gpui::transparent_black())
 }
+
+struct Tip(Theme, SharedString);
+impl gpui::Render for Tip {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        Parts::new(self.0, Density::Compact)
+            .tooltip("control-description", self.1.clone())
+            .max_w((window.viewport_size().width - px(24.)).clamp(px(1.), px(320.)))
+    }
+}
+
+#[path = "compositions.rs"]
+mod compositions;
+pub use compositions::*;

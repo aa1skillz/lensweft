@@ -19,14 +19,26 @@ pub mod metrics {
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
     pub const FOCUS: f32 = 2.;
+    pub const SPACE_4: f32 = 4.;
+    pub const SPACE_8: f32 = 8.;
+    pub const SPACE_10: f32 = 10.;
+    pub const SPACE_14: f32 = 14.;
+    pub const SPACE_16: f32 = 16.;
+    pub const SPACE_20: f32 = 20.;
+    pub const SPACE_24: f32 = 24.;
+    pub const FIELD_GAP: f32 = 5.;
     pub const SPACE_12: f32 = 12.;
     pub const ROW_COMFORTABLE: f32 = 36.;
     pub const ROW_COMPACT: f32 = 30.;
     pub const CAPTION: f32 = 12.;
     pub const BODY: f32 = 13.;
     /// The one name a panel is about, such as the selected step.
-    pub const TITLE: f32 = 15.;
-    pub const HEADING: f32 = 16.;
+    pub const TITLE: f32 = 16.;
+    pub const HEADING: f32 = 20.;
+    pub const CAPTION_LINE: f32 = 16.;
+    pub const BODY_LINE: f32 = 20.;
+    pub const TITLE_LINE: f32 = 22.;
+    pub const HEADING_LINE: f32 = 28.;
 }
 
 #[derive(Clone, Copy)]
@@ -117,6 +129,25 @@ impl Theme {
         } else {
             PRIMARY_HOVER
         }
+    }
+
+    pub fn run_pressed(self) -> u32 {
+        if self.ink == Self::DARK.ink {
+            0xf0563d
+        } else {
+            0x8d1d0b
+        }
+    }
+
+    /// Reserve space outside these parts for a two-pixel gap and outline.
+    /// Existing edge-to-edge controls keep their clipped-safe inset ring.
+    pub fn outline(self, style: StyleRefinement) -> StyleRefinement {
+        style.shadow(vec![
+            BoxShadow::new(px(0.), px(0.), rgb(self.focus).into())
+                .spread_radius(px(metrics::FOCUS * 2.)),
+            BoxShadow::new(px(0.), px(0.), rgb(self.workspace).into())
+                .spread_radius(px(metrics::FOCUS)),
+        ])
     }
 
     pub fn tone(self, family: Family) -> Tone {
