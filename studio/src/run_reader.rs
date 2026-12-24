@@ -215,6 +215,19 @@ impl Controls {
         self.reader.open.is_some()
     }
 
+    pub(in crate::studio) fn export_page(&self) -> Option<super::super::result_export::Page> {
+        let open = self.reader.open.as_ref()?;
+        let Shown::Table(pages) = &open.shown else {
+            return None;
+        };
+        let page = pages.get(open.page)?;
+        Some(super::super::result_export::Page {
+            output: open.output,
+            rows: page.rows.clone(),
+            columns: page.columns.clone(),
+        })
+    }
+
     /// Current page and page count of the open reader.
     #[cfg(test)]
     pub(in crate::studio) fn reader_position(&self) -> Option<(usize, usize)> {
@@ -305,6 +318,11 @@ impl Controls {
         let reader = &self.reader;
         [&self.reading, &reader.previous, &reader.next, &reader.close]
             .into_iter()
+            .chain(
+                self.export_page()
+                    .iter()
+                    .flat_map(|_| [&self.export_save, &self.export_copy]),
+            )
             .cloned()
             .collect()
     }

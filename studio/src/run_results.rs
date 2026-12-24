@@ -1,9 +1,7 @@
 //! Private Studio Runtime V1 Results presentation, not the Runtime bridge.
 //!
-//! The future host owns the selected run, observation and inspection lifetimes.
-//! It must lend the already-authorized, current snapshot for each render and
-//! withdraw it on replacement or revocation. This surface never starts,
-//! cancels, polls, persists or copies anything. Draft Test is a separate view.
+//! The host lends the current snapshot for each render and withdraws it on
+//! replacement or revocation. Draft Test is a separate view.
 use super::{button, run_rows, settings::dialog_shell};
 use crate::{
     catalog::{Locale, Msg},
@@ -378,6 +376,8 @@ pub(super) struct Controls {
     pub(super) section: NativeTab,
     pub(super) sections: [FocusHandle; 4],
     reader: reader::Reader,
+    pub(super) export_save: FocusHandle,
+    pub(super) export_copy: FocusHandle,
 }
 
 impl Controls {
@@ -392,6 +392,8 @@ impl Controls {
             section: NativeTab::Summary,
             sections: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             reader: reader::Reader::new(cx),
+            export_save: cx.focus_handle().tab_stop(true),
+            export_copy: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -815,6 +817,7 @@ pub(super) struct NativeReport<'a> {
     /// Room for Return to editing beside the tabs instead of a footer row.
     pub(super) inline_back: bool,
     pub(super) on_page: OnPage,
+    pub(super) export: Option<super::result_export::Toolbar>,
 }
 
 impl NativeReport<'_> {
@@ -1835,6 +1838,11 @@ fn render_impl(
         None => (tabs, None),
     };
     let reader_open = reader_page.is_some();
+    let export_bar = native.as_ref().and_then(|native| {
+        let toolbar = native.export.as_ref()?;
+        reader_open
+            .then(|| toolbar.view(&controls.export_save, &controls.export_copy, locale, theme))
+    });
     let key_page = on_page.clone();
     let mut list = div()
         .id(stable_element("run-results-reading", &reading, selected))
@@ -2180,6 +2188,7 @@ fn render_impl(
                     )),
             )
         })
+        .children(export_bar)
         .child(list)
         .children(footer)
 }
