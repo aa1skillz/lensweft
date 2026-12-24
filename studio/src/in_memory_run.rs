@@ -811,7 +811,7 @@ impl Studio {
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
             return;
         };
-        let aperture = self.scroll.bounds();
+        let aperture = self.clear_view();
         if aperture.is_empty()
             || [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
                 .iter()
@@ -2557,11 +2557,13 @@ impl Studio {
                                     .child(designer)
                                     .child(scrim("runtime-v1-readonly-designer-scrim"))
                                     // Above the scrim: the only live surface.
-                                    .children(centre_dock),
+                                    .children(centre_dock.map(|dock| TabPlace::Below.wrap(dock))),
                             ),
                     ),
             )
-            .when_some(full_dock, |root, dock| root.child(dock))
+            .when_some(full_dock, |root, dock| {
+                root.child(TabPlace::Below.wrap(dock))
+            })
             .into_any_element()
     }
 
@@ -3353,6 +3355,24 @@ mod tests {
                     "already visible node needs no repeat pan"
                 );
             });
+            // A card behind the buttons of the canvas isn't visible.
+            studio.update_in(test, |s, w, _| {
+                let (node, _) = target(s);
+                let behind = s.clear_view().bottom() - node.bottom() + px(20.);
+                s.scroll.set_offset(moved + point(px(0.), behind));
+                w.refresh();
+            });
+            draw(test);
+            if studio.read_with(test, |s, _| s.clear_view() != s.scroll.bounds()) {
+                studio.update_in(test, |s, w, c| s.reveal_live_observation(&latest, w, c));
+                draw(test);
+                studio.read_with(test, |s, _| {
+                    let (node, clear) = (target(s).0, s.clear_view());
+                    assert!(node.bottom() <= clear.bottom(), "{node:?} {clear:?}");
+                });
+            } else {
+                assert_eq!(locale, Locale::Vi, "the flowchart has its buttons");
+            }
             hold.set(false);
             for _ in 0..12 {
                 test.executor().advance_clock(Duration::from_millis(20));

@@ -163,6 +163,8 @@ pub(super) fn dots_in_view(view: f32, origin: f32, dots: Dots) -> std::ops::Rang
 pub(super) fn grid(
     scroll: gpui::ScrollHandle,
     extent: (f32, f32),
+    // The end of the view that holds no step.
+    under: f32,
     zoom: f32,
     theme: super::Theme,
 ) -> gpui::Stateful<gpui::Div> {
@@ -180,7 +182,7 @@ pub(super) fn grid(
                     let offset = scroll.offset();
                     let first = [
                         (bounds.size.width, extent.0, offset.x),
-                        (bounds.size.height, extent.1, offset.y),
+                        (bounds.size.height - gpui::px(under), extent.1, offset.y),
                     ]
                     .map(|(view, extent, offset)| {
                         canvas_origin(view.into(), extent * zoom, offset.into())

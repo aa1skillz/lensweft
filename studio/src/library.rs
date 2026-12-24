@@ -448,7 +448,7 @@ impl Studio {
 
     /// The stops as keyboard movement sees them: a heading that holds focus
     /// counts even when its family is open, so movement can leave it.
-    fn library_key_stops(
+    pub(super) fn library_key_stops(
         &self,
         window: &Window,
         cx: &App,
