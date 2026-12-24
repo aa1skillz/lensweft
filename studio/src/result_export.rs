@@ -624,3 +624,7 @@ impl Studio {
         self.set_status(format!("{failed} {reason}"), true);
     }
 }
+
+#[cfg(test)]
+#[path = "result_export_test.rs"]
+pub(super) mod tests;

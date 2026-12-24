@@ -1,0 +1,342 @@
+use super::*;
+use lensweft_editor::Id;
+use lensweft_runtime::{
+    ReadError,
+    runtime_v1::{
+        FileClaim, FileHost, FileRead, Host, ReadCheck, Request, RunKey, Terminal, run_with,
+    },
+};
+use lensweft_wait::{Deadline, StopSignal};
+use serde_json::json;
+use std::time::Duration;
+
+struct Memory<'a>(&'a [u8]);
+
+impl FileHost for Memory<'_> {
+    fn grants(&self, _: &RunKey, claim: FileClaim<'_>) -> bool {
+        claim.path == Some("fixture.csv")
+    }
+
+    fn content(
+        &self,
+        read: FileRead<'_>,
+        limit: usize,
+        check: &ReadCheck<'_>,
+    ) -> Result<Vec<u8>, ReadError> {
+        check()?;
+        assert_eq!(read.path, "fixture.csv");
+        assert!(self.0.len() <= limit);
+        Ok(self.0.to_vec())
+    }
+}
+
+/// Read through the shipped Runtime V1 CSV entry point, with synthetic bytes as the file.
+pub(in crate::studio) fn read_table(bytes: &[u8]) -> DataTable {
+    let wire = serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"export","name":"Export","revision":1,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"}],
+        "body":[{"id":"reader","kind":"action","action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}}},
+            "outputs":{"table":"table"}}]
+    }))
+    .unwrap();
+    let mut report = run_with(
+        Request {
+            workflow: &wire,
+            workflow_id: &Id::new("export").unwrap(),
+            revision: 1,
+            revision_hash: Sha256::digest(&wire).into(),
+            generation: 1,
+            inputs: &Default::default(),
+            control: &StopSignal::default().control(),
+            deadline: Deadline::after(Duration::from_secs(30)).unwrap(),
+        },
+        Host {
+            files: &Memory(bytes),
+            ..Host::default()
+        },
+        &|_| {},
+    );
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let (_, Value::Table(table)) = report.outputs.pop().unwrap() else {
+        panic!("table output")
+    };
+    table
+}
+
+fn encode_source(fields: &[Vec<String>]) -> Vec<u8> {
+    // Independent spelling of the source: quote every field and use LF records.
+    fields
+        .iter()
+        .map(|row| {
+            let mut result = row
+                .iter()
+                .map(|cell| format!("\"{}\"", cell.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(",");
+            result.push('\n');
+            result
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+#[test]
+fn csv_round_trip_through_runtime_reader_for_generated_hostile_tables() {
+    let long = "\"🧵\r\n\0".repeat(4097);
+    let atoms = [
+        "",
+        "0007",
+        "Đỗ",
+        "\"",
+        "`",
+        ",",
+        "\n",
+        "\r",
+        "\r\n",
+        "\0",
+        "\u{feff}",
+        "\u{202e}يمين🧵",
+        "=1+2",
+        "+7",
+        "-7",
+        "@one",
+        "\tall",
+        "\rtest",
+        &long,
+    ];
+    let mut state = 0xabcdef_u32;
+    for shape in 0..96 {
+        let width = 1 + shape % 7;
+        let mut fields = vec![(0..width).map(|col| format!("@header_{col}")).collect()];
+        for row in 0..shape % 12 {
+            fields.push(
+                (0..width)
+                    .map(|column| {
+                        if row + column == 0 {
+                            return String::new();
+                        }
+                        let mut cell = String::new();
+                        for _ in 0..(row + column) % 8 {
+                            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            cell.push_str(atoms[(state >> 8) as usize % atoms.len()]);
+                        }
+                        cell
+                    })
+                    .collect(),
+            );
+        }
+        let source = read_table(&encode_source(&fields));
+        let mut written = Vec::new();
+        let formulas = write_csv(&source, &mut written, &Cancellation::default()).unwrap();
+        assert!(written.starts_with(b"\xef\xbb\xbf"));
+        assert!(written.ends_with(b"\r\n"));
+        assert_eq!(
+            formulas,
+            fields
+                .iter()
+                .flatten()
+                .filter(|field| {
+                    matches!(
+                        field.as_bytes().first(),
+                        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
+                    )
+                })
+                .count()
+        );
+        let readback = read_table(&written);
+        assert_eq!(
+            readback.columns().map(|col| col.name).collect::<Vec<_>>(),
+            fields[0]
+        );
+        assert_eq!(
+            readback
+                .rows()
+                .iter()
+                .map(|row| row.cells())
+                .collect::<Vec<_>>(),
+            fields[1..]
+        );
+    }
+}
+
+#[test]
+fn exact_csv_and_page_clipboard_limit() {
+    let table = read_table(b"a,b,c\n\"\",0007,\"quotes\"\"\r\n\0\"\n=1+2,\"a\tb\",c\n");
+    let mut out = Vec::new();
+    assert_eq!(
+        write_csv(&table, &mut out, &Cancellation::default()).unwrap(),
+        1
+    );
+    assert_eq!(
+        out,
+        b"\xef\xbb\xbfa,b,c\r\n\"\",0007,\"quotes\"\"\r\n\0\"\r\n=1+2,a\tb,c\r\n"
+    );
+    let page = Page {
+        output: 0,
+        rows: 1..2,
+        columns: 0..2,
+    };
+    assert_eq!(
+        copy_page(&table, &page).unwrap(),
+        ("a\tb\r\n=1+2\t\"a\tb\"\r\n".into(), 1)
+    );
+
+    for size in [COPY_LIMIT - 5, COPY_LIMIT - 4, COPY_LIMIT + 1] {
+        let table = read_table(format!("h\n{}\n", "a".repeat(size)).as_bytes());
+        let page = Page {
+            output: 0,
+            rows: 0..1,
+            columns: 0..1,
+        };
+        let copied = copy_page(&table, &page);
+        if size == COPY_LIMIT - 5 {
+            assert_eq!(copied.unwrap().0.len(), COPY_LIMIT);
+        } else {
+            assert_eq!(copied.unwrap_err().kind(), io::ErrorKind::FileTooLarge);
+        }
+    }
+}
+
+#[test]
+fn staged_save_replaces_only_the_confirmed_file_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Cà phê.csv");
+    let table = read_table(b"h\nx\n");
+
+    let cancel = Cancellation::default();
+    let vacant = Destination::inspect(path.clone(), &cancel).unwrap();
+    fs::write(&path, b"existing").unwrap();
+    assert!(matches!(
+        save(&table, &vacant, &cancel),
+        Err(SaveError::Conflict)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"existing");
+
+    let cancel = Cancellation::default();
+    let occupied = Destination::inspect(path.clone(), &cancel).unwrap();
+    fs::write(&path, b"changed").unwrap();
+    assert!(matches!(
+        save(&table, &occupied, &cancel),
+        Err(SaveError::Conflict)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"changed");
+
+    let cancel = Cancellation::default();
+    let occupied = Destination::inspect(path.clone(), &cancel).unwrap();
+    assert_eq!(save(&table, &occupied, &cancel).unwrap(), 0);
+    assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfh\r\nx\r\n");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn cancelled_or_failed_stages_leave_existing_file_and_clean_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.csv");
+    fs::write(&path, b"keep").unwrap();
+    let table = read_table(b"h\nx\n");
+
+    struct Fault<'a> {
+        file: &'a mut File,
+        flush_fails: bool,
+    }
+    impl Write for Fault<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.flush_fails {
+                self.file.write(bytes)
+            } else {
+                Err(io::Error::from(io::ErrorKind::StorageFull))
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("injected flush failure"))
+        }
+    }
+    for flush_fails in [false, true] {
+        let cancel = Cancellation::default();
+        let dest = Destination::inspect(path.clone(), &cancel).unwrap();
+        let result = save_with(
+            &dest,
+            &cancel,
+            |file| write_csv(&table, Fault { file, flush_fails }, &cancel),
+            |_, _, _| panic!("publish after broken stage"),
+        );
+        assert!(matches!(result, Err(SaveError::Io(_))));
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    let cancel = Cancellation::default();
+    let dest = Destination::inspect(path.clone(), &cancel).unwrap();
+    let result = save_with(
+        &dest,
+        &cancel,
+        |file| {
+            let result = write_csv(&table, file, &cancel);
+            assert!(cancel.transition(CANCELLED));
+            result
+        },
+        |_, _, _| panic!("publish after cancel"),
+    );
+    assert!(matches!(
+        result,
+        Err(SaveError::Cancelled | SaveError::Io(_))
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let cancel = Cancellation::default();
+    let dest = Destination::inspect(path.clone(), &cancel).unwrap();
+    let result = save_with(
+        &dest,
+        &cancel,
+        |file| write_csv(&table, file, &cancel),
+        |_, _, _| {
+            Err(PublicationError::BeforePublication(io::Error::other(
+                "injected rename failure",
+            )))
+        },
+    );
+    assert!(matches!(result, Err(SaveError::Io(_))));
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let cancel = Cancellation::default();
+    let parent = dir.path().join("gone");
+    fs::create_dir(&parent).unwrap();
+    let dest = Destination::inspect(parent.join("file.csv"), &cancel).unwrap();
+    fs::remove_dir(&parent).unwrap();
+    let result = save_with(
+        &dest,
+        &cancel,
+        |_| panic!("write after create failure"),
+        publish,
+    );
+    assert!(matches!(result, Err(SaveError::Io(error)) if error.kind() == io::ErrorKind::NotFound));
+}
+
+#[test]
+fn uncertain_durability_reports_the_visible_path_and_formula_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("visible.csv");
+    let cancel = Cancellation::default();
+    let table = read_table(b"h\n=1+2\n");
+    let dest = Destination::inspect(path.clone(), &cancel).unwrap();
+    let result = save_with(
+        &dest,
+        &cancel,
+        |file| write_csv(&table, file, &cancel),
+        |file, path, mode| {
+            publish(file, path, mode)?;
+            Err(PublicationError::VisibleDurabilityUncertain(
+                io::Error::other("injected lost acknowledgement"),
+            ))
+        },
+    );
+    assert!(
+        matches!(result, Err(SaveError::Uncertain { path: visible, formulas: 1, .. }) if visible == path)
+    );
+    assert!(!cancel.transition(CANCELLED));
+    assert_eq!(fs::read(path).unwrap(), b"\xef\xbb\xbfh\r\n=1+2\r\n");
+}
