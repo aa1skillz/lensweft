@@ -343,30 +343,31 @@ pub(super) fn referenced(nodes: &[Node]) -> std::collections::HashSet<Id> {
     let mut references = std::collections::HashSet::new();
     let mut pending: Vec<_> = nodes.iter().collect();
     while let Some(node) = pending.pop() {
-        match node {
-            lensweft_editor::Node::Action {
-                action: Action::Catalog(action),
-                ..
-            } => {
-                for value in action.bindings().inputs.values() {
-                    if let lensweft_editor::Input::Variable(id) = value {
-                        references.insert(id.clone());
-                    }
-                }
-                let rules = action.rule_variables().into_iter();
-                references.extend(rules.map(|(id, _)| id));
-            }
-            Node::IfV2 { condition, .. } => {
-                references.extend(condition.variables().into_iter().cloned());
-            }
-            Node::ForEach { items, .. } => {
-                references.insert(items.clone());
-            }
-            _ => {}
-        }
+        references.extend(reads(node));
         pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
     }
     references
+}
+
+/// What this step reads itself, without the steps in it.
+pub(super) fn reads(node: &Node) -> Vec<Id> {
+    match node {
+        Node::Action {
+            action: Action::Catalog(action),
+            ..
+        } => {
+            let inputs = action.bindings().inputs.values();
+            let inputs = inputs.filter_map(|value| match value {
+                lensweft_editor::Input::Variable(id) => Some(id.clone()),
+                _ => None,
+            });
+            let rules = action.rule_variables().into_iter();
+            inputs.chain(rules.map(|(id, _)| id)).collect()
+        }
+        Node::IfV2 { condition, .. } => condition.variables().into_iter().cloned().collect(),
+        Node::ForEach { items, .. } => vec![items.clone()],
+        _ => Vec::new(),
+    }
 }
 
 impl Studio {

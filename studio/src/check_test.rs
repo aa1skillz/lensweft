@@ -2,6 +2,7 @@ use super::*;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{OpenedWorkflow, decode};
 use serde_json::{Value as Wire, json};
+use std::time::Duration;
 
 fn text(value: &str) -> Wire {
     json!({"kind":"literal","value":{"type":"Text","value":value}})
@@ -11,6 +12,17 @@ fn replace(id: &str, find: &str) -> Wire {
     json!({"id":id,"kind":"action","action":"text.replace","version":1,
         "inputs":{"text":text("a/b"),"from":text(find),"to":text("-")},
         "outputs":{"text":"out"}})
+}
+
+fn log(id: &str) -> Wire {
+    json!({"id":id,"kind":"action","action":"system.log","version":1,
+        "inputs":{"message":text("a")},"outputs":{}})
+}
+
+fn read() -> Wire {
+    json!({"id":"read","kind":"action","action":"csv.read","version":1,
+        "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"orders.csv"}}},
+        "outputs":{"table":"table"}})
 }
 
 fn wire(body: Wire) -> Vec<u8> {
@@ -36,14 +48,9 @@ fn draft(body: Wire) -> Draft {
     Draft::new(flow)
 }
 
-/// Enough time for a slow computer.
-fn every(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
-    look(draft, columns, Duration::from_secs(60)).found
-}
-
 /// What the list says about these steps, in its order.
 fn told(body: Wire) -> Vec<(Option<String>, bool, String)> {
-    let found = every(&draft(body), &[]);
+    let found = look(&draft(body), &[]);
     let one = |one: &Finding| {
         let step = one.step.as_ref().map(|id| id.as_str().to_owned());
         (step, one.stops(), one.title(Locale::En))
@@ -149,7 +156,7 @@ fn a_text_may_have_exactly_as_many_bytes_as_a_step_takes() {
     let of = |bytes: usize| {
         let step = json!({"id":"trim","kind":"action","action":"text.trim","version":1,
             "inputs":{"text":text(&"é".repeat(bytes / 2))},"outputs":{"text":"held"}});
-        every(&draft(json!([step])), &[])
+        look(&draft(json!([step])), &[])
     };
     assert_eq!(of(MAX_TEXT_BYTES), []);
     let found = of(MAX_TEXT_BYTES + 2);
@@ -162,7 +169,7 @@ fn a_text_may_have_exactly_as_many_bytes_as_a_step_takes() {
     let set = json!({"id":"set","kind":"action","action":"var.set","version":1,
         "inputs":{"value":text(&"é".repeat(MAX_TEXT_BYTES / 2 + 1))},
         "outputs":{"value":"held"}});
-    let found = every(&draft(json!([set])), &[]);
+    let found = look(&draft(json!([set])), &[]);
     assert!(found.len() == 1 && found[0].holds() && found[0].field == Some("value"));
 }
 
@@ -174,7 +181,7 @@ fn a_step_that_a_run_refuses_is_named_with_what_to_do() {
         "outputs":{}});
     let mut again = ask.clone();
     again["id"] = "again".into();
-    let found = every(&draft(json!([ask, again])), &[]);
+    let found = look(&draft(json!([ask, again])), &[]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].stops() && !found[0].holds());
     assert_eq!(found[0].title(Locale::En), "The waits are too long");
@@ -186,7 +193,7 @@ fn a_step_that_a_run_refuses_is_named_with_what_to_do() {
 fn a_table_that_a_run_cannot_ask_for_is_named_at_the_step_that_reads_it() {
     let rows = json!({"id":"rows","kind":"for_each",
         "items":"orders","item":"held","body":[]});
-    let found = every(&draft(json!([rows, replace("later", "")])), &[]);
+    let found = look(&draft(json!([rows, replace("later", "")])), &[]);
     let titles: Vec<_> = found.iter().map(|one| one.title(Locale::En)).collect();
     assert_eq!(
         titles,
@@ -203,7 +210,7 @@ fn a_table_that_a_run_cannot_ask_for_is_named_at_the_step_that_reads_it() {
 fn a_long_text_is_named_in_every_step_and_the_number_counts_all() {
     let name = json!({"id":"name","kind":"action","action":"text.sanitize_filename","version":1,
         "inputs":{"text":text(&"a".repeat(MAX_TEXT_BYTES + 1))},"outputs":{"name":"held"}});
-    let found = every(&draft(json!([name])), &[]);
+    let found = look(&draft(json!([name])), &[]);
     assert_eq!(found.len(), 1);
     assert!(
         found[0].holds() && found[0].field == Some("text"),
@@ -215,7 +222,7 @@ fn a_long_text_is_named_in_every_step_and_the_number_counts_all() {
     };
     let mut body: Vec<_> = (0..LIMIT + 6).map(blank).collect();
     body.push(replace("last", ""));
-    let found = every(&draft(json!(body)), &[]);
+    let found = look(&draft(json!(body)), &[]);
     assert!(
         found.len() == LIMIT + 7 && found[0].holds(),
         "{}",
@@ -417,7 +424,7 @@ fn a_long_replacement_is_named_and_a_text_of_spaces_is_not_empty() {
         "inputs":{"text":text("  ")},"outputs":{"text":"held"}});
     let name = json!({"id":"name","kind":"action","action":"text.sanitize_filename","version":1,
         "inputs":{"text":text("")},"outputs":{"name":"held"}});
-    let found = every(&draft(json!([long, spaces, name])), &[]);
+    let found = look(&draft(json!([long, spaces, name])), &[]);
     let at: Vec<_> = found
         .iter()
         .map(|one| (one.step.as_ref().unwrap().as_str(), one.field, one.holds()))
@@ -436,7 +443,7 @@ fn a_setting_that_cannot_be_used_is_named() {
         "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"orders.csv"}},
             "delimiter":text("::")},
         "outputs":{"table":"table"}});
-    let found = every(&draft(json!([read])), &[]);
+    let found = look(&draft(json!([read])), &[]);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].field, Some("delimiter"));
     assert_eq!(
@@ -445,53 +452,45 @@ fn a_setting_that_cannot_be_used_is_named() {
     );
 }
 
-/// A run that gives no answer in time is not a workflow in order.
+/// Not only the first step that a run would refuse.
 #[gpui::test]
-fn no_answer_is_not_a_workflow_in_order(app: &mut TestAppContext) {
-    let (studio, cx) = mount(app, json!([]));
-    studio.update_in(cx, |s, w, c| {
-        s.check.limit = Duration::ZERO;
-        let next = Document::Editable(Box::new(draft(json!([replace("one", "/")]))));
-        s.replace_document(next, "", w, c);
-        w.focus(&s.focus, c);
-    });
-    settle(cx);
+fn every_step_that_a_run_refuses_is_named_at_once(app: &mut TestAppContext) {
+    let day = json!({"kind":"literal","value":{"type":"Duration","value":86400000}});
+    let wait = json!({"id":"wait","kind":"action","action":"system.wait","version":2,
+        "inputs":{"duration":day},"outputs":{}});
+    let mut marks = read();
+    marks["inputs"]["delimiter"] = text("::");
+    let body = json!([replace("gap", ""), marks, wait]);
+    let found = look(&draft(body.clone()), &[]);
+    let titles: Vec<_> = found.iter().map(|one| one.title(Locale::En)).collect();
+    assert_eq!(
+        titles,
+        [
+            "The text to find is empty",
+            "A setting of this step cannot be used",
+            "The waits are too long"
+        ]
+    );
+    let (studio, cx) = mount(app, body);
     keys(cx, "f5");
-    assert!(sees(cx, "Not looked at to the end"));
-    assert!(!sees(cx, "Nothing to fix") && !sees(cx, "The steps fit together"));
-    click(cx, "check-again");
-    assert!(sees(cx, "Not looked at to the end"));
-    cx.update(|w, c| {
-        studio.update(c, |s, _| s.check.limit = Duration::from_secs(60));
-        w.focus(&studio.read(c).check.again.clone(), c);
-    });
-    click(cx, "check-again");
-    assert!(sees(cx, "Nothing to fix") && !sees(cx, "Not looked at"));
-    cx.update(|w, c| assert!(studio.read(c).check.close.is_focused(w)));
+    assert!(sees(cx, "3 to fix before it can run"));
+    click(cx, "check-open-1");
+    assert_eq!(studio.read_with(cx, selected).as_deref(), Some("read"));
 }
 
-/// The run stops at the first step that it refuses, also when the list has said
-/// already what is wrong there.
-#[gpui::test]
-fn the_list_says_that_more_can_follow_whenever_the_run_stopped_looking(app: &mut TestAppContext) {
-    let wait = json!({"id":"wait","kind":"action","action":"system.wait","version":2,
-        "inputs":{"duration":{"kind":"literal","value":{"type":"Duration","value":86400000}}},
-        "outputs":{}});
-    let mut again = wait.clone();
-    again["id"] = "again".into();
-    let (studio, cx) = mount(app, json!([replace("gap", ""), wait, again]));
-    keys(cx, "f5");
-    assert!(sees(cx, "1 to fix before it can run"));
-    assert!(sees(cx, "The text to find is empty"));
-    assert!(sees(cx, "More can show up when this one is fixed."));
-    studio.update_in(cx, |s, w, c| {
-        let next = json!([replace("gap", "/"), wait, again]);
-        s.replace_document(Document::Editable(Box::new(draft(next))), "", w, c);
-        w.focus(&s.focus, c);
-    });
-    settle(cx);
-    keys(cx, "f5");
-    assert!(sees(cx, "The waits are too long"));
+/// A step in a loop is named itself, and the loop around it is not.
+#[test]
+fn a_value_that_no_run_can_ask_for_is_named_only_where_it_is_read() {
+    let rows = json!({"id":"rows","kind":"for_each",
+        "items":"orders","item":"held","body":[log("in")]});
+    let yes = json!({"id":"if","kind":"if","version":2,
+        "condition":{"kind":"variable","id":"contract"},"then":[rows],"else":[]});
+    let at = |body: Wire| {
+        let found = look(&draft(body), &[]);
+        let steps = found.iter().map(|one| one.step.as_ref().unwrap());
+        steps.map(|id| id.as_str().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(at(json!([yes])), ["rows"]);
 }
 
 /// Check only asks. A file that it opened would hold it for ever here, a Wait
@@ -512,16 +511,10 @@ fn check_opens_no_file_waits_for_nothing_and_leaves_no_line(app: &mut TestAppCon
         "inputs":{"message":text("SECRET")},"outputs":{}});
     let (studio, cx) = mount(app, json!([]));
     let list = crate::run_log::Keeper::open(folder.path().join("list"));
-    studio.update(cx, |s, _| {
-        s.run_log = Some(list.into());
-        s.check.limit = Duration::from_secs(60);
-    });
+    studio.update(cx, |s, _| s.run_log = Some(list.into()));
     let began = std::time::Instant::now();
     for first in [read, wait, log] {
         let draft = |body: &Wire| draft(json!([body, replace("then", "/")]));
-        let limit = Duration::from_secs(60);
-        let (report, _) = ask_the_run(&draft(&first), &[], limit).unwrap();
-        assert!(report.log.entries.is_empty() && report.tables.is_empty());
         studio.update_in(cx, |s, w, c| {
             s.replace_document(Document::Editable(Box::new(draft(&first))), "", w, c);
             w.focus(&s.focus, c);
@@ -548,7 +541,7 @@ fn the_steps_of_a_try_are_looked_at() {
         json!({"kind":"try","id":id,"version":1,"attempts":1,"wait_seconds":0,
             "body":body,"catch":catch})
     };
-    let found = every(
+    let found = look(
         &draft(json!([
             tried("nothing", json!([]), json!([])),
             tried(

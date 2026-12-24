@@ -1,0 +1,236 @@
+//! Connections to services, and the passwords and keys that they need.
+//!
+//! A connection says to which host a secret may go and how it is sent. The secret
+//! itself is kept by the system, under the ID of the connection. A workflow has
+//! only that ID, so its file can be given away.
+//!
+//! Nothing here uses the network.
+
+mod host;
+mod secret;
+#[cfg(windows)]
+mod windows;
+
+pub use host::Host;
+pub use secret::{MemoryStore, Secret, SecretStore, StoreError, MAX_SECRET_BYTES};
+#[cfg(windows)]
+pub use windows::WindowsStore;
+
+use zeroize::Zeroizing;
+
+/// The longest ID, and the longest name of a user or a header.
+const MAX_NAME_BYTES: usize = 128;
+
+/// Names a connection in a workflow and its secret in the store.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct ConnectionId(String);
+
+impl ConnectionId {
+    /// Lowercase letters, digits and `-`: the store of Windows does not tell
+    /// uppercase from lowercase.
+    pub fn new(text: &str) -> Option<Self> {
+        let sound = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
+        let fits = (1..=MAX_NAME_BYTES).contains(&text.len()) && text.bytes().all(sound);
+        fits.then(|| Self(text.into()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// How the secret is sent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Method {
+    /// `Authorization: Bearer <secret>`
+    Bearer,
+    /// `Authorization: Basic`, with this user and the secret as the password.
+    Basic { user: String },
+    /// `Authorization: Basic`, with the secret as the user and no password. A key
+    /// for a service like this does not belong into `Basic`: the user is no secret.
+    BasicKey,
+    /// The secret alone, in a header with this name.
+    Header { name: String },
+}
+
+/// Where a secret may go, and how. It holds no secret.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Connection {
+    id: ConnectionId,
+    host: Host,
+    method: Method,
+}
+
+/// Why a secret is not sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refused {
+    /// The address is not one of https with a plain host.
+    Address,
+    /// The connection is for another host.
+    OtherHost,
+    /// The secret has a letter that this way of sending does not take.
+    Secret,
+}
+
+/// A header that carries a secret. It cannot be printed, and is wiped when dropped.
+pub struct SecretHeader {
+    pub name: String,
+    value: Zeroizing<String>,
+}
+
+impl SecretHeader {
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+}
+
+impl Connection {
+    /// None when the name of the user or the header cannot be sent.
+    pub fn new(id: ConnectionId, host: Host, method: Method) -> Option<Self> {
+        let sound = match &method {
+            Method::Bearer | Method::BasicKey => true,
+            Method::Basic { user } => {
+                user.len() <= MAX_NAME_BYTES && !user.contains(':') && !has_control(user)
+            }
+            Method::Header { name } => is_own_header(name),
+        };
+        sound.then_some(Self { id, host, method })
+    }
+
+    pub fn id(&self) -> &ConnectionId {
+        &self.id
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
+    }
+
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    /// What the store keeps beside the secret, so that a connection with this ID
+    /// but another host or method never gets it. Nothing in it is secret.
+    fn binding(&self) -> String {
+        let host = &self.host;
+        match &self.method {
+            Method::Bearer => format!("{host} bearer"),
+            Method::Basic { user } => format!("{host} basic {user}"),
+            Method::BasicKey => format!("{host} key"),
+            Method::Header { name } => format!("{host} header {}", name.to_ascii_lowercase()),
+        }
+    }
+
+    /// The header for a request to `address`, which has to be the very host of this
+    /// connection. Ask again for the address of a redirect.
+    pub fn header(&self, address: &str, secret: &Secret) -> Result<SecretHeader, Refused> {
+        if Host::of(address).ok_or(Refused::Address)? != self.host {
+            return Err(Refused::OtherHost);
+        }
+        let secret = secret.reveal();
+        let plain = |byte: u8| byte.is_ascii_graphic() || byte == b' ';
+        let sendable = match &self.method {
+            Method::Basic { .. } => true,
+            Method::BasicKey => !secret.contains(':'),
+            // Programs do not agree about other letters in a header.
+            Method::Bearer | Method::Header { .. } => {
+                secret.bytes().all(plain) && secret.trim() == secret
+            }
+        };
+        if !sendable {
+            return Err(Refused::Secret);
+        }
+        let basic = |user: &str, password: &str| {
+            let pair = joined(&[user, ":", password]);
+            joined(&["Basic ", &base64(pair.as_bytes())])
+        };
+        let (name, value) = match &self.method {
+            Method::Bearer => ("Authorization", joined(&["Bearer ", secret])),
+            Method::Basic { user } => ("Authorization", basic(user, secret)),
+            Method::BasicKey => ("Authorization", basic(secret, "")),
+            Method::Header { name } => (name.as_str(), joined(&[secret])),
+        };
+        Ok(SecretHeader {
+            name: name.into(),
+            value,
+        })
+    }
+}
+
+fn has_control(text: &str) -> bool {
+    text.chars().any(char::is_control)
+}
+
+/// Whether it is a name for a header, and not one that belongs to the request.
+fn is_own_header(name: &str) -> bool {
+    const TAKEN: [&str; 14] = [
+        "accept-encoding",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "cookie",
+        "expect",
+        "host",
+        "keep-alive",
+        "te",
+        "trailer",
+        "transfer-encoding",
+        "upgrade",
+        "via",
+    ];
+    let letter = |byte: u8| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte);
+    let lower = name.to_ascii_lowercase();
+    (1..=MAX_NAME_BYTES).contains(&name.len())
+        && name.bytes().all(letter)
+        && !lower.starts_with("proxy-")
+        && !TAKEN.contains(&lower.as_str())
+}
+
+/// In one piece of memory from the start: growing would leave a copy behind.
+fn joined(parts: &[&str]) -> Zeroizing<String> {
+    let length = parts.iter().map(|part| part.len()).sum();
+    let mut text = Zeroizing::new(String::with_capacity(length));
+    parts.iter().for_each(|part| text.push_str(part));
+    text
+}
+
+fn base64(bytes: &[u8]) -> Zeroizing<String> {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = Zeroizing::new(String::with_capacity(bytes.len().div_ceil(3) * 4));
+    for three in bytes.chunks(3) {
+        let at = |index: usize| u32::from(three.get(index).copied().unwrap_or(0));
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for place in 0..4 {
+            let letter = LETTERS[(bits >> (18 - 6 * place) & 63) as usize];
+            text.push(if place <= three.len() {
+                letter.into()
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::base64;
+
+    #[test]
+    fn base64_is_as_in_rfc_4648() {
+        let pairs = [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ];
+        for (plain, coded) in pairs {
+            assert_eq!(*base64(plain.as_bytes()), coded);
+        }
+        assert_eq!(*base64(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+}
