@@ -13,7 +13,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 fn select(cx: &mut VisualTestContext) {
-    cx.simulate_keystrokes("alt-o home enter alt-3");
+    cx.simulate_keystrokes("alt-3 home");
     cx.run_until_parked();
     if cx.debug_bounds("properties-scroll").is_none() {
         cx.simulate_keystrokes("ctrl-k");

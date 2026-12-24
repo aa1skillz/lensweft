@@ -446,7 +446,6 @@ impl Studio {
 
     pub(super) fn move_library(&self, backward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx)
-            || self.outline
             || self.document.editable().is_none()
             || !self.show_panel(Panel::Actions, window)
         {
@@ -485,7 +484,6 @@ impl Studio {
     fn library_search_navigation_current(&self, window: &Window, cx: &App) -> bool {
         window.is_window_active()
             && !self.blocked(cx)
-            && (!self.outline || self.document.editable().is_none())
             && self.show_panel(Panel::Actions, window)
             && !self.library_search.is_composing(cx)
             && self.workbench.drag.is_none()
@@ -793,7 +791,6 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if self.blocked(cx)
-            || self.outline
             || !self.show_panel(Panel::Actions, window)
             || !self
                 .library_results(cx)
@@ -869,7 +866,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        if self.blocked(cx) || self.outline {
+        if self.blocked(cx) {
             return element;
         }
         let workflow = target.slot.workflow.clone();

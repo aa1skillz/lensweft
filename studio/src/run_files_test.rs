@@ -807,7 +807,7 @@ mod run_files_journey {
                 (draft.workflow_bytes(), draft.editor().undo_depth())
             });
             let before = snapshot(cx);
-            keys(cx, "alt-o home enter alt-3");
+            keys(cx, "alt-3 home");
             if cx.debug_bounds("properties-scroll").is_none() {
                 keys(cx, "ctrl-k");
                 cx.simulate_input("view.inspector");
@@ -915,7 +915,7 @@ mod run_files_journey {
             step["inputs"]["delimiter"] = saved.clone();
             let wire = flow(json!([table("rows", "output")]), json!([step]));
             let (studio, cx) = mount(app, &wire, Locale::En, false);
-            keys(cx, "alt-o home enter alt-3");
+            keys(cx, "alt-3 home");
             if cx.debug_bounds("properties-scroll").is_none() {
                 keys(cx, "ctrl-k");
                 cx.simulate_input("view.inspector");

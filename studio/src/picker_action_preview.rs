@@ -229,7 +229,6 @@ impl Studio {
         };
         if !offer.draft.matches(self)
             || self.locale != offer.locale
-            || self.outline
             || self.library_search.focus_handle(cx) != origin.search
             || self.library_search.is_composing(cx)
             || self.library_search.value(cx) != origin.query.as_str()

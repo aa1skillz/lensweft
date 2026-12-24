@@ -46,8 +46,7 @@ impl Studio {
     /// action under the pointer or the keyboard would go. The canvas shows
     /// that place. Nothing changes until the action is added.
     pub(in crate::studio) fn settle_library(&mut self, window: &Window, cx: &App) {
-        let shown = !self.outline
-            && self.picker.is_none()
+        let shown = self.picker.is_none()
             && self.in_memory.is_none()
             && self.show_panel(Panel::Actions, window);
         self.library_held = self
@@ -472,7 +471,6 @@ impl Studio {
     fn library_recovery(&self, cx: &App) -> Option<LibraryRecovery> {
         let reachable = self.property.is_none()
             && !self.file_busy
-            && (!self.outline || self.document.editable().is_none())
             && !self.library_search.is_composing(cx);
         reachable.then(|| LibraryRecovery::new(self, cx))?
     }

@@ -161,19 +161,14 @@ fn a11y_has(cx: &mut VisualTestContext, wanted: &str) -> bool {
 }
 
 fn select(cx: &mut VisualTestContext, node: &'static str, index: usize) {
-    cx.simulate_keystrokes("alt-o home");
+    cx.simulate_keystrokes("alt-3 home");
     for _ in 0..index {
         cx.simulate_keystrokes("down");
     }
     cx.run_until_parked();
-    let visible = bounds(cx, "outline-scroll");
+    let visible = bounds(cx, "designer-scroll");
     let row = bounds(cx, node);
-    assert!(
-        visible.contains(&row.center()),
-        "focused outline row for {node}"
-    );
-    cx.simulate_keystrokes("enter");
-    cx.run_until_parked();
+    assert!(visible.contains(&row.center()), "focused step {node}");
 }
 
 fn ensure_properties(cx: &mut VisualTestContext) {
@@ -338,7 +333,7 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
     );
     cx.simulate_keystrokes("escape escape");
     palette(cx, "view.flowchart");
-    select(cx, "outline-trim", 0);
+    select(cx, "steps-title-trim", 0);
     cx.simulate_keystrokes("alt-3");
     ensure_properties(cx);
     axes(cx, Locale::En, "text.trim");
@@ -369,14 +364,14 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
         "rendered distinct ID of duplicate-named source"
     );
 
-    select(cx, "outline-replace", 1);
+    select(cx, "steps-title-replace", 1);
     ensure_properties(cx);
     axes(cx, Locale::En, "text.replace");
     assert!(
         cx.debug_bounds("file-edit-3").is_some(),
         "Replace's distinct output row"
     );
-    select(cx, "outline-month", 2);
+    select(cx, "steps-title-month", 2);
     ensure_properties(cx);
     axes(cx, Locale::En, "date.boundary");
     click(cx, "file-edit-1");
@@ -398,11 +393,11 @@ fn exact_workbench_authoring_preview_keeps_execution_off(cx: &mut TestAppContext
 
     // Real Studio Open (away and back), not merely a test-side decode.
     open(cx, &seed);
-    select(cx, "outline-trim", 0);
+    select(cx, "steps-title-trim", 0);
     ensure_properties(cx);
     assert!(a11y_has(cx, "0007"));
     open(cx, &saved);
-    select(cx, "outline-trim", 0);
+    select(cx, "steps-title-trim", 0);
     ensure_properties(cx);
     assert!(a11y_has(cx, "source_b"));
     assert_eq!(fs::read(&seed).unwrap(), original);
@@ -465,7 +460,7 @@ fn preview_properties_support_matrix_is_localized_and_read_only(cx: &mut TestApp
             for (width, height) in [(1320., 820.), (640., 430.)] {
                 cx.simulate_resize(size(px(width), px(height)));
                 cx.run_until_parked();
-                select(cx, "outline-trim", 0);
+                select(cx, "steps-title-trim", 0);
                 ensure_properties(cx);
                 axes(cx, locale, "text.trim");
                 click(cx, "file-edit-0");
@@ -514,7 +509,7 @@ fn preview_compact_vi_dark_reaches_each_support_line_without_applying(cx: &mut T
     cx.simulate_resize(size(px(352.), px(320.)));
     cx.run_until_parked();
     cx.simulate_keystrokes("alt-3");
-    select(cx, "outline-trim", 0);
+    select(cx, "steps-title-trim", 0);
     ensure_properties(cx);
     let viewport = bounds(cx, "properties-scroll");
     assert!(viewport.left() >= px(0.) && viewport.right() <= px(352.));

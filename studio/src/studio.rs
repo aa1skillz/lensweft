@@ -156,8 +156,6 @@ pub(crate) mod live_presentation;
 mod onboarding;
 #[path = "operations.rs"]
 mod operations;
-#[path = "outline.rs"]
-mod outline;
 #[path = "palette.rs"]
 mod palette;
 #[path = "picker_search_navigation.rs"]
@@ -252,7 +250,6 @@ actions!(
         DeleteAction,
         DuplicateAction,
         ToggleActions,
-        OpenWorkflowOutline,
         ReturnBranchCaller,
         ToggleProperties,
         ToggleFocus,
@@ -286,10 +283,10 @@ const DISCARD: Msg = Msg::Source("Discard changes", "Bỏ thay đổi");
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline && !TypedConditionSearch",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !TypedConditionSearch",
     );
     // From a panel tab or collapse button these would edit a step out of context.
-    // Navigation keys such as Alt+O keep working there.
+    // Navigation keys such as Alt+3 keep working there.
     let step_edits = canvas_keys.map(|keys| format!("{keys} && !PanelHeader"));
     let step_edits = step_edits.as_deref();
     let workspace = Some("Studio && !CommandPalette && !LibraryQuery");
@@ -309,13 +306,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", NextLibraryResult, Some("LibraryRow")),
         KeyBinding::new("down", NextLibraryResult, Some("LibraryFamily")),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryFamily")),
-        KeyBinding::new("alt-o", OpenWorkflowOutline, canvas_keys),
         KeyBinding::new("alt-right", ReturnBranchCaller, canvas_keys),
-        KeyBinding::new(
-            "alt-o",
-            OpenWorkflowOutline,
-            Some("LibraryQuery || LibraryRow || LibraryFamily || VariablesTab || WorkflowOutline"),
-        ),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
         KeyBinding::new("ctrl-f5", RunInMemory, context),
@@ -597,8 +588,6 @@ pub struct Studio {
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
     panel_focus: [FocusHandle; 2],
-    outline: bool,
-    outline_nav: outline::Outline,
     status: Notice,
     notice_epoch: u64,
     toast: shell_bar::Toast,
@@ -1019,8 +1008,6 @@ impl Studio {
             before_focus: None,
             before_focus_drawer: None,
             panel_focus: [cx.focus_handle(), cx.focus_handle()],
-            outline: false,
-            outline_nav: outline::Outline::new(cx),
             status: Notice::Label(Msg::SampleHint),
             notice_epoch: 0,
             toast: Default::default(),
@@ -1443,7 +1430,6 @@ impl Studio {
         self.before_focus_drawer = None;
         self.workbench.drawer = None;
         self.canvas_controls.get_mut().clear();
-        self.outline_nav.reset();
         self.scroll.set_offset(Point::default());
         window.focus(&self.focus, cx);
         self.set_status(status, false);
@@ -1784,17 +1770,6 @@ impl Studio {
                     this.finish_collapsed_properties_cancel(receipt, field, true, w, c);
                 });
                 cx.notify();
-                return;
-            }
-            if !explicitly_cancelled
-                && !composing
-                && self.outline_return_after_empty_arm_apply(
-                    &picker.target,
-                    picker.restore_focus.as_ref(),
-                    window,
-                    cx,
-                )
-            {
                 return;
             }
             window.focus(
@@ -2261,7 +2236,6 @@ impl Studio {
             window.focus_next(cx);
         }
         self.reveal_library_focus(window, cx);
-        self.reveal_outline_focus(window, cx);
         self.reveal_binding(window, cx);
         self.reveal_edit_all_focus(window, cx);
         self.reveal_typed_condition_focus(window, cx);
@@ -2665,57 +2639,19 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let locale = self.locale;
-        let tab = |label, outline| {
-            let active = self.outline == outline;
-            let tab = run_rows::strip_tab(theme, ("library-tab", usize::from(outline)), active);
-            #[cfg(all(test, target_os = "linux", debug_assertions))]
-            let tab = tab.debug_selector(move || {
-                if outline {
-                    "a83-test-outline-tab".into()
-                } else {
-                    "a83-test-actions-tab".into()
-                }
-            });
-            tab.aria_label(label)
-                .aria_toggled(toggled(active))
-                .child(label)
-                .key_context("ActivateChoice")
-                .when(outline, |tab| tab.aria_keyshortcuts("Alt+O"))
-                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                    this.choose_outline(outline, w, c);
-                }))
-                .on_click(cx.listener(move |this, _, w, c| this.choose_outline(outline, w, c)))
-        };
         div()
             .flex()
             .flex_col()
             .w_full()
             .flex_none()
             .h_full()
-            // R4 keeps one header row: the views name the panel themselves.
             .child(self.panel_header(
-                if draft.is_some() {
-                    div()
-                        .h_full()
-                        .flex()
-                        .ml(px(-8.))
-                        .child(tab(locale.label(Msg::Actions), false))
-                        .child(tab(locale.label(Msg::Outline), true))
-                        .into_any_element()
-                } else {
-                    locale.label(Msg::ActionLibrary).into_any_element()
-                },
+                self.locale.label(Msg::Actions),
                 Panel::Actions,
                 theme,
                 cx,
             ))
-            .when_some(draft.filter(|_| self.outline), |panel, draft| {
-                panel.child(self.workflow_outline(draft, theme, cx))
-            })
-            .when(!self.outline || draft.is_none(), |panel| {
-                panel.child(self.library(draft, theme, cx))
-            })
+            .child(self.library(draft, theme, cx))
     }
 
     fn edit_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4206,7 +4142,7 @@ impl Studio {
                     .w_full()
                     .h_full()
                     .into_any_element(),
-                // Too small for the text: Steps, Outline and the card still say it.
+                // Too small for the text: Steps and the card still say it.
                 Kind::Branch(label)
                     if label == crate::graph::LOOP_CAPTION && !flowchart_paint::show_detail(z) =>
                 {
@@ -5361,9 +5297,6 @@ impl Studio {
             .on_action(cx.listener(|this, _: &ChooseSetting, window, cx| {
                 this.choose_focused_setting(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &OpenWorkflowOutline, w, c| {
-                this.choose_outline(true, w, c);
-            }))
             .on_action(cx.listener(|this, _: &ReturnBranchCaller, w, c| {
                 this.return_from_focused_branch_caller(w, c);
             }))
@@ -5477,9 +5410,6 @@ impl Studio {
                         window.focus(&this.library_trigger, cx);
                         return;
                     }
-                }
-                if this.dismiss_focused_docked_outline(window, cx) {
-                    return;
                 }
                 if let Some(draft) = this.document.editable_mut()
                     && !draft.additional_steps.is_empty()

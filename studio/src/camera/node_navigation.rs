@@ -52,7 +52,7 @@ fn destination<'a>(
     }
 }
 
-pub(in crate::studio) fn sequence_peer(draft: &Draft, anchor: &Id, forward: bool) -> Option<Id> {
+fn sequence_peer(draft: &Draft, anchor: &Id, forward: bool) -> Option<Id> {
     let scope = draft.sequence_edge(anchor, false)?.scope;
     let seq = if scope.is_empty() {
         draft.root()

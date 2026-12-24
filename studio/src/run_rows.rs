@@ -68,7 +68,7 @@ pub(super) fn disc(icon: Icon, tone: u32) -> Div {
 }
 
 /// One text tab of a header strip. The caller adds role, name, focus and keys.
-/// Consumers: Actions / Outline, Properties / Variables, Run / Problems / Data Lens.
+/// Consumers: Properties / Variables, Run / Problems / Data Lens.
 pub(super) fn strip_tab(theme: Theme, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     super::button(theme, id)
         .relative()

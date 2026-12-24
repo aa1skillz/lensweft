@@ -213,7 +213,7 @@ impl Studio {
 
     /// The menu closes with its own control, so nothing stays open unseen.
     pub(in crate::studio) fn reconcile_library_family_menu(&mut self, window: &Window) {
-        if self.outline || !self.show_panel(Panel::Actions, window) {
+        if !self.show_panel(Panel::Actions, window) {
             self.library_families.menu_open = false;
         }
     }

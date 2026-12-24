@@ -220,7 +220,6 @@ fn one_click_adds(cx: &mut TestAppContext, library: bool) {
         mount(&studio, cx, Locale::En, false, SIZES[0], "trim");
         if library {
             studio.update_in(cx, |s, w, c| {
-                s.outline = false;
                 w.focus(&s.library_search.focus_handle(c), c);
                 c.notify();
             });

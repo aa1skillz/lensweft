@@ -416,7 +416,7 @@ fn parse_json_literal_stages_through_real_properties_without_enabling_execution(
         c.notify();
     });
     let select_parse = |cx: &mut gpui::VisualTestContext| {
-        cx.simulate_keystrokes("alt-o home enter alt-3");
+        cx.simulate_keystrokes("alt-3 home");
         cx.run_until_parked();
         if cx.debug_bounds("properties-scroll").is_none() {
             cx.simulate_keystrokes("ctrl-k");

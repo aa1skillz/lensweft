@@ -130,8 +130,16 @@ fn open(cx: &mut VisualTestContext, path: &Path) {
     cx.run_until_parked();
 }
 
+fn open_actions(s: &mut Studio, w: &mut Window, c: &mut Context<Studio>) {
+    if s.show_panel(Panel::Actions, w) {
+        w.focus(&s.library_search.focus_handle(c), c);
+    } else {
+        s.toggle_panel(Panel::Actions, w, c);
+    }
+}
+
 fn select(cx: &mut VisualTestContext, pos: usize) {
-    cx.simulate_keystrokes("alt-o home");
+    cx.simulate_keystrokes("alt-3 home");
     for _ in 0..pos {
         cx.simulate_keystrokes("down");
     }
@@ -2221,15 +2229,13 @@ fn factory_date_format_insert_keeps_typed_date_and_explicit_locale_modes(cx: &mu
     };
     let open = |cx: &mut VisualTestContext, library| {
         if library {
-            // The preceding select() visits Outline. Replacing the draft
-            // resets its cursor, not the selected tab. Use the Actions-tab
-            // handler to mount the real Library and restore Search focus.
-            studio.update_in(cx, |s, w, c| s.choose_outline(false, w, c));
+            // Mount the real Library and put the keyboard on its search.
+            studio.update_in(cx, open_actions);
             cx.run_until_parked();
             cx.update(|w, c| {
                 let s = studio.read(c);
                 let search = s.library_search.focus_handle(c);
-                assert!(s.show_panel(Panel::Actions, w) && !s.outline);
+                assert!(s.show_panel(Panel::Actions, w));
                 assert!(search.is_rendered(w) && search.is_focused(w));
             });
             cx.simulate_keystrokes("ctrl-a");
@@ -20996,11 +21002,11 @@ fn factory_wait_v2_authors_literal_milliseconds_without_running_during_edit(
         let before = snapshot(&studio, cx);
         let launch = |cx: &mut VisualTestContext| {
             if compact {
-                studio.update_in(cx, |s, w, c| s.choose_outline(false, w, c));
+                studio.update_in(cx, open_actions);
                 cx.run_until_parked();
                 cx.update(|w, c| {
                     let s = studio.read(c);
-                    assert!(s.show_panel(Panel::Actions, w) && !s.outline);
+                    assert!(s.show_panel(Panel::Actions, w));
                     assert!(s.library_search.focus_handle(c).is_focused(w));
                 });
                 cx.simulate_keystrokes("ctrl-a");

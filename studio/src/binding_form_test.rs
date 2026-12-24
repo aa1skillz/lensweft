@@ -1981,7 +1981,7 @@ fn dv21_open_trim(cx: &mut VisualTestContext, path: &std::path::Path) {
     assert!(cx.did_prompt_for_paths(), "open via the Studio command");
     cx.simulate_path_prompt_response(|_| Some(vec![path.to_owned()]));
     cx.run_until_parked();
-    cx.simulate_keystrokes("alt-o home enter");
+    cx.simulate_keystrokes("alt-3 home");
     cx.simulate_keystrokes("alt-3");
     cx.run_until_parked();
     if cx.debug_bounds("properties-scroll").is_none() {
@@ -2098,7 +2098,7 @@ fn dv21_trim_roundtrip(cx: &mut TestAppContext, locale: Locale) {
                 action: Action::Catalog(node),
             }) = draft.selected_node()
             else {
-                panic!("select reopened Trim with Outline");
+                panic!("select reopened Trim in Steps");
             };
             assert_eq!(id.as_str(), "trim");
             assert_eq!(&node.bindings().inputs["text"], expected);
@@ -4260,7 +4260,7 @@ fn r4_source_modes_show_genuine_availability_without_new_binding_authority(
             app.notify();
         });
         cx.run_until_parked();
-        cx.simulate_keystrokes("alt-o home enter");
+        cx.simulate_keystrokes("alt-3 home");
         cx.run_until_parked();
         if cx.debug_bounds("properties-scroll").is_none() {
             cx.simulate_keystrokes("ctrl-k");
@@ -4374,7 +4374,7 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
         // A document replacement does not guarantee the actual Properties
         // drawer is mounted. Enter the real authored selection and Inspector
         // before testing Edit All, matching the accepted Source modes witness.
-        cx.simulate_keystrokes("alt-o home enter");
+        cx.simulate_keystrokes("alt-3 home");
         cx.run_until_parked();
         if cx.debug_bounds("properties-scroll").is_none() {
             cx.simulate_keystrokes("ctrl-k");

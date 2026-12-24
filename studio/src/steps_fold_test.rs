@@ -109,6 +109,15 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
     draw(cx);
 }
 
+fn click_step(studio: &Entity<Studio>, cx: &mut VisualTestContext, step: &str) {
+    let at = studio.read_with(cx, |s, _| {
+        let controls = s.canvas_controls.borrow();
+        controls[&format!("node-{step}")].bounds.get().center()
+    });
+    cx.simulate_click(at, Modifiers::default());
+    draw(cx);
+}
+
 fn press(cx: &mut VisualTestContext, keys: &str) {
     cx.simulate_keystrokes(keys);
     draw(cx);
@@ -209,7 +218,7 @@ fn left_and_right_fold_before_they_leave_or_enter(cx: &mut TestAppContext) {
 fn the_mark_on_the_line_folds_and_the_selection_moves_out(cx: &mut TestAppContext) {
     let (studio, cx) = open(cx, nested());
     let before = saved(&studio, cx);
-    click(cx, "node-b");
+    click_step(&studio, cx, "b");
     cx.simulate_keystrokes("shift-down");
     draw(cx);
     studio.read_with(cx, |s, _| {
@@ -275,7 +284,7 @@ fn the_menu_and_the_search_offer_only_the_folds_that_do_something(cx: &mut TestA
             draft.fold_commands().map(Cmd::id).collect::<Vec<_>>()
         })
     };
-    click(cx, "node-a");
+    click_step(&studio, cx, "a");
     assert_eq!(offers(cx), ["view.fold-others"]);
     let run = |cx: &mut VisualTestContext, command| {
         studio.update_in(cx, |s, w, c| s.execute(command, w, c));
@@ -289,7 +298,7 @@ fn the_menu_and_the_search_offer_only_the_folds_that_do_something(cx: &mut TestA
     );
     assert_eq!(focused(&studio, cx).as_deref(), Some("a"));
     assert_eq!(offers(cx), ["view.unfold-all"]);
-    click(cx, "node-inner");
+    click_step(&studio, cx, "inner");
     assert_eq!(offers(cx), ["view.unfold", "view.unfold-all"]);
 
     // From the menu of the step, below a line of their own.

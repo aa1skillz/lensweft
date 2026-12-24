@@ -68,7 +68,7 @@ fn click(cx: &mut VisualTestContext, debug: &'static str) {
 }
 
 fn select_from_inspector(cx: &mut VisualTestContext) {
-    cx.simulate_keystrokes("alt-o home enter");
+    cx.simulate_keystrokes("alt-3 home");
     repaint(cx);
     if cx.debug_bounds("edit-typed-json-literal").is_none() {
         cx.simulate_keystrokes("ctrl-k");

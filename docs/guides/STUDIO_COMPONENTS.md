@@ -33,7 +33,7 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `run_rows::heading` / `note` | `run_rows.rs` | Steps, Inputs, Outputs, Locals, Trace, Attempts | title plus quiet note |
 | `run_rows::row` | `run_rows.rs` | values, trace, attempts | full fact in the accessible name |
 | `run_rows::ValueRow` | `run_rows.rs` | sent inputs, outputs | name, type, value, size, state on one line |
-| `run_rows::strip_tab` | `run_rows.rs` | Actions / Outline, Properties / Variables, Run dock tools | one text tab of a header strip; the caller adds role, name, focus and keys |
+| `run_rows::strip_tab` | `run_rows.rs` | Properties / Variables, Run dock tools | one text tab of a header strip; the caller adds role, name, focus and keys |
 | `run_rows::tab_mark` | `run_rows.rs` | Library, Designer and Run dock tabs | 2 DIP accent line; the tab must be `relative` |
 | `run_rows::badge`, `disc` | `run_rows.rs` | rows, Run head | glyph differs per outcome, never colour alone |
 | `file_form::field_anatomy` | `file_form/` | Properties, Edit all fields | label, requirement and type from the SDK descriptor |
