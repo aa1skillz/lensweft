@@ -41,6 +41,9 @@ mod duplicate_step_test;
 #[path = "studio_keyboard_test.rs"]
 mod keyboard_test;
 
+#[path = "tab_place.rs"]
+mod tab_place;
+use tab_place::TabPlace;
 #[path = "adaptive.rs"]
 mod adaptive;
 #[path = "binding_lens.rs"]
@@ -2410,10 +2413,20 @@ impl Studio {
                             .into_any_element(),
                     })
                     .when(layout.panel(Side::Right).mode == Mode::Docked, |body| {
-                        body.child(self.panel_view(Panel::Properties, layout, theme, cx))
+                        body.child(TabPlace::Beside.wrap(self.panel_view(
+                            Panel::Properties,
+                            layout,
+                            theme,
+                            cx,
+                        )))
                     })
                     .when(layout.side_strip_width(Side::Right) > 0, |body| {
-                        body.child(self.collapsed_panel_strip(Panel::Properties, layout, theme, cx))
+                        body.child(TabPlace::Beside.wrap(self.collapsed_panel_strip(
+                            Panel::Properties,
+                            layout,
+                            theme,
+                            cx,
+                        )))
                     })
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
@@ -2445,7 +2458,10 @@ impl Studio {
                             cx,
                         ))
                     })
-                    .children(self.notice_view(shell, reserve, theme, cx)),
+                    .children(
+                        self.notice_view(shell, reserve, theme, cx)
+                            .map(|notice| TabPlace::Below.wrap(notice)),
+                    ),
             )
     }
 
@@ -4454,8 +4470,6 @@ impl Studio {
         div()
             .relative()
             .flex()
-            // `canvas_layout` puts its buttons first in this group.
-            .tab_group()
             .flex_col_reverse()
             .flex_1()
             .min_w_0()
@@ -4476,7 +4490,7 @@ impl Studio {
                         .h(px(self.overview_bottom_height(shell)))
                 }))
             })
-            .child(if side_width > 0. {
+            .child(TabPlace::Steps.wrap(if side_width > 0. {
                 div()
                     .flex()
                     .flex_none()
@@ -4493,7 +4507,7 @@ impl Studio {
                     .into_any_element()
             } else {
                 scroll
-            })
+            }))
             .when(draft.view == View::Flowchart, |designer| {
                 designer.child(
                     div()
@@ -5406,8 +5420,8 @@ impl Studio {
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
                             .child(self.editor_body(&shell, theme, cx))
-                            .children(log_recheck)
-                            .children(run_recheck),
+                            .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar)))
+                            .children(run_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
             .when(self.menu.is_some(), |root| {

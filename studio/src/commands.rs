@@ -1597,6 +1597,8 @@ mod tests {
                 let large = studio.read(c).measure_shell(w, 2.25);
                 assert!(large.layout.chrome.tabs as f32 > f32::from(header.size.height));
                 assert!(large.control() >= large.line + 4.);
+                let usual = studio.read(c).measure_shell(w, 1.);
+                assert!(large.percent > usual.percent * 2.);
                 let (_, viewport_height) = large.graph_viewport();
                 assert_eq!(
                     viewport_height,

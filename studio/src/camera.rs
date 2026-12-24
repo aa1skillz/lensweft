@@ -2115,7 +2115,7 @@ impl Studio {
         let return_label = self
             .locale
             .label(Msg::Source("Return to previous view", "Về góc nhìn trước"));
-        let footer = footer::Footer::measure(canvas_width);
+        let footer = footer::Footer::measure(canvas_width, shell.percent);
         let overview = self.overview_hud(
             scale.is_some(),
             canvas_width,
@@ -2147,10 +2147,8 @@ impl Studio {
             .debug_selector(|| "camera-footer".into())
             .relative()
             .track_focus(&self.camera_focus)
-            // Painted over the graph and still before it for Tab: nobody has
-            // to walk through every step to reach these.
-            .tab_group()
-            .tab_index(-1)
+            // Nothing between the two groups reaches the canvas either.
+            .occlude()
             .child(
                 canvas(
                     move |bounds, _, _| measured.set(Some(bounds)),
@@ -2408,7 +2406,12 @@ impl Studio {
                         button.tooltip(commands::tip(theme, label))
                     })
                     .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::Zoom, w, c)))
-                    .child(div().min_w_0().child(format!("{:.0}%", z * 100.))),
+                    .child(
+                        div()
+                            .text_size(px(shell.font * footer.text))
+                            .whitespace_nowrap()
+                            .child(format!("{:.0}%", z * 100.)),
+                    ),
             )
             .child(self.zoom_step(true, z, height, footer.cell, theme, cx))
             .when(open, |pill| {
@@ -3431,6 +3434,60 @@ mod selection_fit_tests {
                 assert!((end.y - bar.top()).abs() <= px(1.), "{end:?} / {bar:?}");
             });
         }
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_canvas_between_actions_and_properties(cx: &mut TestAppContext) {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum At {
+            Action,
+            Button,
+            Step,
+            Else,
+        }
+        let (studio, cx) = mount_block(cx, false);
+        cx.simulate_resize(size(px(1440.), px(900.)));
+        draw(cx);
+        studio.update_in(cx, |s, w, c| {
+            assert!(s.show_panel(Panel::Actions, w) && s.show_panel(Panel::Properties, w));
+            w.focus(s.zoom_trigger(c), c);
+        });
+        let mut walk = vec![];
+        for _ in 0..400 {
+            let (at, home) = studio.update_in(cx, |s, w, c| {
+                let step =
+                    s.canvas_controls.borrow().iter().any(|(id, control)| {
+                        id.starts_with("node-") && control.focus.is_focused(w)
+                    });
+                let action = s
+                    .library_key_stops(w, c)
+                    .iter()
+                    .any(|(.., focus)| focus.is_focused(w));
+                let home = s.zoom_trigger(c).is_focused(w);
+                let button = home || s.layout_trigger.is_focused(w);
+                let at = match (action, button, step) {
+                    (true, ..) => At::Action,
+                    (_, true, _) => At::Button,
+                    (.., true) => At::Step,
+                    _ => At::Else,
+                };
+                (at, home)
+            });
+            if home && !walk.is_empty() {
+                break;
+            }
+            walk.push(at);
+            cx.simulate_keystrokes("tab");
+            draw(cx);
+        }
+        let first = |at| walk.iter().position(|a| *a == at).unwrap();
+        let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
+        // The walk starts at the percentage: plus, the first place to add a
+        // step, the steps with their places, Properties, the
+        // bar, Actions, Overview, Layout and minus.
+        assert_eq!(first(At::Step), 3, "{walk:?}");
+        assert!(last(At::Step) + 3 < first(At::Action), "{walk:?}");
+        assert!(walk.len() - last(At::Action) <= 6, "{walk:?}");
     }
 
     fn block_paint(s: &Studio, c: &App) -> FitBlockPaint {

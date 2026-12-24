@@ -10,27 +10,36 @@ pub(super) const GAP: f32 = 8.;
 pub(super) struct Footer {
     pub(super) cell: f32,
     pub(super) percent: f32,
+    /// How much of the text size is left for the percentage.
+    pub(super) text: f32,
 }
 
 impl Footer {
-    pub(super) fn measure(pane: f32) -> Self {
+    /// Overview, the way back and the sign of a partial fit.
+    const EXTRA: usize = 3;
+    /// Beside the text of the percentage.
+    const ROOM: f32 = 14.;
+
+    /// `text` is the width of the widest percentage. Large text widens the
+    /// button until nothing else would fit, then it stops growing.
+    pub(super) fn measure(pane: f32, text: f32) -> Self {
         // The least target is 28 DIP, in the narrowest canvas too.
-        if pane < 320. {
-            Self {
-                cell: 28.,
-                percent: 46.,
-            }
-        } else {
-            Self {
-                cell: 32.,
-                percent: 54.,
-            }
-        }
+        let (cell, least) = if pane < 320. { (28., 46.) } else { (32., 54.) };
+        let mut footer = Self {
+            cell,
+            percent: 0.,
+            text: 1.,
+        };
+        let most = (pane - footer.width(Self::EXTRA)).max(least);
+        footer.percent = (text + Self::ROOM).clamp(least, most);
+        footer.text = ((footer.percent - Self::ROOM) / text).min(1.);
+        footer
     }
 
-    /// Both groups with `extra` buttons beside Layout.
+    /// Both groups with `extra` buttons beside Layout, their outlines, and the
+    /// room to the edges of the canvas.
     pub(super) fn width(&self, extra: usize) -> f32 {
-        (3 + extra) as f32 * self.cell + self.percent + GAP + 2. * metrics::SPACE_8
+        (3 + extra) as f32 * self.cell + self.percent + 4. + GAP + 2. * metrics::SPACE_8
     }
 }
 
@@ -41,7 +50,7 @@ pub(super) fn pill(theme: Theme) -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .rounded(px(metrics::CARD_RADIUS))
+        .rounded(px(metrics::DIALOG_RADIUS))
         .border_1()
         .border_color(rgb(theme.border))
         .bg(rgb(theme.workspace))
@@ -76,11 +85,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_canvas_button_fits_the_narrowest_canvas() {
-        let f = Footer::measure(240.);
-        assert!(f.cell >= 28.);
-        // Layout, and the return and the notice that a fit can leave.
-        assert!(f.width(2) <= 240.);
-        assert!(Footer::measure(640.).cell >= f.cell);
+    fn every_canvas_button_fits_the_narrowest_canvas_and_the_largest_text() {
+        for (pane, text) in [(242., 32.), (242., 75.), (420., 75.), (900., 32.)] {
+            let f = Footer::measure(pane, text);
+            assert!(f.cell >= 28.);
+            assert!(f.width(Footer::EXTRA) <= pane, "{pane} {text}");
+            // The text never reaches over minus and plus.
+            assert!(text * f.text + 4. <= f.percent, "{pane} {text}");
+        }
+        assert_eq!(Footer::measure(242., 32.).text, 1.);
+        assert_eq!(Footer::measure(420., 75.).text, 1.);
     }
 }

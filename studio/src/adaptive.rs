@@ -549,6 +549,8 @@ pub(super) struct Shell {
     pub save_slot: f32,
     /// What the window buttons take at the right end of the bar.
     pub bar_end: f32,
+    /// The widest zoom percentage in the text of the canvas buttons.
+    pub percent: f32,
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
 }
@@ -686,6 +688,7 @@ impl Studio {
             caption,
             save_slot: shell_bar::save_slot(save),
             bar_end,
+            percent: shape("200%", font).0,
             menu_width,
             menu_max_size: commands::placement::menu_size(w, h),
         }
