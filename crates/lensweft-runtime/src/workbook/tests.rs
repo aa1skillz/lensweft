@@ -1106,3 +1106,67 @@ fn many_empty_texts_do_not_grow_the_memory() {
     }
     assert_eq!(settled(grid), [((9, 9), "last".to_owned())]);
 }
+
+/// The library reads some parts as they are, so tags have limits in all.
+#[test]
+fn tags_have_limits_in_every_part() {
+    let nested = |depth: usize| "<a>".repeat(depth) + &"</a>".repeat(depth);
+    let named = |length: usize| format!("<{}/>", "n".repeat(length));
+    let attributes = |count: usize| {
+        let all: String = (0..count).map(|n| format!(" a{n}=''")).collect();
+        format!("<a{all}/>")
+    };
+    // Each stands inside the root, and among the strings inside `extLst` too.
+    // Styles have at most 1 MiB in all.
+    let cases = [
+        (nested(254), nested(256)),
+        (named(1_000_000), named(1024 * 1024 + 9000)),
+        (attributes(4096), attributes(4097)),
+    ];
+    let cells = r#"<row><c t="str"><v>Name</v></c></row><row><c t="s"><v>0</v></c></row>"#;
+    let plain = xlsx(&[("Data", cells)], &["x"]);
+    let mut seen = 0;
+    for part in 0..ZipArchive::new(Cursor::new(&plain)).unwrap().len() {
+        for (within, beyond) in &cases {
+            let end = |more: &str| {
+                let mut book = ZipArchive::new(Cursor::new(&plain)).unwrap();
+                let mut parts = Vec::new();
+                for index in 0..book.len() {
+                    let mut entry = book.by_index(index).unwrap();
+                    let name = String::from_utf8(entry.name_raw().to_vec()).unwrap();
+                    let mut text = String::new();
+                    entry.read_to_string(&mut text).unwrap();
+                    if index == part {
+                        // Before the cells, or at the end of another part.
+                        let at = text
+                            .find("<sheetData")
+                            .or_else(|| text.rfind("</"))
+                            .unwrap();
+                        let strings = name.ends_with("sharedStrings.xml");
+                        let more = if strings {
+                            format!("<extLst>{more}</extLst>")
+                        } else {
+                            more.into()
+                        };
+                        text.insert_str(at, &more);
+                    }
+                    parts.push((name, text));
+                }
+                let parts: Vec<_> = parts
+                    .iter()
+                    .map(|(n, t)| (n.as_str(), t.as_bytes()))
+                    .collect();
+                read(&archive(&parts), "Data", "").map(|table| shown(&table).len())
+            };
+            let reason = end(beyond).unwrap_err();
+            let styles = reason == ReadError::TooLarge && beyond.len() > MAX_STYLES;
+            assert!(
+                reason == ReadError::UnknownStructure || styles,
+                "part {part}: {reason:?}"
+            );
+            assert_eq!(end(within), Ok(2), "part {part}");
+            seen += 1;
+        }
+    }
+    assert!(seen >= 15);
+}

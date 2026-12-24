@@ -23,7 +23,7 @@ use quick_xml::{
 };
 use std::{
     borrow::Cow,
-    io::{BufRead, BufReader, Cursor, Read, Seek, Write},
+    io::{self, BufRead, BufReader, Cursor, Read, Seek, Write},
 };
 use zip::{
     read::{ZipFile, ZipReadOptions},
@@ -34,6 +34,11 @@ use zip::{
 const BROKEN: ReadError = ReadError::InvalidWorkbook;
 const STRANGE: ReadError = ReadError::UnknownStructure;
 const LARGE: usize = 1024 * 1024;
+/// No real file comes near these. quick-xml keeps every open tag, every tag as
+/// a whole and the names of all its attributes in memory.
+const MAX_DEPTH: usize = 256;
+const MAX_TAG: usize = 1024 * 1024;
+const MAX_ATTRIBUTES: usize = 4096;
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 pub(super) fn read(
@@ -57,12 +62,12 @@ pub(super) fn read(
         Some(index) => {
             let part = entry(&mut archive, index)?;
             let most = part.size().min(super::MAX_UNPACKED_CELLS as u64) as usize;
-            Strings::read(BufReader::new(part), most, check)?
+            Strings::read(part, most, check)?
         }
         None => Strings::default(),
     };
     let part = entry(&mut archive, plan.sheet)?;
-    Sheet { strings, plan }.read(BufReader::new(part), grid, check)
+    Sheet { strings, plan }.read(part, grid, check)
 }
 
 /// A part, if both places that describe it in the archive agree. Otherwise another
@@ -180,20 +185,22 @@ fn roles<R: Read + Seek>(
     Ok(roles)
 }
 
-/// How many elements with this name begin before the XML ends or is broken.
+/// How many elements with this name begin before the XML ends or is broken. The
+/// library reads the parts that stay as they are, so the limits of a tag are
+/// for them too.
 fn count(part: impl Read, name: &str, most: usize, check: &Check<'_>) -> Result<usize, ReadError> {
-    let mut xml = Xml::new(BufReader::new(part), check);
+    let mut xml = Xml::new(part, check);
     // As in calamine, so that nothing is hidden from here that it would find.
     xml.reader.config_mut().check_end_names = false;
     let mut found = 0;
     while found < most {
-        xml.step()?;
-        match xml.reader.read_event_into(&mut xml.buffer) {
+        match xml.event() {
             Ok(Event::Start(start) | Event::Empty(start)) => {
                 found += usize::from(start.local_name().as_ref() == name);
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) | Err(BROKEN) => break,
             Ok(_) => {}
+            Err(reason) => return Err(reason),
         }
     }
     Ok(found)
@@ -222,7 +229,7 @@ fn outline<R: Read + Seek>(
                 write!(out, "<worksheet><sheetData>{cells}</sheetData></worksheet>")
             }
             Role::Strings => write!(out, "<sst><si><t>{index}</t></si></sst>"),
-            _ => std::io::copy(&mut part, &mut out).map(|_| ()),
+            _ => io::copy(&mut part, &mut out).map(|_| ()),
         }
         .map_err(invalid)?;
     }
@@ -378,27 +385,75 @@ enum Letters {
     Plain,
 }
 
+/// Ends the reading inside a tag that is too long, before all of it is in memory.
+struct Tags<R> {
+    part: BufReader<R>,
+    /// Of the present event: how it begins, and its bytes so far.
+    begin: [u8; 2],
+    used: usize,
+    too_long: bool,
+}
+
+impl<R: Read> Read for Tags<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.fill_buf()?.read(buffer)?;
+        self.consume(read);
+        Ok(read)
+    }
+}
+
+impl<R: Read> BufRead for Tags<R> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        // Comments, CDATA and instructions are as long as a text can be.
+        let tag = self.begin[0] == b'<' && !matches!(self.begin[1], b'!' | b'?');
+        if tag && self.used > MAX_TAG {
+            self.too_long = true;
+            return Err(io::Error::other("a tag is too long"));
+        }
+        self.part.fill_buf()
+    }
+
+    fn consume(&mut self, count: usize) {
+        let bytes = &self.part.buffer()[..count];
+        // A mark before the first event is not part of it.
+        if bytes != b"\xEF\xBB\xBF" {
+            for (at, byte) in (self.used..2).zip(bytes) {
+                self.begin[at] = *byte;
+            }
+            self.used += count;
+        }
+        self.part.consume(count);
+    }
+}
+
 struct Xml<'a, R> {
-    reader: Reader<R>,
+    reader: Reader<Tags<R>>,
     buffer: Vec<u8>,
     check: &'a Check<'a>,
     events: u8,
+    depth: usize,
 }
 
-impl<'a, R: BufRead> Xml<'a, R> {
+impl<'a, R: Read> Xml<'a, R> {
     fn new(part: R, check: &'a Check<'a>) -> Self {
-        let mut reader = Reader::from_reader(part);
+        let mut reader = Reader::from_reader(Tags {
+            part: BufReader::new(part),
+            begin: [0; 2],
+            used: 0,
+            too_long: false,
+        });
         reader.config_mut().check_comments = false;
         Self {
             reader,
             buffer: Vec::new(),
             check,
             events: 0,
+            depth: 0,
         }
     }
 
-    /// Before every event.
-    fn step(&mut self) -> Result<(), ReadError> {
+    /// The next event, within the limits.
+    fn event(&mut self) -> Result<Event<'_>, ReadError> {
         self.buffer.clear();
         // What one long text needed is not needed for the next.
         self.buffer.shrink_to(LARGE);
@@ -406,21 +461,42 @@ impl<'a, R: BufRead> Xml<'a, R> {
         if self.events == 0 {
             (self.check)()?;
         }
-        Ok(())
+        let tags = self.reader.get_mut();
+        (tags.begin, tags.used) = ([0; 2], 0);
+        let Ok(event) = self.reader.read_event_into(&mut self.buffer) else {
+            let too_long = self.reader.get_ref().too_long;
+            return Err(if too_long { STRANGE } else { BROKEN });
+        };
+        match &event {
+            Event::Start(_) => self.depth += 1,
+            Event::End(_) => self.depth = self.depth.saturating_sub(1),
+            _ => {}
+        }
+        if self.depth > MAX_DEPTH {
+            return Err(STRANGE);
+        }
+        if let Event::Start(start) | Event::Empty(start) = &event {
+            // The shortest attribute has four signs.
+            if start.len() > 4 * MAX_ATTRIBUTES
+                && start.attributes().with_checks(false).count() > MAX_ATTRIBUTES
+            {
+                return Err(STRANGE);
+            }
+        }
+        Ok(event)
     }
 
     /// The next element inside the one that is open, or its end.
     fn child(&mut self) -> Result<Option<Element>, ReadError> {
         loop {
-            self.step()?;
-            match self.reader.read_event_into(&mut self.buffer) {
-                Ok(Event::Start(start)) => return Element::of(&start, false).map(Some),
-                Ok(Event::Empty(start)) => return Element::of(&start, true).map(Some),
-                Ok(Event::End(_)) => return Ok(None),
-                Ok(Event::Text(text)) if text.trim_matches(SPACE).is_empty() => {}
-                Ok(Event::Comment(_) | Event::PI(_)) => {}
-                Ok(Event::Eof) | Err(_) => return Err(BROKEN),
-                Ok(_) => return Err(STRANGE),
+            match self.event()? {
+                Event::Start(start) => return Element::of(&start, false).map(Some),
+                Event::Empty(start) => return Element::of(&start, true).map(Some),
+                Event::End(_) => return Ok(None),
+                Event::Text(text) if text.trim_matches(SPACE).is_empty() => {}
+                Event::Comment(_) | Event::PI(_) => {}
+                Event::Eof => return Err(BROKEN),
+                _ => return Err(STRANGE),
             }
         }
     }
@@ -436,15 +512,13 @@ impl<'a, R: BufRead> Xml<'a, R> {
     /// The first element, or nothing up to the end of the part.
     fn root(&mut self) -> Result<Option<Element>, ReadError> {
         loop {
-            self.step()?;
-            match self.reader.read_event_into(&mut self.buffer) {
-                Ok(Event::Start(start)) => return Element::of(&start, false).map(Some),
-                Ok(Event::Empty(start)) => return Element::of(&start, true).map(Some),
-                Ok(Event::Text(text)) if text.trim_matches(SPACE).is_empty() => {}
-                Ok(Event::Decl(_) | Event::Comment(_) | Event::PI(_)) => {}
-                Ok(Event::Eof) => return Ok(None),
-                Err(_) => return Err(BROKEN),
-                Ok(_) => return Err(STRANGE),
+            match self.event()? {
+                Event::Start(start) => return Element::of(&start, false).map(Some),
+                Event::Empty(start) => return Element::of(&start, true).map(Some),
+                Event::Text(text) if text.trim_matches(SPACE).is_empty() => {}
+                Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
+                Event::Eof => return Ok(None),
+                _ => return Err(STRANGE),
             }
         }
     }
@@ -453,17 +527,16 @@ impl<'a, R: BufRead> Xml<'a, R> {
     fn skip(&mut self, element: &Element) -> Result<(), ReadError> {
         let mut depth = usize::from(!element.empty);
         while depth > 0 {
-            self.step()?;
-            let (start, deeper) = match self.reader.read_event_into(&mut self.buffer) {
-                Ok(Event::Start(start)) => (start, 1),
-                Ok(Event::Empty(start)) => (start, 0),
-                Ok(Event::End(_)) => {
+            let (start, deeper) = match self.event()? {
+                Event::Start(start) => (start, 1),
+                Event::Empty(start) => (start, 0),
+                Event::End(_) => {
                     depth -= 1;
                     continue;
                 }
-                Ok(Event::Eof) | Err(_) => return Err(BROKEN),
-                Ok(Event::DocType(_) | Event::Decl(_)) => return Err(STRANGE),
-                Ok(_) => continue,
+                Event::Eof => return Err(BROKEN),
+                Event::DocType(_) | Event::Decl(_) => return Err(STRANGE),
+                _ => continue,
             };
             if !matches!(
                 Name::of(&start),
@@ -487,18 +560,17 @@ impl<'a, R: BufRead> Xml<'a, R> {
             return Ok(());
         }
         loop {
-            self.step()?;
-            match self.reader.read_event_into(&mut self.buffer) {
-                Ok(Event::End(_)) => return Ok(()),
-                Ok(Event::Text(text)) if kind == Letters::Plain => each(&text),
-                Ok(Event::Text(text)) => lines(&text, each),
-                Ok(Event::CData(text)) if kind == Letters::All => lines(&text, each),
-                Ok(Event::GeneralRef(entity)) if kind != Letters::Plain => {
+            match self.event()? {
+                Event::End(_) => return Ok(()),
+                Event::Text(text) if kind == Letters::Plain => each(&text),
+                Event::Text(text) => lines(&text, each),
+                Event::CData(text) if kind == Letters::All => lines(&text, each),
+                Event::GeneralRef(entity) if kind != Letters::Plain => {
                     letter(&entity, each)?;
                 }
-                Ok(Event::Comment(_) | Event::PI(_)) if kind != Letters::Plain => {}
-                Ok(Event::Eof) | Err(_) => return Err(BROKEN),
-                Ok(_) => return Err(STRANGE),
+                Event::Comment(_) | Event::PI(_) if kind != Letters::Plain => {}
+                Event::Eof => return Err(BROKEN),
+                _ => return Err(STRANGE),
             }
         }
     }
@@ -552,7 +624,7 @@ impl<'a, R: BufRead> Xml<'a, R> {
     fn text(&mut self, element: &Element, words: &mut Words) -> Result<usize, ReadError> {
         words.begin(!element.kept);
         self.letters(element, Letters::All, &mut |part| words.add(part))?;
-        Ok(words.end(true))
+        words.end(true, self.check)
     }
 }
 
@@ -640,25 +712,25 @@ impl Words {
     }
 
     /// The length as it is written. Escapes only make a text shorter.
-    fn end(&mut self, escaped: bool) -> usize {
+    fn end(&mut self, escaped: bool, check: &Check<'_>) -> Result<usize, ReadError> {
         if self.last > MAX_TABLE_TEXT {
             self.all.truncate(self.start);
-            return self.last;
+            return Ok(self.last);
         }
         self.all.truncate(self.start + self.last);
         if escaped {
-            if let Some(text) = unescaped(&self.all[self.start..]) {
+            if let Some(text) = unescaped(&self.all[self.start..], check)? {
                 self.all.truncate(self.start);
                 self.all.push_str(&text);
             }
         }
-        self.last
+        Ok(self.last)
     }
 }
 
 /// Excel writes some characters as `_x000D_`: a unit of UTF-16 in hexadecimal.
 /// A half of a pair without the other half is no character.
-fn unescaped(text: &str) -> Option<String> {
+fn unescaped(text: &str, check: &Check<'_>) -> Result<Option<String>, ReadError> {
     let unit = |at: usize| {
         let bytes = text.as_bytes().get(at..at + 7)?;
         let [b'_', b'x', digits @ .., b'_'] = bytes else {
@@ -673,10 +745,15 @@ fn unescaped(text: &str) -> Option<String> {
         let mut signs = text[from..].match_indices("_x");
         signs.find_map(|(at, _)| Some((from + at, unit(from + at)?)))
     };
-    let mut found = next(0)?;
+    let Some(mut found) = next(0) else {
+        return Ok(None);
+    };
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
-    loop {
+    for count in 1_usize.. {
+        if count % 4096 == 0 {
+            check()?;
+        }
         let (at, first) = found;
         out.push_str(&text[copied..at]);
         copied = at + 7;
@@ -698,7 +775,7 @@ fn unescaped(text: &str) -> Option<String> {
         found = more;
     }
     out.push_str(&text[copied..]);
-    Some(out)
+    Ok(Some(out))
 }
 
 /// The shared strings, all in one text.
@@ -710,11 +787,7 @@ pub(super) struct Strings {
 
 impl Strings {
     /// The letters are at most `most`, the size of the part.
-    pub(super) fn read(
-        part: impl BufRead,
-        most: usize,
-        check: &Check<'_>,
-    ) -> Result<Self, ReadError> {
+    pub(super) fn read(part: impl Read, most: usize, check: &Check<'_>) -> Result<Self, ReadError> {
         let mut xml = Xml::new(part, check);
         let root = xml.root()?.ok_or(BROKEN)?;
         if root.name != Name::Strings {
@@ -764,12 +837,7 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn read(
-        &self,
-        part: impl BufRead,
-        grid: &mut Grid,
-        check: &Check<'_>,
-    ) -> Result<(), ReadError> {
+    fn read(&self, part: impl Read, grid: &mut Grid, check: &Check<'_>) -> Result<(), ReadError> {
         let mut xml = Xml::new(part, check);
         let root = xml.root()?.ok_or(BROKEN)?;
         if root.empty {
@@ -826,7 +894,7 @@ impl Sheet {
     }
 
     /// calamine takes the last of the parts, Excel the only one that counts.
-    fn cell<R: BufRead>(
+    fn cell<R: Read>(
         &self,
         xml: &mut Xml<'_, R>,
         cell: &Element,
@@ -861,7 +929,7 @@ impl Sheet {
         Ok(found)
     }
 
-    fn value<R: BufRead>(
+    fn value<R: Read>(
         &self,
         xml: &mut Xml<'_, R>,
         cell: &Element,
@@ -880,7 +948,7 @@ impl Sheet {
         };
         words.begin(false);
         xml.letters(part, letters, &mut |part| words.add(part))?;
-        let length = words.end(cell.kind == Kind::Text);
+        let length = words.end(cell.kind == Kind::Text, xml.check)?;
         Quantity::TableText.within(length as u64, MAX_TABLE_TEXT)?;
         let value = words.all.as_str();
         if letters == Letters::Plain && value.is_empty() {
