@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use view::{first_rows_words, row_words, shown_text, took_words};
+pub(super) use view::{row_words, shown_text, took_words};
 #[path = "results_view.rs"]
 mod view;
 
@@ -446,7 +446,11 @@ impl Studio {
 
     /// What the user answered for this input before the last run.
     pub(super) fn last_answer(&self, id: &Id) -> Option<String> {
-        self.results.as_ref()?.sent_inputs.iter().find_map(|sent| sent.answer(id))
+        self.results
+            .as_ref()?
+            .sent_inputs
+            .iter()
+            .find_map(|sent| sent.answer(id))
     }
 
     pub(super) fn results_summary(&self) -> Option<&Summary> {

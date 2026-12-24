@@ -1128,7 +1128,7 @@ mod tests {
             for (cmd, index) in [
                 (Cmd::Save, 0),
                 (Cmd::Undo, 0),
-                (Cmd::Variables, 2),
+                (Cmd::Data, 2),
                 (Cmd::Test, 2),
             ] {
                 assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
@@ -1356,7 +1356,7 @@ mod tests {
                     Cmd::RedoIfEdit.id(),
                     "designer-canvas-view-tabs",
                     "search-commands",
-                    Cmd::Variables.id(),
+                    Cmd::Data.id(),
                     Cmd::Test.id(),
                     "runtime-v1-run",
                 ]

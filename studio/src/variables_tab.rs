@@ -4,8 +4,8 @@
 //! that read it. Both are authored bindings, never a claim that a step ran.
 //! Nothing here edits, reads a run or shows a value.
 use super::*;
-use lensweft_editor::{Input, Scope, Variable};
-use std::collections::{HashMap, HashSet};
+use lensweft_editor::{Scope, Variable};
+use std::collections::HashSet;
 
 /// A long contract stays bounded; the manager pages through all of it.
 const ROWS: usize = 60;
@@ -524,7 +524,7 @@ mod tests {
     fn trim(node: &str, from: &str, to: &str) -> Node {
         let id = |s: &str| Id::new(s).unwrap();
         let bindings = lensweft_editor::Bindings {
-            inputs: [("text".into(), Input::Variable(id(from)))].into(),
+            inputs: [("text".into(), lensweft_editor::Input::Variable(id(from)))].into(),
             outputs: [("text".into(), id(to))].into(),
         };
         Node::Action {

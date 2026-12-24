@@ -4,6 +4,7 @@
 use super::*;
 use crate::input::TextInput;
 use crate::ui::rows::{Cells, RowsView};
+use gpui::{Subscription, Task};
 use lensweft_editor::workflow::typed_table::{
     CellCompare, DATE_PATTERNS, DatePattern, ExactNumber, NumberFormat, Separator,
 };
@@ -76,7 +77,12 @@ pub(super) fn uses(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
             _ => {}
         }
         let inside: Vec<_> = node.arms().map(|(_, nodes)| nodes).collect();
-        pending.extend(inside.into_iter().rev().flat_map(|nodes| nodes.iter().rev()));
+        pending.extend(
+            inside
+                .into_iter()
+                .rev()
+                .flat_map(|nodes| nodes.iter().rev()),
+        );
     }
     uses
 }
@@ -113,8 +119,13 @@ struct Facts {
 fn readings(table: &DataTable, column: usize) -> Vec<CellCompare> {
     use Separator::{Comma, Dot};
 
-    let cells = table.rows().iter().filter_map(|row| row.cells().get(column));
-    let cells = cells.map(|cell| cell.trim()).filter(|cell| !cell.is_empty());
+    let cells = table
+        .rows()
+        .iter()
+        .filter_map(|row| row.cells().get(column));
+    let cells = cells
+        .map(|cell| cell.trim())
+        .filter(|cell| !cell.is_empty());
     let cells: Vec<_> = cells.take(SAMPLE).collect();
     let most = |fits: &dyn Fn(&str) -> bool| {
         let fit = cells.iter().filter(|cell| fits(cell)).count();
@@ -174,10 +185,18 @@ fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option
         rows: found.rows,
         empty: found.empty,
         unfit: found.unfit,
-        unfit_cells: found.unfit_rows.iter().map(|row| (*row, cell(*row))).collect(),
+        unfit_cells: found
+            .unfit_rows
+            .iter()
+            .map(|row| (*row, cell(*row)))
+            .collect(),
         spaces: found.extra_spaces,
         different: found.different,
-        common: found.common.iter().map(|(row, times)| (cell(*row), *times)).collect(),
+        common: found
+            .common
+            .iter()
+            .map(|(row, times)| (cell(*row), *times))
+            .collect(),
         range: found.range.map(|rows| rows.map(cell)),
         bars: found.bars,
     })
@@ -315,10 +334,11 @@ impl Studio {
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
-        let label = self
-            .locale
-            .label(Msg::Source("Find a table or a value", "Tìm bảng hoặc giá trị"));
-        let find = cx.new(|cx| TextInput::single_line(self.theme(), "", label, cx).for_a_form(0.));
+        let label = self.locale.label(Msg::Source(
+            "Find a table or a value",
+            "Tìm bảng hoặc giá trị",
+        ));
+        let find = cx.new(|cx| TextInput::single_line(self.theme(), "", label, cx));
         let watch = cx.observe(&find, |_, _, cx| cx.notify());
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
@@ -385,7 +405,10 @@ impl Studio {
         let there = |id: &Id| page.items.iter().any(|(item, _)| item == id);
         let kept = page.chosen.take().filter(|id| there(id));
         // The last table of a run is what most people come for.
-        let made = self.results.as_ref().and_then(|results| results.last_table());
+        let made = self
+            .results
+            .as_ref()
+            .and_then(|results| results.last_table());
         let made = made.filter(|id| there(id));
         let first = || page.items.first().map(|(id, _)| id.clone());
         page.chosen = kept.or(made).or_else(first);
@@ -398,7 +421,10 @@ impl Studio {
         let chosen = self.data.0.as_ref().and_then(|page| page.chosen.clone());
         let Some(chosen) = chosen else { return };
         let (cells, whole) = match self.kept_table(&chosen) {
-            Some((report, Some(at))) => (Some(Cells::Result(Arc::clone(&report), at)), Some((report, at))),
+            Some((report, Some(at))) => (
+                Some(Cells::Result(Arc::clone(&report), at)),
+                Some((report, at)),
+            ),
             Some((report, None)) => (results::first_cells(&report, &chosen), None),
             None => (None, None),
         };
@@ -407,7 +433,10 @@ impl Studio {
             None => Vec::new(),
         };
         let rows = cells.map(|cells| RowsView::of(cells, None, locale, window, cx));
-        let columns = names.iter().map(|_| cx.focus_handle().tab_stop(true)).collect();
+        let columns = names
+            .iter()
+            .map(|_| cx.focus_handle().tab_stop(true))
+            .collect();
         let look = match whole {
             Some((report, at)) => Look::of(report, at, names, cx),
             None => Look::none(names),
@@ -454,7 +483,12 @@ impl Studio {
         cx.notify();
     }
 
-    fn choose_column(&mut self, column: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_column(
+        &mut self,
+        column: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(page) = &mut self.data.0 else { return };
         let focus = column.or(page.column).and_then(|at| page.columns.get(at));
         if let Some(focus) = focus {

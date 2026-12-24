@@ -55,10 +55,10 @@ mod binding_lens_query;
 mod camera;
 #[path = "check.rs"]
 mod check;
-#[path = "data_page.rs"]
-mod data_page;
 #[path = "commands.rs"]
 mod commands;
+#[path = "data_page.rs"]
+mod data_page;
 #[path = "date_parse_properties.rs"]
 mod date_parse_properties;
 #[path = "debugger.rs"]

@@ -145,7 +145,7 @@ impl SentInput {
 
     /// What was answered, when it was this one.
     pub(super) fn answer(&self, id: &lensweft_editor::Id) -> Option<String> {
-        (self.id == *id).then(|| self.preview.text.clone())
+        (self.id == *id).then(|| self.preview.visible.trim_matches('"').to_owned())
     }
 }
 

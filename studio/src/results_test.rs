@@ -101,7 +101,11 @@ fn table(rows: usize, columns: usize) -> Value {
     Value::Table(result_export::tests::read_table(csv.as_bytes()))
 }
 
-fn give(studio: &Entity<Studio>, cx: &mut VisualTestContext, outputs: Vec<(&str, Value)>) {
+pub(in crate::studio) fn give(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    outputs: Vec<(&str, Value)>,
+) {
     studio.update_in(cx, |s, w, c| {
         let old = s.last_report().unwrap();
         let outputs = outputs.into_iter().map(|(key, value)| (id(key), value));

@@ -919,19 +919,17 @@ impl Studio {
             .when(
                 detail > Detail::Tiny && self.document.editable().is_some(),
                 |tools| {
-                    tools.child(self.bar_command(
-                        (
-                            Cmd::Data,
-                            Icon::Table,
-                            full.then(|| locale.label(DATA)),
-                        ),
-                        shell,
-                        theme,
-                        cx,
+                    tools.child(
+                        self.bar_command(
+                            (Cmd::Data, Icon::Table, full.then(|| locale.label(DATA))),
+                            shell,
+                            theme,
+                            cx,
+                        )
+                        .when(self.data_open(), |data| {
+                            data.bg(rgb(theme.selection)).aria_expanded(true)
+                        }),
                     )
-                    .when(self.data_open(), |data| {
-                        data.bg(rgb(theme.selection)).aria_expanded(true)
-                    }))
                 },
             )
             .child(
