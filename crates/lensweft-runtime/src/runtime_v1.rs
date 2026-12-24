@@ -6,12 +6,14 @@ mod operation;
 use operation::Operation;
 mod date_derived;
 mod extract_json;
+mod first_rows;
 mod join_text;
 mod list_text;
 mod regex_sample;
 mod set_scalar;
 mod set_text;
 mod structured;
+pub use first_rows::{FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
 pub use regex_sample::{
     preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
     MAX_REGEX_SAMPLE_TEXT_BYTES,
@@ -45,7 +47,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 use structured::{MemoryStructured, StructuredOutput};
-pub use table::Columns;
+pub use table::{view_order, Columns, ViewOrder, ViewOrderError};
 
 const MAX_NODES: usize = 256;
 pub const MAX_LOOP_ITEMS: usize = 1_000;
@@ -285,6 +287,20 @@ impl StepCells {
     }
 }
 
+/// The size of a table that a step gave. Never a cell or a column name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepTable {
+    pub node: Id,
+    /// The variable that got the table.
+    pub output: Id,
+    /// Without the header.
+    pub rows: usize,
+    pub columns: usize,
+    /// The rows of each table that the step worked on, in the order of its
+    /// inputs. Empty for a step that reads a file or a folder.
+    pub source_rows: Vec<usize>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogLevel {
     Info,
@@ -355,6 +371,14 @@ pub struct RunReport {
     /// Each step that compared typed cells and was completed, in the order they
     /// were completed first. Kept when a later step fails or the run is stopped.
     pub cells: Vec<StepCells>,
+    /// Each table of each completed step, in execution order. Kept when a later
+    /// step fails or the run is stopped. A new round of a loop first forgets
+    /// what its steps gave in the round before, so a step that has nothing here
+    /// was not completed, or not in the last round.
+    pub tables: Vec<StepTable>,
+    /// The first rows of `tables`, for the eye only. Workflow data: the host
+    /// must not log or store them, and says how the run ended beside them.
+    pub first_rows: FirstRows,
     /// Run-owned workflow data. The host applies its usual publication fence.
     pub log: RunLog,
     pub business_reason: Option<BusinessReason>,
@@ -598,6 +622,8 @@ struct Trace<'a> {
     generation: u64,
     events: &'a mut Vec<Event>,
     cells: &'a mut Vec<StepCells>,
+    tables: &'a mut Vec<StepTable>,
+    first_rows: &'a mut FirstRows,
     log: &'a mut RunLog,
     business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
@@ -737,7 +763,18 @@ fn execute(
                 if !cells.is_empty() {
                     StepCells::add(trace.cells, id, cells);
                 }
+                let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
+                    if let Value::Table(table) = &value {
+                        trace.first_rows.add(id, destination, table);
+                        trace.tables.push(StepTable {
+                            node: (*id).clone(),
+                            output: destination.clone(),
+                            rows: table.rows().len(),
+                            columns: table.columns().len(),
+                            source_rows: source_rows.clone(),
+                        });
+                    }
                     values.insert(destination.clone(), value);
                 }
                 trace.emit(id, Phase::Completed);
@@ -759,9 +796,14 @@ fn execute(
                     trace.last_loop = Some((*id).clone());
                     return Err(Failure::LoopItemLimit);
                 }
+                let before = (trace.tables.len(), trace.first_rows.len());
                 for (index, text) in parts.clone().into_iter().enumerate() {
                     budget.check()?;
                     trace.step(Some(id))?;
+                    // The new round has begun. Everything after `before` comes
+                    // from this loop.
+                    trace.tables.truncate(before.0);
+                    trace.first_rows.truncate(before.1);
                     trace.emit(
                         id,
                         Phase::Iteration {
@@ -1030,6 +1072,8 @@ fn run_inner(
         refused_column: None,
         events: Vec::new(),
         cells: Vec::new(),
+        tables: Vec::new(),
+        first_rows: FirstRows::default(),
         log: RunLog::default(),
         business_reason: None,
         outputs: Vec::new(),
@@ -1083,6 +1127,8 @@ fn run_inner(
             generation: request.generation,
             events: &mut report.events,
             cells: &mut report.cells,
+            tables: &mut report.tables,
+            first_rows: &mut report.first_rows,
             log: &mut report.log,
             business_reason: &mut report.business_reason,
             sink,
@@ -1252,6 +1298,8 @@ mod tests {
             generation: 12,
             events: &mut events,
             cells: &mut Vec::new(),
+            tables: &mut Vec::new(),
+            first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),
             business_reason: &mut None,
             sink: None,

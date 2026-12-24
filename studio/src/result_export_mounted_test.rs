@@ -59,6 +59,8 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
                     log: Default::default(),
                     business_reason: None,
                     cells: Vec::new(),
+                    tables: Vec::new(),
+                    first_rows: Default::default(),
                     events: Vec::new(),
                     outputs: vec![(id("table"), Value::Table(table))],
                 };
