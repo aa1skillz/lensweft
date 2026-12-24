@@ -244,7 +244,10 @@ fn validate_sequence<'a>(
                 || !declared(document, source)
                     .is_some_and(|variable| reference_is_available(variable, available))
             {
-                return Err(EditError::InvalidScope);
+                return Err(EditError::UnavailableBinding {
+                    node: id.clone(),
+                    variable: source.clone(),
+                });
             }
         }
         if let Node::ForEach { id, body, .. } = node {
