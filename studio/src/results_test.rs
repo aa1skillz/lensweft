@@ -106,6 +106,7 @@ fn give(studio: &Entity<Studio>, cx: &mut VisualTestContext, outputs: Vec<(&str,
         let old = s.last_report().unwrap();
         let outputs = outputs.into_iter().map(|(key, value)| (id(key), value));
         let report = RunReport {
+            caught: Vec::new(),
             workflow_id: old.workflow_id.clone(),
             revision: old.revision,
             generation: old.generation,
@@ -383,6 +384,7 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
     studio.update_in(cx, |s, w, c| {
         let old = s.last_report().unwrap();
         let report = RunReport {
+            caught: Vec::new(),
             workflow_id: old.workflow_id.clone(),
             revision: old.revision,
             generation: old.generation,

@@ -26,6 +26,7 @@ impl Review10<'_> {
                 refused_variable: None,
                 log: Default::default(),
                 business_reason: None,
+                caught: Vec::new(),
                 cells: Vec::new(),
                 tables: Vec::new(),
                 first_rows: Default::default(),

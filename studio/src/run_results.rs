@@ -243,6 +243,8 @@ pub(super) struct RunHistory {
 struct AttemptMetadata {
     generation: u64,
     terminal: NativeTerminal,
+    /// A Try went on after a failure.
+    passed_errors: bool,
     stop_requested: bool,
 }
 
@@ -259,6 +261,7 @@ impl RunHistory {
             AttemptMetadata {
                 generation: report.generation,
                 terminal: report.terminal,
+                passed_errors: report.caught.iter().any(|caught| caught.gave_up > 0),
                 stop_requested,
             },
         );
@@ -336,7 +339,11 @@ impl RunHistory {
                 NativeTerminal::Succeeded if entry.stop_requested => ExecutionStatus::Stopped,
                 terminal => ExecutionStatus::ended(terminal),
             };
-            let (outcome, tone) = (ended.label(locale), ended.tone(theme));
+            let (mut outcome, mut tone) = (ended.label(locale).to_owned(), ended.tone(theme));
+            if entry.passed_errors && ended == ExecutionStatus::Succeeded {
+                outcome = format!("{outcome}, {}", label(locale, WENT_ON.0, WENT_ON.1));
+                tone = theme.warning;
+            }
             let caption = format!(
                 "{} {}",
                 label(locale, "Run", "Lượt chạy"),
@@ -395,7 +402,16 @@ pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str
 
 /// What to do about it, where that is known.
 pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
-    if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
+    advice(report.terminal, locale)
+}
+
+/// What to do about a failure that a Try took over.
+pub(super) fn caught_advice(failure: Failure, locale: Locale) -> Option<String> {
+    advice(NativeTerminal::Failed(failure), locale)
+}
+
+fn advice(terminal: NativeTerminal, locale: Locale) -> Option<String> {
+    if terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
         let words = label(
             locale,
             "Studio can save this step, but this version cannot run it. Remove it to run the rest of the workflow.",
@@ -403,7 +419,7 @@ pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
         );
         return Some(words.to_owned());
     }
-    let words = match report.terminal {
+    let words = match terminal {
         NativeTerminal::Rejected(Failure::InvalidBinding | Failure::MissingValue) => Some(label(
             locale,
             "Check typed inputs and make sure each source is available before this step.",
@@ -454,7 +470,7 @@ pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
         }
         _ => None,
     };
-    match (words, report.terminal) {
+    match (words, terminal) {
         (Some(words), _) => Some(words.to_owned()),
         (None, NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure)) => {
             data_message(failure, locale)
@@ -473,6 +489,16 @@ pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
             return super::loop_progress::text(&[(number, total)], locale)
                 .unwrap_or_default()
                 .into();
+        }
+        Phase::Attempt { number, total } => {
+            return match locale {
+                Locale::En => format!("Attempt {number} of {total}"),
+                Locale::Vi => format!("Lần thử {number}/{total}"),
+            }
+            .into();
+        }
+        Phase::Selected(lensweft_editor::Branch::Try | lensweft_editor::Branch::Catch) => {
+            label(locale, "Went on after an error", "Đã đi tiếp sau lỗi")
         }
         Phase::Selected(lensweft_editor::Branch::Body) => {
             label(locale, "Loop iteration", "Lượt lặp")
@@ -743,6 +769,11 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "The formula of this step gives a number or a date that is too large or too small. Check its values.",
             "Công thức của bước này cho ra số hoặc ngày quá lớn hoặc quá nhỏ. Hãy kiểm tra các giá trị trong đó.",
         ),
+        Failure::NotRepeatable => label(
+            locale,
+            "This step cannot be tried again by itself. Take it out of Try, or let Try run once.",
+            "Bước này không thể tự chạy lại. Hãy đưa bước ra khỏi Thử, hoặc để Thử chạy một lần.",
+        ),
         Failure::NoRow => label(
             locale,
             "No row of the table fits the rules of this step. Check the value it looks for, or let the step give another text when there is no such row.",
@@ -802,6 +833,30 @@ pub(super) fn excerpt(text: &str, cut: bool) -> String {
     shown
 }
 
+/// What a run says that did not do all of its work, beside how it ended.
+pub(super) const WENT_ON: (&str, &str) = ("went on after an error", "đã đi tiếp sau lỗi");
+
+/// What a Try did after a failure, without the step. A run that succeeded says
+/// so too: it did not do all of its work.
+pub(super) fn caught_outcome(
+    ended: NativeTerminal,
+    caught: &lensweft_runtime::runtime_v1::Caught,
+    locale: Locale,
+) -> &'static str {
+    let (en, vi) = if caught.gave_up > 0 {
+        (
+            "The run went on after an error",
+            "Lượt chạy đã đi tiếp sau lỗi",
+        )
+    } else if ended == NativeTerminal::Succeeded {
+        ("Worked after trying again", "Đã chạy được sau khi thử lại")
+    } else {
+        // It ended before the next attempt could show anything.
+        ("An attempt failed", "Có lần thử bị lỗi")
+    };
+    label(locale, en, vi)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -821,6 +876,7 @@ mod tests {
                     events: vec![],
                     log: Default::default(),
                     business_reason: None,
+                    caught: Vec::new(),
                     cells: Vec::new(),
                     tables: Vec::new(),
                     first_rows: Default::default(),
@@ -854,6 +910,7 @@ mod tests {
                 super::AttemptMetadata {
                     generation,
                     terminal: super::NativeTerminal::Succeeded,
+                    passed_errors: false,
                     stop_requested: false,
                 },
             );
@@ -874,6 +931,7 @@ mod tests {
             super::AttemptMetadata {
                 generation: 10,
                 terminal: super::NativeTerminal::Cancelled,
+                passed_errors: false,
                 stop_requested: true,
             },
         );
@@ -890,6 +948,7 @@ mod tests {
             super::AttemptMetadata {
                 generation: 11,
                 terminal: super::NativeTerminal::Stopped,
+                passed_errors: false,
                 stop_requested: true,
             },
         );

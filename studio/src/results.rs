@@ -42,6 +42,8 @@ impl Page {
 pub(super) enum Item {
     /// Why the run did not come to its end.
     Problem,
+    /// The failures that a Try took over, so the run went on.
+    Caught,
     /// The result at this place in the report.
     Output(usize),
     Log,
@@ -101,6 +103,8 @@ struct ResultsFocus {
     open: FocusHandle,
     close: FocusHandle,
     show: FocusHandle,
+    /// "Show the step" of each failure that a Try took over.
+    caught: Vec<FocusHandle>,
     save: FocusHandle,
     copy: FocusHandle,
 }
@@ -125,6 +129,7 @@ impl Results {
         let summary = Summary::capture(draft, &report, locale, cx);
         let mut items = Vec::new();
         items.extend(run_results::problem(&report, locale).map(|_| Item::Problem));
+        items.extend((!report.caught.is_empty()).then_some(Item::Caught));
         items.extend((0..report.outputs.len()).map(Item::Output));
         items.extend((!report.log.entries.is_empty()).then_some(Item::Log));
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
@@ -141,6 +146,7 @@ impl Results {
         let item = item.or_else(|| items.iter().rev().find(output));
         let item = item.or(items.first()).copied();
         let stop = || cx.focus_handle().tab_stop(true);
+        let caught = report.caught.iter().map(|_| stop()).collect();
         Self {
             pin,
             identity,
@@ -166,6 +172,7 @@ impl Results {
                 open: stop(),
                 close: stop(),
                 show: stop(),
+                caught,
                 save: stop(),
                 copy: stop(),
             },
@@ -201,6 +208,11 @@ impl Results {
             });
             Some(format!("{caption}: {}", self.summary.title(failed)))
         })
+    }
+
+    /// Some of the work was not done, and the run went on all the same.
+    fn went_on(&self) -> bool {
+        self.report.caught.iter().any(|caught| caught.gave_up > 0)
     }
 
     fn name(&self, id: &Id) -> String {
@@ -475,6 +487,7 @@ impl Studio {
         let own = own
             .into_iter()
             .chain([&focus.show, &focus.save, &focus.copy])
+            .chain(&focus.caught)
             .chain(results.items.iter().map(|(_, focus)| focus));
         let rows = results.rows.as_ref().map(|rows| rows.focus_handle(cx));
         own.chain(&rows)

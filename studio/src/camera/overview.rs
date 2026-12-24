@@ -293,6 +293,8 @@ fn selected_overview_identity(
                 Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
                 Branch::Then => Msg::ThenBranch,
                 Branch::Else => Msg::ElseBranch,
+                Branch::Try => crate::model::TRY_ARM,
+                Branch::Catch => crate::model::CATCH_ARM,
             })
             .to_owned(),
         None => title.to_string(),

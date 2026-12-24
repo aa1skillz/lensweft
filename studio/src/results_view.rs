@@ -134,6 +134,11 @@ impl Results {
                     None => String::new(),
                 },
             ),
+            Item::Caught => (
+                Icon::Warning,
+                say("Errors in Try", "Lỗi trong Thử"),
+                count(locale, self.report.caught.len(), ["step", "steps", "bước"]),
+            ),
             Item::Output(at) => {
                 let (id, value) = &self.report.outputs[at];
                 (value_icon(value), self.name(id), kind_words(value, locale))
@@ -165,7 +170,12 @@ impl Studio {
     fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
         let locale = self.locale;
         let status = results.status();
-        let heading = results.heading(locale);
+        let mut heading = results.heading(locale);
+        let went_on = results.went_on() && status == ExecutionStatus::Succeeded;
+        if went_on {
+            let (en, vi) = run_results::WENT_ON;
+            heading = format!("{heading}, {}", locale.label(Msg::Source(en, vi)));
+        }
         let old = !results.pin.same_steps(self);
         let old = old.then(|| {
             locale.label(Msg::Source(
@@ -183,7 +193,11 @@ impl Studio {
             .min_w_0()
             .items_center()
             .gap(px(10.))
-            .child(disc(status.icon(), status.tone(theme)))
+            .child(if went_on {
+                disc(Icon::Warning, theme.warning)
+            } else {
+                disc(status.icon(), status.tone(theme))
+            })
             .child(
                 div()
                     .id("run-results-status")
@@ -472,10 +486,12 @@ impl Studio {
             let (icon, name, caption) = results.item_words(item, locale);
             let tone = match item {
                 Item::Problem => results.status().tone(theme),
+                Item::Caught => theme.warning,
                 _ => theme.muted,
             };
             let selector: SharedString = match item {
                 Item::Problem => "result-problem".into(),
+                Item::Caught => "result-caught".into(),
                 Item::Output(at) => {
                     let id = results.report.outputs[at].0.as_str();
                     format!("run-results-output-{id}").into()
@@ -577,6 +593,7 @@ impl Studio {
         };
         let body = match item {
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
+            Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
             Item::Output(_) => match &results.rows {
                 Some(rows) => div()
                     .debug_selector(|| "result-rows".into())
@@ -864,6 +881,75 @@ impl Studio {
                     ),
                 )
             })
+    }
+
+    /// What failed inside a Try: the step, how often, why and what helps. No
+    /// value of the workflow is said here.
+    fn caught_body(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let report = &results.report;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let entries = report.caught.iter().zip(&results.focus.caught);
+        let entries = entries.enumerate().map(|(at, (caught, focus))| {
+            let outcome = run_results::caught_outcome(report.terminal, caught, locale);
+            let step = results.summary.title(&caught.step);
+            let times = locale.quantity(caught.failed);
+            let mut lines = vec![match locale {
+                Locale::En => format!("{step}. Failed attempts: {times}."),
+                Locale::Vi => format!("{step}. Số lần thử bị lỗi: {times}."),
+            }];
+            let variable = caught.refused_variable.as_ref();
+            let variable = variable.map(|id| results.name(id));
+            let refused = [
+                (say("File", "Tệp"), &caught.refused_file),
+                (say("Column", "Cột"), &caught.refused_column),
+                (say("Variable", "Biến"), &variable),
+            ];
+            lines.extend(refused.into_iter().filter_map(|(caption, name)| {
+                let name = run_results::readable(name.as_ref()?);
+                Some(format!("{caption}: {name}"))
+            }));
+            lines.extend(run_results::caught_advice(caught.failure, locale));
+            let spoken = format!("{outcome}. {}", lines.join(" "));
+            let show =
+                self.step_is_there(&caught.step).then(|| {
+                    let words = say("Show the step", "Hiện bước này");
+                    let (step, click) = (caught.step.clone(), caught.step.clone());
+                    Parts::new(theme, Density::Compact)
+                        .button(("result-caught-show", at), Button::Secondary, words, None)
+                        .debug_selector(move || format!("result-caught-show-{at}"))
+                        .aria_label(format!("{words}. {}", results.summary.title(&step)))
+                        .key_context("ActivateChoice")
+                        .track_focus(focus)
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.show_run_step(&step, w, c)
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&click, w, c)))
+                });
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .child(
+                    div()
+                        .id(("run-results-caught", at))
+                        .debug_selector(move || format!("run-results-caught-{at}"))
+                        .role(Role::Status)
+                        .aria_label(spoken)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(outcome))
+                        .children(
+                            lines
+                                .into_iter()
+                                .map(|line| div().whitespace_normal().child(line)),
+                        ),
+                )
+                .children(show.map(|show| div().flex().pt_1().child(show)))
+        });
+        self.reading(results, theme).children(entries)
     }
 
     fn log_rows(&self, results: &Results, theme: Theme) -> Vec<Stateful<Div>> {

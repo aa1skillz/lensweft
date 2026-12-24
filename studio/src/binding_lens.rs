@@ -198,6 +198,8 @@ fn branch_location_label(locale: Locale, location: BranchLocation) -> String {
             BranchArm::Body => Msg::Source("Loop body", "Thân vòng lặp"),
             BranchArm::Then => Msg::Source("Yes", "Thì"),
             BranchArm::Else => Msg::Source("No", "Nếu không"),
+            BranchArm::Try => crate::model::TRY_ARM,
+            BranchArm::Catch => crate::model::CATCH_ARM,
         })
     };
     let nearest = arm(location.nearest);
