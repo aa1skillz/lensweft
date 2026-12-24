@@ -5,6 +5,8 @@ use super::*;
 use lensweft_editor::{Command, EditError, Scalar};
 
 const LIST: Msg = Msg::Source("List", "Danh sách");
+const TABLE: Msg = Msg::Source("Table", "Bảng");
+const ROW_NUMBER: Msg = Msg::Source("Name of the row number", "Tên của số dòng");
 const ITEM_NAME: Msg = Msg::Source("Item name", "Tên phần tử");
 const DEFAULT_ITEM: Msg = Msg::Source("Item", "Phần tử");
 const CHOOSE: Msg = Msg::Source(
@@ -46,10 +48,15 @@ struct Inline {
     _watch: Vec<gpui::Subscription>,
 }
 
-/// "Item in Parts": the item a loop declares and the list it reads.
-pub(super) fn caption(draft: &Draft, items: &Id, item: &Id, locale: Locale) -> String {
+/// "Item in Parts": what a loop declares and the list or table it reads.
+pub(super) fn caption<'a>(
+    draft: &Draft,
+    items: &Id,
+    locals: impl Iterator<Item = &'a Id>,
+    locale: Locale,
+) -> String {
     let name = |id: &Id| draft.variable_name(id).unwrap_or(id.as_str()).to_owned();
-    let (items, item) = (name(items), name(item));
+    let (items, item) = (name(items), locals.map(name).collect::<Vec<_>>().join(", "));
     match locale {
         Locale::En => format!("{item} in {items}"),
         Locale::Vi => format!("{item} trong {items}"),
@@ -539,7 +546,14 @@ impl Studio {
         let locale = self.locale;
         let pin = DraftPin::for_draft(&self.document_session, draft);
         let mut fields = div().flex().flex_col().gap_2().min_w_0();
-        for (row, (label, variable)) in [(LIST, items), (ITEM_NAME, item)].into_iter().enumerate() {
+        let mut variables = draft.document().variables().iter();
+        let over_rows = variables.any(|v| &v.id == items && v.ty == Scalar::DataTable);
+        let labels = if over_rows {
+            [TABLE, ROW_NUMBER]
+        } else {
+            [LIST, ITEM_NAME]
+        };
+        for (row, (label, variable)) in labels.into_iter().zip([items, item]).enumerate() {
             let label = locale.label(label);
             let value = draft
                 .variable_name(variable)
@@ -570,6 +584,17 @@ impl Studio {
                 }
             };
             fields = fields.child(div().font_weight(FontWeight::MEDIUM).child(label));
+            // The form knows lists only. It must not turn rows into a list.
+            if row == 0 && over_rows {
+                fields = fields.child(
+                    div()
+                        .debug_selector(|| "loop-table".into())
+                        .px_2()
+                        .truncate()
+                        .child(value),
+                );
+                continue;
+            }
             if let Some(editor) = self.loop_inline_editor(row, label, theme, cx) {
                 fields = fields.child(editor);
                 continue;

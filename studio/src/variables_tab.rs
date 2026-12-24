@@ -54,13 +54,13 @@ fn bound_variables(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
                 else_body,
                 ..
             } => pending.extend(then_body.iter().chain(else_body).rev()),
-            Node::ForEach {
-                items, item, body, ..
-            } => {
+            Node::ForEach { items, body, .. } => {
                 bound.entry(items).or_default().readers += 1;
-                let entry = bound.entry(item).or_default();
-                entry.writers += 1;
-                entry.first_writer.get_or_insert(node);
+                for local in node.loop_locals() {
+                    let entry = bound.entry(local).or_default();
+                    entry.writers += 1;
+                    entry.first_writer.get_or_insert(node);
+                }
                 pending.extend(body.iter().rev());
             }
             Node::IfV2 {

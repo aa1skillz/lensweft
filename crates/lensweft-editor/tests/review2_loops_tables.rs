@@ -55,6 +55,7 @@ fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
         id: id(name),
         items: id("parts"),
         item: id(item),
+        cells: vec![],
         body,
     }
 }
@@ -468,4 +469,55 @@ fn group_forms_in_a_loop_body_refuse_stale_proof_and_undo_exactly() {
             assert_eq!(d.editor().document().body(), body);
         }
     }
+}
+
+/// A loop over rows needs a table that is there on every way to it, like a
+/// table step. Only an input of the workflow needs no earlier step.
+#[test]
+fn a_loop_over_rows_needs_a_table_that_was_written_before_it() {
+    let rows = |table: &str, body: Value| json!({"kind": "for_each", "id": "each", "items": table, "item": "word", "body": body});
+    let write = |node: &str| {
+        let mut step = filter("rows", "temp");
+        step["id"] = json!(node);
+        step
+    };
+    let choose = |then: Value, other: Value| json!({"kind": "if", "id": "if", "condition": {"kind": "literal", "value": {"type": "Boolean", "value": true}}, "then": then, "else": other});
+    let none = || json!([]);
+    let cases = [
+        (true, json!([rows("rows", none()), write("keep")])),
+        (true, json!([write("keep"), rows("temp", none())])),
+        (
+            true,
+            json!([
+                choose(json!([write("keep")]), json!([write("other")])),
+                rows("temp", none())
+            ]),
+        ),
+        (false, json!([rows("temp", none()), write("keep")])),
+        (false, json!([rows("temp", json!([write("keep")]))])),
+        (
+            false,
+            json!([choose(json!([write("keep")]), none()), rows("temp", none())]),
+        ),
+    ];
+    for (index, (fine, body)) in cases.into_iter().enumerate() {
+        let opened = matches!(open(&table_file(body)), OpenedWorkflow::Editable(_));
+        assert_eq!(opened, fine, "{index}");
+    }
+
+    let bytes = table_file(json!([write("keep"), rows("temp", none())]));
+    let OpenedWorkflow::Editable(mut d) = open(&bytes) else {
+        panic!("a loop after its table")
+    };
+    let slot = InsertionSlot {
+        workflow: id("flow"),
+        revision: d.editor().document().revision(),
+        scope: vec![],
+        left: None,
+        right: Some(id("keep")),
+    };
+    let node_id = id("each");
+    let before = d.to_bytes().unwrap();
+    assert!(d.dispatch(Command::MoveForEach { slot, node_id }).is_err());
+    assert_eq!(d.to_bytes().unwrap(), before);
 }

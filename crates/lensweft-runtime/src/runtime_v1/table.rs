@@ -2,7 +2,7 @@
 //! names are resolved once, before any step runs. Version 1 compares cells as
 //! exact text: no trimming, case folding, number parsing or locale order. Sort
 //! and Filter version 2 say in the step how they compare: see `typed`.
-use super::{Failure, KeyCells, Value};
+use super::{Failure, StepNotes, Value};
 use crate::csv::{DataTable, Row};
 use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_TEXT};
 use lensweft_editor::workflow::{
@@ -12,6 +12,7 @@ use lensweft_editor::workflow::{
     },
     predicate::saved_predicate_rules,
     sort_binding::saved_sort_keys,
+    typed_join::{is_typed_join, saved_typed_join},
     typed_table::{is_typed_table, saved_typed_table},
 };
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
@@ -22,6 +23,8 @@ mod group;
 mod join;
 mod sort;
 mod typed;
+mod typed_group;
+mod typed_join;
 
 use filter::{passes, split, Rule};
 use typed::Typed;
@@ -46,6 +49,7 @@ enum Kind {
         right: Vec<String>,
     },
     Typed(Typed),
+    TypedJoin(typed_join::Join),
 }
 
 pub(super) struct TableOperation<'a> {
@@ -57,7 +61,7 @@ pub(super) struct TableOperation<'a> {
 /// Exactly one name per identity, saved with it or given by the host. Two
 /// different names for one identity are an error. Another step is never asked:
 /// each step reads the column that its own name says.
-fn caption(columns: &Columns, key: &ColumnRef) -> Result<String, Failure> {
+pub(super) fn caption(columns: &Columns, key: &ColumnRef) -> Result<String, Failure> {
     let given = columns.iter().filter(|(id, _)| id.same_identity(key));
     let mut found = key
         .saved_name()
@@ -111,6 +115,14 @@ impl<'a> TableOperation<'a> {
                     Kind::Typed(Typed::admit(config, columns)?),
                     &["table"][..],
                     &["table"][..],
+                )
+            }
+            id if is_typed_join(id, version) => {
+                let step = saved_typed_join(node).ok_or(Failure::InvalidBinding)?;
+                (
+                    Kind::TypedJoin(typed_join::Join::admit(step, columns)?),
+                    &["left", "right"][..],
+                    &["table", "unmatched"][..],
                 )
             }
             "data.filter" => (
@@ -191,17 +203,16 @@ impl<'a> TableOperation<'a> {
     /// The first column this step uses that its table does not have. The name
     /// comes from the workflow, never from the table.
     pub(super) fn missing_column(&self, values: &HashMap<Id, Value>) -> Option<&str> {
-        let absent = |source: usize, name: &&str| match values.get(self.sources[source]) {
-            Some(Value::Table(table)) => position(table, name).is_err(),
-            _ => false,
+        let table = |source: usize| match values.get(self.sources[source]) {
+            Some(Value::Table(table)) => Some(table),
+            _ => None,
+        };
+        let absent = |source: usize, name: &&str| {
+            table(source).is_some_and(|table| position(table, name).is_err())
         };
         let (left, right): (Vec<&str>, Vec<&str>) = match &self.kind {
-            Kind::Typed(step) => {
-                return match values.get(self.sources[0]) {
-                    Some(Value::Table(table)) => step.missing_column(table),
-                    _ => None,
-                }
-            }
+            Kind::Typed(step) => return step.missing_column(table(0)?),
+            Kind::TypedJoin(step) => return step.missing_column(table(0), table(1)),
             Kind::Filter(rules) | Kind::Validate(rules) => (
                 rules.iter().map(|rule| rule.column.as_str()).collect(),
                 vec![],
@@ -219,12 +230,11 @@ impl<'a> TableOperation<'a> {
         missing.or_else(|| right.into_iter().find(|name| absent(1, name)))
     }
 
-    /// `cells` gets one entry for each key or rule that compares typed values.
     pub(super) fn evaluate(
         &self,
         host: &HashMap<Id, Value>,
         values: &HashMap<Id, Value>,
-        cells: &mut Vec<KeyCells>,
+        notes: &mut StepNotes,
         check: impl Fn() -> Result<(), Failure>,
     ) -> Result<(Vec<Value>, usize), Failure> {
         check()?;
@@ -236,9 +246,13 @@ impl<'a> TableOperation<'a> {
         let tables = match &self.kind {
             Kind::Typed(step) => {
                 let given = |id: &Id| values.get(id).or_else(|| host.get(id));
-                let (table, counts) = step.evaluate(source, given, &check)?;
-                *cells = counts;
-                vec![table]
+                vec![step.evaluate(source, given, &mut notes.cells, &check)?]
+            }
+            Kind::TypedJoin(step) => {
+                let joined = step.evaluate(source, table(1)?, &check)?;
+                notes.cells = joined.cells;
+                notes.right_alone = Some(joined.right_alone);
+                vec![joined.table, joined.unmatched]
             }
             Kind::Filter(rules) => vec![split(source, &passes(source, rules)?, &check)?.0],
             Kind::Validate(rules) => pair(split(source, &passes(source, rules)?, &check)?),
@@ -257,11 +271,12 @@ impl<'a> TableOperation<'a> {
         };
         check()?;
         // Rows that a step only passes on stay the rows of its source.
-        let held = match &self.kind {
-            Kind::Group { .. } | Kind::Join { .. } => held_bytes,
-            _ => passed_bytes,
+        let bytes = match (&self.kind, &tables[..]) {
+            (Kind::TypedJoin(_), [table, unmatched]) => held_bytes(table) + passed_bytes(unmatched),
+            (Kind::Group { .. } | Kind::Join { .. }, _) => tables.iter().map(held_bytes).sum(),
+            (Kind::Typed(step), _) if step.makes_rows() => tables.iter().map(held_bytes).sum(),
+            _ => tables.iter().map(passed_bytes).sum(),
         };
-        let bytes = tables.iter().map(held).sum();
         Ok((tables.into_iter().map(Value::Table).collect(), bytes))
     }
 }

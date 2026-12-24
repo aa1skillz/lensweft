@@ -501,6 +501,7 @@ pub struct Studio {
     in_memory: Option<in_memory_run::Panel>,
     in_memory_generation: u64,
     in_memory_history: Option<run_results::RunHistory>,
+    run_log: Option<Rc<crate::run_log::Keeper>>,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
@@ -917,6 +918,7 @@ impl Studio {
             in_memory: None,
             in_memory_generation: 0,
             in_memory_history: None,
+            run_log: None,
             comfortable: false,
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
@@ -3699,8 +3701,8 @@ impl Studio {
                 Msg::FlowConditionFalse
             }),
             Node::IfV2 { condition, .. } => self.locale.label(typed_condition_caption(condition)),
-            Node::ForEach { items, item, .. } => {
-                let caption = loop_form::caption(draft, items, item, self.locale);
+            Node::ForEach { items, .. } => {
+                let caption = loop_form::caption(draft, items, node.loop_locals(), self.locale);
                 loop_detail = match self.run_loop_progress(&id) {
                     Some(progress) => format!("{caption} · {progress}"),
                     None => caption,

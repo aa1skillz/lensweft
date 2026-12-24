@@ -10,8 +10,8 @@ use super::ColumnRef;
 use crate::workflow::{
     absolute_destination, decode_owned, deduplicate_binding as dedup,
     group_join::{group, join},
-    predicate, read_regular, sort_binding, typed_table, v1, JsonLiteral, OpenedWorkflow,
-    WorkflowError, MAX_WORKFLOW_BYTES,
+    predicate, read_regular, sort_binding, typed_join, typed_table, v1, JsonLiteral,
+    OpenedWorkflow, WorkflowError, MAX_WORKFLOW_BYTES,
 };
 use crate::{Action, Bindings, CatalogAction, Id, Input, Node, WorkflowDocument};
 
@@ -90,6 +90,17 @@ pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
     if node.id == join::ID {
         let left = variable("left")?;
         let right = variable("right")?;
+        if typed_join::is_typed_join(node.id, node.version) {
+            let join = typed_join::saved_typed_join(node)?;
+            let [from_left, from_right] = join.references();
+            if left == right
+                || from_left.iter().any(|c| &c.table_id != left)
+                || from_right.iter().any(|c| &c.table_id != right)
+            {
+                return None;
+            }
+            return Some(from_left.into_iter().chain(from_right).cloned().collect());
+        }
         let options = join_options(node)?;
         if left == right
             || options
@@ -138,6 +149,27 @@ pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
         .then_some(columns)
 }
 
+/// The columns that a loop gives to its steps.
+pub(super) fn loop_columns(node: &Node) -> impl Iterator<Item = &ColumnRef> {
+    let cells = match node {
+        Node::ForEach { cells, .. } => cells.as_slice(),
+        _ => &[],
+    };
+    cells.iter().map(|cell| &cell.column)
+}
+
+/// The columns of one step or loop.
+pub(super) fn columns_of(document: &WorkflowDocument, id: &Id) -> Option<Vec<ColumnRef>> {
+    let node = crate::all_nodes(document.body()).find(|node| node.id() == id)?;
+    match node {
+        Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } => references(node),
+        _ => Some(loop_columns(node).cloned().collect()),
+    }
+}
+
 // Namespaces are process-local. Even on a fresh process the next deliberate
 // Define must never accidentally resolve an imported key by reusing its ID.
 pub(super) fn reserved_providers(doc: &WorkflowDocument) -> HashSet<String> {
@@ -157,6 +189,7 @@ pub(super) fn reserved_providers(doc: &WorkflowDocument) -> HashSet<String> {
             _ => None,
         })
         .flatten()
+        .chain(crate::all_nodes(doc.body()).flat_map(loop_columns).cloned())
         .map(|c| c.provider_id)
         .collect()
 }
@@ -180,13 +213,23 @@ pub(in crate::workflow) fn project(
             predicate::VALIDATE_ID,
             predicate::validate_authoring_fields()?.to_vec(),
         ),
+        group::ID if typed_table::is_typed_table(id, version) => (
+            group::ID,
+            lensweft_catalog::TYPED_GROUP_FIELDS.iter().collect(),
+        ),
         group::ID => (group::ID, group::group_v1_fields()?.to_vec()),
         dedup::ID => (dedup::ID, dedup::deduplicate_v1_fields()?.to_vec()),
+        join::ID if typed_join::is_typed_join(id, version) => (
+            join::ID,
+            lensweft_catalog::TYPED_JOIN_FIELDS.iter().collect(),
+        ),
         join::ID => (join::ID, join::join_v1_fields()?.to_vec()),
         _ => return None,
     };
-    // Version 2 has the same fields as version 1 and other literals in them.
-    if version != 1 && !typed_table::is_typed_table(id, version) {
+    if version != 1
+        && !typed_table::is_typed_table(id, version)
+        && !typed_join::is_typed_join(id, version)
+    {
         return None;
     }
     let mut bindings = Bindings::default();

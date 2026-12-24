@@ -1,12 +1,13 @@
-//! Sort and Filter version 2: cells compared as Text, Number or Date, as the
+//! Sort, Filter and Group version 2: cells compared as Text, Number or Date, as the
 //! step itself says. A cell that is no such value is never dropped and never
 //! compared in another way. It is counted for the run report.
+use super::typed_group::group;
 use super::{caption, like, split, Columns, Failure};
 use crate::csv::{DataTable, Row};
 use crate::portable_date::runtime_v1::parse_format::Pattern;
 use crate::runtime_v1::{KeyCells, Value};
 use lensweft_editor::workflow::{
-    column_identity::SortDirection,
+    column_identity::{ColumnRef, SortDirection},
     typed_table::{
         CellCompare, ExactNumber, MatchingRows, NumberFormat, RuleMatch, RuleOperator, RuleValue,
         TypedTableConfig,
@@ -16,7 +17,7 @@ use lensweft_editor::{Date, Id, Scalar};
 use lensweft_wait::WaitError;
 use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use unicase::UniCase;
 
 /// A step of version 2 with the name of each column it uses.
@@ -26,11 +27,11 @@ pub(super) struct Typed {
 }
 
 /// Year, month and day, in the order of the calendar.
-type Day = (u16, u8, u8);
+pub(super) type Day = (u16, u8, u8);
 
 /// A comparison that is ready to read cells.
 #[derive(Clone, Copy)]
-enum Reader {
+pub(super) enum Reader {
     Exact,
     IgnoreCase,
     Number(NumberFormat),
@@ -47,7 +48,7 @@ impl Reader {
         })
     }
 
-    fn day(pattern: Pattern, cell: &str) -> Option<Day> {
+    pub(super) fn day(pattern: Pattern, cell: &str) -> Option<Day> {
         pattern.parse(cell).map(Date::components)
     }
 
@@ -162,7 +163,7 @@ fn different_ends<'t>(a: &'t str, b: &'t str) -> (&'t str, &'t str) {
     (&a[start..], &b[start..])
 }
 
-fn folded(text: &str) -> String {
+pub(super) fn folded(text: &str) -> String {
     UniCase::new(text).to_folded_case()
 }
 
@@ -256,7 +257,11 @@ fn reads(compare: CellCompare, kind: Scalar) -> bool {
 }
 
 /// The one column with this exact name, if this comparison can read it.
-fn position(table: &DataTable, name: &str, compare: CellCompare) -> Result<usize, Failure> {
+pub(super) fn position(
+    table: &DataTable,
+    name: &str,
+    compare: CellCompare,
+) -> Result<usize, Failure> {
     super::position_of(table, name, |kind| reads(compare, kind))
 }
 
@@ -367,11 +372,26 @@ impl Typed {
         if matches!(config, TypedTableConfig::Sort(_)) && !names.iter().all(|n| seen.insert(n)) {
             return Err(Failure::InvalidBinding);
         }
+        // Two columns of a group with one name would be read as one, in the
+        // way of the first.
+        if matches!(config, TypedTableConfig::Group(_)) {
+            let mut known: HashMap<&str, &ColumnRef> = HashMap::new();
+            for (name, (column, _)) in names.iter().zip(config.columns()) {
+                if !known.entry(name).or_insert(column).same_identity(column) {
+                    return Err(Failure::InvalidBinding);
+                }
+            }
+        }
         Ok(Self { names, config })
     }
 
     pub(super) fn variables(&self) -> Vec<(&Id, Scalar)> {
         self.config.variables()
+    }
+
+    /// Whether the rows of the result are not those of the source.
+    pub(super) fn makes_rows(&self) -> bool {
+        matches!(self.config, TypedTableConfig::Group(_))
     }
 
     pub(super) fn missing_column(&self, table: &DataTable) -> Option<&str> {
@@ -384,10 +404,10 @@ impl Typed {
         &self,
         table: &DataTable,
         value: impl Fn(&Id) -> Option<&'v Value>,
+        cells: &mut Vec<KeyCells>,
         check: &dyn Fn() -> Result<(), Failure>,
-    ) -> Result<(DataTable, Vec<KeyCells>), Failure> {
+    ) -> Result<DataTable, Failure> {
         let columns = self.config.columns();
-        let mut cells = Vec::with_capacity(columns.len());
         let mut places = Vec::with_capacity(columns.len());
         for (name, &(_, compare)) in self.names.iter().zip(&columns) {
             places.push(position(table, name, compare)?);
@@ -399,13 +419,14 @@ impl Typed {
             });
         }
         let table = match &self.config {
+            TypedTableConfig::Group(step) => group(table, step, &self.names, cells, check)?,
             TypedTableConfig::Sort(keys) => {
                 let keys = keys
                     .iter()
                     .zip(places)
                     .map(|(key, at)| Ok((at, Reader::new(key.compare)?, key.direction)))
                     .collect::<Result<Vec<_>, Failure>>()?;
-                let rows = ordered(table, &keys, &mut cells, check)?;
+                let rows = ordered(table, &keys, cells, check)?;
                 like(
                     table,
                     rows.into_iter()
@@ -432,7 +453,7 @@ impl Typed {
                     .map(|((rule, at), values)| Rule::new(at, rule.compare, rule.operator, values))
                     .collect::<Result<Vec<_>, _>>()?;
                 let keep = condition.rows == MatchingRows::Keep;
-                let counts = RefCell::new(&mut cells);
+                let counts = RefCell::new(cells);
                 let kept = |row: &Row| {
                     let mut counts = counts.borrow_mut();
                     let (mut all, mut any) = (true, false);
@@ -454,12 +475,12 @@ impl Typed {
                 split(table, &kept, check)?.0
             }
         };
-        Ok((table, cells))
+        Ok(table)
     }
 }
 
 impl KeyCells {
-    fn add(&mut self, cell: &str, fits: bool) {
+    pub(super) fn add(&mut self, cell: &str, fits: bool) {
         if cell.is_empty() {
             self.empty += 1;
         } else if !fits {

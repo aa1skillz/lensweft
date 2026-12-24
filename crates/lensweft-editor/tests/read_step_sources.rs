@@ -76,6 +76,7 @@ fn session() -> EditorSession {
             id: id("every"),
             items: id("files"),
             item: id("one"),
+            cells: vec![],
             body: vec![step(
                 "note",
                 "file.read_text",

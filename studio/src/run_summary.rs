@@ -260,10 +260,15 @@ impl Summary {
                         id: node.id().clone(),
                         focus: self.c.focus_handle().tab_stop(true),
                         title: match node {
-                            Node::ForEach { items, item, .. } => format!(
+                            Node::ForEach { items, .. } => format!(
                                 "{} · {}",
                                 self.draft.localized_title(node, self.locale),
-                                loop_form::caption(self.draft, items, item, self.locale)
+                                loop_form::caption(
+                                    self.draft,
+                                    items,
+                                    node.loop_locals(),
+                                    self.locale
+                                )
                             ),
                             _ => self.draft.localized_title(node, self.locale).to_owned(),
                         },

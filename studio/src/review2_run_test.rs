@@ -47,6 +47,7 @@ fn review2_loop(body: Vec<Node>) -> WorkflowDocument {
         id: id("each"),
         items: id("parts"),
         item: id("part"),
+        cells: vec![],
         body,
     };
     WorkflowDocument::with_variables(id("loop"), 0, vec![split, each], vars).unwrap()

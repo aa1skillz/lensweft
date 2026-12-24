@@ -2,10 +2,10 @@
 //! Not a runtime executor, general variable mode, or capability grant.
 use super::{
     all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id, Input,
-    InsertionSlot, Node, Scalar, Scope, WorkflowDocument,
+    InsertionSlot, Node, RowCell, Scalar, Scope, WorkflowDocument, MAX_ROW_CELLS,
 };
 use lensweft_catalog::{
-    self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_TABLE_VERSION,
+    self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_JOIN_VERSION, TYPED_TABLE_VERSION,
 };
 use std::collections::HashSet;
 
@@ -482,9 +482,7 @@ impl EditorSession {
                     action: Action::Catalog(action),
                     ..
                 } => declared_writers.extend(action.bindings().outputs.values()),
-                Node::ForEach { item, .. } => {
-                    declared_writers.insert(item);
-                }
+                Node::ForEach { .. } => declared_writers.extend(node.loop_locals()),
                 _ => {}
             }
         }
@@ -597,8 +595,8 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             1,
             "table",
         )
-        | ("data.filter" | "data.sort", TYPED_TABLE_VERSION, "table")
-        | ("data.join", 1, "left" | "right") => Some(Scalar::DataTable),
+        | ("data.filter" | "data.sort" | "data.group", TYPED_TABLE_VERSION, "table")
+        | ("data.join", 1 | TYPED_JOIN_VERSION, "left" | "right") => Some(Scalar::DataTable),
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
                 if operation.integer_input(key) {
@@ -646,10 +644,10 @@ pub(super) fn structured_producer_type(
             1,
             "table",
         )
-        | ("data.filter" | "data.sort", TYPED_TABLE_VERSION, "table")
+        | ("data.filter" | "data.sort" | "data.group", TYPED_TABLE_VERSION, "table")
         | ("data.validate", 1, "valid" | "errors")
         | ("data.deduplicate", 1, "table" | "duplicates")
-        | ("data.join", 1, "table" | "unmatched") => Some(Scalar::DataTable),
+        | ("data.join", 1 | TYPED_JOIN_VERSION, "table" | "unmatched") => Some(Scalar::DataTable),
         _ if output_key == "result" => {
             crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {
                 if operation.output_integer() {
@@ -790,8 +788,8 @@ fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditErr
     for node in all_nodes(document.body()) {
         if let Node::ForEach {
             id,
-            item,
             items: source,
+            cells,
             ..
         } = node
         {
@@ -802,11 +800,27 @@ fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditErr
                     .get(id)
                     .map(|i| &document.variables.ordered[*i])
             };
-            if !items.insert(item)
-                || item == document.id()
+            let declared = |item: &Id| {
+                item != document.id()
+                    && indexed(item)
+                        .is_some_and(|v| v.ty == Scalar::Text && v.scope == Scope::Local)
+            };
+            let source_fits = indexed(source).is_some_and(|v| match v.ty {
+                Scalar::List => cells.is_empty(),
+                Scalar::DataTable => {
+                    cells.len() <= MAX_ROW_CELLS
+                        && cells.iter().enumerate().all(|(index, cell)| {
+                            let same = |other: &RowCell| other.column.same_identity(&cell.column);
+                            cell.column.table_id() == source && !cells[..index].iter().any(same)
+                        })
+                }
+                _ => false,
+            });
+            if !node
+                .loop_locals()
+                .all(|item| declared(item) && items.insert(item))
                 || id == source
-                || !indexed(item).is_some_and(|v| v.ty == Scalar::Text && v.scope == Scope::Local)
-                || !indexed(source).is_some_and(|v| v.ty == Scalar::List)
+                || !source_fits
             {
                 return Err(EditError::InvalidScope);
             }
@@ -1013,17 +1027,18 @@ fn validate_sequence<'a>(
                 ..
             } => (),
             Node::ForEach {
-                id,
-                items,
-                item,
-                body,
+                id, items, body, ..
             } => {
                 // Only known List<Text> producers enter this set. A generic
                 // List declaration or a FilePath list does not qualify.
                 if depth >= crate::MAX_CONTROL_DEPTH {
                     return Err(EditError::InvalidScope);
                 }
-                if !available.contains(items) {
+                // Only a table that the workflow gets as an input needs no step
+                // that wrote it first.
+                let given = !is_produced(document, items)
+                    && crate::workflow::column_identity::readable_table(document, items);
+                if !available.contains(items) && !given {
                     return Err(EditError::UnavailableBinding {
                         node: id.clone(),
                         variable: items.clone(),
@@ -1034,7 +1049,7 @@ fn validate_sequence<'a>(
                 facts_after(document, body, &mut after, depth + 1)?;
                 let mut inside = available.clone();
                 inside.retain(|id| after.contains(id));
-                inside.insert(item);
+                inside.extend(node.loop_locals());
                 validate_sequence(
                     document,
                     body,

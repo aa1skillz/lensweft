@@ -401,6 +401,220 @@ mod run_files_journey {
         });
     }
 
+    /// A loop over the rows of a table names its variables, runs, and is saved
+    /// again as it was.
+    #[gpui::test]
+    fn a_loop_over_rows_opens_runs_and_names_its_variables(app: &mut TestAppContext) {
+        let folder = folder();
+        let path = folder.path().join("orders.csv");
+        std::fs::write(&path, ROWS).unwrap();
+        let log = |id: &str, from: &str| {
+            step(id, "system.log", json!({"message":{"kind":"variable","id":from}}), json!({}))
+        };
+        let cell = json!({"column":{"table_id":"orders","provider_id":"p","schema_id":"s",
+            "schema_revision":"r","column_id":"column_p_0000000000000001:Item"},"item":"what"});
+        let wire = flow(
+            json!([
+                table("orders", "local"),
+                variable("row", "Text", "local"),
+                variable("what", "Text", "local"),
+            ]),
+            json!([
+                read_step("read", literal(&path), "orders"),
+                {"id":"every","kind":"for_each","version":2,"items":"orders","item":"row",
+                    "cells":[cell],"body":[log("number", "row"), log("name", "what")]},
+            ]),
+        );
+        // Like a user, from a file: only that way knows the columns of a table.
+        let file = folder.path().join("rows.lwflow");
+        std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
+        let (studio, cx) = mount(app, &flow(json!([]), json!([])), Locale::En, false);
+        studio.update_in(cx, |s, w, c| s.load_file(file, w, c));
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let node = &draft.document().body()[1];
+            let Node::ForEach { items, .. } = node else {
+                panic!("a loop");
+            };
+            let caption = crate::studio::loop_form::caption(draft, items, node.loop_locals(), Locale::En);
+            assert_eq!(caption, "row, what in orders");
+        });
+        let copy = folder.path().join("copy.lwflow");
+        studio.update(cx, |s, _| s.document.editable_mut().unwrap().save_as(&copy).unwrap());
+        let saved: Wire = serde_json::from_slice(&std::fs::read(&copy).unwrap()).unwrap();
+        for key in ["version", "items", "item", "cells"] {
+            assert_eq!(saved["body"][1][key], wire["body"][1][key]);
+        }
+        // Its table is shown, and the form for lists does not offer to change it.
+        studio.update(cx, |s, cx| {
+            s.document.editable_mut().unwrap().selected = Some(Id::new("every").unwrap());
+            cx.notify();
+        });
+        settle(cx);
+        assert!(cx.debug_bounds("loop-table").is_some());
+        assert!(cx.debug_bounds("loop-items").is_none());
+        assert!(cx.debug_bounds("loop-item-name").is_some());
+        setup(cx);
+        click(cx, "run-file-confirm-0");
+        click(cx, "runtime-v1-submit");
+        wait_for(cx, "run-results-reading");
+        studio.read_with(cx, |s, _| {
+            let report = s.in_memory.as_ref().unwrap().active.as_ref().unwrap().report.as_ref().unwrap();
+            assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+            let entries = report.log.entries.iter();
+            let said: Vec<_> = entries.map(|entry| entry.text.as_str()).collect();
+            assert_eq!(said, ["1", "Tea", "2", "Ink", "3", "Pen", "4", "Cup"]);
+        });
+    }
+
+    /// Every way a run ends leaves one line, with names and counts only.
+    #[gpui::test]
+    fn the_list_of_runs_has_how_each_one_ended(app: &mut TestAppContext) {
+        use crate::run_log::{End, Error, Keeper, RunLog};
+        let folder = folder();
+        let kept = tempfile::tempdir().unwrap();
+        let path = folder.path().join("orders.csv");
+        std::fs::write(&path, ROWS).unwrap();
+        let rows = ROWS.lines().count() as u64 - 1;
+        std::fs::write(folder.path().join("other.csv"), ROWS).unwrap();
+        // The loop reads a table in its first round only.
+        let compare = |id: &str, right: &str| {
+            step(id, "text.compare",
+                json!({"left":typed("Text", "a"),"right":typed("Text", right),
+                    "operator":typed("Text", "eq")}),
+                json!({"result":"done"}))
+        };
+        let body = json!([
+            read_step("one", literal(&path), "first"),
+            compare("before", "b"),
+            step("list", "file.list",
+                json!({"folder":typed("FolderPath", folder.path().to_str().unwrap())}),
+                json!({"files":"files"})),
+            {"id":"every","kind":"for_each","items":"files","item":"file","body":[
+                {"id":"if","kind":"if","version":2,
+                    "condition":{"kind":"variable","id":"done"},"then":[],"else":[
+                        read_step("each", json!({"kind":"variable","id":"file"}), "second"),
+                        compare("after", "a")]}]},
+        ]);
+        let variables = json!([
+            table("first", "output"),
+            table("second", "local"),
+            variable("files", "List", "local"),
+            variable("file", "Text", "local"),
+            variable("done", "Boolean", "local"),
+        ]);
+        let once = flow(json!([table("first", "output")]), json!([body[0]]));
+        let looped = flow(variables, body);
+        let newest = |cx: &mut VisualTestContext, studio: &Entity<Studio>| {
+            studio.read_with(cx, |s, _| {
+                let log = s.run_log.as_ref().unwrap();
+                assert!(log.flush(Duration::from_secs(60)));
+                log.snapshot().runs
+            })
+        };
+
+        let (studio, cx) = mount(app, &once, Locale::En, false);
+        studio.update(cx, |s, _| {
+            s.run_log = Some(Keeper::open(kept.path().into()).into());
+        });
+        setup(cx);
+        click(cx, "run-file-confirm-0");
+        assert!(newest(cx, &studio).is_empty(), "a setup is no run");
+        click(cx, "runtime-v1-submit");
+        wait_for(cx, "run-results-reading");
+        let runs = newest(cx, &studio);
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!((run.end, &run.step, run.error), (End::Finished, &None, None));
+        assert_eq!((run.rows_read, run.rows_made), (Some(rows), Some(rows)));
+        assert_eq!((&run.files.names[..], run.files.more), (&["orders.csv".into()][..], 0));
+
+        // The file is another one than the user chose.
+        click(cx, "run-dock-again");
+        click(cx, "run-file-confirm-0");
+        std::fs::write(&path, "Region,Item\nWest,Secret\n").unwrap();
+        click(cx, "runtime-v1-submit");
+        wait_for(cx, "run-results-reading");
+        let runs = newest(cx, &studio);
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].end, runs[0].error), (End::Failed, Some(Error::File)));
+        assert_eq!(runs[0].step.as_ref().map(|step| step.number), Some(1));
+        assert_eq!((runs[0].rows_read, runs[0].rows_made), (None, None));
+
+        // Closed before its report came.
+        let start = |cx: &mut VisualTestContext| {
+            click(cx, "run-dock-again");
+            click(cx, "run-file-confirm-0");
+            studio.read_with(cx, |s, _| {
+                s.in_memory.as_ref().unwrap().hold_terminal_delivery.set(true);
+            });
+            click(cx, "runtime-v1-submit");
+        };
+        start(cx);
+        assert_eq!(newest(cx, &studio).len(), 2, "still running");
+        studio.update_in(cx, |s, w, c| s.close_in_memory(w, c));
+        settle(cx);
+        let runs = newest(cx, &studio);
+        assert_eq!((runs.len(), runs[0].end, runs[0].error), (3, End::Stopped, None));
+
+        // One table for each file: the report knows the last one only.
+        let OpenedWorkflow::Editable(next) = decode(&serde_json::to_vec(&looped).unwrap()).unwrap()
+        else {
+            panic!("editable fixture");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(Draft::new(next))), "", w, c);
+        });
+        settle(cx);
+        setup(cx);
+        for row in ["run-file-confirm-0", "run-file-confirm-1"] {
+            if cx.debug_bounds(row).is_some() {
+                click(cx, row);
+            }
+        }
+        click(cx, "run-file-browse-2");
+        cx.simulate_path_prompt_response(|_| Some(vec![folder.path().to_owned()]));
+        settle(cx);
+        click(cx, "runtime-v1-submit");
+        wait_for(cx, "run-results-reading");
+        let runs = newest(cx, &studio);
+        assert_eq!((runs.len(), runs[0].end), (4, End::Finished));
+        assert_eq!((runs[0].rows_read, runs[0].rows_made), (None, None));
+        assert_eq!(runs[0].files.names, ["orders.csv"]);
+        assert!(runs[0].files.folder && !runs[1].files.folder);
+
+        // The window goes while a run is still on. Its line is on disk before
+        // the application can end.
+        click(cx, "run-dock-again");
+        for row in ["run-file-confirm-0", "run-file-confirm-1"] {
+            if cx.debug_bounds(row).is_some() {
+                click(cx, row);
+            }
+        }
+        click(cx, "run-file-browse-2");
+        cx.simulate_path_prompt_response(|_| Some(vec![folder.path().to_owned()]));
+        settle(cx);
+        studio.read_with(cx, |s, _| {
+            s.in_memory.as_ref().unwrap().hold_terminal_delivery.set(true);
+        });
+        click(cx, "runtime-v1-submit");
+        drop(studio);
+        cx.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        let text = std::fs::read_to_string(kept.path().join("run-log.json")).unwrap();
+        let file: Wire = serde_json::from_str(&text).unwrap();
+        assert_eq!(file["runs"].as_array().unwrap().len(), 5);
+        assert_eq!(file["runs"][0]["end"], "stopped");
+        let folder = folder.path().file_name().unwrap().to_str().unwrap();
+        for private in [folder, "Secret", "Region", "North", "/"] {
+            assert!(!text.contains(private), "{private}: {text}");
+        }
+        let log = RunLog::open(kept.path().into());
+        assert!(log.flush(Duration::from_secs(60)));
+        assert_eq!(log.snapshot().runs.len(), 5);
+    }
+
     #[gpui::test]
     fn a_file_that_changed_after_the_choice_is_named_and_not_read(app: &mut TestAppContext) {
         let folder = folder();

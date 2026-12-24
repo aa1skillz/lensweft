@@ -30,15 +30,17 @@ pub use join_visit::{
     JoinInsertionStage, JoinProjectionError, JoinProjectionSelectionError, JoinResultInspection,
     JoinResultProjection, JoinResultSide, JoinRowId, JoinSavedApply, JoinSavedFormStage,
     JoinSavedStage, JoinSourceLease, PreparedJoinForm, StagedJoinInsertion, StagedSavedJoin,
-    SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+    StagedTypedJoin, SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+    TypedJoinApplyIssue, TypedJoinStage,
 };
 mod predicate_visit;
 pub use predicate_visit::{
     GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
     GroupingSavedStage, GroupingSchemaLease, GroupingStage, GroupingTargets,
     NativeGroupingOperation, NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
-    PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets, SavedTableTarget,
-    StagedGrouping, StagedPredicate, StagedSavedGrouping, StagedSavedPredicate, StagedTypedTable,
+    PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets, RowColumn,
+    RowLoopIssue, RowLoopStage, RowLoopTarget, SavedTableTarget, StagedGrouping, StagedPredicate,
+    StagedRowLoop, StagedSavedGrouping, StagedSavedPredicate, StagedTypedTable,
     TypedTableApplyIssue, TypedTableLease, TypedTableStage, TypedTableTarget, TypedTableVisit,
 };
 mod sort_visit;

@@ -2,7 +2,7 @@
 //! may be edited. A stable sibling lock serializes cooperating Studio writers.
 use super::run_presentation::PresentationPreference;
 use super::*;
-use crate::catalog::Msg;
+use crate::{catalog::Msg, run_log};
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
@@ -488,6 +488,9 @@ impl Studio {
         #[cfg(not(test))]
         let directory = directory.or_else(|| Store::local_dir().ok());
         if let Some(dir) = directory {
+            if run_log::SHOWN {
+                self.run_log = Some(run_log::Keeper::open(dir.clone()).into());
+            }
             self.attach_recents(RecentStore::load(dir));
         }
         self.preferences = source.ok().inspect(|store| store.restore(self, cx));

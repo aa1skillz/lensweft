@@ -1,0 +1,225 @@
+//! One line of the list of runs, from the start of a run to its end. It holds
+//! names, times and counts only: no value, no path and no text of an error.
+use super::{Draft, Locale, files::Files};
+use crate::{
+    run_log::{End, Error, Files as FileNames, Keeper, Run, Step},
+    studio::Document,
+};
+use lensweft_editor::{Action, Id, Input, Node, Scalar};
+use lensweft_runtime::{
+    ReadError,
+    runtime_v1::{Failure, Phase, RunReport, Terminal},
+};
+use lensweft_wait::WaitError;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::{Instant, SystemTime},
+};
+
+/// A run that is replaced or closed before its report came was stopped by that.
+pub(super) struct Entry {
+    /// None before the run begins and as soon as it is in the list.
+    log: Option<Rc<Keeper>>,
+    workflow: String,
+    files: FileNames,
+    started: SystemTime,
+    clock: Instant,
+}
+
+fn step_of(draft: &Draft, wanted: &Id, locale: Locale) -> Option<Step> {
+    fn find<'a>(nodes: &'a [Node], wanted: &Id, number: &mut u32) -> Option<&'a Node> {
+        for node in nodes {
+            *number += 1;
+            if node.id() == wanted {
+                return Some(node);
+            }
+            for (_, nodes) in node.arms() {
+                if let Some(found) = find(nodes, wanted, number) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+    let mut number = 0;
+    let node = find(draft.document().body(), wanted, &mut number)?;
+    let name = draft.localized_title(node, locale).to_owned();
+    Some(Step { number, name })
+}
+
+fn error(failure: Failure) -> Error {
+    match failure {
+        Failure::File(ReadError::TooLarge | ReadError::OverLimit(_)) => Error::FileTooLarge,
+        Failure::File(_) => Error::File,
+        Failure::Limit
+        | Failure::OverLimit(_)
+        | Failure::LoopItemLimit
+        | Failure::ExecutedStepLimit
+        | Failure::WaitsTooLong => Error::Limit,
+        Failure::UnknownColumn | Failure::MissingColumn | Failure::ColumnCollision => Error::Column,
+        Failure::UnfitCell => Error::Cell,
+        Failure::DuplicateKey => Error::RepeatedKey,
+        Failure::Wait(WaitError::TimedOut) => Error::Time,
+        Failure::StaleRevision
+        | Failure::InvalidWorkflow
+        | Failure::UnsupportedAction
+        | Failure::UnsupportedOption(_)
+        | Failure::InvalidBinding
+        | Failure::MissingValue
+        | Failure::EmptyPattern
+        | Failure::BusinessException
+        | Failure::Wait(_) => Error::Step,
+    }
+}
+
+fn end(terminal: Terminal) -> (End, Option<Error>) {
+    match terminal {
+        Terminal::Succeeded => (End::Finished, None),
+        Terminal::Failed(Failure::BusinessException) => (End::BusinessReason, None),
+        Terminal::Rejected(failure) | Terminal::Failed(failure) => {
+            (End::Failed, Some(error(failure)))
+        }
+        Terminal::Stopped | Terminal::Cancelled => (End::Stopped, None),
+        Terminal::TimedOut => (End::Failed, Some(Error::Time)),
+    }
+}
+
+/// The rows that the workflow began with, and those of its last table. None
+/// when a loop made such a table: the report has the tables of its last round
+/// only, and that round can have made none.
+fn rows(draft: &Draft, report: &RunReport) -> (Option<u64>, Option<u64>) {
+    struct TableStep {
+        reads: bool,
+        repeated: bool,
+    }
+    fn find(
+        nodes: &[Node],
+        is_table: &dyn Fn(&Id) -> bool,
+        repeated: bool,
+        steps: &mut HashMap<Id, TableStep>,
+    ) {
+        for node in nodes {
+            if let Node::Action {
+                id,
+                action: Action::Catalog(action),
+            } = node
+            {
+                let bindings = action.bindings();
+                if bindings.outputs.values().any(is_table) {
+                    let mut inputs = bindings.inputs.values();
+                    let works = inputs
+                        .any(|input| matches!(&input, Input::Variable(table) if is_table(table)));
+                    let reads = !works;
+                    steps.insert(id.clone(), TableStep { reads, repeated });
+                }
+            }
+            let repeated = repeated || matches!(node, Node::ForEach { .. });
+            for (_, nodes) in node.arms() {
+                find(nodes, is_table, repeated, steps);
+            }
+        }
+    }
+    let document = draft.document();
+    let tables = document.variables().iter();
+    let tables: HashSet<_> = tables
+        .filter(|variable| variable.ty == Scalar::DataTable)
+        .map(|variable| &variable.id)
+        .collect();
+    let mut steps = HashMap::new();
+    find(
+        document.body(),
+        &|id: &Id| tables.contains(id),
+        false,
+        &mut steps,
+    );
+
+    let events = report.events.iter();
+    let completed = events.filter(|event| event.phase == Phase::Completed);
+    let made: Vec<_> = completed
+        .filter_map(|event| Some((&event.node, steps.get(&event.node)?)))
+        .collect();
+    // The first table of a step is its result.
+    let count = |node: &Id| {
+        let table = report.tables.iter().find(|table| &table.node == node)?;
+        u64::try_from(table.rows).ok()
+    };
+    let read: Vec<_> = made.iter().filter(|(_, step)| step.reads).collect();
+    let known = |(node, step): &&(&Id, &TableStep)| (!step.repeated).then(|| count(node))?;
+    let all = read.iter().map(&known).sum::<Option<u64>>();
+    (
+        all.filter(|_| !read.is_empty()),
+        made.last().as_ref().and_then(known),
+    )
+}
+
+impl Entry {
+    pub(super) fn begin(document: &Document, files: &Files) -> Self {
+        let title = document.title();
+        Self {
+            log: None,
+            workflow: title.strip_suffix(".lwflow").unwrap_or(&title).to_owned(),
+            files: FileNames::of(files.names(), files.any_folder()),
+            started: SystemTime::now(),
+            clock: Instant::now(),
+        }
+    }
+
+    /// The run begins. Before that nothing goes into the list.
+    pub(super) fn listed(mut self, log: Option<&Rc<Keeper>>) -> Self {
+        self.log = log.cloned();
+        self
+    }
+
+    pub(super) fn finish(&mut self, draft: Option<&Draft>, report: &RunReport, locale: Locale) {
+        let (end, error) = end(report.terminal);
+        // Where the run was, when it did not come to its end.
+        let running = || {
+            let last = report.events.last();
+            last.filter(|event| event.phase != Phase::Completed)
+                .map(|event| &event.node)
+        };
+        let step = match end {
+            End::Finished => None,
+            _ => report.rejected_node.as_ref().or_else(running),
+        };
+        let step = step.and_then(|node| step_of(draft?, node, locale));
+        // A run that ended early has only a part of them.
+        let rows = draft
+            .filter(|_| end == End::Finished)
+            .map(|draft| rows(draft, report));
+        self.record(end, error, step, rows.unwrap_or_default());
+    }
+
+    /// The run ended without a report.
+    pub(super) fn lost(&mut self) {
+        self.record(End::Failed, Some(Error::Lost), None, (None, None));
+    }
+
+    fn record(
+        &mut self,
+        end: End,
+        error: Option<Error>,
+        step: Option<Step>,
+        (rows_read, rows_made): (Option<u64>, Option<u64>),
+    ) {
+        let Some(log) = self.log.take() else { return };
+        log.record(Run {
+            workflow: std::mem::take(&mut self.workflow),
+            started: self.started,
+            duration: self.clock.elapsed(),
+            end,
+            step,
+            error,
+            files: std::mem::take(&mut self.files),
+            rows_read,
+            rows_made,
+        });
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        self.record(End::Stopped, None, None, (None, None));
+    }
+}

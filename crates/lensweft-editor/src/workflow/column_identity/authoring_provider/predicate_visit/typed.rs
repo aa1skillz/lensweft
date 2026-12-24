@@ -29,6 +29,22 @@ pub enum TypedTableApplyIssue {
     Edit(DraftEditError),
 }
 
+impl TypedTableVisit {
+    pub(super) fn source(&self) -> &Id {
+        &self.active.source
+    }
+
+    pub(super) fn identity(&self) -> Weak<()> {
+        Rc::downgrade(&self.active.live)
+    }
+}
+
+impl TypedTableLease {
+    pub(super) fn identity(&self) -> Weak<()> {
+        Rc::downgrade(&self.0.identity)
+    }
+}
+
 impl From<MetadataError> for TypedTableApplyIssue {
     fn from(error: MetadataError) -> Self {
         Self::Authority(error)

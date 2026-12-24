@@ -19,7 +19,7 @@ use crate::workflow::{
     column_identity::{readable_table, saved, ColumnRef},
     deduplicate_binding as dedup, predicate, sort_binding, WorkflowDraft,
 };
-use crate::{Action, CatalogAction, Id, Node, Scope, WorkflowDocument};
+use crate::{CatalogAction, Id, Scope, WorkflowDocument};
 
 /// What a column reference of a saved step means on the present columns.
 #[derive(Clone)]
@@ -76,6 +76,11 @@ impl LearnedNames {
         let columns: Vec<_> = found
             .iter()
             .flat_map(|step| saved::references(step.node).unwrap_or_default())
+            .chain(
+                crate::all_nodes(document.body())
+                    .flat_map(saved::loop_columns)
+                    .cloned(),
+            )
             .collect();
         let same_name = same_name_counts(&columns);
         for column in &columns {
@@ -210,16 +215,6 @@ fn same_name_counts(columns: &[ColumnRef]) -> HashMap<(&Id, &str), usize> {
         *count = issued.len().max(*count);
     }
     counts
-}
-
-fn step<'a>(document: &'a WorkflowDocument, id: &Id) -> Option<&'a CatalogAction> {
-    crate::all_nodes(document.body()).find_map(|node| match node {
-        Node::Action {
-            id: found,
-            action: Action::Catalog(action),
-        } if found == id => Some(&**action),
-        _ => None,
-    })
 }
 
 fn keeps_columns(node: &CatalogAction) -> bool {
@@ -390,8 +385,8 @@ impl NativeSortSchemaAttachment {
             return false;
         }
         self.learned.learn(document);
-        let step = edited.and_then(|id| step(document, id));
-        for column in step.and_then(saved::references).iter().flatten().rev() {
+        let step = edited.and_then(|id| saved::columns_of(document, id));
+        for column in step.iter().flatten().rev() {
             let table = &column.table_id;
             if self.learned.get(table).len() > MAX_COLUMNS {
                 if let Some(name) = column.saved_name() {
@@ -438,9 +433,7 @@ impl NativeSortSchemaAttachment {
                     !known.is_some_and(|t| t.columns().iter().any(|c| c.spec().caption == name))
                 })
         };
-        step(document, id)
-            .and_then(saved::references)
-            .is_some_and(|columns| columns.iter().any(lacks))
+        saved::columns_of(document, id).is_some_and(|columns| columns.iter().any(lacks))
     }
 
     /// The user takes the learned names as the definition of this table. If
