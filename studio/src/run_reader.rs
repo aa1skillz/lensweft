@@ -240,12 +240,12 @@ impl Controls {
 
     pub(in crate::studio) fn export_page(&self) -> Option<super::super::result_export::Page> {
         let open = self.reader.open.as_ref()?;
-        let Shown::Table(pages) = &open.shown else {
+        let (Subject::Output(output), Shown::Table(pages)) = (open.subject, &open.shown) else {
             return None;
         };
         let page = pages.get(open.page)?;
         Some(super::super::result_export::Page {
-            output: open.output,
+            output,
             rows: page.rows.clone(),
             columns: page.columns.clone(),
         })
