@@ -121,7 +121,7 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (
         RedoIfEdit,
         "edit.redo-if",
-        Msg::Source("Redo If edit", "Làm lại chỉnh sửa khối Nếu"),
+        Msg::Source("Redo", "Làm lại"),
         "ctrl+shift+z",
     ),
     (Open, "file.open", Msg::OpenWorkflow, "ctrl+o"),

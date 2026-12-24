@@ -381,6 +381,35 @@ pub enum Command {
     SetOrientation(Orientation),
 }
 
+impl Command {
+    /// Address an already accepted edit to the current revision for Redo.
+    fn retarget(&mut self, current: u64) {
+        match self {
+            Self::InsertAction { slot, .. }
+            | Self::InsertIf { slot, .. }
+            | Self::InsertForEach { slot, .. }
+            | Self::InsertIfV2 { slot, .. }
+            | Self::InsertActionWithLocal { slot, .. }
+            | Self::MoveForEach { slot, .. }
+            | Self::DuplicateForEach { slot, .. }
+            | Self::DuplicateIfV2 { slot, .. }
+            | Self::MoveAction { slot, .. }
+            | Self::MoveIfV2 { slot, .. } => slot.revision = current,
+            Self::AddVariable { revision, .. }
+            | Self::DeclareWorkflowInput { revision, .. }
+            | Self::SetBinding { revision, .. }
+            | Self::EditFields { revision, .. }
+            | Self::SetBindingWithLocal { revision, .. }
+            | Self::DeleteAction { revision, .. }
+            | Self::DeleteIfV2 { revision, .. }
+            | Self::DeleteForEach { revision, .. }
+            | Self::SetForEachItems { revision, .. }
+            | Self::RenameForEachItem { revision, .. } => *revision = current,
+            Self::Undo | Self::SetOrientation(_) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EditError {
     InvalidId,

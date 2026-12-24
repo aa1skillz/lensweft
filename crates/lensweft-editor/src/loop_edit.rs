@@ -1,7 +1,9 @@
 //! Structural edits of one saved loop: remove, copy, choose its list, rename its item.
 use super::{
-    all_nodes, node_mut, workflow, Action, EditError, EditorSession, Id, IfV2Condition, Input,
-    InsertionSlot, Node, Scope, UndoEntry, Variable, WorkflowDocument,
+    all_nodes, node_mut,
+    workflow::{self, column_identity},
+    Action, EditError, EditorSession, Id, IfV2Condition, Input, InsertionSlot, Node, Scope,
+    UndoEntry, Variable, WorkflowDocument,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -222,13 +224,23 @@ fn rename_copy(
     match node {
         Node::Action { id, action } => {
             *id = fresh(id)?;
-            // These table steps are only authored through their live provider.
-            if action.id() == workflow::sort_binding::SORT_ID
-                || workflow::tabular_successor_requires_active_route(action.id(), action.version())
-            {
-                return Err(EditError::InvalidBinding);
-            }
+            // A saved table step names its table once more inside each column
+            // reference. Both must follow the copy; no schema proof is issued.
+            let table_step = action.id() == workflow::sort_binding::SORT_ID
+                || workflow::tabular_successor_requires_active_route(action.id(), action.version());
             if let Action::Catalog(action) = action {
+                if table_step {
+                    let literals = action.bindings.inputs.values_mut().filter_map(|input| {
+                        if let Input::Json(literal) = input {
+                            Some(literal)
+                        } else {
+                            None
+                        }
+                    });
+                    for literal in literals.chain(action.sort_columns.as_mut()) {
+                        column_identity::rebind_tables(literal, locals)?;
+                    }
+                }
                 for input in action.bindings.inputs.values_mut() {
                     if let Input::Variable(source) = input {
                         remap(source);

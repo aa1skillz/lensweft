@@ -261,9 +261,9 @@ pub struct WorkflowDraft {
     editor: EditorSession,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
-    if_edits: Vec<(crate::HistoryStateId, Command)>,
-    if_redo: Vec<Command>,
-    if_redo_base: Option<crate::HistoryStateId>,
+    applied_edits: Vec<(crate::HistoryStateId, Command)>,
+    redo_edits: Vec<Command>,
+    redo_base: Option<crate::HistoryStateId>,
     native_sort_define: column_identity::authoring_provider::NativeSortDefineState,
 }
 
@@ -282,9 +282,9 @@ impl WorkflowDraft {
             editor,
             metadata: Box::new(metadata),
             source: None,
-            if_edits: Vec::new(),
-            if_redo: Vec::new(),
-            if_redo_base: None,
+            applied_edits: Vec::new(),
+            redo_edits: Vec::new(),
+            redo_base: None,
             native_sort_define: Default::default(),
         }
     }
@@ -321,11 +321,9 @@ impl WorkflowDraft {
         binding_detail: bool,
     ) -> Result<(), DraftEditError> {
         let before = self.editor.history_state();
-        let if_edit = matches!(
-            &command,
-            Command::MoveIfV2 { .. } | Command::DuplicateIfV2 { .. } | Command::DeleteIfV2 { .. }
-        )
-        .then(|| command.clone());
+        // Every dispatched edit can be redone, so undoing a plain step or a
+        // loop never discards the redo of an If undone before it.
+        let replay = (command != Command::Undo).then(|| command.clone());
         let mut copied_metadata = match &command {
             Command::DuplicateIfV2 { nodes, locals, .. } => {
                 let fresh: std::collections::HashSet<_> = nodes
@@ -429,28 +427,28 @@ impl WorkflowDraft {
         }
         if let Some(state) = undo {
             if self
-                .if_edits
+                .applied_edits
                 .last()
                 .is_some_and(|(edited, _)| *edited == state)
             {
-                let (_, command) = self.if_edits.pop().expect("matched If edit");
+                let (_, command) = self.applied_edits.pop().expect("matched edit");
                 if let Command::DuplicateIfV2 { nodes, .. } = &command {
                     self.metadata.forget_copied_node_fields(nodes);
                 }
-                if self.if_redo_base != Some(before) {
-                    self.if_redo.clear();
+                if self.redo_base != Some(before) {
+                    self.redo_edits.clear();
                 }
-                self.if_redo.push(command);
-                self.if_redo_base = Some(after);
+                self.redo_edits.push(command);
+                self.redo_base = Some(after);
             } else {
-                self.if_redo.clear();
-                self.if_redo_base = None;
+                self.redo_edits.clear();
+                self.redo_base = None;
             }
         } else if after != before {
-            self.if_redo.clear();
-            self.if_redo_base = None;
-            if let Some(command) = if_edit {
-                self.if_edits.push((after, command));
+            self.redo_edits.clear();
+            self.redo_base = None;
+            if let Some(command) = replay {
+                self.applied_edits.push((after, command));
             }
         }
         if self.editor.orientation() != previous {
@@ -459,32 +457,26 @@ impl WorkflowDraft {
         Ok(())
     }
 
-    pub fn can_redo_if_edit(&self) -> bool {
-        self.if_redo_base == Some(self.editor.history_state()) && !self.if_redo.is_empty()
+    pub fn can_redo(&self) -> bool {
+        self.redo_base == Some(self.editor.history_state()) && !self.redo_edits.is_empty()
     }
 
-    /// Replay a previously undone If edit against the current revision.
-    pub fn redo_if_edit(&mut self) -> Result<(), DraftEditError> {
-        if !self.can_redo_if_edit() {
+    /// Replay the most recently undone edit against the current revision.
+    pub fn redo(&mut self) -> Result<(), DraftEditError> {
+        if !self.can_redo() {
             return Err(DraftEditError::Edit(EditError::InvalidScope));
         }
-        let mut command = self.if_redo.last().expect("available If redo").clone();
+        let mut command = self.redo_edits.last().expect("available redo").clone();
         let current = self.editor.document().revision();
-        match &mut command {
-            Command::MoveIfV2 { slot, .. } | Command::DuplicateIfV2 { slot, .. } => {
-                slot.revision = current;
-            }
-            Command::DeleteIfV2 { revision, .. } => *revision = current,
-            _ => unreachable!("If edit history"),
-        }
-        let mut pending = std::mem::take(&mut self.if_redo);
+        command.retarget(current);
+        let mut pending = std::mem::take(&mut self.redo_edits);
         if let Err(error) = self.dispatch_step_edit(command) {
-            self.if_redo = pending;
+            self.redo_edits = pending;
             return Err(error);
         }
         pending.pop();
-        self.if_redo_base = Some(self.editor.history_state());
-        self.if_redo = pending;
+        self.redo_base = Some(self.editor.history_state());
+        self.redo_edits = pending;
         Ok(())
     }
 
@@ -688,9 +680,9 @@ fn decode_owned(
                     editor,
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
-                    if_edits: Vec::new(),
-                    if_redo: Vec::new(),
-                    if_redo_base: None,
+                    applied_edits: Vec::new(),
+                    redo_edits: Vec::new(),
+                    redo_base: None,
                     native_sort_define: Default::default(),
                 }));
             }

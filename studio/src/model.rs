@@ -2469,12 +2469,12 @@ impl Draft {
     }
 
     pub(super) fn can_redo_if_edit(&self) -> bool {
-        self.workflow.can_redo_if_edit()
+        self.workflow.can_redo()
     }
 
     pub(super) fn redo_if_edit(&mut self) -> Result<(), DraftEditError> {
         let survivor = self.action_target().and_then(|target| target.survivor);
-        self.workflow.redo_if_edit()?;
+        self.workflow.redo()?;
         let body = self.workflow.editor().document().body();
         self.additional_steps
             .retain(|id| find_node(body, id).is_some());

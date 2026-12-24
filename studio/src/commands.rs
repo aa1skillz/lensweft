@@ -140,6 +140,11 @@ impl Studio {
     }
 
     pub(super) fn redo_if_edit(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        // The same moments in which Undo leaves the draft alone.
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+            return;
+        }
+        self.close_menu(w, c);
         let Some(draft) = self
             .document
             .editable_mut()
@@ -151,7 +156,7 @@ impl Studio {
             Ok(()) => {
                 self.focus_selection(w, c);
                 self.set_notice(
-                    Msg::Source("If edit redone", "Đã làm lại chỉnh sửa khối Nếu"),
+                    Msg::Source("Edit redone", "Đã làm lại thay đổi"),
                     false,
                 );
             }
