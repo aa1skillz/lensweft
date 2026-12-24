@@ -181,4 +181,4 @@ GPUI and its platform crate are pinned to crates.io 0.3.0, corresponding to upst
 
 The UI glyphs and `system.log` definition are from the R3 kit identified in the engineering checkpoint. The shipped glyphs use the original Lensweft Line vectors and the UI uses R3 visual tokens with theme-specific focus rings. No OS font files are redistributed.
 
-The [Lensweft 3.1 A2 Optical desktop preview](BRAND.md) supplies the application icon and outlined brand artwork.
+[BRAND.md](BRAND.md) describes the logo and the program icon.

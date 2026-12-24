@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/traverse-horizontal-colour-on-dark.svg">
-    <img alt="Lensweft" src="docs/brand/traverse-horizontal-colour-on-light.svg" width="240">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lensweft-on-dark.svg">
+    <img alt="Lensweft" src="docs/brand/lensweft-on-light.svg" width="240">
   </picture>
 </p>
 

@@ -72,6 +72,8 @@ pub struct Theme {
     pub grid: u32,
     pub control_outline: u32,
     pub meaningful_edge: u32,
+    /// The wing of the logo, and nothing else.
+    pub wing: u32,
 }
 
 impl Theme {
@@ -100,6 +102,7 @@ impl Theme {
         grid: 0x3a4143,
         control_outline: 0x828e89,
         meaningful_edge: 0x828e89,
+        wing: 0x4fc99b,
     };
     pub const LIGHT: Self = Self {
         ground: 0xe9ebe7,
@@ -126,6 +129,7 @@ impl Theme {
         grid: 0xc4c9c1,
         control_outline: 0x737b77,
         meaningful_edge: 0x737b77,
+        wing: 0x087f5b,
     };
 
     pub fn primary_hover(self) -> u32 {
@@ -223,7 +227,6 @@ pub fn interface_font() -> gpui::Font {
     gpui::font(FAMILY)
 }
 
-pub const LOGO: u32 = 0xea361b;
 /// Close on the title bar, as on every other window of the system.
 pub const WINDOW_CLOSE: u32 = 0xc42b1c;
 pub const WINDOW_CLOSE_PRESSED: u32 = 0xb22a1b;
@@ -333,7 +336,8 @@ pub enum Icon {
     List,
     Toggle,
     More,
-    Mark,
+    MarkBody,
+    MarkWing,
     Search,
 }
 
@@ -431,7 +435,8 @@ impl Icon {
             Self::List => "list.svg",
             Self::Toggle => "toggle.svg",
             Self::More => "ellipsis.svg",
-            Self::Mark => "mark.svg",
+            Self::MarkBody => "mark-body.svg",
+            Self::MarkWing => "mark-wing.svg",
             // Lucide, from the pinned gpui-kit-assets.
             Self::Search => "search.svg",
         }
@@ -568,7 +573,8 @@ assets!(
     "list.svg",
     "toggle.svg",
     "ellipsis.svg",
-    "mark.svg",
+    "mark-body.svg",
+    "mark-wing.svg",
     "search.svg",
 );
 
@@ -707,9 +713,9 @@ mod tests {
     }
 
     #[test]
-    fn a2_optical_icon_covers_windows_shell_sizes() {
+    fn the_program_icon_covers_the_sizes_of_the_windows_shell() {
         let ico = include_bytes!("../assets/lensweft.ico");
-        assert_eq!(ico.len(), 24_432); // Lensweft 3.1 desktop master
+        assert_eq!(ico.len(), 25_996); // the approved drawing
         assert_eq!(&ico[..6], &[0, 0, 1, 0, 15, 0]);
         // ICO encodes 256 pixels as zero in each directory dimension.
         let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 128, 0];
@@ -723,14 +729,20 @@ mod tests {
     }
 
     #[test]
-    fn a2_optical_lockups_preserve_theme_lettering_and_three_strokes() {
-        for (surface, lettering) in [("light", "#151719"), ("dark", "#F6F7F5")] {
+    fn the_lockups_have_lettering_for_their_ground_and_one_wing() {
+        for (surface, lettering, wing) in [
+            ("light", "#151719", Theme::LIGHT.wing),
+            ("dark", "#f6f7f5", Theme::DARK.wing),
+        ] {
             let path = format!("lockup-horizontal_color-on-{surface}.svg");
             let bytes = Assets.load(&path).unwrap().unwrap();
             let svg = std::str::from_utf8(&bytes).unwrap();
-            assert!(svg.contains(&format!("traverse-horizontal-colour-on-{surface}")));
-            assert_eq!(svg.matches("stroke=\"#EA361B\"").count(), 3);
-            assert!(svg.contains(&format!("fill=\"{lettering}\"")));
+            assert!(svg.contains(r#"width="504" height="100""#));
+            // The body of the bird and the word, and one wing.
+            assert_eq!(svg.matches(&format!("fill=\"{lettering}\"")).count(), 2);
+            assert_eq!(svg.matches(&format!("fill=\"#{wing:06x}\"")).count(), 1);
+            assert_eq!(svg.matches("fill=\"").count(), 3);
+            // Outlines only, so no font has to be there.
             assert!(!svg.contains("<text"));
         }
     }
