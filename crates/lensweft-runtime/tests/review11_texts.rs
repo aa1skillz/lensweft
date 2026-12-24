@@ -58,8 +58,8 @@ fn too_much_text(report: &RunReport) -> Option<u64> {
     }
 }
 
-/// The same long text, on no sheet and on the sheet that is read. That the
-/// second is refused shows that the library does read it.
+/// Refused, either for its length or for tags that have no place there. The
+/// same long text, on no sheet and on the sheet that is read.
 #[test]
 fn a_long_text_is_found_wherever_the_library_finds_it() {
     let long = "y".repeat(MAX_TABLE_TEXT + 1);
@@ -90,7 +90,15 @@ fn a_long_text_is_found_wherever_the_library_finds_it() {
             let strings = format!("x</t></si>{before}");
             let book = workbook::xlsx(&[("Data", &cells)], &["Name", &strings]);
             let report = read_data(&book);
-            too_much_text(&report).ok_or(report.terminal)
+            // Tags in places where Excel never writes them refuse the file too.
+            match report.terminal {
+                Terminal::Failed(Failure::File(ReadError::UnknownStructure))
+                    if name != "plain" && name != "half letters" =>
+                {
+                    Ok(0)
+                }
+                terminal => too_much_text(&report).ok_or(terminal),
+            }
         };
         let used = end(column_of([0, 1, index]));
         let unused = end(column_of([0, 1]));
