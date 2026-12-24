@@ -236,6 +236,7 @@ fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext
     settle(cx);
     studio.read_with(cx, |s, _| assert_eq!(steps(s), 1));
     let before = studio.read_with(cx, |s, _| s.in_memory_generation);
+    let_run_key_go(cx);
     cx.executor().advance_clock(RUN_AFTER_STOP);
     cx.simulate_keystrokes("ctrl-f5");
     for _ in 0..20 {
