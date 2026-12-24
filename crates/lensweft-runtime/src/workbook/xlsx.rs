@@ -41,6 +41,24 @@ const MAX_TAG: usize = 1024 * 1024;
 const MAX_ATTRIBUTES: usize = 4096;
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
+/// What the workbook says about its sheets.
+pub(super) fn sheets(
+    reader: Checked<'_>,
+    check: &Check<'_>,
+) -> Result<Vec<calamine::Sheet>, ReadError> {
+    let refused = reader.refused;
+    let mut archive = ZipArchive::new(reader).map_err(invalid)?;
+    let roles = roles(&mut archive, check)?;
+    let outline = outline(&mut archive, &roles, &|_| String::new())?;
+    let book: Xlsx<_> = Xlsx::new(Checked {
+        bytes: Cursor::new(outline),
+        check,
+        refused,
+    })
+    .map_err(invalid)?;
+    Ok(book.sheets_metadata().to_vec())
+}
+
 pub(super) fn read(
     reader: Checked<'_>,
     name: &str,

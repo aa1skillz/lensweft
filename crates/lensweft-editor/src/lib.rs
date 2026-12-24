@@ -28,6 +28,7 @@ pub use action::{
 pub use date::Date;
 pub use if_v2::{IfV2Condition, IfV2Target};
 pub mod date_ops;
+pub mod formula;
 pub mod list_text;
 pub mod numeric_draft;
 pub mod recipe;
@@ -755,6 +756,7 @@ impl EditorSession {
                 || list_text::ListTextOperation::from_identity(id, version).is_some()
                 || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
                 || recipe::find(id, version).is_some()
+                || (id, version) == formula::FORMULA_STEP
                 || action::is_confirm_insert_profile(id, version)
         };
         let check_binding_edit = |id: &str, version| {

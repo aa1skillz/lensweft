@@ -31,7 +31,10 @@ fn catalog_is_unique_sorted_and_versioned() {
                                 DATA_EXTRACT_JSON_ID,
                                 Some(DATA_EXTRACT_JSON_POINTER_VERSION)
                             )
-                            | (SET_VARIABLE_ID, Some(SET_VARIABLE_SCALAR_VERSION))
+                            | (
+                                SET_VARIABLE_ID,
+                                Some(SET_VARIABLE_SCALAR_VERSION | SET_VARIABLE_FORMULA_VERSION)
+                            )
                             | (
                                 DATA_SORT_ID
                                     | DATA_FILTER_ID
@@ -517,8 +520,20 @@ fn set_variable_scalar_profile_is_exact_and_versioned_without_rewriting_v1() {
         availability(SET_VARIABLE_ID, Some(2)),
         Availability::Unsupported
     );
+    let Kind::Action(v3) = &resolve(SET_VARIABLE_ID, Some(3)).unwrap().kind else {
+        panic!("an action");
+    };
+    let fields = v3
+        .fields
+        .iter()
+        .map(|f| (&f.role, f.key, &f.ty, f.required));
+    assert!(fields.eq([
+        (&Role::Input, "formula", &FieldType::JSON, true),
+        (&Role::Output, "value", &FieldType::Any, true),
+    ]));
+    assert_eq!((&v3.effect, v3.version), (&Effect::Pure, 3));
     assert_eq!(
-        availability(SET_VARIABLE_ID, Some(3)),
+        availability(SET_VARIABLE_ID, Some(4)),
         Availability::UnknownVersion
     );
 }

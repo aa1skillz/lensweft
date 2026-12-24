@@ -2021,6 +2021,15 @@ impl Action {
                 sort_columns: None,
             })));
         }
+        if (id, version) == crate::formula::FORMULA_STEP {
+            crate::formula::formula_step(&bindings).ok_or(InvalidBinding)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
         if (id, version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) {
             set_variable_scalar_shape(&bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
@@ -2437,6 +2446,26 @@ impl Action {
                 &node.bindings,
                 available,
             );
+        }
+        if (node.id, node.version) == crate::formula::FORMULA_STEP {
+            let step = crate::formula::formula_step(&node.bindings);
+            let (formula, destination) = step.ok_or(InvalidBinding)?;
+            let declared = |id: &Id| {
+                let index = variables.by_id.get(id).ok_or(EditError::InvalidScope)?;
+                Ok::<_, EditError>(&variables.ordered[*index])
+            };
+            let target = declared(destination)?;
+            if local.is_some() || !matches!(target.scope, Scope::Local | Scope::Output) {
+                return Err(EditError::InvalidScope);
+            }
+            for (id, ty) in formula.variables() {
+                if declared(id)?.ty != ty {
+                    return Err(InvalidBinding);
+                }
+            }
+            return (target.ty == formula.ty())
+                .then_some(())
+                .ok_or(InvalidBinding);
         }
         if (node.id, node.version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) {
             if local.is_some() {

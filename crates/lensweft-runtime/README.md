@@ -52,8 +52,8 @@ inconsistent record widths and malformed quoting reject the entire table.
 
 Only trusted adapter code belongs in this callback. It receives an immutable
 borrow after authorization and byte comparison. Poll `check()` during parsing,
-propagate interruptions, return `InvalidCsv` or `InvalidUtf8` for rejected
-input and never emit intermediate results. The host owns output identity
+propagate interruptions, return `InvalidCsv`, `CsvRow`, `CsvColumnName` or
+`InvalidUtf8` for rejected input and never emit intermediate results. The host owns output identity
 and all publication. It rechecks the handle, name, bytes, Stop, revocation
 and budget before assigning one complete value with node and destination IDs.
 A preoccupied slot is never replaced. The shared 30 s cap can only shorten

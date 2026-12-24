@@ -144,7 +144,8 @@ fn table(
         MAX_TABLE_COLUMNS,
         check,
     );
-    let columns = match records.next().ok_or(ReadError::InvalidCsv)?.1 {
+    let (mut ended, first) = records.next().ok_or(ReadError::InvalidCsv)?;
+    let columns = match first {
         Ok(columns) => columns,
         Err(parser::Failure::Syntax) => return Err(ReadError::InvalidCsv),
         Err(parser::Failure::Wide(width)) => {
@@ -155,12 +156,13 @@ fn table(
     };
     let mut names = HashSet::new();
     if columns.is_empty() {
-        return Err(ReadError::InvalidCsv);
+        // The first line is blank.
+        return Err(ReadError::CsvColumnName { column: 1 });
     }
-    for name in &columns {
+    for (at, name) in columns.iter().enumerate() {
         check()?;
         if name.trim().is_empty() || !names.insert(name) {
-            return Err(ReadError::InvalidCsv);
+            return Err(ReadError::CsvColumnName { column: at + 1 });
         }
     }
     let suggestion = match columns.as_slice() {
@@ -190,10 +192,20 @@ fn table(
     let mut rows = Vec::with_capacity(lines.min(MAX_TABLE_CELLS / columns.len()));
     let mut size = columns.len();
     for (line, record) in records {
+        // The text of a cell can go on over several lines.
+        let begins = ended + 1;
+        ended = line;
+        let other = |cells| ReadError::CsvRow {
+            line: begins,
+            cells,
+            expected: columns.len(),
+        };
         let cells = match record {
             Ok(cells) if cells.len() == columns.len() => cells,
+            Ok(cells) => return Err(other(cells.len())),
+            Err(parser::Failure::Wide(cells)) => return Err(other(cells)),
             Err(parser::Failure::Check(reason)) => return Err(reason),
-            _ => return Err(ReadError::InvalidCsv),
+            Err(parser::Failure::Syntax) => return Err(ReadError::InvalidCsv),
         };
         size += cells.len();
         if size > MAX_TABLE_CELLS {

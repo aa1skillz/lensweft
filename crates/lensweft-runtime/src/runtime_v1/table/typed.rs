@@ -1,6 +1,7 @@
 //! Sort, Filter and Group version 2: cells compared as Text, Number or Date, as the
 //! step itself says. A cell that is no such value is never dropped and never
 //! compared in another way. It is counted for the run report.
+use super::alphabet;
 use super::columns::columns;
 use super::typed_group::group;
 use super::{caption, like, split, Columns, Failure};
@@ -76,11 +77,7 @@ impl Reader {
         };
         let rank = match self {
             Self::Exact => Some(start(cell)),
-            Self::IgnoreCase => {
-                // Folding never makes a character shorter than one byte.
-                let end = cell.char_indices().nth(8).map_or(cell.len(), |(at, _)| at);
-                Some(start(&folded(&cell[..end])))
-            }
+            Self::IgnoreCase => Some(alphabet::rank(cell) >> 1),
             Self::Number(format) => ExactNumber::parse(format, cell).map(|number| number.rank()),
             Self::Date(pattern) => Self::day(pattern, cell).map(|(year, month, day)| {
                 u64::from(year) << 16 | u64::from(month) << 8 | u64::from(day)
@@ -106,10 +103,10 @@ impl Reader {
         }
         match self {
             Self::Exact => both(direction, Some(a), Some(b)),
-            Self::IgnoreCase => {
-                let (a, b) = different_ends(a, b);
-                both(direction, Some(UniCase::new(a)), Some(UniCase::new(b)))
-            }
+            Self::IgnoreCase => match direction {
+                SortDirection::Asc => alphabet::compare(a, b),
+                SortDirection::Desc => alphabet::compare(b, a),
+            },
             Self::Number(format) => both(
                 direction,
                 ExactNumber::parse(format, a),
@@ -156,23 +153,6 @@ fn compares<T: Ord>(operator: RuleOperator, cell: &T, values: &[T]) -> bool {
         // The other operators have tests of their own.
         _ => false,
     }
-}
-
-/// Both texts without the characters they have in common at the start. Folding
-/// takes each character alone, so equal ones do not need it.
-fn different_ends<'t>(a: &'t str, b: &'t str) -> (&'t str, &'t str) {
-    // Whole pieces first: long texts often begin alike.
-    const PIECE: usize = 8;
-    let (pieces, _) = a.as_bytes().as_chunks::<PIECE>();
-    let (others, _) = b.as_bytes().as_chunks::<PIECE>();
-    let pieces = pieces.iter().zip(others);
-    let mut start = PIECE * pieces.take_while(|(a, b)| a == b).count();
-    let rest = a.as_bytes()[start..].iter().zip(&b.as_bytes()[start..]);
-    start += rest.take_while(|(a, b)| a == b).count();
-    while !a.is_char_boundary(start) || !b.is_char_boundary(start) {
-        start -= 1;
-    }
-    (&a[start..], &b[start..])
 }
 
 pub(super) fn folded(text: &str) -> String {
@@ -680,6 +660,13 @@ mod tests {
             "FFI",
             "Đ",
             "đ",
+            "e",
+            "É",
+            "ê",
+            "f",
+            "Tiến",
+            "Tiê\u{301}n",
+            "\u{301}",
             "\u{10ffff}",
             "0",
             "-0",
@@ -718,11 +705,7 @@ mod tests {
                     let full = reader.order(direction, a, b);
                     assert!(ranks.is_eq() || ranks == full, "{compare:?} {a:?} {b:?}");
                     if matches!(reader, Reader::IgnoreCase) {
-                        let (a, b) = match direction {
-                            SortDirection::Asc => (a, b),
-                            SortDirection::Desc => (b, a),
-                        };
-                        assert_eq!(full, folded(a).cmp(&folded(b)), "{a:?} {b:?}");
+                        assert_eq!(full.is_eq(), folded(a) == folded(b), "{a:?} {b:?}");
                     }
                 }
             }

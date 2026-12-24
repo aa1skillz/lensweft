@@ -22,6 +22,7 @@ use super::{
     sort_binding::SORT_ID,
     JsonLiteral,
 };
+use crate::formula::{formula_step, FORMULA_STEP};
 use crate::{
     Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, Scope, Variable,
     WorkflowDocument,
@@ -273,7 +274,8 @@ impl Hash for ExactNumber<'_> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CellCompare {
     /// Exact text. `ignore_case` uses the Unicode default case folding, the
-    /// same on every computer.
+    /// same on every computer. A sort then follows the Vietnamese alphabet;
+    /// the rules of Filter, Lookup and If compare the folded character codes.
     Text {
         ignore_case: bool,
     },
@@ -1021,6 +1023,11 @@ impl CatalogAction {
         if let Some(recipe) = crate::recipe::find(self.id, self.version) {
             return recipe.piece_variables(&self.bindings);
         }
+        if (self.id, self.version) == FORMULA_STEP {
+            let step = formula_step(&self.bindings);
+            let variables = step.iter().flat_map(|(formula, _)| formula.variables());
+            return variables.map(|(id, ty)| (id.clone(), ty)).collect();
+        }
         let Some(config) = saved_typed_table(self) else {
             return Vec::new();
         };
@@ -1044,6 +1051,19 @@ impl CatalogAction {
                     *id = (*copy).clone();
                 }
             });
+        }
+        if (self.id, self.version) == FORMULA_STEP {
+            let step = formula_step(&self.bindings);
+            let (mut formula, _) = step.ok_or(EditError::InvalidBinding)?;
+            formula.rebind(|id| {
+                if let Some(copy) = copies.get(&*id) {
+                    *id = (*copy).clone();
+                }
+            });
+            let setting = formula.setting().map_err(|_| EditError::InvalidBinding)?;
+            let inputs = &mut self.bindings.inputs;
+            inputs.insert("formula".to_owned(), Input::Json(setting));
+            return Ok(());
         }
         let maps = self.id == DATA_MAP_COLUMNS_ID;
         let key = if maps || self.id == DATA_LOOKUP_ID {

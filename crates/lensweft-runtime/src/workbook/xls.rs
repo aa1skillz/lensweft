@@ -9,6 +9,7 @@ use super::{
 };
 use calamine::{Reader, Xls};
 use cfb::CompoundFile;
+use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek, Write};
 
 /// Names of sheets, formats and styles. The library reads them for each batch.
@@ -40,6 +41,28 @@ const FORMAT: u16 = 0x041E;
 const BEGIN: u16 = 0x0809;
 
 const BROKEN: ReadError = ReadError::InvalidWorkbook;
+
+/// What the workbook says about its sheets. Of two with one name, a step finds
+/// the last.
+pub(super) fn sheets(
+    reader: Checked<'_>,
+    check: &Check<'_>,
+) -> Result<Vec<calamine::Sheet>, ReadError> {
+    let refused = reader.refused;
+    let stream = stream(reader)?;
+    let names = Book::find(&stream, check)?.names()?;
+    let book: Xls<_> = Xls::new(Checked {
+        bytes: Cursor::new(compound(&names)?),
+        check,
+        refused,
+    })
+    .map_err(invalid)?;
+    let mut later = HashSet::new();
+    let all = book.sheets_metadata().iter().rev();
+    let mut kept: Vec<_> = all.filter(|sheet| later.insert(&sheet.name)).collect();
+    kept.reverse();
+    Ok(kept.into_iter().cloned().collect())
+}
 
 pub(super) fn read(
     reader: Checked<'_>,

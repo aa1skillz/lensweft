@@ -3,6 +3,8 @@
 pub(super) enum Family {
     SetText,
     SetScalar,
+    /// See `lensweft_editor::formula`.
+    Formula,
     Scalar,
     Date,
     DateDerived,
@@ -45,6 +47,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("queue.raise_business", 1, Business),
     ("var.set", 1, SetText),
     ("var.set", 2, SetScalar),
+    ("var.set", 3, Formula),
     ("boolean.and", 1, Scalar),
     ("boolean.or", 1, Scalar),
     ("boolean.not", 1, Scalar),
@@ -126,7 +129,7 @@ pub fn needs_host(id: &str, version: u32) -> bool {
         Some(Recipe) => {
             recipe::find(id, version).is_some_and(|one| one.needs != recipe::Needs::Nothing)
         }
-        family => matches!(family, Some(Table | Read | Confirm)),
+        family => matches!(family, Some(Table | Read | Confirm | Formula)),
     }
 }
 

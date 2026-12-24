@@ -430,8 +430,10 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         studio.read_with(cx, |s, _| {
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
             let outputs = &active.report.as_ref().unwrap().outputs;
-            let [(_, Value::Table(table))] = outputs.as_slice() else {
-                panic!("one table");
+            // The tables that no step reads are results as well.
+            let result = outputs.iter().find(|(name, _)| name.as_str() == "result");
+            let Some((_, Value::Table(table))) = result else {
+                panic!("a table");
             };
             let rows: Vec<_> = table
                 .rows()
