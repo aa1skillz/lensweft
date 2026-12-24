@@ -510,8 +510,9 @@ impl Studio {
             .child(label)
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(c.listener(move |s, event: &gpui::ClickEvent, w, c| {
-                // The second half of a double click on Run lands here.
-                if event.click_count() < 2 {
+                // The second half of a double click on Run lands here, and a key
+                // clicks once more when it is let go.
+                if event.click_count() < 2 && !(event.is_keyboard() && s.run_just_began(c)) {
                     s.invoke_toolbar_stop(identity, w, c);
                 }
             }))
