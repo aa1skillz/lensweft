@@ -13,7 +13,7 @@ use lensweft_editor::{
         saved::join_options,
     },
 };
-use tabular_authoring::saved::{MISSING, RESELECT, STALE};
+use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
 
 const INVALID: Msg = Msg::Source(
     "Choose distinct key pairs and outputs. All projected column names must be unique.",
@@ -44,9 +44,12 @@ pub(super) struct JoinPicker {
     visit: JoinConsumerVisit,
     lease: JoinSourceLease,
     token: Rc<()>,
+    sources: [Id; 2],
     labels: [String; 2],
     outputs: [Id; 2],
     pairs: Vec<(ColumnRef, ColumnRef)>,
+    /// Saved keys whose name fits more than one column.
+    ambiguous: Vec<ColumnRef>,
     choices: Option<Choices>,
     staged: Option<(JoinDatasetResultLease, StagedSavedJoin)>,
     focus: [FocusHandle; 6],
@@ -114,10 +117,7 @@ impl JoinPicker {
                 .position(|(id, _)| id == &self.outputs[side])
                 .ok_or(INVALID)?;
         }
-        let unresolved = self.pairs.iter().any(|(left, right)| {
-            !columns[0].iter().any(|(key, _)| key.same_column(left))
-                || !columns[1].iter().any(|(key, _)| key.same_column(right))
-        });
+        let offered = self.pairs_offered(&columns);
         self.choices = Some(Choices {
             dataset,
             columns,
@@ -125,7 +125,12 @@ impl JoinPicker {
             column: [0; 2],
             selected,
         });
-        if unresolved { Err(RESELECT) } else { Ok(()) }
+        if offered { Ok(()) } else { Err(RESELECT) }
+    }
+
+    fn pairs_offered(&self, columns: &[Vec<(ColumnRef, String)>; 2]) -> bool {
+        all_offered(&columns[0], self.pairs.iter().map(|(left, _)| left))
+            && all_offered(&columns[1], self.pairs.iter().map(|(_, right)| right))
     }
 
     fn adjust(&mut self, index: usize) -> Result<(), Msg> {
@@ -192,6 +197,9 @@ impl JoinPicker {
                 .map_err(|_| STALE)?;
             return Ok(true);
         }
+        if !self.pairs_offered(&choices.columns) {
+            return Err(RESELECT);
+        }
         let d = draft.workflow_draft();
         let prepared = owner
             .prepare_join_form(
@@ -244,10 +252,14 @@ impl Studio {
             node.bindings().outputs.get("table")?.clone(),
             node.bindings().outputs.get("unmatched")?.clone(),
         ];
-        let pairs = join_options(node)?
+        let (left, right) = join_options(node)?
             .paired_keys()
             .map(|(l, r)| (l.clone(), r.clone()))
-            .collect();
+            .unzip();
+        let (left, mut ambiguous) = self.present_columns(left);
+        let (right, others) = self.present_columns(right);
+        ambiguous.extend(others);
+        let pairs = left.into_iter().zip(right).collect();
         let pin = DraftPin::current(self)?;
         let draft = self.document.editable()?;
         let vars = draft.document().variables();
@@ -271,9 +283,11 @@ impl Studio {
             visit,
             lease,
             token: Rc::new(()),
+            sources: sources.map(Clone::clone),
             labels,
             outputs,
             pairs,
+            ambiguous,
             choices: None,
             staged: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -428,12 +442,17 @@ impl Studio {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&state.scroll)
-            .child(div().flex_none().child(format!(
-                "{} · {} + {}",
-                label("Inner join · one to one", "Nối trong · một đối một"),
-                state.labels[0],
-                state.labels[1]
-            )));
+            .child(
+                div()
+                    .flex_none()
+                    .child(format!(
+                        "{} · {} + {}",
+                        label("Inner join · one to one", "Nối trong · một đối một"),
+                        state.labels[0],
+                        state.labels[1]
+                    ))
+                    .children(self.recalled_note(&state.sources, locale, theme)),
+            );
         let Some(c) = &state.choices else {
             return body.child(label("Check the configuration with two empty sample tables. No source rows are read or saved.","Kiểm tra cấu hình bằng hai bảng mẫu trống. Không đọc hay lưu hàng dữ liệu nguồn."));
         };
@@ -465,18 +484,18 @@ impl Studio {
             body = body.child(self.join_button(picker, state, Some(i), text, theme, cx));
         }
         for (i, (a, b)) in state.pairs.iter().enumerate() {
-            let caption = |side: usize, k: &ColumnRef| {
-                c.columns[side]
-                    .iter()
-                    .find(|(key, _)| key.same_column(k))
-                    .map_or(locale.label(MISSING), |(_, name)| name.as_str())
+            let caption = |side: usize, key: &ColumnRef| {
+                column_label(&c.columns[side], &state.ambiguous, key, locale)
             };
-            body = body.child(div().flex_none().child(format!(
-                "{}. {} ↔ {}",
-                i + 1,
-                caption(0, a),
-                caption(1, b)
-            )));
+            let pair = format!("{}. {} ↔ {}", i + 1, caption(0, a), caption(1, b));
+            body = body.child(
+                div()
+                    .id(("join-pair", i))
+                    .role(Role::Label)
+                    .aria_label(pair.clone())
+                    .flex_none()
+                    .child(pair),
+            );
         }
         body
     }
