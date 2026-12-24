@@ -249,11 +249,13 @@ fn the_last_answers_come_back_for_the_same_workflow_only(app: &mut TestAppContex
             s.answer(at, answer, w, c);
         }
     });
+    read_first(cx);
     keys(cx, "ctrl-f5");
     assert_eq!(finish(&studio, cx), Terminal::Succeeded);
-    // The key that ends a run cannot start the next one.
+    // The key that ends a run cannot start the next one, and one that is held
+    // down comes again within a second.
     cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
+        .advance_clock(std::time::Duration::from_secs(2));
     settle(cx);
     keys(cx, "ctrl-f5");
     assert_eq!(answers(&studio, cx), given);

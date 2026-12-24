@@ -17,7 +17,6 @@ fn open_and_choose<'a>(
     cx.simulate_path_prompt_response(|_| Some(vec![file.to_owned()]));
     settle(cx);
     setup(cx);
-    questions::read_first(cx);
     // The keyboard starts at the first file and moves on to the next, then Run.
     keys(cx, "enter");
     keys(cx, "enter");

@@ -433,7 +433,8 @@ fn a_held_key_on_stop_does_not_leave_the_run(app: &mut TestAppContext) {
         });
         hold.set(true);
         click_on(test, "runtime-v1-submit");
-        test.executor().advance_clock(Duration::from_millis(300));
+        // A press right after Run is still the one for Run.
+        test.executor().advance_clock(Duration::from_millis(600));
         test.run_until_parked();
         let press = |test: &mut VisualTestContext, is_held| {
             test.simulate_event(KeyDownEvent {
@@ -594,6 +595,8 @@ fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
         test.simulate_keystrokes("escape");
         test.run_until_parked();
         assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
+        // Run has taken the place of the way out, so it waits for a moment.
+        test.executor().advance_clock(Duration::from_millis(700));
         test.simulate_keystrokes("ctrl-f5");
         test.run_until_parked();
         let hold = studio.read_with(test, |s, _| {

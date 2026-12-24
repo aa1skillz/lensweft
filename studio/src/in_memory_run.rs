@@ -1188,6 +1188,7 @@ mod tests {
     /// workflow asks for nothing. Tests set the hooks of a run in it.
     fn open_run_setup(studio: &Entity<Studio>, test: &mut VisualTestContext) {
         studio.update_in(test, |s, w, c| s.open_in_memory(None, w, c));
+        questions::read_first(test);
     }
 
     /// Until the report of the run is on screen.
@@ -2027,6 +2028,8 @@ mod tests {
                         test.update(|w, c| {
                             assert!(studio.read(c).runtime_run_trigger.is_focused(w))
                         });
+                        // Later than a second press that was meant for Run.
+                        test.executor().advance_clock(SECOND_PRESS);
                         test.simulate_keystrokes("enter");
                     }
                 } else {

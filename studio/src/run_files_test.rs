@@ -209,6 +209,7 @@ mod run_files_journey {
     fn setup(cx: &mut VisualTestContext) {
         keys(cx, "ctrl-f5");
         assert!(cx.debug_bounds("run-file-0").is_some(), "setup lists the file");
+        questions::read_first(cx);
     }
 
     #[gpui::test]
