@@ -288,7 +288,7 @@ fn the_solved_canvas_is_where_it_is_painted_under_the_bar(app: &mut TestAppConte
     let painted_as_solved = |cx: &mut VisualTestContext| {
         cx.update(|w, app| {
             let s = studio.read(app);
-            let shell = s.measure_shell(w, app.text_scale_factor(), &s.document_status());
+            let shell = s.measure_shell(w, app.text_scale_factor());
             assert_eq!(s.scroll.bounds().top(), px(shell.layout.canvas.y as f32));
         });
     };

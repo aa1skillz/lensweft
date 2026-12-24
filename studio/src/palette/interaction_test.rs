@@ -112,7 +112,7 @@ fn selected_command_exposes_position_shortcut_and_localized_name(cx: &mut TestAp
     });
     cx.simulate_keystrokes("ctrl-k");
     cx.simulate_input("file.");
-    cx.simulate_keystrokes("down");
+    cx.simulate_keystrokes("down down");
     cx.run_until_parked();
     let tree: serde_json::Value = cx.update(|w, c| {
         let s = studio.read(c);
@@ -131,15 +131,16 @@ fn selected_command_exposes_position_shortcut_and_localized_name(cx: &mut TestAp
         .values()
         .find(|node| node["aria"]["role"] == "ListBox" && node["aria"]["label"] == "Lệnh")
         .unwrap();
-    assert_eq!(list["aria"]["size_of_set"], 3);
+    // New, Open, Save and Save as.
+    assert_eq!(list["aria"]["size_of_set"], 4);
     let items = list["children"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
+    assert_eq!(items.len(), 4);
     for (index, id) in items.iter().enumerate() {
         let option = &nodes[id.as_str().unwrap()]["aria"];
         assert_eq!(option["role"], "ListBoxOption");
         assert_eq!(option["position_in_set"], index);
-        assert_eq!(option["selected"], index == 1);
-        if index == 1 {
+        assert_eq!(option["selected"], index == 2);
+        if index == 2 {
             assert_eq!(option["label"], "Lưu quy trình");
             assert_eq!(option["description"], "Ctrl+S");
         }

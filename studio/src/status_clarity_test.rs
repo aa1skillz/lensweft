@@ -75,7 +75,11 @@ fn a_notice_over_the_canvas_and_the_saved_state_stay_readable_without_empty_cont
                     .as_object()
                     .unwrap()
                     .values()
-                    .any(|n| n["aria"]["role"] == "Tooltip" && n["aria"]["label"] == expected)
+                    // Save stands there now, and tells the state as well.
+                    .any(|n| n["aria"]["role"] == "Tooltip"
+                        && n["aria"]["label"]
+                            .as_str()
+                            .is_some_and(|label| label.ends_with(&expected)))
             );
         });
         let close = test.debug_bounds("studio-status-close").unwrap();

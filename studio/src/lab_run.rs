@@ -275,7 +275,7 @@ mod tests {
                     let calls = calls.clone();
                     let host = host.clone();
                     s.locale = if en { Locale::En } else { Locale::Vi };
-                    w.focus(&s.view_trigger, c);
+                    w.focus(&s.file_trigger, c);
                     s.open_lab_run(
                         Box::new(move || {
                             calls.set(calls.get() + 1);
@@ -309,7 +309,7 @@ mod tests {
             cx.run_until_parked();
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+                assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
                 assert_eq!(s.lab_run.is_some(), accepted);
                 let now = s.document.editable().unwrap().workflow_bytes();
                 assert_eq!(cancelled_bytes.get_or_insert_with(|| now.clone()), &now);

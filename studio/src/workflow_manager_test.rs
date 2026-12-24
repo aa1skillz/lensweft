@@ -161,7 +161,7 @@ fn manager_from_workbench(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
     cx.update(|w, c| {
         let s = studio.read(c);
         assert!(s.settings.is_none() && s.palette.is_none());
-        let caller = s.view_trigger.clone();
+        let caller = s.file_trigger.clone();
         assert!(caller.is_rendered(w));
         w.focus(&caller, c);
     });
@@ -251,7 +251,7 @@ fn workspace_journey_back_refocuses_parent_row_at_compact_sizes(cx: &mut TestApp
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 s.locale = locale;
-                w.focus(&s.view_trigger, c);
+                w.focus(&s.file_trigger, c);
                 c.notify();
             });
         });
@@ -317,7 +317,7 @@ fn workspace_journey_back_refocuses_parent_row_at_compact_sizes(cx: &mut TestApp
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+            assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
             assert!(!s.document.editable().unwrap().editor().can_undo());
         });
@@ -465,7 +465,7 @@ fn appearance_back_discards_staging_and_restores_the_exact_workspace_row(cx: &mu
             studio.update(c, |s, c| {
                 s.locale = locale;
                 s.apply_theme(false, c);
-                w.focus(&s.view_trigger, c);
+                w.focus(&s.file_trigger, c);
                 c.notify();
             });
         });
@@ -547,7 +547,7 @@ fn appearance_back_discards_staging_and_restores_the_exact_workspace_row(cx: &mu
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+            assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
             assert_eq!((s.locale, s.dark), (locale, false));
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.workflow_bytes(), source.0);
@@ -1167,7 +1167,7 @@ fn manager_search_compact_empty_state_space_cancel_and_restore(cx: &mut TestAppC
             studio.update(c, |s, c| {
                 s.locale = locale;
                 s.apply_theme(dark, c);
-                w.focus(&s.view_trigger, c);
+                w.focus(&s.file_trigger, c);
                 c.notify();
             })
         });
@@ -1220,7 +1220,7 @@ fn manager_search_compact_empty_state_space_cancel_and_restore(cx: &mut TestAppC
         cx.simulate_keystrokes("shift-tab escape");
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+            assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
             assert_eq!((s.locale, s.dark), (locale, dark));
         });
     }
@@ -1668,7 +1668,7 @@ fn manager_browse_recent_dirty_cancel_preserves_exact_row_and_ignores_held_relea
                 draft.workflow_bytes(),
                 draft.editor().history_state(),
                 draft.selected_node().cloned(),
-                s.view_trigger.clone(),
+                s.file_trigger.clone(),
             );
             assert!(state.4.is_rendered(w));
             w.focus(&state.4, c);
@@ -1845,7 +1845,7 @@ fn manager_find_current_distinguishes_same_authored_label_by_stable_id(cx: &mut 
             assert_eq!(s.document.title(), "Đơn hàng North");
             assert_eq!(draft.document().id().as_str(), id);
             assert!(draft.path().is_none() && draft.is_dirty());
-            let caller = s.view_trigger.clone();
+            let caller = s.file_trigger.clone();
             assert!(caller.is_rendered(w));
             let snapshot = (
                 caller.clone(),
@@ -2069,7 +2069,7 @@ fn manager_find_failed_recent_opens_only_an_explicit_alternate_chooser(cx: &mut 
     cx.simulate_keystrokes("a enter x enter");
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, w, c| {
-        w.focus(&s.view_trigger, c);
+        w.focus(&s.file_trigger, c);
         s.locale = Locale::Vi;
         s.apply_theme(true, c);
         s.recent_workflows = vec![peer.clone(), missing.clone()];
@@ -2190,7 +2190,7 @@ fn manager_find_alternate_open_keeps_failed_row_when_nested_save_as_does_not_com
     cx.simulate_resize(size(px(352.), px(320.)));
     cx.simulate_accessibility_activation();
     studio.update_in(cx, |s, w, c| {
-        w.focus(&s.view_trigger, c);
+        w.focus(&s.file_trigger, c);
         s.locale = Locale::Vi;
         s.apply_theme(true, c);
         s.recent_workflows = vec![peer.clone(), missing.clone()];
@@ -2364,7 +2364,7 @@ fn manager_find_in_place_save_journey(cx: &mut TestAppContext, drift: bool) {
     studio.update_in(cx, |s, w, c| {
         s.locale = Locale::Vi;
         s.apply_theme(true, c);
-        w.focus(&s.view_trigger, c);
+        w.focus(&s.file_trigger, c);
         c.notify();
     });
     cx.run_until_parked();
@@ -5840,7 +5840,7 @@ fn manager_find_no_matches_opens_explicit_file_and_restores_cancelled_visit(
     cx.simulate_keystrokes("a enter x enter");
     cx.simulate_resize(size(px(352.), px(320.)));
     studio.update_in(cx, |s, w, c| {
-        w.focus(&s.view_trigger, c);
+        w.focus(&s.file_trigger, c);
         s.locale = Locale::Vi;
         s.apply_theme(true, c);
         c.notify();
@@ -5937,7 +5937,7 @@ fn manager_find_active_saved_location_returns_to_same_document_not_duplicate(
         s.locale = Locale::Vi;
         s.apply_theme(true, c);
         s.recent_workflows = paths.to_vec();
-        w.focus(&s.view_trigger, c);
+        w.focus(&s.file_trigger, c);
         c.notify();
     });
     cx.simulate_resize(size(px(352.), px(320.)));
@@ -6043,7 +6043,7 @@ fn manager_browse_malformed_open_reports_inline_and_keeps_exact_retry(cx: &mut T
             s.locale = locale;
             s.apply_theme(dark, c);
             s.recent_workflows = vec![known.clone()];
-            w.focus(&s.view_trigger, c);
+            w.focus(&s.file_trigger, c);
             c.notify();
         });
         repaint_workspace_visit(cx);
@@ -6330,7 +6330,7 @@ fn manager_locates_the_exact_filtered_recent_in_browse_and_resumes_find(cx: &mut
                 }))
                 .chain(std::iter::once(exact.clone()))
                 .collect();
-            w.focus(&s.view_trigger, c);
+            w.focus(&s.file_trigger, c);
             c.notify();
         });
         repaint_workspace_visit(cx);

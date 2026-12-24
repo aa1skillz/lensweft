@@ -22,7 +22,7 @@ When inserting Trim, Replace or Sanitize filename, choose **Create local Text va
 
 ## Declare a typed workflow input
 
-Open **Variables** from the View menu or **Ctrl+K**, choose **Workflow input**, and add a named **Text** or **FilePath** declaration. A Text input can supply **Source text** in Trim. A FilePath input can supply **File path** in Check if file exists. In the binding form, use the field's variable control to choose the declaration, then choose a separate, writable output. The workflow input never appears as a destination.
+Open **Variables** from the workflow menu or **Ctrl+K**, choose **Workflow input**, and add a named **Text** or **FilePath** declaration. A Text input can supply **Source text** in Trim. A FilePath input can supply **File path** in Check if file exists. In the binding form, use the field's variable control to choose the declaration, then choose a separate, writable output. The workflow input never appears as a destination.
 
 Save and reopen to keep the same declaration and binding. In **Properties**, use **Data Lens** on the bound field to see the declaration and where it is used. Canceling the Variables dialog adds nothing. Undo the binding or step before undoing the declaration. Declaring an input does not ask for a value or a path, grant file access, or run the action.
 
@@ -98,7 +98,7 @@ automatic retry, general Run command or production coordinator in this slice.
 
 ## Open and save workflows
 
-Open **File** for document commands. Choose **Panels and settings → Appearance…** to stage theme, density or language changes, then choose **Apply** or **Cancel**. Use Enter or Space to open menus, arrow keys to move and Escape to cancel. The native titlebar carries the product name. The status bar shows the build label. The line under the workflow name says whether it is saved.
+The workflow name in the top bar opens the one menu with document commands, panels and settings. Choose **Appearance…** there to stage theme, density or language changes, then choose **Apply** or **Cancel**. Use Enter or Space to open menus, arrow keys to move and Escape to cancel. The window title is the workflow name and the product name. **Save** stands beside the workflow name while there is something to save, and **Saved** otherwise.
 
 - **Open** (**Ctrl+O**) chooses a local `.lwflow` file. Supported drafts open in the saved Flowchart orientation. For an unsupported draft, Studio shows the filename and the reason it opened read-only.
 - **Save** (**Ctrl+S**) saves to the current file. For the sample, it first opens the **Save As** dialog. **Save As** (**Ctrl+Shift+S**) creates a new file and makes it the current file. Keep the `.lwflow` suffix when naming the file.
@@ -124,7 +124,7 @@ Open **File** for document commands. Choose **Panels and settings → Appearance
 - **− / +** change Flowchart zoom by ten percentage points (40–200%). **Fit** (**F**) follows the visible canvas as you resize. It stops at 100% for small workflows. Large workflows may still need scrolling at 40%. The camera stays in this session and never affects Undo or the saved file.
 - **Layout** at the bottom right of the Flowchart canvas switches between Vertical and Horizontal. Use **Tab** to reach it, **Enter / Space** to open it, **↑ / ↓** to move, and **Enter / Space** to choose. **Esc** closes the menu and returns focus to Layout.
 - **Ctrl+Z** reverses one insertion, move, deletion or property edit. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions, changed bindings and undo advance the revision.
-- **Panels and settings** in the top bar offers **Actions**, **Properties** and **Focus** at every width. On narrow windows either side panel opens over the canvas. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
+- The workflow menu offers **Actions**, **Properties** and **Focus** at every width. On narrow windows either side panel opens over the canvas. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
 
 Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
 

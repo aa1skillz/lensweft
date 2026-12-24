@@ -87,7 +87,7 @@ impl Panel {
     pub(super) fn tools_shown(&self, window: &Window) -> bool {
         self.report_ready()
             && !self.compact(window)
-            && f32::from(window.viewport_size().height) >= MIN_WINDOW
+            && f32::from(window_frame::screen_size(window).height) >= MIN_WINDOW
     }
 
     /// A hidden strip cannot leave the report behind another view.

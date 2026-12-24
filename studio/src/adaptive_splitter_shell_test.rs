@@ -48,7 +48,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
     let (before, aperture, wire, layout) = test.update(|w, c| {
         let s = studio.read(c);
         let state = s.workbench.clone();
-        let layout = s.measure_shell(w, c.text_scale_factor(), "").layout;
+        let layout = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
         assert_eq!(layout.panel(Side::Left).size, 248);
         assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
@@ -71,7 +71,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
 
     let shrunken_aperture = test.update(|w, c| {
         let s = studio.read(c);
-        let solved = s.measure_shell(w, c.text_scale_factor(), "").layout;
+        let solved = s.measure_shell(w, c.text_scale_factor()).layout;
         let after = s.scroll.bounds().size.width;
         eprintln!(
             "A96 left {} -> {}; canvas {} -> {}; actual {aperture:?} -> {after:?}",
@@ -98,7 +98,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
     draw(test);
     test.update(|w, c| {
         let s = studio.read(c);
-        let closed = s.measure_shell(w, c.text_scale_factor(), "").layout;
+        let closed = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(closed.panel(Side::Left).mode, Mode::Closed);
         assert_eq!(closed.panel(Side::Right), layout.panel(Side::Right));
         // R4 keeps a 32 DIP named edge strip where the closed panel was.
@@ -111,7 +111,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
     draw(test);
     test.update(|w, c| {
         let s = studio.read(c);
-        let reopened = s.measure_shell(w, c.text_scale_factor(), "").layout;
+        let reopened = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(reopened.panel(Side::Left).mode, Mode::Docked);
         assert_eq!(reopened.panel(Side::Left).size, 240);
         assert_eq!(reopened.panel(Side::Right), layout.panel(Side::Right));

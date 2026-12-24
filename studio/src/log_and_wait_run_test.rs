@@ -36,6 +36,34 @@ mod log_and_wait {
         loop_mount(app, draft, locale, extent)
     }
 
+    /// On a bar that also holds the window buttons, and in a window too low for
+    /// that bar.
+    fn stop_stays_beside_our_own_window_buttons(
+        studio: &Entity<Studio>,
+        cx: &mut VisualTestContext,
+        extent: (f32, f32),
+    ) {
+        studio.update(cx, |s, _| s.own_frame = true);
+        for (width, height) in [(1440., 900.), (640., 430.), (640., 400.), (640., 320.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            loop_draw(cx);
+            loop_draw(cx);
+            let at = format!("{width}x{height}");
+            let buttons = cx.debug_bounds("window-buttons").expect("window buttons");
+            assert_eq!((buttons.top(), buttons.right()), (px(0.), px(width)), "{at}");
+            assert_eq!(cx.debug_bounds("window-strip").is_some(), height < 430., "{at}");
+            let stop = ["runtime-v1-toolbar-stop", "run-dock-stop", "runtime-v1-submit"]
+                .into_iter()
+                .find_map(|id| cx.debug_bounds(id))
+                .unwrap_or_else(|| panic!("{at}: no Stop"));
+            assert!(stop.bottom() <= px(height) && !stop.intersects(&buttons), "{at}: {stop:?}");
+            assert!(stop.right() + px(12.) <= buttons.left() || stop.top() >= buttons.bottom());
+        }
+        studio.update(cx, |s, _| s.own_frame = false);
+        cx.simulate_resize(size(px(extent.0), px(extent.1)));
+        loop_draw(cx);
+    }
+
     #[gpui::test]
     fn a_long_wait_shows_its_time_left_and_a_stop_keeps_the_log(app: &mut TestAppContext) {
         for (locale, extent, waiting, left) in [
@@ -85,6 +113,8 @@ mod log_and_wait {
             assert!(shown.contains(left), "{shown}");
             let tree = loop_tree(cx);
             assert!(tree.contains(waiting) && tree.contains(&shown), "{shown}");
+
+            stop_stays_beside_our_own_window_buttons(&studio, cx, extent);
 
             studio.update_in(cx, |s, w, c| s.stop_in_memory(w, c));
             assert_eq!(status(&studio, cx), ExecutionStatus::Stopping);

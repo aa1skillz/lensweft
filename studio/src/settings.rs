@@ -488,7 +488,7 @@ impl Studio {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let restore = self.view_trigger.clone();
+        let restore = self.file_trigger.clone();
         self.open_settings_for(restore, window, cx)
     }
 
@@ -1865,7 +1865,7 @@ mod tests {
             });
             cx.run_until_parked();
             let before = cx.update(|w, c| {
-                let opener = studio.read(c).view_trigger.clone();
+                let opener = studio.read(c).file_trigger.clone();
                 w.focus(&opener, c);
                 let draft = studio.read(c).document.editable().unwrap();
                 (draft.workflow_bytes(), draft.editor().history_state())
@@ -1918,7 +1918,7 @@ mod tests {
             cx.simulate_keystrokes("escape");
             cx.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+                assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
                 assert_eq!((s.locale, s.dark, s.comfortable), (locale, dark, false));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.workflow_bytes(), before.0);

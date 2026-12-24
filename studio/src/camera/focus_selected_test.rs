@@ -953,7 +953,7 @@ fn mount_far_horizontal_camera(
 
 fn enter_focus_from_the_actual_bar(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     test.update(|w, c| {
-        let handle = studio.read(c).view_trigger.clone();
+        let handle = studio.read(c).file_trigger.clone();
         assert!(
             handle.is_rendered(w),
             "SETUP: actual Panels and settings trigger is mounted"
@@ -1014,7 +1014,7 @@ fn focus_mode_escape_recovers_the_exact_panned_camera_after_real_aperture_clamp(
         test.update(|w, c| {
             let s = studio.read(c);
             let draft = s.document.editable().unwrap();
-            assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
+            assert!(!s.workbench.focus && s.file_trigger.is_focused(w));
             assert!(s.menu.is_none() && s.palette.is_none() && w.is_window_active());
             assert_eq!(s.flow_bounds(), Some(viewport));
             assert_eq!(s.navigation.extent.get(), extent);
@@ -1069,7 +1069,7 @@ fn camera_steering_during_focus_mode_wins_when_returning_to_normal_docks(cx: &mu
     test.update(|w, c| {
         let s = studio.read(c);
         let draft = s.document.editable().unwrap();
-        assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
+        assert!(!s.workbench.focus && s.file_trigger.is_focused(w));
         assert!(s.camera_pose() == steered);
         assert_eq!(draft.selected.as_ref().unwrap().as_str(), "outer-if");
         assert_eq!(draft.portable_test_wire().unwrap(), wire);
@@ -1121,7 +1121,7 @@ fn focus_mode_distinguishes_clamped_wheel_input_from_real_camera_steering(cx: &m
         });
         let enter_focus = |test: &mut VisualTestContext| {
             test.update(|w, c| {
-                let trigger = studio.read(c).view_trigger.clone();
+                let trigger = studio.read(c).file_trigger.clone();
                 assert!(trigger.is_rendered(w));
                 w.focus(&trigger, c);
             });
@@ -1163,7 +1163,7 @@ fn focus_mode_distinguishes_clamped_wheel_input_from_real_camera_steering(cx: &m
         test.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
+            assert!(!s.workbench.focus && s.file_trigger.is_focused(w));
             assert_eq!(s.flow_bounds(), Some(viewport));
             assert!(s.camera_pose() == clamped);
             assert_eq!(d.selected.as_ref().unwrap().as_str(), "outer-if");

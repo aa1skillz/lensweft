@@ -58,6 +58,7 @@ impl Palette {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
+    New,
     Insert,
     Earlier,
     Later,
@@ -123,6 +124,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.redo-if",
         Msg::Source("Redo", "Làm lại"),
         "ctrl+shift+z",
+    ),
+    (
+        New,
+        "file.new",
+        Msg::Source("New workflow", "Quy trình mới"),
+        "new blank empty create mới trống tạo",
     ),
     (Open, "file.open", Msg::OpenWorkflow, "ctrl+o"),
     (Save, "file.save", Msg::SaveWorkflow, "ctrl+s"),
@@ -763,6 +770,7 @@ impl Studio {
             Undo => self.undo(window, cx),
             RedoIfEdit => self.redo_if_edit(window, cx),
             Focus => self.toggle_focus(window, cx),
+            New => self.start_example(super::onboarding::Example::Blank, window, cx),
             Open => self.open_file(window, cx),
             Save | SaveAs => self.save_file(command == SaveAs, window, cx),
             Steps => self.set_view(View::Steps, Orientation::Vertical, window, cx),

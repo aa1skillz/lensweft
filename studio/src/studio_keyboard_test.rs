@@ -168,7 +168,7 @@ fn choose_view_theme(studio: &Entity<Studio>, window: &mut Window, cx: &mut App,
 
 fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     press(window, cx, &["alt-3"]);
-    let trigger = studio.read(cx).view_trigger.clone();
+    let trigger = studio.read(cx).file_trigger.clone();
     let initial = studio.read(cx).dark;
     window.focus(&trigger, cx);
     press(window, cx, &["enter", "down", "escape"]);
@@ -178,7 +178,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
     for dark in [true, false] {
         window.focus(&trigger, cx);
         press(window, cx, &["space"]);
-        assert!(studio.read(cx).menu == Some(super::Menu::View));
+        assert!(studio.read(cx).menu == Some(super::Menu::File));
         choose_view_theme(studio, window, cx, dark);
         assert_eq!(studio.read(cx).dark, dark);
         assert!(studio.read(cx).menu.is_none());
@@ -187,7 +187,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert!(!draft(studio, cx).editor().can_undo());
         window.refresh();
         window.draw(cx).clear(cx);
-        // Views, Search, Data, then the panels menu, in the order they read.
+        // The name, Save, the two views, then Search, in the order they read.
         let steps = studio.read(cx).steps_focus.clone();
         let original_size = window.viewport_size();
         for viewport in [
@@ -198,18 +198,24 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window.resize(viewport);
             window.bounds_changed(cx);
             assert_eq!(window.viewport_size(), viewport);
-            press(window, cx, &["shift-tab", "shift-tab"]);
-            assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
-            assert!(steps.is_focused(window));
             press(window, cx, &["tab", "tab", "tab"]);
+            assert!(steps.is_focused(window));
+            press(window, cx, &["tab"]);
+            assert!(studio.read(cx).search_trigger.is_focused(window));
+            press(
+                window,
+                cx,
+                &["shift-tab", "shift-tab", "shift-tab", "shift-tab"],
+            );
             assert!(trigger.is_focused(window));
             press(
                 window,
                 cx,
                 &[
-                    "shift-tab",
-                    "shift-tab",
+                    "tab",
+                    "tab",
+                    "tab",
+                    "tab",
                     "enter",
                     "tab",
                     "shift-tab",
@@ -227,20 +233,19 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(studio.read(cx).picker.is_some());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(window, cx, &["tab", "tab"]);
+            press(
+                window,
+                cx,
+                &["shift-tab", "shift-tab", "shift-tab", "shift-tab"],
+            );
             assert!(trigger.is_focused(window));
         }
         press(
             window,
             cx,
-            &[
-                "shift-tab",
-                "shift-tab",
-                "shift-tab",
-                if dark { "enter" } else { "space" },
-            ],
+            &["tab", "tab", "tab", if dark { "enter" } else { "space" }],
         );
-        // Three stops back is the Steps view; it keeps the keyboard there.
+        // Three stops on is the Steps view; it keeps the keyboard there.
         assert!(studio.read(cx).steps_focus.is_focused(window));
         let canvas = studio.read(cx).focus.clone();
         window.focus(&canvas, cx);
@@ -659,7 +664,7 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     );
     assert_eq!(draft(studio, cx).workflow_bytes(), dirty_bytes);
     assert!(draft(studio, cx).is_dirty() && draft(studio, cx).editor().can_undo());
-    window.focus(&studio.read(cx).view_trigger.clone(), cx);
+    window.focus(&studio.read(cx).file_trigger.clone(), cx);
     press(window, cx, &["enter"]);
     choose_view_theme(studio, window, cx, true);
     assert!(studio.read(cx).dark);
@@ -905,7 +910,7 @@ fn press(window: &mut Window, cx: &mut App, keys: &[&'static str]) {
 
 fn apply_other_language(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     let prior = studio.read(cx).locale;
-    let gear = studio.read(cx).view_trigger.clone();
+    let gear = studio.read(cx).file_trigger.clone();
     window.focus(&gear, cx);
     studio.update(cx, |s, cx| s.open_settings(window, cx));
     window.refresh();
@@ -926,7 +931,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
     use super::Locale;
     let original = window.viewport_size();
     press(window, cx, &["alt-3"]);
-    let gear = studio.read(cx).view_trigger.clone();
+    let gear = studio.read(cx).file_trigger.clone();
     let snapshot = |cx: &App| {
         let d = draft(studio, cx);
         (
