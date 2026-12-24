@@ -9,7 +9,12 @@ use lensweft_runtime::{
 };
 use lensweft_wait::Deadline;
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, num::NonZeroU64, sync::mpsc, time::Duration};
+use std::{
+    collections::VecDeque,
+    num::NonZeroU64,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 #[path = "run_summary.rs"]
 mod run_summary;
@@ -379,7 +384,7 @@ struct Active {
     summary: Option<run_summary::Summary>,
     requested_stop: bool,
     disconnected: bool,
-    report: Option<RunReport>,
+    report: Option<Arc<RunReport>>,
 }
 
 impl Active {
@@ -1290,6 +1295,8 @@ impl Studio {
             return;
         };
         let direct = panel.inputs.is_empty() && panel.files.is_empty();
+        // A file of the allowed size takes seconds to read, sort and join.
+        let seconds = if panel.files.is_empty() { 2 } else { 30 };
         let (grants, chosen) = match panel.files.grant(RunKey {
             workflow_id: workflow.clone(),
             revision,
@@ -1363,7 +1370,7 @@ impl Studio {
         // The Runtime coordinator performs whole-document preflight before any step.
         let (events, observations) = mpsc::sync_channel(16);
         let (terminal, report) = mpsc::sync_channel(1);
-        let deadline = Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
+        let deadline = Deadline::after(Duration::from_secs(seconds)).expect("valid fixed duration");
         let executor = c.background_executor().clone();
         // A test may hold the worker between two events. It then needs a real
         // thread, because TestApp runs background tasks on the test's own.
@@ -1504,13 +1511,15 @@ impl Studio {
             // A Stop request cannot be followed by newly presented values.
             if active.requested_stop {
                 finished.outputs.clear();
+                finished.log = Default::default();
+                finished.business_reason = None;
             }
             active.summary = self
                 .document
                 .editable()
                 .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
             panel.controls.offer_outputs(&finished.outputs, c);
-            active.report = Some(finished);
+            active.report = Some(Arc::new(finished));
             w.focus(
                 if compact {
                     &panel.controls.back
@@ -2518,6 +2527,53 @@ impl Studio {
                     summary_focus.clone(),
                 )
             });
+            let export = panel
+                .controls
+                .export_page()
+                .filter(|_| !active.requested_stop && panel.current(self))
+                .map(|page| {
+                    let owner = c.entity().downgrade();
+                    let report = Arc::clone(report);
+                    result_export::Toolbar {
+                        busy: self.result_export.active.is_some(),
+                        feedback: self
+                            .result_export
+                            .feedback_for((report_identity, page.output)),
+                        on_action: Rc::new(move |action, painted, w, c| {
+                            let _ = owner.update(c, |s, c| {
+                                if !w.is_window_active()
+                                    || !painted.is_rendered(w)
+                                    || !s.in_memory.as_ref().is_some_and(|panel| {
+                                        panel.current(s)
+                                            && !panel.compact(w)
+                                            && panel.controls.export_page().as_ref() == Some(&page)
+                                            && panel.active.as_ref().is_some_and(|active| {
+                                                !active.requested_stop
+                                                    && active.report.as_ref().is_some_and(
+                                                        |current| Arc::ptr_eq(current, &report),
+                                                    )
+                                            })
+                                    })
+                                {
+                                    return;
+                                }
+                                let Value::Table(table) = &report.outputs[page.output].1 else {
+                                    return;
+                                };
+                                match action {
+                                    result_export::Action::Save => {
+                                        let source = (report_identity, page.output);
+                                        s.save_result(Arc::clone(&report), source, w, c)
+                                    }
+                                    result_export::Action::Cancel => s.cancel_result_save(c),
+                                    result_export::Action::Copy => {
+                                        s.copy_result_page(table, &page, report_identity, c)
+                                    }
+                                }
+                            });
+                        }),
+                    }
+                });
             let report_view = run_results::render_native_report(
                 run_results::NativeReport {
                     identity: active.identity,
@@ -2552,6 +2608,7 @@ impl Studio {
                         .as_ref()
                         .and_then(|summary| summary.loop_failure(report, l)),
                     inline_back: f32::from(window.viewport_size().width) >= 620.,
+                    export,
                     on_page: Rc::new(move |step, painted, w, c| {
                         let _ = page_owner.update(c, |s, c| {
                             s.invoke_in_memory_page(report_identity, step, painted, w, c)
@@ -2964,6 +3021,8 @@ mod tests {
     include!("review3_run_test.rs");
     include!("review7_run_test.rs");
     include!("in_memory_run_reader_test.rs");
+    include!("result_export_mounted_test.rs");
+    include!("review10_export_mounted_test.rs");
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
 

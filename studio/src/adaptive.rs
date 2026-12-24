@@ -97,6 +97,9 @@ impl Studio {
             Some(Node::Action { action, .. }) if binding_entry(action).is_some() => {
                 &self.file_focus[0]
             }
+            Some(Node::Action { action, .. }) if self.offers_table_edit(action) => {
+                &self.edit_all_focus
+            }
             _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
             Some(Node::If { .. }) => &self.condition_focus,
             _ => &self.properties_trigger,

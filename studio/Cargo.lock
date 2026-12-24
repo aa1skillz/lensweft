@@ -3772,6 +3772,7 @@ dependencies = [
  "lensweft-catalog",
  "lensweft-editor",
  "lensweft-wait",
+ "quick-xml 0.42.0",
  "regex",
  "rustix",
  "sha2 0.10.9",

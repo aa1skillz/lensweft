@@ -234,7 +234,8 @@ impl Studio {
                         "{}: {}",
                         locale.label(Msg::Source("Input table", "Bảng đầu vào")),
                         state.source_caption
-                    )),
+                    ))
+                    .children(self.recalled_note([&state.offer.table], locale, theme)),
             )
             .child(control(Adjust::Column))
             .child(control(Adjust::Operator))

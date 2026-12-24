@@ -44,6 +44,26 @@ impl Menu {
 }
 
 impl Studio {
+    fn menu_entries(&self, menu: Menu) -> &'static [Cmd] {
+        let draft = self.document.editable();
+        if menu == Menu::Node
+            && matches!(
+                draft.and_then(Draft::selected_node),
+                Some(Node::IfV2 { .. })
+            )
+        {
+            &[
+                Cmd::Earlier,
+                Cmd::Later,
+                Cmd::Delete,
+                Cmd::Undo,
+                Cmd::Duplicate,
+            ]
+        } else {
+            menu.entries(draft.is_some())
+        }
+    }
+
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
         let controls = self.canvas_controls.borrow();
         let control = self
@@ -108,6 +128,38 @@ impl Studio {
         self.retire_branch_caller();
         self.node_menu = Some((target, anchor));
         self.open_menu(Menu::Node, w, c);
+    }
+
+    pub(super) fn report_step_edit_refusal(
+        &mut self,
+        error: lensweft_editor::workflow::DraftEditError,
+    ) {
+        if let Some(draft) = self.document.editable() {
+            self.set_status(draft.step_edit_message(error, self.locale), true);
+        }
+    }
+
+    pub(super) fn redo_if_edit(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        // The same moments in which Undo leaves the draft alone.
+        if self.file_busy || self.picker.is_some() || self.property.is_some() {
+            return;
+        }
+        self.close_menu(w, c);
+        let Some(draft) = self
+            .document
+            .editable_mut()
+            .filter(|draft| draft.can_redo_if_edit())
+        else {
+            return;
+        };
+        match draft.redo_if_edit() {
+            Ok(()) => {
+                self.focus_selection(w, c);
+                self.set_notice(Msg::Source("Edit redone", "Đã làm lại thay đổi"), false);
+            }
+            Err(error) => self.report_step_edit_refusal(error),
+        }
+        c.notify();
     }
 
     pub(super) fn action_shortcut(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
@@ -203,14 +255,24 @@ impl Studio {
                     self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
                 }
             }
-            Err(_) if cmd == Cmd::Duplicate => self.set_notice(
-                Msg::Source(
-                    "This step could not be duplicated. Draft unchanged.",
-                    "Không thể nhân bản bước này. Bản nháp không thay đổi.",
-                ),
-                true,
-            ),
-            Err(error) => self.set_status(error, true),
+            Err(error)
+                if cmd == Cmd::Duplicate
+                    && !matches!(
+                        error,
+                        lensweft_editor::workflow::DraftEditError::Edit(
+                            lensweft_editor::EditError::UnavailableBinding { .. }
+                        )
+                    ) =>
+            {
+                self.set_notice(
+                    Msg::Source(
+                        "This step could not be duplicated. Draft unchanged.",
+                        "Không thể nhân bản bước này. Bản nháp không thay đổi.",
+                    ),
+                    true,
+                )
+            }
+            Err(error) => self.report_step_edit_refusal(error),
         }
         c.notify();
     }
@@ -320,7 +382,7 @@ impl Studio {
     ) {
         let Some(cmd) = self
             .menu
-            .and_then(|m| m.entries(self.document.editable().is_some()).get(index))
+            .and_then(|m| self.menu_entries(m).get(index))
             .copied()
         else {
             return;
@@ -374,7 +436,7 @@ impl Studio {
             Menu::View => ("view-menu", "ViewMenu"),
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
         };
-        let entries = menu.entries(self.document.editable().is_some());
+        let entries = self.menu_entries(menu);
         let height = metrics::BUTTON.max(shell.line + 4.);
         let content = div()
             .id(id)

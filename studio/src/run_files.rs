@@ -553,7 +553,7 @@ impl Studio {
                 Role::Status,
             ),
             Choice::Refused(error) => (
-                run_results::file_message(*error, l).to_owned(),
+                run_results::file_message(*error, l),
                 theme.danger,
                 Role::Alert,
             ),

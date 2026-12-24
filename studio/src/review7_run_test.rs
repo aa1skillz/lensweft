@@ -81,6 +81,57 @@ mod review7 {
         panic!("the run did not finish");
     }
 
+    #[gpui::test]
+    fn l1_log_is_accessible_in_results_and_debugger_at_compact_size(app: &mut TestAppContext) {
+        for locale in [Locale::En, Locale::Vi] {
+            let (studio, cx) = mount(
+                app,
+                (
+                    json!([]),
+                    json!([{
+                        "id":"say","kind":"action","action":"system.log","version":1,
+                        "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"L1 synthetic message"}}},
+                        "outputs":{}
+                    }, {
+                        "id":"wait","kind":"action","action":"system.wait","version":2,
+                        "inputs":{"duration":{"kind":"literal","value":{"type":"Duration","value":0}}},
+                        "outputs":{}
+                    }]),
+                ),
+                locale,
+                (640., 430.),
+            );
+            open_run_setup(&studio, cx);
+            settle(cx);
+            studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
+            finish(cx);
+            studio.read_with(cx, |s, _| {
+                let report = s
+                    .in_memory
+                    .as_ref()
+                    .unwrap()
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .report
+                    .as_ref()
+                    .unwrap();
+                assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+                assert_eq!(report.log.entries.len(), 1);
+            });
+            assert!(cx.debug_bounds("run-results-log").is_some());
+            assert!(tree(cx).contains("L1 synthetic message"));
+            studio.update_in(cx, |s, w, c| {
+                let controls = &s.in_memory.as_ref().unwrap().controls;
+                w.focus(controls.tab_focus(run_results::NativeTab::Summary), c);
+            });
+            keys(cx, "right right");
+            assert!(cx.debug_bounds("run-results-log").is_some());
+            assert!(cx.debug_bounds("run-results-native-history").is_some());
+            assert!(tree(cx).contains("L1 synthetic message"));
+        }
+    }
+
     /// "Yet" promises something that a finished run can no longer bring. An
     /// empty trace also does not prove that the checks were not made: Runtime
     /// V1 checks first and records only steps.

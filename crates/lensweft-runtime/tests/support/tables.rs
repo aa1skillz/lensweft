@@ -1,4 +1,4 @@
-//! Saved table steps as the workflow file holds them, with synthetic columns.
+// Saved table steps as the workflow file holds them, with synthetic columns.
 use lensweft_editor::{workflow::column_identity::ColumnRef, Id};
 use lensweft_runtime::{csv::DataTable, runtime_v1::*};
 use lensweft_wait::{Deadline, StopSignal};

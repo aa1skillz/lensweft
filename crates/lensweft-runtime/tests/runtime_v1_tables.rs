@@ -4,7 +4,7 @@
 mod tables;
 
 use lensweft_editor::{workflow::column_identity::ColumnRef, Scalar};
-use lensweft_runtime::{runtime_v1::*, ReadError};
+use lensweft_runtime::{limits::*, runtime_v1::*, ReadError};
 use lensweft_wait::StopSignal;
 use serde_json::{json, Value as Json};
 use std::collections::HashMap;
@@ -404,26 +404,52 @@ fn join_names_the_missing_column_of_either_side() {
     }
 }
 
-#[test]
-fn repeated_tables_use_up_the_size_budget_of_the_run() {
-    let big: String = std::iter::once("city\n".to_owned())
-        .chain((0..900).map(|_| "aaa\n".to_owned()))
-        .collect();
-    let mut steps = vec![read("read", "a.csv", "a")];
-    steps
-        .extend((0..20).map(|i| filter(&format!("copy{i}"), "a", &[("city", "eq", "aaa")], "out")));
-    let report = Run {
+/// 1,000 columns and 999 rows of empty cells.
+fn many_cells() -> String {
+    let names: Vec<_> = (0..1000).map(|n| format!("c{n}")).collect();
+    let empty = format!("{}\n", ",".repeat(999));
+    format!("{}\n{}", names.join(","), empty.repeat(999))
+}
+
+fn on_many_cells(steps: Vec<Json>) -> RunReport {
+    Run {
         wire: &wire(
             &[("a", "DataTable", "local"), ("out", "DataTable", "output")],
             steps,
         ),
-        columns: &names("a", &["city"]),
-        files: &Memory(vec![("a.csv", big)]),
+        columns: &names("a", &["c0"]),
+        files: &Memory(vec![("a.csv", many_cells())]),
         stop: &StopSignal::default(),
         inputs: HashMap::new(),
     }
-    .report();
-    assert_eq!(report.terminal, Terminal::Failed(Failure::Limit));
+    .report()
+}
+
+#[test]
+fn repeated_tables_use_up_the_size_budget_of_the_run() {
+    let report = on_many_cells(
+        (0..24)
+            .map(|i| read(&format!("copy{i}"), "a.csv", "out"))
+            .collect(),
+    );
+    let Terminal::Failed(Failure::OverLimit(excess)) = report.terminal else {
+        panic!("{:?}", report.terminal);
+    };
+    assert_eq!(
+        (excess.what, excess.limit),
+        (Quantity::RunData, MAX_RUN_DATA as u64)
+    );
+    // At most one table more than allowed.
+    assert!(excess.found > excess.limit && excess.found < excess.limit + 30_000_000);
     assert!(report.rejected_node.unwrap().as_str().starts_with("copy"));
     assert!(report.outputs.is_empty());
+}
+
+#[test]
+fn a_step_that_only_passes_rows_on_costs_no_second_copy() {
+    let mut steps = vec![read("read", "a.csv", "a")];
+    steps.extend((0..40).map(|i| filter(&format!("copy{i}"), "a", &[("c0", "ne", "x")], "out")));
+    let report = on_many_cells(steps);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(output(&report, "out").len(), 1000);
 }

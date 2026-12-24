@@ -172,6 +172,8 @@ mod properties_scope;
 mod rail;
 #[path = "reorder.rs"]
 mod reorder;
+#[path = "result_export.rs"]
+mod result_export;
 #[path = "run_presentation.rs"]
 mod run_presentation;
 #[path = "run_results.rs"]
@@ -252,6 +254,7 @@ actions!(
         Submit,
         Dismiss,
         Undo,
+        RedoIfEdit,
         Open,
         Save,
         SaveAs,
@@ -352,6 +355,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", Submit, Some("SharedFieldEdit")),
         KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, workspace),
+        KeyBinding::new("ctrl-shift-z", RedoIfEdit, step_edits),
         KeyBinding::new("ctrl-o", Open, workspace),
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
@@ -442,9 +446,16 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     known_columns: tabular_authoring::KnownColumns,
+    named_tables: tabular_authoring::NamedTables,
+    /// The open form recalled columns. Closing it takes them back.
+    looked: Option<tabular_authoring::Look>,
+    /// The system dialog that asks for the file with column names, and then
+    /// the reading of that file. Both outlive the Studio dialog that asked.
+    header_dialog: Option<variables::HeaderDialog>,
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
+    result_export: result_export::Job,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
@@ -855,9 +866,13 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             known_columns: Default::default(),
+            named_tables: Default::default(),
+            looked: None,
+            header_dialog: None,
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
+            result_export: result_export::Job::default(),
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),
@@ -1047,7 +1062,7 @@ impl Studio {
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.file_busy {
+        if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
         // A refused value stays pending, so the question below still asks.
@@ -1670,6 +1685,7 @@ impl Studio {
             if let Some(grouping) = &picker.grouping {
                 self.retire_native_grouping(grouping);
             }
+            self.forget_look();
             if explicitly_cancelled
                 && picker.cancel.is_rendered(window)
                 && matches!(&picker.phase, Phase::Bindings(form) if form.editing())
@@ -3208,8 +3224,41 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    self.message_field(message, theme, draft, false, cx),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.message_field(message, theme, draft, false, cx))
+                        .children(self.log_source_button(draft, theme, cx))
+                        .into_any_element(),
                 ),
+                Node::Action {
+                    action: identity @ Action::Catalog(action),
+                    ..
+                } if identity.id() == LOG.id => {
+                    let name = match action.bindings().inputs.get("message") {
+                        Some(lensweft_editor::Input::Variable(id)) => draft
+                            .document()
+                            .variables()
+                            .iter()
+                            .find(|variable| &variable.id == id)
+                            .map_or_else(
+                                || id.as_str().to_owned(),
+                                |variable| variable.name.clone(),
+                            ),
+                        _ => String::new(),
+                    };
+                    (
+                        locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(Self::property_value(&name, theme))
+                            .children(self.log_source_button(draft, theme, cx))
+                            .into_any_element(),
+                    )
+                }
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..
@@ -5278,6 +5327,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ZoomOut, w, c| this.change_zoom(Some(-0.1), w, c)))
             .on_action(cx.listener(|this, _: &Flowchart, w, c| this.execute(Cmd::Flowchart, w, c)))
             .on_action(cx.listener(|this, _: &Undo, w, c| this.execute(Cmd::Undo, w, c)))
+            .on_action(
+                cx.listener(|this, _: &RedoIfEdit, w, c| this.execute(Cmd::RedoIfEdit, w, c)),
+            )
             .on_action(cx.listener(|this, _: &Vertical, w, c| this.execute(Cmd::Vertical, w, c)))
             .on_action(
                 cx.listener(|this, _: &Horizontal, w, c| this.execute(Cmd::Horizontal, w, c)),

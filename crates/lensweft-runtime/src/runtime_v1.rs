@@ -22,7 +22,11 @@ mod table;
 mod text_compare;
 mod text_index;
 mod text_transform;
-use crate::{csv::DataTable, ReadError};
+use crate::{
+    csv::DataTable,
+    limits::{Excess, Quantity, MAX_RUN_DATA},
+    ReadError,
+};
 use lensweft_editor::{
     workflow::{
         column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
@@ -48,7 +52,11 @@ pub const MAX_LOOP_ITEMS: usize = 1_000;
 /// Bounds both nested expansion and the value-free terminal trace.
 pub const MAX_EXECUTED_STEPS: usize = 10_000;
 const MAX_DEPTH: usize = lensweft_editor::MAX_CONTROL_DEPTH;
+/// Every value of a run except its tables and the contents of files.
 const MAX_RUN_BYTES: usize = 64 * 1024;
+const MAX_LOG_ENTRIES: usize = 128;
+const MAX_LOG_ENTRY_BYTES: usize = MAX_TEXT_BYTES;
+const MAX_LOG_BYTES: usize = 64 * 1024;
 
 pub enum Value {
     Text(String),
@@ -141,6 +149,9 @@ pub enum Failure {
     InvalidBinding,
     MissingValue,
     Limit,
+    /// The result of this step, or all data of the run with it, is larger than
+    /// a run may hold.
+    OverLimit(Excess),
     LoopItemLimit,
     ExecutedStepLimit,
     EmptyPattern,
@@ -156,7 +167,15 @@ pub enum Failure {
     File(ReadError),
     /// A one-to-one Join found a key twice on one side.
     DuplicateKey,
+    /// An authored business exception ended the workflow without outputs.
+    BusinessException,
     Wait(WaitError),
+}
+
+impl From<Excess> for Failure {
+    fn from(excess: Excess) -> Self {
+        Self::OverLimit(excess)
+    }
 }
 
 impl From<TextError> for Failure {
@@ -221,6 +240,52 @@ pub struct StepUpdate {
     pub event: Event,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogLevel {
+    Info,
+}
+
+/// Workflow data, intentionally excluded from Debug and the observation stream.
+pub struct RunLogEntry {
+    pub level: LogLevel,
+    pub text: String,
+    pub node: Id,
+    /// One-based position in the innermost loop, when inside a loop.
+    pub iteration: Option<usize>,
+    pub truncated: bool,
+}
+
+/// The authored reason for a local business exception. Never a Queue disposition.
+pub struct BusinessReason {
+    pub code: String,
+    pub message: Option<String>,
+}
+
+#[derive(Default)]
+pub struct RunLog {
+    pub entries: Vec<RunLogEntry>,
+    pub omitted: usize,
+    bytes: usize,
+}
+
+impl RunLog {
+    fn record(&mut self, node: &Id, iteration: Option<usize>, text: &str) {
+        let end = text.floor_char_boundary(text.len().min(MAX_LOG_ENTRY_BYTES));
+        if self.entries.len() == MAX_LOG_ENTRIES || self.bytes + end > MAX_LOG_BYTES {
+            self.omitted += 1;
+            return;
+        }
+        self.bytes += end;
+        self.entries.push(RunLogEntry {
+            level: LogLevel::Info,
+            text: text[..end].to_owned(),
+            node: node.clone(),
+            iteration,
+            truncated: end < text.len(),
+        });
+    }
+}
+
 pub struct RunReport {
     pub workflow_id: Id,
     pub revision: u64,
@@ -237,6 +302,9 @@ pub struct RunReport {
     pub refused_column: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
+    /// Run-owned workflow data. The host applies its usual publication fence.
+    pub log: RunLog,
+    pub business_reason: Option<BusinessReason>,
     /// Declaration order. Only assigned Output IDs, and only on success.
     pub outputs: Vec<(Id, Value)>,
 }
@@ -255,6 +323,7 @@ struct Budget<'a> {
     control: &'a WaitControl,
     deadline: Deadline,
     bytes: usize,
+    data: usize,
 }
 
 impl Budget<'_> {
@@ -274,6 +343,13 @@ impl Budget<'_> {
         if self.bytes > MAX_RUN_BYTES {
             return Err(Failure::Limit);
         }
+        Ok(())
+    }
+
+    /// `bytes` is the estimated memory for a table or for a file.
+    fn charge_data(&mut self, bytes: usize) -> Result<(), Failure> {
+        self.data = self.data.saturating_add(bytes);
+        Quantity::RunData.within(self.data as u64, MAX_RUN_DATA)?;
         Ok(())
     }
 }
@@ -459,6 +535,8 @@ struct Trace<'a> {
     revision: u64,
     generation: u64,
     events: &'a mut Vec<Event>,
+    log: &'a mut RunLog,
+    business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
     executed: usize,
     last_loop: Option<Id>,
@@ -509,8 +587,9 @@ fn execute(
     values: &mut HashMap<Id, Value>,
     trace: &mut Trace<'_>,
     budget: &mut Budget<'_>,
-    active_loop: Option<&Id>,
+    iteration: Option<(&Id, usize)>,
 ) -> Result<(), Failure> {
+    let active_loop = iteration.map(|(id, _)| id);
     for step in steps {
         budget.check()?;
         trace.step(active_loop)?;
@@ -518,6 +597,38 @@ fn execute(
             Step::Action { id, operation } => {
                 trace.emit(id, Phase::Started);
                 budget.check()?;
+                match operation {
+                    Operation::Log(message) => {
+                        let text = message.resolve(host, values)?;
+                        budget.check()?;
+                        trace
+                            .log
+                            .record(id, iteration.map(|(_, number)| number), text);
+                        trace.emit(id, Phase::Completed);
+                        continue;
+                    }
+                    Operation::Business(code, message) => {
+                        trace.failed_step = Some((*id).clone());
+                        let code = code.resolve(host, values)?;
+                        let message = message
+                            .as_ref()
+                            .map(|source| source.resolve(host, values))
+                            .transpose()?;
+                        if code.trim().is_empty()
+                            || code.len() > MAX_LOG_ENTRY_BYTES
+                            || message.is_some_and(|text| text.len() > MAX_LOG_ENTRY_BYTES)
+                        {
+                            return Err(Failure::InvalidBinding);
+                        }
+                        budget.check()?;
+                        *trace.business_reason = Some(BusinessReason {
+                            code: code.to_owned(),
+                            message: message.map(str::to_owned),
+                        });
+                        return Err(Failure::BusinessException);
+                    }
+                    _ => {}
+                }
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
@@ -535,6 +646,10 @@ fn execute(
                             trace.refused_column =
                                 operation.missing_column(values).map(str::to_owned);
                         }
+                        // The contents of a file can be too long for a text step.
+                        if *error == Failure::Limit {
+                            trace.failed_step = Some((*id).clone());
+                        }
                     })?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
@@ -546,9 +661,12 @@ fn execute(
                     return Err(Failure::InvalidBinding);
                 }
                 // One charge and one cooperative fence before the whole batch.
-                budget
-                    .charge(bytes)
-                    .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
+                if operation.gives_data() {
+                    budget.charge_data(bytes)
+                } else {
+                    budget.charge(bytes)
+                }
+                .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 trace.failed_step = None;
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
@@ -588,7 +706,15 @@ fn execute(
                         .charge(text.len())
                         .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
                     values.insert((*item).clone(), Value::Text(text));
-                    let result = execute(body, host, files, values, trace, budget, Some(id));
+                    let result = execute(
+                        body,
+                        host,
+                        files,
+                        values,
+                        trace,
+                        budget,
+                        Some((id, index + 1)),
+                    );
                     values.remove(*item);
                     result?;
                 }
@@ -617,7 +743,7 @@ fn execute(
                     (Branch::Else, else_steps)
                 };
                 trace.emit(id, Phase::Selected(branch));
-                execute(selected, host, files, values, trace, budget, active_loop)?;
+                execute(selected, host, files, values, trace, budget, iteration)?;
                 budget.check()?;
                 trace.emit(id, Phase::Completed);
             }
@@ -779,6 +905,8 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
         refused_file: None,
         refused_column: None,
         events: Vec::new(),
+        log: RunLog::default(),
+        business_reason: None,
         outputs: Vec::new(),
     };
     let result = (|| {
@@ -792,6 +920,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             control: request.control,
             deadline,
             bytes: 0,
+            data: 0,
         };
         let draft = decode_pinned(&request, &budget)?;
         let document = draft.editor().document();
@@ -819,6 +948,8 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             revision: request.revision,
             generation: request.generation,
             events: &mut report.events,
+            log: &mut report.log,
+            business_reason: &mut report.business_reason,
             sink,
             executed: 0,
             last_loop: None,
@@ -840,7 +971,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             report.refused_column = trace.refused_column;
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
-            } else if err == Failure::Limit {
+            } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
                 report.rejected_node = trace.size_loop.or(trace.failed_step);
             } else if !matches!(err, Failure::Wait(_)) {
                 report.rejected_node = trace.failed_step;
@@ -866,6 +997,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
 #[cfg(test)]
 mod tests {
     mod for_each;
+    mod system;
     use super::*;
     use lensweft_editor::{workflow::WorkflowDraft, Action, Bindings, EditorSession, Input};
     use lensweft_wait::StopSignal;
@@ -964,6 +1096,7 @@ mod tests {
             control: &control,
             deadline: deadline(),
             bytes: 0,
+            data: 0,
         };
         let mut planner = Planner {
             variables: vars.iter().map(|v| (&v.id, v)).collect(),
@@ -982,6 +1115,8 @@ mod tests {
             revision: 7,
             generation: 12,
             events: &mut events,
+            log: &mut RunLog::default(),
+            business_reason: &mut None,
             sink: None,
             executed: 0,
             last_loop: None,
@@ -1069,6 +1204,7 @@ mod tests {
             control: &control,
             deadline: deadline(),
             bytes: 0,
+            data: 0,
         };
         let mut planner = Planner {
             variables: [(&flag.id, &flag)].into(),
@@ -1139,6 +1275,25 @@ mod tests {
         }
     }
 
+    fn unlisted_notification() -> Node {
+        Node::Action {
+            id: id("notify"),
+            action: Action::catalog(
+                "system.notify",
+                1,
+                Bindings {
+                    inputs: [
+                        ("title".into(), literal("should never dispatch")),
+                        ("message".into(), literal("should never dispatch")),
+                    ]
+                    .into(),
+                    ..Bindings::default()
+                },
+            )
+            .unwrap(),
+        }
+    }
+
     #[test]
     fn an_untaken_effect_refuses_before_any_step() {
         let draft = draft(
@@ -1147,12 +1302,7 @@ mod tests {
                 Node::If {
                     id: id("condition"),
                     condition: false,
-                    then_body: vec![Node::Action {
-                        id: id("log"),
-                        action: Action::Log {
-                            message: "should never dispatch".into(),
-                        },
-                    }],
+                    then_body: vec![unlisted_notification()],
                     else_body: vec![],
                 },
             ],
@@ -1166,7 +1316,7 @@ mod tests {
             report.terminal,
             Terminal::Rejected(Failure::UnsupportedAction)
         );
-        assert_eq!(report.rejected_node, Some(id("log")));
+        assert_eq!(report.rejected_node, Some(id("notify")));
         assert!(report.events.is_empty());
         assert!(report.outputs.is_empty());
     }

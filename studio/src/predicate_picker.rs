@@ -28,7 +28,7 @@ const OPERATIONS: [NativePredicateOperation; 2] = [
     NativePredicateOperation::Filter,
     NativePredicateOperation::Validate,
 ];
-use tabular_authoring::saved::{MISSING, RESELECT, STALE};
+use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
 const INCOMPLETE: Msg = Msg::Source(
     "Add at least one rule and choose each result table.",
     "Thêm ít nhất một quy tắc và chọn từng bảng kết quả.",
@@ -469,6 +469,8 @@ impl Studio {
             return;
         };
         self.start_predicate_form(&offer, w, cx);
+        let (columns, ambiguous) =
+            self.present_columns(rules.iter().map(|(column, _, _)| column.clone()).collect());
         let picker = self.picker.as_mut().unwrap();
         let Some(state) = picker.predicate.as_mut() else {
             return;
@@ -478,16 +480,11 @@ impl Studio {
                 .iter()
                 .position(|(id, _)| Some(id) == node.bindings().outputs.get(*output));
         }
-        for (column, operator, text) in rules {
-            let caption = state
-                .columns
-                .iter()
-                .find(|(key, _)| key.same_column(&column))
-                .map(|(_, c)| c.clone())
-                .unwrap_or_else(|| {
-                    picker.error = Some(offer.locale.label(RESELECT));
-                    offer.locale.label(MISSING).to_owned()
-                });
+        if !all_offered(&state.columns, &columns) {
+            picker.error = Some(offer.locale.label(RESELECT));
+        }
+        for ((_, operator, text), column) in rules.into_iter().zip(columns) {
+            let caption = column_label(&state.columns, &ambiguous, &column, offer.locale);
             state.rule_drafts.push(RuleDraft {
                 column,
                 caption,
@@ -766,6 +763,12 @@ impl Studio {
     }
 
     fn stage_native_predicate(&self, state: &PredicatePicker) -> Result<Staged, Msg> {
+        if !all_offered(
+            &state.columns,
+            state.rule_drafts.iter().map(|rule| &rule.column),
+        ) {
+            return Err(RESELECT);
+        }
         let draft = self.document.editable().ok_or(STALE)?;
         let attachment = &self.tabular_metadata.as_ref().ok_or(STALE)?.attachment;
         let prefix = match state.operation {

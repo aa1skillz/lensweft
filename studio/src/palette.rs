@@ -4,7 +4,7 @@ use crate::catalog::Msg;
 use crate::{
     catalog::fold_search,
     input::TextInput,
-    model::{ActionTarget, Target, View},
+    model::{ActionTarget, Draft, Target, View},
     style::{Theme, metrics},
 };
 use gpui::{
@@ -64,6 +64,7 @@ pub(super) enum Command {
     Delete,
     Duplicate,
     Undo,
+    RedoIfEdit,
     Open,
     Save,
     SaveAs,
@@ -117,6 +118,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "duplicate action nhân bản hành động",
     ),
     (Undo, "edit.undo", Msg::Undo, "ctrl+z"),
+    (
+        RedoIfEdit,
+        "edit.redo-if",
+        Msg::Source("Redo", "Làm lại"),
+        "ctrl+shift+z",
+    ),
     (Open, "file.open", Msg::OpenWorkflow, "ctrl+o"),
     (Save, "file.save", Msg::SaveWorkflow, "ctrl+s"),
     (SaveAs, "file.save_as", Msg::SaveAs, "ctrl+shift+s"),
@@ -366,6 +373,7 @@ impl Command {
             Delete => "Delete",
             Duplicate => "Ctrl+D",
             Undo => "Ctrl+Z",
+            RedoIfEdit => "Ctrl+Shift+Z",
             Open => "Ctrl+O",
             Save => "Ctrl+S",
             SaveAs => "Ctrl+Shift+S",
@@ -552,6 +560,7 @@ impl Studio {
                     command.available_for(palette.action.as_ref())
                 }
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
+                RedoIfEdit => draft.is_some_and(Draft::can_redo_if_edit),
                 _ => draft.is_some(),
             })
             .filter_map(|&(command, id, labels, aliases)| {
@@ -752,6 +761,7 @@ impl Studio {
             EnterThen | EnterElse | ReturnBranchCaller | ReturnCameraPose => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
             Undo => self.undo(window, cx),
+            RedoIfEdit => self.redo_if_edit(window, cx),
             Focus => self.toggle_focus(window, cx),
             Open => self.open_file(window, cx),
             Save | SaveAs => self.save_file(command == SaveAs, window, cx),

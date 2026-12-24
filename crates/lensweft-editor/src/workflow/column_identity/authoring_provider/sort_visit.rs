@@ -2,14 +2,14 @@
 //! do not issue a schema, change workflow bytes, or keep proof alive.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     rc::{Rc, Weak},
     sync::{Arc, Weak as InstallationWeak},
 };
 
 use super::{
-    AuthenticatedSchema, AuthoringMetadataProvider, MetadataError, SortSchemaAuthority,
-    SortSchemaLease,
+    derived::Follows, recalled::LearnedNames, AuthenticatedSchema, AuthoringMetadataProvider,
+    MetadataError, SortSchemaAuthority, SortSchemaLease,
 };
 use crate::workflow::{
     column_identity::produced_table,
@@ -24,9 +24,12 @@ pub use saved::{SortControlIssue, SortSavedStage, StagedSavedSort};
 /// parent module may construct it. Metadata projections are not a constructor.
 pub struct NativeSortSchemaAttachment {
     pub(super) authority: SortSchemaAuthority,
-    pub(super) table: Id,
-    /// Result tables whose columns follow from a saved table step.
-    pub(super) derived: HashSet<Id>,
+    /// The definition that this began with. `None` if it began with the names
+    /// of the workflow.
+    pub(super) original: Option<Id>,
+    /// Every table that does not stand on a definition of the user.
+    pub(super) follows: HashMap<Id, Follows>,
+    pub(super) learned: LearnedNames,
     pub(super) installation: Arc<()>,
     live_visit: Weak<()>,
     pub(super) predicate_visit: Weak<()>,
@@ -46,7 +49,7 @@ impl NativeSortSchemaAttachment {
     pub(super) fn from_issuer(
         issuer: AuthoringMetadataProvider,
         workflow: Id,
-        table: Id,
+        original: Option<Id>,
         installation: Arc<()>,
     ) -> Self {
         Self {
@@ -55,8 +58,9 @@ impl NativeSortSchemaAttachment {
                 workflow,
                 visit: Rc::new(()),
             },
-            table,
-            derived: HashSet::new(),
+            original,
+            follows: HashMap::new(),
+            learned: LearnedNames::default(),
             installation,
             live_visit: Weak::new(),
             predicate_visit: Weak::new(),
@@ -72,11 +76,10 @@ impl NativeSortSchemaAttachment {
         session: &Rc<()>,
     ) -> Result<SortConsumerVisit, MetadataError> {
         let issuer = &self.authority.issuer;
+        issuer.check_session(document, session)?;
         // A result table can still lend proof after the original is retired.
-        if let Err(error) = issuer.schema(document, session, &self.table) {
-            if error != MetadataError::SchemaUnavailable || issuer.tables.is_empty() {
-                return Err(error);
-            }
+        if issuer.tables.is_empty() {
+            return Err(MetadataError::SchemaUnavailable);
         }
         if document.id() != &self.authority.workflow {
             return Err(MetadataError::ForeignDocument);
@@ -105,9 +108,16 @@ impl NativeSortSchemaAttachment {
     }
 
     // Among the workflow Inputs only the original definition lends a Sort
-    // proof. A table that a step writes has no such original to protect.
+    // proof, or a table that saved steps name. A table that a step writes has
+    // no such original to protect.
     fn require_table(&self, document: &WorkflowDocument, table: &Id) -> Result<(), MetadataError> {
-        if table == &self.table || produced_table(document, table) {
+        if self
+            .original
+            .as_ref()
+            .is_none_or(|original| original == table)
+            || !self.learned.get(table).is_empty()
+            || produced_table(document, table)
+        {
             Ok(())
         } else {
             Err(MetadataError::InvalidTable)
@@ -256,7 +266,7 @@ mod tests {
         NativeSortSchemaAttachment::from_issuer(
             issuer,
             document.id().clone(),
-            source.clone(),
+            Some(source.clone()),
             Arc::new(()),
         )
     }

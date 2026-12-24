@@ -334,7 +334,14 @@ impl Summary {
     /// involved: the limit it hit, or the step and its item number.
     pub(super) fn loop_failure(&self, report: &RunReport, locale: Locale) -> Option<String> {
         if let Some(node) = &report.rejected_node {
-            return self.loop_limit(report, node, locale);
+            let limit = self.loop_limit(report, node, locale);
+            let too_long = lensweft_runtime::runtime_v1::Failure::Limit;
+            // A step inside the loop, not the loop, can be over a limit.
+            if limit.is_some()
+                || report.terminal != lensweft_runtime::runtime_v1::Terminal::Failed(too_long)
+            {
+                return limit;
+            }
         }
         let step = self.step(self.failed_step()?)?;
         let progress = step.progress(locale)?;
@@ -560,6 +567,8 @@ mod tests {
                     phase: Phase::Completed,
                 },
             ],
+            log: Default::default(),
+            business_reason: None,
             outputs: vec![],
         };
         cx.update(|c| {
