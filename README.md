@@ -1,68 +1,90 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lensweft-on-dark.svg">
-    <img alt="Lensweft" src="docs/brand/lensweft-on-light.svg" width="240">
+    <img alt="Lensweft" src="docs/brand/lensweft-on-light.svg" width="280">
   </picture>
 </p>
 
-# Automation, engineered for reliability.
+<p align="center">
+  <b>Build a workflow, run it on your own computer, and see what every step did.</b>
+</p>
 
-Design visually. Execute deterministically. Recover with confidence.
+<p align="center">
+  <a href="#what-it-does-today">What it does</a> ·
+  <a href="#try-it">Try it</a> ·
+  <a href="#how-it-is-built">How it is built</a> ·
+  <a href="#status">Status</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
 
-`Rust` · `GPUI` · `Windows` · `Apache 2.0`
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/studio-dark.png">
+  <img alt="Lensweft Studio after a run: the workflow as a flowchart, a check on every step that ran, and the steps and log below it" src="docs/images/studio-light.png">
+</picture>
 
-[Get started](#get-started) · [Architecture](#architecture) · [Project status](#project-status) · [Documentation](#documentation)
+Lensweft is a desktop workbench for automation on Windows 11, written in Rust with [GPUI](https://www.gpui.rs). You put steps together on a canvas or in a list, run them, and read the result in the same window. Everything stays on your computer: no account and no cloud.
 
-Lensweft is a local-first visual automation workbench for Windows, currently in development. It brings typed workflow authoring, deterministic execution design and recoverable Work Queues into one project.
+It is **in development**. There is no release yet, and the builds are for trying out.
 
-## Design, execution and recovery
+## What it does today
 
-- **Native Rust/GPUI Studio.** Edit one typed workflow in Steps or either Flowchart orientation, with local drafts and Undo for supported edits.
-- **Action Factory.** Versioned metadata drives supported authoring forms, with typed inputs and outputs and explicit field bindings.
-- **Deterministic execution design.** Run contracts bind work to a pinned revision and explicit inputs. The core includes bounded primitives and scoped adapters.
-- **Recoverable Work Queues.** Durable intent, leases and independent receipt verification support reconciliation when an external effect is uncertain.
+- **One workflow, two views.** Flowchart and Steps show the same document. Every edit is one Undo, whichever view it came from.
+- **Steps for everyday files.** Read CSV and Excel, filter, sort, group and join tables, and work with text, numbers, dates and JSON. Conditions and loops can hold other steps.
+- **A run you can follow.** The step at work is marked on the canvas. When a run fails, you see which step it was and why.
+- **Your files stay yours.** A path in a workflow is only a request: you confirm each file or folder for that run. A workflow cannot write files, use the network or drive other programs. Only you can save a result table as CSV.
+- **Nothing is guessed.** Lensweft checks the whole workflow before the first step. A file whose columns do not match is refused, and the message names the missing column.
 
-## Architecture
+## Try it
 
-Studio and the typed editor share the authoring model. The dashed connection marks the planned handoff from a Studio draft to general execution.
+**On Windows 11 x64.** Take `lensweft-studio-dev-windows-x64` from a green run of the [nightly workflow](https://github.com/aa1skillz/lensweft/actions/workflows/nightly.yml). GitHub asks you to sign in for this download and keeps it for 14 days. Unpack it and start `lensweft-studio.exe`. The build is not signed, so Windows may warn you. The [Studio guide](studio/README.md) shows how to check the file and goes through the first steps.
+
+**From source.** The core and Studio are two workspaces, each with its own pinned Rust version. Follow the [build and test guide](docs/guides/BUILD_TEST.md). Linux is enough for the core and for the headless Studio tests.
+
+**First run.** Download [route-request.lwflow](studio/samples/route-request.lwflow), open it with **Ctrl+O** and press **Run**.
+
+## How it is built
 
 ```mermaid
-flowchart TB
-    subgraph AUTHOR["Authoring"]
-        direction LR
-        A["Action Factory"] --> B["Native Studio"]
-        B --> C["Typed workflow draft"]
+flowchart LR
+    subgraph STUDIO["Studio, one window"]
+        direction TB
+        A["Flowchart and Steps"] --> B["One typed workflow"]
+        B --> C["Run and results"]
     end
-
-    subgraph CORE["Execution and recovery"]
-        direction LR
-        D["Runtime<br/>Pinned revision and grants"] --> E["Work Queue + Journal<br/>Leases, fences and durable intent"]
-        E --> F["Reconciliation<br/>Verify receipt or quarantine"]
+    subgraph CORE["Core crates"]
+        direction TB
+        D["Catalog and editor<br/>actions, types, edits"]
+        E["Runtime<br/>checks, limits, file consent"]
+        F["Queue, journal, reconciliation<br/>recovery after a crash"]
     end
-
-    AUTHOR -. Planned handoff .-> CORE
+    B --- D
+    C --- E
+    C -. "planned" .- F
 ```
 
-[Architecture and crate boundaries](docs/architecture/ARCHITECTURE.md) · [Action Factory contract](docs/architecture/ACTION_FACTORY.md) · [Queue implementation](crates/lensweft-queue/README.md)
+- **Catalog and editor** know every action, its fields and its types. Studio changes a workflow only through their commands.
+- **Runtime** checks the whole workflow before the first step and runs it with fixed limits for time, size and memory. **Stop** is always within reach.
+- **Queue, journal and reconciliation** are for work that must survive a crash: they record the intent first and check the outcome afterwards. They have their own tests. Workflow runs in Studio do not use them yet.
 
-## Get started
+[Architecture and crate boundaries](docs/architecture/ARCHITECTURE.md) · [Design rules of Studio](docs/architecture/STUDIO_UI.md) · [Action Factory](docs/architecture/ACTION_FACTORY.md) · [Work queue](crates/lensweft-queue/README.md)
 
-- **Try Studio.** See the [Studio guide](studio/README.md) for the unsigned Windows x64 development artifact and the [Text repair sample](studio/samples/repair-text.lwflow).
-- **Build from source.** Follow the [build and test guide](docs/guides/BUILD_TEST.md) for the pinned Core and Studio workspaces.
+## Status
 
-## Project status
-
-| Stage | Scope |
+| | |
 | --- | --- |
-| **Implemented** | Native Studio authoring, typed workflow model and supported Action Factory forms. Core crates implement queue, journal and reconciliation mechanisms. |
-| **Experimental** | Bounded draft simulation, scoped Runtime adapters and synthetic recovery proofs. |
-| **In progress** | Studio V2.2 R3 and broader authoring coverage. General production execution and release qualification are planned. |
+| **Works** | Editing with Undo and Redo, variables, forms for the actions that run, runs on your own files, results and CSV export |
+| **Being built** | A new interface for every screen, a list of earlier runs, sorting and filtering by number and date |
+| **Planned** | Schedules, work queues in Studio, actions that change other programs, a signed release |
+| **Not tested** | Screen readers, input methods, display scaling and high contrast on a real Windows 11 desktop |
 
-Development artifacts are for evaluation. The [roadmap](docs/governance/ROADMAP.md), [quality gates](docs/governance/QUALITY_GATES.md) and [engineering checkpoint](docs/checkpoint.md) track implementation scope, evidence and open holds.
+The [checkpoint](docs/checkpoint.md) says what `main` holds and which gates are open. The [roadmap](docs/governance/ROADMAP.md) and the [quality gates](docs/governance/QUALITY_GATES.md) say what a release needs.
 
 ## Documentation
 
-- [Documentation map](docs/governance/README.md) · [Studio UI](docs/architecture/STUDIO_UI.md) · [Runtime](crates/lensweft-runtime/README.md) · [Recovery](docs/operations/RECOVERY.md)
-- [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md)
+- **Use it:** [Studio guide](studio/README.md) · [Action recipes](docs/guides/ACTION_RECIPES.md)
+- **Build it:** [Build and test](docs/guides/BUILD_TEST.md) · [Studio components](docs/guides/STUDIO_COMPONENTS.md) · [All documents](docs/governance/README.md)
+- **Take part:** [Contributing](CONTRIBUTING.md) · [Report a security problem](SECURITY.md)
 
-Lensweft source code is licensed under [Apache 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+## Licence
+
+[Apache 2.0](LICENSE). [NOTICE](NOTICE) names the work of others that Lensweft uses, and [BRAND.md](studio/BRAND.md) says where the logo comes from.
