@@ -1293,6 +1293,7 @@ mod tests {
             });
             hold.set(true);
             limit.set(0);
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             draw(test);
@@ -1850,6 +1851,7 @@ mod tests {
                         test.simulate_resize(size(px(width), px(height)));
                         draw(test);
                         let dialog = test.debug_bounds("runtime-v1-dialog").unwrap();
+                        questions::read_first(test);
                         let submit = test.debug_bounds("runtime-v1-submit").unwrap();
                         let bar = test.debug_bounds("studio-document-titlebar").unwrap();
                         let at = format!("{width}x{height}");
@@ -1873,6 +1875,7 @@ mod tests {
                     limit.set(1);
                     assert!(test.debug_bounds("r4-run-node-mark-trim_order").is_none());
                 }
+                questions::read_first(test);
                 let submit = test.debug_bounds("runtime-v1-submit").unwrap();
                 test.simulate_click(submit.center(), Modifiers::default());
                 if marks {
@@ -2081,6 +2084,7 @@ mod tests {
                     });
                 }
             }
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             finish_run(test);
@@ -2228,6 +2232,7 @@ mod tests {
                 s.invoke_in_memory_back(&old_back, w, c);
                 assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
             });
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             finish_run(test);
@@ -2273,6 +2278,7 @@ mod tests {
                 s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
             });
             hold.set(true);
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             draw(test);
@@ -2405,6 +2411,7 @@ mod tests {
                 .debug_bounds("runtime-v1-dialog")
                 .expect("the questions before the run");
             let setup_reading = test.debug_bounds("runtime-v1-setup-aperture").unwrap();
+            questions::read_first(test);
             let launch_control = test.debug_bounds("runtime-v1-submit").unwrap();
             assert!(
                 setup_reading.bottom() <= launch_control.top()
@@ -2440,6 +2447,7 @@ mod tests {
             draw(test);
             let compact_dialog = test.debug_bounds("runtime-v1-dialog").unwrap();
             let compact_reading = test.debug_bounds("runtime-v1-setup-aperture").unwrap();
+            questions::read_first(test);
             let compact_launch = test.debug_bounds("runtime-v1-submit").unwrap();
             assert!(
                 compact_reading.size.height > px(0.)
@@ -2469,6 +2477,7 @@ mod tests {
                 item.origin += p.setup_scroll.offset();
                 assert!(item.intersects(&p.setup_scroll.bounds()));
             });
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             for _ in 0..10 {

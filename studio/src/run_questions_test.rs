@@ -109,6 +109,9 @@ fn hold(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    if selector == "runtime-v1-submit" || selector.starts_with("run-file-") {
+        read_first(cx);
+    }
     let at = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector}"));
@@ -364,7 +367,7 @@ fn a_key_that_is_held_answers_once_and_never_runs(app: &mut TestAppContext) {
             assert!(panel.active.is_none() && !panel.files.all_chosen());
         });
         // One long press on the file allows it and does not run.
-        cx.executor().advance_clock(Duration::from_millis(500));
+        read_first(cx);
         hold(cx, key);
         studio.read_with(cx, |s, _| {
             let panel = s.in_memory.as_ref().expect("the question");
@@ -384,6 +387,7 @@ fn a_key_that_is_held_answers_once_and_never_runs(app: &mut TestAppContext) {
     studio.update_in(cx, |s, w, c| s.answer(0, "2026-12-15", w, c));
     settle(cx);
     // Run with an answer missing goes to it and does not give it.
+    read_first(cx);
     cx.update(|w, c| {
         let launch = studio.read(c).in_memory.as_ref().unwrap().launch.clone();
         w.focus(&launch, c);
@@ -464,7 +468,7 @@ fn a_quick_second_press_answers_nothing(app: &mut TestAppContext) {
     hold(cx, "enter");
     hold(cx, "enter");
     assert_eq!(studio.read_with(cx, chosen), (true, false));
-    cx.executor().advance_clock(Duration::from_millis(500));
+    read_first(cx);
     hold(cx, "enter");
     assert_eq!(studio.read_with(cx, chosen), (true, true));
 }

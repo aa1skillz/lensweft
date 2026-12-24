@@ -126,6 +126,7 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
             test.simulate_keystrokes("tab");
         }
         let launch = |test: &mut VisualTestContext| {
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Default::default());
             test.run_until_parked();

@@ -898,6 +898,13 @@ impl Studio {
     }
 }
 
+/// A person reads what the dialog asks before pressing anything in it.
+#[cfg(test)]
+pub(super) fn read_first(cx: &mut gpui::VisualTestContext) {
+    cx.executor().advance_clock(super::SECOND_PRESS);
+    cx.run_until_parked();
+}
+
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "run_questions_test.rs"]
 mod tests;
