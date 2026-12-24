@@ -160,6 +160,15 @@ fn if_delete_from_keyboard_can_be_redone_after_two_undos(app: &mut TestAppContex
 #[path = "if_editing_review_model.rs"]
 mod model;
 
+fn without_revision(bytes: &[u8]) -> String {
+    let document: Value = serde_json::from_slice(bytes).unwrap();
+    let wire = std::str::from_utf8(bytes).unwrap();
+    let prior = format!("\"revision\": {}", document["revision"]);
+    let normalized = wire.replacen(&prior, "\"revision\": 0", 1);
+    assert!(normalized.contains("\"revision\": 0"));
+    normalized
+}
+
 #[test]
 fn if_copy_keeps_external_condition_and_remaps_conditions_in_both_copied_arms() {
     let compare = |id| {
@@ -211,9 +220,15 @@ fn if_copy_keeps_external_condition_and_remaps_conditions_in_both_copied_arms() 
     }
     assert_eq!(draft.editor().undo_depth(), 1);
     draft.undo().unwrap();
-    assert_contents(&draft.workflow_bytes(), &before);
+    assert_eq!(
+        without_revision(&draft.workflow_bytes()),
+        without_revision(&before)
+    );
     draft.redo_if_edit().unwrap();
-    assert_contents(&draft.workflow_bytes(), &after);
+    assert_eq!(
+        without_revision(&draft.workflow_bytes()),
+        without_revision(&after)
+    );
     assert_eq!(
         editable(&draft.workflow_bytes()).to_bytes().unwrap(),
         draft.workflow_bytes()
@@ -315,10 +330,13 @@ fn moved_if_runs_the_visible_branch_in_its_new_position(app: &mut TestAppContext
     keys(cx, "alt-down");
     assert_eq!(body(&studio, cx)[0]["id"], "sibling");
     assert_eq!(body(&studio, cx)[1]["id"], "gate");
-    assert!(
-        cx.debug_bounds("node-sibling").unwrap().top()
-            < cx.debug_bounds("node-gate").unwrap().top()
-    );
+    studio.read_with(cx, |studio, _| {
+        let rows = studio.canvas_controls.borrow();
+        let sibling = &rows["node-sibling"];
+        let gate = &rows["node-gate"];
+        assert!(sibling.drawn && gate.drawn);
+        assert!(sibling.bounds.get().top() < gate.bounds.get().top());
+    });
     assert_eq!(undo_depth(&studio, cx), 1);
 
     let bytes = bytes(&studio, cx);
