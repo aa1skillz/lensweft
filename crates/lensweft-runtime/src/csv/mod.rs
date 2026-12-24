@@ -3,13 +3,52 @@
 pub mod host;
 pub mod ordering;
 mod parser;
+mod preview;
+pub use preview::{check_selected, CsvPreview, EncodingReason};
 pub mod transform;
 
 use super::{execute_csv, Bound, ReadError, ReadRequest, MAX_BYTES};
-use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES};
+use crate::{
+    file_encoding::{DecodeInput, FileEncoding},
+    limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES},
+};
 use lensweft_editor::Scalar;
 pub use parser::{DataTable, Row};
 use std::collections::HashSet;
+
+/// The fixed delimiter choices for a CSV file.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Delimiter {
+    #[default]
+    Comma,
+    Semicolon,
+    Tab,
+    Pipe,
+}
+
+impl Delimiter {
+    /// Choices in authoring order.
+    pub const ALL: [Self; 4] = [Self::Comma, Self::Semicolon, Self::Tab, Self::Pipe];
+
+    /// The stable, untranslated workflow value.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Comma => ",",
+            Self::Semicolon => ";",
+            Self::Tab => "\t",
+            Self::Pipe => "|",
+        }
+    }
+
+    /// Resolve a workflow value without guessing or matching an alias.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|value| value.id() == id)
+    }
+
+    fn character(self) -> char {
+        char::from(self.id().as_bytes()[0])
+    }
+}
 
 /// Positional identity is scoped to the immutable output snapshot.
 pub struct Column<'a> {
@@ -63,22 +102,48 @@ pub(crate) fn parse(
     if bytes.len() > MAX_BYTES {
         return Err(ReadError::TooLarge);
     }
-    table(bytes, check)
+    let text = std::str::from_utf8(bytes).map_err(|_| ReadError::InvalidUtf8)?;
+    table(
+        text.strip_prefix('\u{feff}').unwrap_or(text),
+        Delimiter::Comma,
+        false,
+        check,
+    )
 }
 
-/// `parse` for a run, which reads files of a normal size.
+/// `parse` for a run, which reads files of a normal size. A delimiter that the
+/// step names is used as it is. Without one, a comma that makes a single column
+/// of a file that another delimiter splits is refused with that delimiter.
 pub(crate) fn parse_file(
     bytes: &[u8],
+    delimiter: Option<Delimiter>,
+    encoding: FileEncoding,
     check: &dyn Fn() -> Result<(), ReadError>,
 ) -> Result<DataTable, ReadError> {
     check()?;
     Quantity::FileBytes.within(bytes.len() as u64, MAX_TABLE_FILE_BYTES)?;
-    table(bytes, check)
+    let text = encoding.decode(bytes, MAX_TABLE_FILE_BYTES, DecodeInput::Csv, check)?;
+    table(
+        &text,
+        delimiter.unwrap_or_default(),
+        delimiter.is_none(),
+        check,
+    )
 }
 
-fn table(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<DataTable, ReadError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| ReadError::InvalidUtf8)?;
-    let mut records = parser::checked_records(text, MAX_TABLE_COLUMNS, check);
+fn table(
+    text: &str,
+    delimiter: Delimiter,
+    suggest: bool,
+    check: &dyn Fn() -> Result<(), ReadError>,
+) -> Result<DataTable, ReadError> {
+    let mut records = parser::checked_records(
+        text,
+        delimiter.character(),
+        parser::Extent::Whole,
+        MAX_TABLE_COLUMNS,
+        check,
+    );
     let columns = match records.next().ok_or(ReadError::InvalidCsv)?.1 {
         Ok(columns) => columns,
         Err(parser::Failure::Syntax) => return Err(ReadError::InvalidCsv),
@@ -98,11 +163,29 @@ fn table(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<Data
             return Err(ReadError::InvalidCsv);
         }
     }
+    let suggestion = match columns.as_slice() {
+        [only]
+            if suggest
+                && Delimiter::ALL
+                    .into_iter()
+                    .any(|other| other != delimiter && only.contains(other.character())) =>
+        {
+            preview::different_separator(text, delimiter, check)?
+        }
+        _ => None,
+    };
+    if let Some(suggestion) = suggestion {
+        return Err(ReadError::CsvDelimiter(suggestion));
+    }
     // Room for every line at once: growing would hold a second copy of the list.
     let mut lines = 0;
-    for part in bytes.chunks(64 * 1024) {
+    let mut previous = 0;
+    for part in text.as_bytes().chunks(64 * 1024) {
         check()?;
-        lines += part.iter().filter(|byte| **byte == b'\n').count();
+        for &byte in part {
+            lines += usize::from(byte == b'\r' || (byte == b'\n' && previous != b'\r'));
+            previous = byte;
+        }
     }
     let mut rows = Vec::with_capacity(lines.min(MAX_TABLE_CELLS / columns.len()));
     let mut size = columns.len();

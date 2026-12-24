@@ -3,7 +3,9 @@
 //! step for this very run before the first step starts.
 use super::{table, Budget, Failure, Value};
 use crate::{
-    check_budget, csv,
+    check_budget,
+    csv::{self, Delimiter},
+    file_encoding::{DecodeInput, FileEncoding},
     limits::{MAX_TABLE_FILE_BYTES, MAX_TEXT_FILE_BYTES},
     workbook::{self, Area},
     ReadError, SelectedFile,
@@ -146,9 +148,15 @@ impl From<ReadError> for Failure {
 }
 
 enum Reader<'a> {
-    Csv,
-    Sheet { name: &'a str, area: Option<Area> },
-    Text,
+    Csv {
+        delimiter: Option<Delimiter>,
+        encoding: FileEncoding,
+    },
+    Sheet {
+        name: &'a str,
+        area: Option<Area>,
+    },
+    Text(FileEncoding),
     Info,
     Exists,
     List(Option<&'a str>),
@@ -167,10 +175,14 @@ pub(super) struct ReadOperation<'a> {
     destination: &'a Id,
 }
 
-fn only(input: Option<&Input>, supported: &str, field: &'static str) -> Result<(), Failure> {
+fn option<T: Default>(
+    input: Option<&Input>,
+    field: &'static str,
+    from_id: impl FnOnce(&str) -> Option<T>,
+) -> Result<T, Failure> {
     match input {
-        None => Ok(()),
-        Some(Input::Text(text)) if text == supported => Ok(()),
+        None => Ok(T::default()),
+        Some(Input::Text(text)) => from_id(text).ok_or(Failure::UnsupportedOption(field)),
         Some(_) => Err(Failure::UnsupportedOption(field)),
     }
 }
@@ -246,16 +258,24 @@ impl<'a> ReadOperation<'a> {
         let mut field = "path";
         let (reader, output) = match (action.id(), action.version()) {
             ("csv.read", 1) => {
-                only(input("encoding"), "utf-8", "encoding")?;
-                only(input("delimiter"), ",", "delimiter")?;
+                let encoding = option(input("encoding"), "encoding", FileEncoding::from_id)?;
+                let delimiter = option(input("delimiter"), "delimiter", |id| {
+                    Delimiter::from_id(id).map(Some)
+                })?;
                 if input("schema").is_some() {
                     return Err(Failure::UnsupportedOption("schema"));
                 }
-                (Reader::Csv, "table")
+                (
+                    Reader::Csv {
+                        delimiter,
+                        encoding,
+                    },
+                    "table",
+                )
             }
             ("file.read_text", 1) => {
-                only(input("encoding"), "utf-8", "encoding")?;
-                (Reader::Text, "text")
+                let encoding = option(input("encoding"), "encoding", FileEncoding::from_id)?;
+                (Reader::Text(encoding), "text")
             }
             ("excel.read_file", 1) => {
                 let Some(Input::Text(name)) = input("sheet") else {
@@ -316,10 +336,10 @@ impl<'a> ReadOperation<'a> {
 
     fn access(&self) -> Access {
         match self.reader {
-            Reader::Csv | Reader::Sheet { .. } => Access::Content {
+            Reader::Csv { .. } | Reader::Sheet { .. } => Access::Content {
                 limit: MAX_TABLE_FILE_BYTES,
             },
-            Reader::Text => Access::Content {
+            Reader::Text(_) => Access::Content {
                 limit: MAX_TEXT_FILE_BYTES,
             },
             Reader::Info => Access::Facts,
@@ -338,8 +358,8 @@ impl<'a> ReadOperation<'a> {
 
     pub(super) fn output(&self) -> (&'a Id, Scalar) {
         let kind = match self.reader {
-            Reader::Csv | Reader::Sheet { .. } => Scalar::DataTable,
-            Reader::Text => Scalar::Text,
+            Reader::Csv { .. } | Reader::Sheet { .. } => Scalar::DataTable,
+            Reader::Text(_) => Scalar::Text,
             Reader::Info => Scalar::Record,
             Reader::Exists => Scalar::Boolean,
             Reader::List(_) => Scalar::List,
@@ -414,7 +434,13 @@ impl<'a> ReadOperation<'a> {
             Ok((Value::Table(table), size))
         };
         match self.reader {
-            Reader::Csv => parsed(&TableReader::Csv),
+            Reader::Csv {
+                delimiter,
+                encoding,
+            } => parsed(&TableReader::Csv {
+                delimiter,
+                encoding,
+            }),
             Reader::Sheet { name, area } => {
                 let reader = TableReader::Sheet {
                     name: name.to_owned(),
@@ -422,10 +448,12 @@ impl<'a> ReadOperation<'a> {
                 };
                 parsed(&reader)
             }
-            Reader::Text => {
-                let text = String::from_utf8(content(MAX_TEXT_FILE_BYTES)?)
-                    .map_err(|_| Failure::File(ReadError::InvalidUtf8))?;
-                let size = 2 * text.len();
+            Reader::Text(encoding) => {
+                let bytes = content(MAX_TEXT_FILE_BYTES)?;
+                let text = encoding
+                    .decode(&bytes, MAX_TEXT_FILE_BYTES, DecodeInput::Text, &check)?
+                    .into_owned();
+                let size = bytes.len() + text.capacity();
                 Ok((Value::Text(text), size))
             }
             Reader::Info => {
@@ -464,14 +492,23 @@ impl<'a> ReadOperation<'a> {
 /// One way to turn the bytes of a file into a table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum TableReader {
-    Csv,
-    Sheet { name: String, area: Option<Area> },
+    Csv {
+        delimiter: Option<Delimiter>,
+        encoding: FileEncoding,
+    },
+    Sheet {
+        name: String,
+        area: Option<Area>,
+    },
 }
 
 impl TableReader {
     fn parse(&self, bytes: &[u8], check: &ReadCheck<'_>) -> Result<csv::DataTable, ReadError> {
         let table = match self {
-            Self::Csv => csv::parse_file(bytes, check),
+            Self::Csv {
+                delimiter,
+                encoding,
+            } => csv::parse_file(bytes, *delimiter, *encoding, check),
             Self::Sheet { name, area } => workbook::sheet(bytes, name, *area, check),
         };
         check()?;
@@ -512,7 +549,13 @@ pub fn table_header(document: &WorkflowDocument, table: &Id) -> Option<TableHead
         .filter(|(_, _, read)| read.destination == table)
         .map(|(_, _, read)| read.reader);
     let reader = match readers.next()? {
-        Reader::Csv => TableReader::Csv,
+        Reader::Csv {
+            delimiter,
+            encoding,
+        } => TableReader::Csv {
+            delimiter,
+            encoding,
+        },
         Reader::Sheet { name, area } => TableReader::Sheet {
             name: name.to_owned(),
             area,

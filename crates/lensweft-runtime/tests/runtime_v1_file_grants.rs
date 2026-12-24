@@ -343,7 +343,7 @@ fn size_encoding_and_shape_problems_name_the_step_and_the_file_only() {
     let big = folder.file("big.csv", &vec![b'x'; MAX_TABLE_FILE_BYTES + 1]);
     assert_eq!(pick(&big).err(), Some(TOO_BIG));
     for (bytes, expected) in [
-        (&b"a\n\xff\n"[..], ReadError::InvalidUtf8),
+        (&b"a\n\xff\n"[..], ReadError::InvalidEncoding { byte: 2 }),
         (b"a,b\nprivate\n", ReadError::InvalidCsv),
         (b"", ReadError::InvalidCsv),
     ] {
@@ -380,7 +380,7 @@ fn a_chosen_file_offers_the_names_that_a_run_would_find() {
     for (bytes, expected) in [
         (&b"a,a\n1,2\n"[..], ReadError::InvalidCsv),
         (b"a,b\nprivate\n", ReadError::InvalidCsv),
-        (b"a\n\xff\n", ReadError::InvalidUtf8),
+        (b"a\n\xff\n", ReadError::InvalidEncoding { byte: 2 }),
         (&vec![b'x'; MAX_TABLE_FILE_BYTES + 1], TOO_BIG),
     ] {
         assert_eq!(header(&csv, &folder.file("bad.csv", bytes)), Err(expected));
@@ -428,13 +428,13 @@ fn only_a_table_that_one_step_reads_from_a_file_has_a_header() {
     let two = vec![read("one", "/a.csv", "out"), read("two", "/b.csv", "out")];
     assert_eq!(table(two), None);
     let mut other = read("one", "/a.csv", "out");
-    other["inputs"]["delimiter"] = literal("Text", json!(";"));
+    other["inputs"]["delimiter"] = literal("Text", json!(":"));
     assert_eq!(table(vec![other]), None);
 }
 
 #[test]
 fn other_encodings_and_delimiters_are_refused_by_name() {
-    for (field, value) in [("encoding", "utf-16"), ("delimiter", ";")] {
+    for (field, value) in [("encoding", "ascii"), ("delimiter", ":")] {
         let mut step = read("read", "/a.csv", "out");
         step["inputs"][field] = literal("Text", json!(value));
         let wire = wire(&[("out", "DataTable", "output")], vec![step]);

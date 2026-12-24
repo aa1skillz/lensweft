@@ -11,8 +11,29 @@ fn role_label(field: &Field, locale: Locale) -> &'static str {
     })
 }
 
+pub(super) fn csv_type_label(field: &Field, locale: Locale) -> Option<&'static str> {
+    let (identity, label) = match (&field.role, &field.ty, field.key) {
+        (FieldRole::Output, FieldType::DataTable, "table") => {
+            (CSV_READ_TABLE_FIELD, Msg::Source("Table", "Bảng"))
+        }
+        (FieldRole::Input, FieldType::FilePath, "path") => (
+            crate::catalog::action_factory::FieldIdentity {
+                action: CSV_READ_TABLE_FIELD.action,
+                role: &FieldRole::Input,
+                key: "path",
+            },
+            Msg::Source("File", "Tệp"),
+        ),
+        _ => return None,
+    };
+    let factory = present(identity.action).ok()?;
+    std::ptr::eq(factory.field(identity)?.descriptor, field).then(|| locale.label(label))
+}
+
 fn type_label(field: &Field, locale: Locale) -> String {
-    if field.ty == FieldType::Any {
+    if let Some(label) = csv_type_label(field, locale) {
+        label.to_owned()
+    } else if field.ty == FieldType::Any {
         locale
             .label(Msg::Source("Any constraint", "Ràng buộc Any"))
             .to_owned()
@@ -212,6 +233,17 @@ pub(super) fn metadata(field: &Field, locale: Locale) -> (String, &'static str, 
                 "Ràng buộc Catalog, không phải kiểu giá trị được lưu.",
             ))
         )
+    } else if csv_type_label(field, locale).is_some() {
+        let typed = format!("{description} · {:?}", field.ty);
+        if field.role == FieldRole::Output {
+            let details = locale.label(Msg::Source(
+                "Stores the column names and rows in a workflow variable.",
+                "Lưu tên cột và các dòng vào một biến của quy trình.",
+            ));
+            format!("{typed}. {details}")
+        } else {
+            typed
+        }
     } else {
         description
     };
