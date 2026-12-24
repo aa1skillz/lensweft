@@ -55,7 +55,7 @@ fn measure(strings: &str) {
     let time = started.elapsed();
     let took = review9::memory("VmHWM:") - before;
     println!(
-        "{} KiB of file, {took} MiB more, from {before} MiB",
+        "{} KiB of file, {took} MiB more, from {before} MiB, {end:?} in {time:?}",
         book.len() >> 10
     );
     assert!(took <= LIMIT, "allowed {LIMIT} MiB more, took {took} MiB");

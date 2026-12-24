@@ -7,6 +7,7 @@ mod tables;
 #[path = "support/workbook.rs"]
 mod workbook;
 
+use calamine::Reader;
 use lensweft_runtime::{limits::*, runtime_v1::*, ReadError};
 use lensweft_wait::StopSignal;
 use serde_json::json;
@@ -156,7 +157,7 @@ fn an_empty_text_replaces_a_value_in_a_new_workbook_too() {
         <row><c r="A3"><v>3</v></c></row>"#;
     let book = workbook::xlsx(&[("Data", data)], &[]);
     let mut library = calamine::Xlsx::new(std::io::Cursor::new(&book[..])).unwrap();
-    let range = calamine::Reader::worksheet_range(&mut library, "Data").unwrap();
+    let range = library.worksheet_range("Data").unwrap();
     let theirs = range.get_value((1, 0)).map(ToString::to_string);
     let report = read_data(&book);
     assert_eq!(report.terminal, Terminal::Succeeded);
