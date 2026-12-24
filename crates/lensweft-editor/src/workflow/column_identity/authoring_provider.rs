@@ -30,7 +30,8 @@ pub use join_visit::{
     JoinInsertionStage, JoinProjectionError, JoinProjectionSelectionError, JoinResultInspection,
     JoinResultProjection, JoinResultSide, JoinRowId, JoinSavedApply, JoinSavedFormStage,
     JoinSavedStage, JoinSourceLease, PreparedJoinForm, StagedJoinInsertion, StagedSavedJoin,
-    SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+    StagedTypedJoin, SyntheticJoinCell, SyntheticJoinRequest, SyntheticJoinRow,
+    TypedJoinApplyIssue, TypedJoinStage,
 };
 mod predicate_visit;
 pub use predicate_visit::{

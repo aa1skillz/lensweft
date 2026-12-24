@@ -332,7 +332,7 @@ pub(super) fn apply_tabular_stage(
     insert_table_action(draft, slot, node_id, action)
 }
 
-fn insert_table_action(
+pub(super) fn insert_table_action(
     draft: &mut WorkflowDraft,
     slot: InsertionSlot,
     node_id: Id,

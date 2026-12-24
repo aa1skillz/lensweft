@@ -26,11 +26,11 @@ pub(super) struct Typed {
 }
 
 /// Year, month and day, in the order of the calendar.
-type Day = (u16, u8, u8);
+pub(super) type Day = (u16, u8, u8);
 
 /// A comparison that is ready to read cells.
 #[derive(Clone, Copy)]
-enum Reader {
+pub(super) enum Reader {
     Exact,
     IgnoreCase,
     Number(NumberFormat),
@@ -47,7 +47,7 @@ impl Reader {
         })
     }
 
-    fn day(pattern: Pattern, cell: &str) -> Option<Day> {
+    pub(super) fn day(pattern: Pattern, cell: &str) -> Option<Day> {
         pattern.parse(cell).map(Date::components)
     }
 
@@ -162,7 +162,7 @@ fn different_ends<'t>(a: &'t str, b: &'t str) -> (&'t str, &'t str) {
     (&a[start..], &b[start..])
 }
 
-fn folded(text: &str) -> String {
+pub(super) fn folded(text: &str) -> String {
     UniCase::new(text).to_folded_case()
 }
 
@@ -256,7 +256,11 @@ fn reads(compare: CellCompare, kind: Scalar) -> bool {
 }
 
 /// The one column with this exact name, if this comparison can read it.
-fn position(table: &DataTable, name: &str, compare: CellCompare) -> Result<usize, Failure> {
+pub(super) fn position(
+    table: &DataTable,
+    name: &str,
+    compare: CellCompare,
+) -> Result<usize, Failure> {
     super::position_of(table, name, |kind| reads(compare, kind))
 }
 
@@ -459,7 +463,7 @@ impl Typed {
 }
 
 impl KeyCells {
-    fn add(&mut self, cell: &str, fits: bool) {
+    pub(super) fn add(&mut self, cell: &str, fits: bool) {
         if cell.is_empty() {
             self.empty += 1;
         } else if !fits {

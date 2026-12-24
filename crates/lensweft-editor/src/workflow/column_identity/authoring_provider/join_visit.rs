@@ -23,6 +23,7 @@ pub use row_draft::{
     JoinInputRowToken, JoinInputSide,
 };
 mod insertion;
+mod typed;
 pub use dataset::{
     CheckedSyntheticJoinRequest, JoinDatasetError, JoinDatasetLease, JoinDatasetResult,
     JoinDatasetResultLease, JoinDatasetRow, JoinDatasetRunError, JoinDatasetSnapshotRevision,
@@ -38,6 +39,7 @@ pub use insertion::{
     JoinApplyIssue, JoinInsertionApply, JoinInsertionStage, JoinSavedApply, JoinSavedStage,
     StagedJoinInsertion, StagedSavedJoin,
 };
+pub use typed::{StagedTypedJoin, TypedJoinApplyIssue, TypedJoinStage};
 
 /// Owns one explicit Join form visit but neither issuer nor reusable grant.
 pub struct JoinConsumerVisit {

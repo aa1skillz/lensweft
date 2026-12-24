@@ -4,7 +4,11 @@
 //! separators, or Date with its pattern. Nothing is taken from the region of a
 //! computer and nothing is guessed when the step runs. This module holds the
 //! saved form and its checks; it reads no table and grants no authority.
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 use serde_json::{json, Map, Value};
 
@@ -26,7 +30,7 @@ pub use lensweft_catalog::TYPED_TABLE_VERSION;
 pub const MAX_TYPED_RULES: usize = 32;
 /// Values of one "is one of" rule.
 pub const MAX_RULE_VALUES: usize = 1000;
-const MAX_CONFIG_BYTES: usize = 64 * 1024;
+pub(super) const MAX_CONFIG_BYTES: usize = 64 * 1024;
 
 /// The date patterns a comparison can name: the ones Parse Date reads.
 pub const DATE_PATTERNS: [&str; 3] = ["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"];
@@ -219,6 +223,17 @@ impl PartialEq for ExactNumber<'_> {
 
 impl Eq for ExactNumber<'_> {}
 
+impl Hash for ExactNumber<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.negative.hash(state);
+        self.digits.hash(state);
+        for digit in self.integer.iter().filter(|byte| byte.is_ascii_digit()) {
+            state.write_u8(*digit);
+        }
+        self.fraction.hash(state);
+    }
+}
+
 /// How the cells of one column are compared.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CellCompare {
@@ -256,11 +271,11 @@ impl CellCompare {
     }
 
     /// A whole number column, such as the count of Group, is only a number.
-    fn reads(self, column: Scalar) -> bool {
+    pub(super) fn reads(self, column: Scalar) -> bool {
         column == Scalar::Text || column == Scalar::Integer && matches!(self, Self::Number(_))
     }
 
-    fn to_json(self) -> Value {
+    pub(super) fn to_json(self) -> Value {
         match self {
             Self::Text { ignore_case } => json!({"kind": "text", "ignore_case": ignore_case}),
             Self::Number(NumberFormat { decimal, group }) => json!({
@@ -272,7 +287,7 @@ impl CellCompare {
         }
     }
 
-    fn from_json(value: &Value) -> Option<Self> {
+    pub(super) fn from_json(value: &Value) -> Option<Self> {
         match value.get("kind")?.as_str()? {
             "text" => {
                 let value = closed(value, &["kind", "ignore_case"])?;
@@ -454,7 +469,7 @@ impl From<TypedTableIssue> for TypedTableError {
 
 type Checked<T> = Result<T, TypedTableError>;
 
-fn closed<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> {
+pub(super) fn closed<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> {
     let object = value.as_object()?;
     let exact = object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key));
     exact.then_some(object)
@@ -490,12 +505,12 @@ fn untagged(value: &Value) -> Option<Value> {
     }
 }
 
-fn column_json(column: &ColumnRef) -> Value {
+pub(super) fn column_json(column: &ColumnRef) -> Value {
     let fields = column.identity_fields().into_iter();
     Value::Object(fields.map(|(k, v)| (k.to_owned(), v.into())).collect())
 }
 
-fn column_from_json(value: &Value) -> Option<ColumnRef> {
+pub(super) fn column_from_json(value: &Value) -> Option<ColumnRef> {
     let keys = [
         "table_id",
         "provider_id",

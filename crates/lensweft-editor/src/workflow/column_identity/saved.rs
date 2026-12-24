@@ -10,8 +10,8 @@ use super::ColumnRef;
 use crate::workflow::{
     absolute_destination, decode_owned, deduplicate_binding as dedup,
     group_join::{group, join},
-    predicate, read_regular, sort_binding, typed_table, v1, JsonLiteral, OpenedWorkflow,
-    WorkflowError, MAX_WORKFLOW_BYTES,
+    predicate, read_regular, sort_binding, typed_join, typed_table, v1, JsonLiteral,
+    OpenedWorkflow, WorkflowError, MAX_WORKFLOW_BYTES,
 };
 use crate::{Action, Bindings, CatalogAction, Id, Input, Node, WorkflowDocument};
 
@@ -90,6 +90,17 @@ pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
     if node.id == join::ID {
         let left = variable("left")?;
         let right = variable("right")?;
+        if typed_join::is_typed_join(node.id, node.version) {
+            let join = typed_join::saved_typed_join(node)?;
+            let [from_left, from_right] = join.references();
+            if left == right
+                || from_left.iter().any(|c| &c.table_id != left)
+                || from_right.iter().any(|c| &c.table_id != right)
+            {
+                return None;
+            }
+            return Some(from_left.into_iter().chain(from_right).cloned().collect());
+        }
         let options = join_options(node)?;
         if left == right
             || options
@@ -182,11 +193,18 @@ pub(in crate::workflow) fn project(
         ),
         group::ID => (group::ID, group::group_v1_fields()?.to_vec()),
         dedup::ID => (dedup::ID, dedup::deduplicate_v1_fields()?.to_vec()),
+        join::ID if typed_join::is_typed_join(id, version) => (
+            join::ID,
+            lensweft_catalog::TYPED_JOIN_FIELDS.iter().collect(),
+        ),
         join::ID => (join::ID, join::join_v1_fields()?.to_vec()),
         _ => return None,
     };
     // Version 2 has the same fields as version 1 and other literals in them.
-    if version != 1 && !typed_table::is_typed_table(id, version) {
+    if version != 1
+        && !typed_table::is_typed_table(id, version)
+        && !typed_join::is_typed_join(id, version)
+    {
         return None;
     }
     let mut bindings = Bindings::default();

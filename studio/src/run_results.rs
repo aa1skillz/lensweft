@@ -1390,8 +1390,8 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::DuplicateKey => label(
             locale,
-            "A key appears more than once in one table. Join needs each key once on both sides; remove duplicates first.",
-            "Một khoá xuất hiện nhiều lần trong một bảng. Ghép bảng cần mỗi khoá đúng một lần ở cả hai bên; hãy bỏ trùng trước.",
+            "Join found the same key in several rows of one table. A Join that says how it compares needs each key once in its second table; an older one, in both. Remove the duplicates there, or change the step.",
+            "Ghép bảng gặp cùng một khoá ở nhiều dòng của một bảng. Bước có cài đặt cách so sánh cần mỗi khoá một lần ở bảng thứ hai; bước kiểu cũ cần ở cả hai bảng. Hãy bỏ trùng ở đó, hoặc đổi cài đặt của bước.",
         ),
         Failure::UnsupportedOption("encoding") => label(
             locale,

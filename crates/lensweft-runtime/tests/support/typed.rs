@@ -80,3 +80,35 @@ pub fn typed_filter(
         json!({"table":to}),
     ))
 }
+
+/// The names of a pair, how each side is read, and whether extra spaces count.
+pub type Pair<'a> = ([&'a str; 2], [Json; 2], bool);
+
+/// `columns` are those to add; none for all.
+pub fn typed_join(
+    node: &str,
+    tables: [&str; 2],
+    pairs: &[Pair<'_>],
+    [alone, several]: [&str; 2],
+    columns: Option<&[&str]>,
+    [to, unmatched]: [&str; 2],
+) -> Json {
+    let pairs: Vec<_> = pairs
+        .iter()
+        .map(|([left, right], compare, ignore_spaces)| {
+            json!({"left":plain(tables[0], left),"right":plain(tables[1], right),
+                "compare":{"left":compare[0],"right":compare[1],"ignore_spaces":ignore_spaces}})
+        })
+        .collect();
+    let columns = match columns {
+        Some(names) => names.iter().map(|name| plain(tables[1], name)).collect(),
+        None => json!("all"),
+    };
+    let options = json!({"pairs":pairs,"alone":alone,"several":several,"columns":columns});
+    version_2(step(
+        node,
+        "data.join",
+        json!({"left":from(tables[0]),"right":from(tables[1]),"options":literal("JSON", options)}),
+        json!({"table":to,"unmatched":unmatched}),
+    ))
+}

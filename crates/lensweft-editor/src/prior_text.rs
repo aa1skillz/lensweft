@@ -5,7 +5,7 @@ use super::{
     InsertionSlot, Node, Scalar, Scope, WorkflowDocument,
 };
 use lensweft_catalog::{
-    self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_TABLE_VERSION,
+    self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_JOIN_VERSION, TYPED_TABLE_VERSION,
 };
 use std::collections::HashSet;
 
@@ -598,7 +598,7 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             "table",
         )
         | ("data.filter" | "data.sort", TYPED_TABLE_VERSION, "table")
-        | ("data.join", 1, "left" | "right") => Some(Scalar::DataTable),
+        | ("data.join", 1 | TYPED_JOIN_VERSION, "left" | "right") => Some(Scalar::DataTable),
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
                 if operation.integer_input(key) {
@@ -649,7 +649,7 @@ pub(super) fn structured_producer_type(
         | ("data.filter" | "data.sort", TYPED_TABLE_VERSION, "table")
         | ("data.validate", 1, "valid" | "errors")
         | ("data.deduplicate", 1, "table" | "duplicates")
-        | ("data.join", 1, "table" | "unmatched") => Some(Scalar::DataTable),
+        | ("data.join", 1 | TYPED_JOIN_VERSION, "table" | "unmatched") => Some(Scalar::DataTable),
         _ if output_key == "result" => {
             crate::scalar_ops::ScalarOperation::from_identity(action, version).map(|operation| {
                 if operation.output_integer() {

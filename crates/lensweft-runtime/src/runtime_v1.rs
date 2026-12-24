@@ -170,7 +170,8 @@ pub enum Failure {
     ColumnCollision,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
-    /// A one-to-one Join found a key twice on one side.
+    /// A Join found a key twice: version 1 on any side, version 2 in the right
+    /// table where a row of the left one needs it.
     DuplicateKey,
     /// An authored business exception ended the workflow without outputs.
     BusinessException,
@@ -260,12 +261,22 @@ pub struct KeyCells {
     pub unfit: u64,
 }
 
+/// What a step tells about its work besides its results.
+#[derive(Default)]
+struct StepNotes {
+    /// One for each key or rule that compares typed values.
+    cells: Vec<KeyCells>,
+    /// `StepTable::right_alone`.
+    right_alone: Option<usize>,
+}
+
 /// The counts of one step, added up over all its rounds in a loop.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StepCells {
     pub node: Id,
     pub runs: usize,
-    /// One for each key or rule, in the order of the step.
+    /// One for each key or rule, in the order of the step. A Join has two for
+    /// each pair: the left and the right column.
     pub keys: Vec<KeyCells>,
 }
 
@@ -299,6 +310,9 @@ pub struct StepTable {
     /// The rows of each table that the step worked on, in the order of its
     /// inputs. Empty for a step that reads a file or a folder.
     pub source_rows: Vec<usize>,
+    /// Of a Join version 2: the rows of the right table without a partner. Its
+    /// second table has those of the left one.
+    pub right_alone: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -722,9 +736,9 @@ fn execute(
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
-                let mut cells = Vec::new();
+                let mut notes = StepNotes::default();
                 let (batch, bytes) = operation
-                    .evaluate(id, host, values, files, budget, &mut cells)
+                    .evaluate(id, host, values, files, budget, &mut notes)
                     .inspect_err(|error| {
                         if let Failure::File(error) = error {
                             trace.refused_file = operation
@@ -760,8 +774,8 @@ fn execute(
                 .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 trace.failed_step = None;
-                if !cells.is_empty() {
-                    StepCells::add(trace.cells, id, cells);
+                if !notes.cells.is_empty() {
+                    StepCells::add(trace.cells, id, notes.cells);
                 }
                 let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
@@ -773,6 +787,7 @@ fn execute(
                             rows: table.rows().len(),
                             columns: table.columns().len(),
                             source_rows: source_rows.clone(),
+                            right_alone: notes.right_alone,
                         });
                     }
                     values.insert(destination.clone(), value);

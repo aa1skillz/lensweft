@@ -14,7 +14,7 @@ use super::{
     text_compare::MemoryTextCompare,
     text_index::TextIndexV1,
     text_transform::TextTransform,
-    Budget, Columns, Failure, KeyCells, Value, MAX_LOG_ENTRY_BYTES,
+    Budget, Columns, Failure, StepNotes, Value, MAX_LOG_ENTRY_BYTES,
 };
 use crate::portable_date::{
     runtime_v1::{
@@ -551,7 +551,7 @@ impl<'a> Operation<'a> {
         values: &HashMap<Id, Value>,
         files: &dyn FileHost,
         budget: &Budget<'_>,
-        cells: &mut Vec<KeyCells>,
+        notes: &mut StepNotes,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let text_check = || budget.poll().map_err(TextError::Wait);
         let date_check = || budget.poll().map_err(DateError::Wait);
@@ -576,7 +576,7 @@ impl<'a> Operation<'a> {
                 };
                 return single(a.evaluate(read, files, budget)?);
             }
-            Self::Table(a) => return a.evaluate(host, values, cells, || budget.check()),
+            Self::Table(a) => return a.evaluate(host, values, notes, || budget.check()),
             Self::SetText(a) => Value::Text(a.evaluate(text_check)?),
             Self::ListText(a) => return single(a.evaluate(host, values, text_check)?),
             Self::Date(a, destination) => {
