@@ -295,7 +295,11 @@ impl Studio {
         let shape =
             |id: &'static str, name: &'static str, icon: Icon, selected: bool, enabled: bool| {
                 let ink = if selected { theme.ink } else { theme.muted };
-                let over = if selected { theme.workspace } else { theme.hover };
+                let over = if selected {
+                    theme.workspace
+                } else {
+                    theme.hover
+                };
                 button_base(theme, id)
                     .hover(move |d| d.bg(rgb(over)))
                     .debug_selector(move || id.into())
