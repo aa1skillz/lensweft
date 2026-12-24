@@ -312,35 +312,41 @@ mod tests {
                     );
                 }
             });
-            let heading = studio.read_with(test, |s, _| {
-                s.canvas_controls.borrow()["steps-heading-insert/outer/then/inner/else/~"]
-                    .bounds
-                    .get()
-            });
-            test.simulate_click(heading.center(), Default::default());
-            test.run_until_parked();
-            test.update(|w, c| {
-                w.simulate_next_frame(c);
-                w.draw(c).clear(c);
-            });
-            test.update(|w, c| {
-                let s = studio.read(c);
-                let d = s.document.editable().unwrap();
-                assert!(
-                    s.canvas_controls.borrow()["insert/outer/then/inner/else/~"]
-                        .focus
-                        .is_focused(w)
-                );
-                assert!(s.picker.is_none());
-                assert_eq!(
-                    (
-                        d.workflow_bytes(),
-                        d.editor().history_state(),
-                        d.selected.clone()
-                    ),
-                    before
-                );
-            });
+            // An empty branch asks for a step in words. Before the first step
+            // of the other branch, a line and a plus show where the focus is.
+            for (place, shown) in [
+                ("insert/outer/then/inner/else/~", 0),
+                ("insert/outer/then/inner/then/~", 1),
+            ] {
+                let heading = studio.read_with(test, |s, _| {
+                    s.canvas_controls.borrow()[&format!("steps-heading-{place}")]
+                        .bounds
+                        .get()
+                });
+                test.simulate_click(heading.center(), Default::default());
+                test.run_until_parked();
+                test.update(|w, c| {
+                    w.simulate_next_frame(c);
+                    super::super::steps_place::take_places();
+                    w.draw(c).clear(c);
+                });
+                let near = super::super::steps_place::take_places();
+                assert_eq!(near.iter().filter(|near| **near).count(), shown);
+                test.update(|w, c| {
+                    let s = studio.read(c);
+                    let d = s.document.editable().unwrap();
+                    assert!(s.canvas_controls.borrow()[place].focus.is_focused(w));
+                    assert!(s.picker.is_none());
+                    assert_eq!(
+                        (
+                            d.workflow_bytes(),
+                            d.editor().history_state(),
+                            d.selected.clone()
+                        ),
+                        before
+                    );
+                });
+            }
         }
     }
 

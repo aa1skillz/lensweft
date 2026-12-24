@@ -71,8 +71,9 @@ fn thin_place(focus: FocusHandle, lands: Lands, level: Indent, theme: Theme) -> 
             near.set(if cx.has_active_drag() {
                 lands
             } else {
-                hitbox.is_hovered(window)
-                    || (focus.is_focused(window) && window.last_input_was_keyboard())
+                // After a click on the heading of a branch too: that moves the
+                // focus to its first place, and Enter adds a step there.
+                hitbox.is_hovered(window) || focus.is_focused(window)
             });
             #[cfg(all(test, target_os = "linux", debug_assertions))]
             record(near.get());
