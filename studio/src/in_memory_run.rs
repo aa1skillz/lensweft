@@ -2553,12 +2553,10 @@ impl Studio {
                                     return;
                                 };
                                 match action {
-                                    result_export::Action::SaveOrCancel => s.save_result_or_cancel(
-                                        Arc::clone(&report),
-                                        page.output,
-                                        w,
-                                        c,
-                                    ),
+                                    result_export::Action::Save => {
+                                        s.save_result(Arc::clone(&report), page.output, w, c)
+                                    }
+                                    result_export::Action::Cancel => s.cancel_result_save(c),
                                     result_export::Action::Copy => {
                                         s.copy_result_page(table, &page, c)
                                     }
@@ -3014,6 +3012,7 @@ mod tests {
     include!("review3_run_test.rs");
     include!("review7_run_test.rs");
     include!("in_memory_run_reader_test.rs");
+    include!("result_export_mounted_test.rs");
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
 

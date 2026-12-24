@@ -9,7 +9,11 @@ use gpui::{
     Window, div, prelude::*,
 };
 use lensweft_publication::{Mode, PublicationError, publish};
-use lensweft_runtime::{csv::DataTable, runtime_v1::Value};
+use lensweft_runtime::{
+    csv::DataTable,
+    limits::MAX_TABLE_FILE_BYTES,
+    runtime_v1::{RunReport, Value},
+};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
@@ -18,7 +22,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
     time::SystemTime,
@@ -29,6 +33,7 @@ const COPY_LIMIT: usize = 256 * 1024;
 const WRITING: u8 = 0;
 const CANCELLED: u8 = 1;
 const PUBLISHING: u8 = 2;
+static PUBLICATION_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 pub(super) struct Cancellation(AtomicU8);
@@ -74,7 +79,8 @@ pub(super) struct Page {
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
-    SaveOrCancel,
+    Save,
+    Cancel,
     Copy,
 }
 
@@ -120,7 +126,11 @@ impl Toolbar {
                 label(locale, "Save as CSV…", "Lưu thành CSV…")
             },
             save,
-            Action::SaveOrCancel,
+            if self.busy {
+                Action::Cancel
+            } else {
+                Action::Save
+            },
         );
         div()
             .flex()
@@ -157,7 +167,7 @@ enum SaveError {
     Uncertain {
         path: PathBuf,
         error: io::Error,
-        formulas: usize,
+        stats: ExportStats,
     },
     Dialog(String),
     Cancelled,
@@ -244,11 +254,17 @@ fn file_version(path: &Path, cancel: &Cancellation) -> Result<Option<FileVersion
     }))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ExportStats {
+    formulas: usize,
+    bytes: u64,
+}
+
 fn save(
     table: &DataTable,
     destination: &Destination,
     cancel: &Cancellation,
-) -> Result<usize, SaveError> {
+) -> Result<ExportStats, SaveError> {
     save_with(
         destination,
         cancel,
@@ -262,10 +278,18 @@ fn save_with(
     cancel: &Cancellation,
     write: impl FnOnce(&mut File) -> io::Result<usize>,
     publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
-) -> Result<usize, SaveError> {
+) -> Result<ExportStats, SaveError> {
     cancel.check()?;
     let mut stage = NamedTempFile::new_in(destination.path.parent().expect("resolved path"))?;
     let formulas = write(stage.as_file_mut())?;
+    let stats = ExportStats {
+        formulas,
+        bytes: stage.as_file().metadata()?.len(),
+    };
+    let _guard = PUBLICATION_LOCK
+        .lock()
+        .map_err(|_| io::Error::other("CSV save lock poisoned"))?;
+    cancel.check()?;
     let mode = if let Some(previous) = &destination.previous {
         if file_version(&destination.path, cancel)?.as_ref() != Some(previous) {
             return Err(SaveError::Conflict);
@@ -287,10 +311,10 @@ fn save_with(
         PublicationError::VisibleDurabilityUncertain(error) => SaveError::Uncertain {
             path: destination.displayed.clone(),
             error,
-            formulas,
+            stats,
         },
     })?;
-    Ok(formulas)
+    Ok(stats)
 }
 
 fn formula_like(text: &str) -> bool {
@@ -372,6 +396,9 @@ impl Write for ClipboardBytes {
         if bytes.len() > COPY_LIMIT - self.0.len() {
             return Err(io::Error::from(io::ErrorKind::FileTooLarge));
         }
+        if bytes.contains(&0) {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
+        }
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -424,6 +451,20 @@ fn formula_notice(locale: Locale, count: usize) -> String {
     }
 }
 
+impl ExportStats {
+    fn notice(&self, locale: Locale) -> String {
+        let mut notice = formula_notice(locale, self.formulas);
+        if self.bytes > MAX_TABLE_FILE_BYTES as u64 {
+            notice.push_str(label(
+                locale,
+                " This file exceeds the 32 MiB limit of Read CSV.",
+                " Tệp này vượt giới hạn 32 MiB của bước Đọc CSV.",
+            ));
+        }
+        notice
+    }
+}
+
 fn io_reason(locale: Locale, error: &io::Error) -> String {
     use io::ErrorKind::*;
     let message = match error.kind() {
@@ -460,6 +501,13 @@ impl Studio {
                     false,
                 );
             }
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => self.set_notice(
+                Msg::Source(
+                    "This page contains a NUL character. Use Save as CSV to preserve it.",
+                    "Trang này chứa ký tự NUL. Dùng Lưu thành CSV để giữ nguyên ký tự đó.",
+                ),
+                true,
+            ),
             Err(_) => self.set_notice(
                 Msg::Source(
                     "This page exceeds 256 KiB. Use Save as CSV to keep the whole table.",
@@ -471,24 +519,26 @@ impl Studio {
         cx.notify();
     }
 
-    pub(super) fn save_result_or_cancel(
+    pub(super) fn cancel_result_save(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = &self.result_export.0
+            && cancel.transition(CANCELLED)
+        {
+            self.set_notice(
+                Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…"),
+                false,
+            );
+            cx.notify();
+        }
+    }
+
+    pub(super) fn save_result(
         &mut self,
-        report: Arc<lensweft_runtime::runtime_v1::RunReport>,
+        report: Arc<RunReport>,
         output: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(cancel) = &self.result_export.0 {
-            if cancel.transition(CANCELLED) {
-                self.set_notice(
-                    Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…"),
-                    false,
-                );
-                cx.notify();
-            }
-            return;
-        }
-        if self.file_busy {
+        if self.file_busy || self.result_export.0.is_some() {
             return;
         }
         let directory = self
@@ -548,8 +598,8 @@ impl Studio {
                         let Value::Table(table) = &report.outputs[output].1 else {
                             return Err(SaveError::Cancelled);
                         };
-                        let formulas = save(table, &destination, &worker_cancel)?;
-                        Ok((destination.displayed, formulas))
+                        let stats = save(table, &destination, &worker_cancel)?;
+                        Ok((destination.displayed, stats))
                     })
                     .await
             }
@@ -566,13 +616,13 @@ impl Studio {
         .detach();
     }
 
-    fn show_result_export(&mut self, result: Result<(PathBuf, usize), SaveError>) {
+    fn show_result_export(&mut self, result: Result<(PathBuf, ExportStats), SaveError>) {
         let l = self.locale;
         let reason = match result {
-            Ok((path, formulas)) => {
+            Ok((path, stats)) => {
                 let saved = label(l, "CSV saved to", "Đã lưu CSV vào");
                 self.set_status(
-                    format!("{saved} {}.{}", path.display(), formula_notice(l, formulas)),
+                    format!("{saved} {}.{}", path.display(), stats.notice(l)),
                     false,
                 );
                 return;
@@ -585,22 +635,14 @@ impl Studio {
                 self.set_notice(Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."), false);
                 return;
             }
-            Err(SaveError::Uncertain {
-                path,
-                error,
-                formulas,
-            }) => {
+            Err(SaveError::Uncertain { path, error, stats }) => {
                 let message = label(
                     l,
                     "CSV is visible, but durability could not be confirmed.",
                     "Tệp CSV đã xuất hiện, nhưng chưa xác nhận được lưu bền vững.",
                 );
                 self.set_status(
-                    format!(
-                        "{message} {} ({error}).{}",
-                        path.display(),
-                        formula_notice(l, formulas)
-                    ),
+                    format!("{message} {} ({error}).{}", path.display(), stats.notice(l)),
                     true,
                 );
                 return;

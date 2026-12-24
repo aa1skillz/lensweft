@@ -225,7 +225,7 @@ fn staged_save_replaces_only_the_confirmed_file_version() {
 
     let cancel = Cancellation::default();
     let occupied = Destination::inspect(path.clone(), &cancel).unwrap();
-    assert_eq!(save(&table, &occupied, &cancel).unwrap(), 0);
+    assert_eq!(save(&table, &occupied, &cancel).unwrap().formulas, 0);
     assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfh\r\nx\r\n");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -335,8 +335,51 @@ fn uncertain_durability_reports_the_visible_path_and_formula_count() {
         },
     );
     assert!(
-        matches!(result, Err(SaveError::Uncertain { path: visible, formulas: 1, .. }) if visible == path)
+        matches!(result, Err(SaveError::Uncertain { path: visible, stats: ExportStats { formulas: 1, .. }, .. }) if visible == path)
     );
     assert!(!cancel.transition(CANCELLED));
     assert_eq!(fs::read(path).unwrap(), b"\xef\xbb\xbfh\r\n=1+2\r\n");
+}
+
+#[test]
+fn csv_streams_a_two_million_cell_table_through_a_small_buffer() {
+    let columns = 200;
+    let rows = lensweft_runtime::limits::MAX_TABLE_CELLS / columns - 1;
+    let mut source = (0..columns)
+        .map(|col| format!("column_{col}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    source.push('\n');
+    for _ in 0..rows - 1 {
+        source.push_str(&"x,".repeat(columns - 1));
+        source.push_str("z\n");
+    }
+    source.push_str(&"x,".repeat(columns - 1));
+    source.push_str("=1+2\n");
+    let table = read_table(source.as_bytes());
+    drop(source);
+    assert_eq!(table.rows().len(), rows);
+
+    #[derive(Default)]
+    struct SmallWrites(usize);
+    impl Write for SmallWrites {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(bytes.len() <= 4096);
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut out = SmallWrites::default();
+    let formulas = write_csv(
+        &table,
+        BufWriter::with_capacity(4096, &mut out),
+        &Cancellation::default(),
+    )
+    .unwrap();
+    assert!(out.0 > 4_000_000);
+    assert_eq!(formulas, 1);
 }
