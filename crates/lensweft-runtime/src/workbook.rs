@@ -380,11 +380,18 @@ impl Grid {
     }
 
     /// Of two texts for one cell, the last counts.
-    fn settle(&mut self) {
+    fn settle(&mut self, check: &Check<'_>) -> Result<(), ReadError> {
         if self.cells.is_sorted_by(|a, b| a.0 < b.0) {
-            return;
+            return Ok(());
         }
+        // The sort of all finds parts that are in order, and only merges them.
+        for part in self.cells.chunks_mut(MAX_TABLE_CELLS / 8) {
+            check()?;
+            part.sort_by_key(|cell| cell.0);
+        }
+        check()?;
         self.cells.sort_by_key(|cell| cell.0);
+        check()?;
         let mut last = std::mem::take(&mut self.cells);
         last.reverse();
         last.dedup_by_key(|cell| cell.0);
@@ -398,12 +405,13 @@ impl Grid {
             let (row, column, length) = (*row, *column, text.len());
             self.measure((row, column), length);
         }
+        Ok(())
     }
 
     /// Blank rows after the last value are not part of the table. Blank cells
     /// between values are empty text.
     fn table(mut self, check: &Check<'_>) -> Result<DataTable, ReadError> {
-        self.settle();
+        self.settle(check)?;
         self.cells.retain(|cell| !cell.1.is_empty());
         let (Some((first, last)), Some(columns)) = (self.rows, self.columns) else {
             return Err(ReadError::InvalidHeader);
