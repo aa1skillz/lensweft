@@ -358,7 +358,7 @@ fn a_saved_path_is_browsed_and_a_variable_has_no_dialog(app: &mut TestAppContext
         frame(cx);
     }
     let before = snapshot(&studio, cx);
-    studio.update_in(cx, |s, w, c| w.focus(&s.edit_all_focus.clone(), c));
+    studio.update_in(cx, |s, w, c| s.focus_all_fields(w, c));
     frame(cx);
     cx.simulate_keystrokes("enter");
     frame(cx);
@@ -377,7 +377,7 @@ fn a_saved_path_is_browsed_and_a_variable_has_no_dialog(app: &mut TestAppContext
     expected["body"][0]["inputs"]["path"] = lit("FilePath", "/new/note.txt");
     assert_eq!((saved, depth), (expected, before.1 + 1));
 
-    studio.update_in(cx, |s, w, c| w.focus(&s.edit_all_focus.clone(), c));
+    studio.update_in(cx, |s, w, c| s.focus_all_fields(w, c));
     frame(cx);
     cx.simulate_keystrokes("enter");
     frame(cx);

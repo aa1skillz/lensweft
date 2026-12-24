@@ -511,6 +511,23 @@ fn log_message_field(entry: &Entry) -> Option<&'static Field> {
         .flatten()
 }
 
+/// What Properties calls a field of the selected step.
+pub(super) fn step_field_name(draft: &Draft, index: usize, locale: Locale) -> Option<&'static str> {
+    let Node::Action { action, .. } = draft.selected_node()? else {
+        return None;
+    };
+    let field = binding_entry(action)?.fields().nth(index)?;
+    Some(field_anatomy::caption(field, label(field, locale), locale))
+}
+
+pub(super) fn step_position(draft: &Draft, step: &Id) -> Option<usize> {
+    prior_text_picker::position(draft, step)
+}
+
+pub(super) fn all_fields_entry(draft: &Draft) -> Option<&'static Entry> {
+    saved_all::editable(draft)
+}
+
 fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
     if saved_file_write_text_path::output_field_for_entry(entry)
         .is_some_and(|output| std::ptr::eq(output, field))
@@ -810,25 +827,18 @@ fn support_details(draft: &Draft, locale: Locale) -> Option<[(&'static str, Stri
     ])
 }
 
-/// Exact read-only presentation receipt. Never grants any execution or authoring.
-pub(super) struct SupportDisclosure {
-    focus: FocusHandle,
-    anchor: gpui::ScrollAnchor,
-    open: Option<(Rc<DraftPin>, Id)>,
+pub(super) const ABOUT_ACTION: Msg = Msg::Source("About this action", "Về hành động này");
+
+/// There is something to say about the action of the selected step.
+pub(super) fn describes_action(draft: &Draft) -> bool {
+    support_details(draft, Locale::En).is_some()
 }
 
-impl SupportDisclosure {
-    pub(super) fn new(cx: &mut Context<Studio>, scroll: ScrollHandle) -> Self {
-        Self {
-            focus: cx.focus_handle().tab_stop(true),
-            anchor: gpui::ScrollAnchor::for_handle(scroll),
-            open: None,
-        }
-    }
-}
+/// Which step shows what its action does. Never grants any execution or authoring.
+pub(super) type StepDetails = Option<(Rc<DraftPin>, Id)>;
 
 impl Studio {
-    fn properties_support_available(&self, window: &Window, cx: &App) -> bool {
+    fn step_details_available(&self, window: &Window, cx: &App) -> bool {
         !self.blocked(cx)
             && self.show_panel(Panel::Properties, window)
             && self.binding_lens.is_none()
@@ -838,172 +848,105 @@ impl Studio {
             && self.live_presentation.is_none()
     }
 
-    fn properties_support_matches(&self, pin: &DraftPin, node: &Id) -> bool {
-        pin.matches(self)
-            && self.document.editable().is_some_and(|draft| {
-                draft.selected.as_ref() == Some(node)
-                    && matches!(draft.selected_node(), Some(Node::Action { .. }))
-            })
+    pub(super) fn step_details_open(&self) -> bool {
+        self.step_details.as_ref().is_some_and(|(pin, node)| {
+            pin.matches(self)
+                && self.document.editable().is_some_and(|draft| {
+                    draft.selected.as_ref() == Some(node)
+                        && matches!(draft.selected_node(), Some(Node::Action { .. }))
+                })
+        })
     }
 
-    pub(super) fn reconcile_properties_support(&mut self, window: &Window, cx: &App) {
-        if self
-            .properties_support
-            .open
-            .as_ref()
-            .is_some_and(|(pin, node)| {
-                !self.properties_support_available(window, cx)
-                    || !self.properties_support_matches(pin, node)
-            })
+    pub(super) fn reconcile_step_details(&mut self, window: &Window, cx: &App) {
+        // Its own menu lies over it for a moment.
+        let menu = self.menu == Some(Menu::Step);
+        if self.step_details.is_some()
+            && !(self.step_details_open() && (menu || self.step_details_available(window, cx)))
         {
-            self.properties_support.open = None;
+            self.step_details = None;
         }
     }
 
-    pub(super) fn reveal_properties_support(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.properties_support_available(window, cx)
-            && self.properties_support.focus.is_focused(window)
-            && self.properties_support.focus.is_rendered(window)
-        {
-            self.properties_support.anchor.scroll_to(window, cx);
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
+    pub(super) fn close_step_details(&mut self, cx: &mut Context<Self>) -> bool {
+        let closed = self.step_details.take().is_some();
+        if closed {
+            cx.notify();
         }
+        closed
     }
 
-    fn toggle_properties_support(
-        &mut self,
-        pin: &Rc<DraftPin>,
-        node: &Id,
-        allow_open: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !window.is_window_active()
-            || !self.properties_support_available(window, cx)
-            || !self.properties_support.focus.is_rendered(window)
-            || !self.properties_support_matches(pin, node)
-        {
+    pub(super) fn toggle_step_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.step_details_available(window, cx) || self.close_step_details(cx) {
             return;
         }
-        if self
-            .properties_support
-            .open
-            .as_ref()
-            .is_some_and(|(open, selected)| {
-                selected == node && self.properties_support_matches(open, selected)
-            })
+        if let Some(draft) = self.document.editable()
+            && let Some(node) = draft.selected.clone()
+            && describes_action(draft)
         {
-            self.properties_support.open = None;
-        } else if allow_open {
-            self.properties_support.open = Some((pin.clone(), node.clone()));
-        } else {
-            return;
+            let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
+            self.step_details = Some((pin, node));
+            cx.notify();
         }
-        window.focus(&self.properties_support.focus, cx);
-        self.reveal_properties_support(window, cx);
-        cx.notify();
     }
 
-    pub(super) fn properties_support_disclosure(
-        &self,
-        draft: &Draft,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Option<Div> {
-        let node = draft.selected.clone()?;
-        support_details(draft, self.locale)?;
-        let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
-        let expanded = self
-            .properties_support
-            .open
-            .as_ref()
-            .is_some_and(|(open, selected)| {
-                selected == &node && self.properties_support_matches(open, selected)
-            });
-        let caption = self
-            .locale
-            .label(Msg::Source("About this action", "Về hành động này"));
-        let keyboard_pin = pin.clone();
-        let keyboard_node = node.clone();
-        let dismiss_pin = pin.clone();
-        let dismiss_node = node.clone();
-        let mut group = div()
+    /// Under the name of the step, while asked for.
+    fn step_details(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Option<Div> {
+        if !self.step_details_open() {
+            return None;
+        }
+        let close = self.locale.label(Msg::Source("Close", "Đóng"));
+        let mut details = div()
+            .debug_selector(|| "step-details".into())
             .flex()
             .flex_col()
             .gap_1()
-            .pt_2()
-            .border_t_1()
+            .min_w_0()
+            .pb_2()
+            .border_b_1()
             .border_color(rgb(theme.border))
             .child(
-                self.follow_inline_press(
-                    button(theme, "ea-support-disclosure")
-                        .debug_selector(|| "ea-support-disclosure".into())
-                        .track_focus(&self.properties_support.focus)
-                        .anchor_scroll(Some(self.properties_support.anchor.clone()))
-                        .w_full()
-                        .min_w_0()
-                        .px_2()
-                        .key_context("ActivateChoice")
-                        .aria_label(caption)
-                        .aria_expanded(expanded)
-                        .child(div().flex_1().min_w_0().truncate().child(caption))
-                        .child(if expanded { Icon::Down } else { Icon::Right }.glyph(theme.muted))
-                        .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                            if this.properties_support.focus.is_focused(w) {
-                                this.toggle_properties_support(
-                                    &keyboard_pin,
-                                    &keyboard_node,
-                                    true,
-                                    w,
-                                    c,
-                                );
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, event, w, c| {
-                            if !this.press_followed(event) {
-                                this.toggle_properties_support(&pin, &node, true, w, c);
-                            }
-                        }))
-                        .on_action(cx.listener(move |this, _: &Dismiss, w, c| {
-                            if this.properties_support.focus.is_focused(w)
-                                && this.properties_support.open.is_some()
-                            {
-                                this.toggle_properties_support(
-                                    &dismiss_pin,
-                                    &dismiss_node,
-                                    false,
-                                    w,
-                                    c,
-                                );
-                                c.stop_propagation();
-                            }
-                        })),
-                    |this, w, c| {
-                        if let Some(draft) = this.document.editable()
-                            && let Some(node) = draft.selected.clone()
-                        {
-                            let pin = Rc::new(DraftPin::for_draft(&this.document_session, draft));
-                            this.toggle_properties_support(&pin, &node, true, w, c);
-                        }
-                    },
-                    cx,
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(self.locale.label(ABOUT_ACTION)),
+                    )
+                    .child(
+                        // Escape on the button of the menu does the same.
+                        button(theme, "step-details-close")
+                            .debug_selector(|| "step-details-close".into())
+                            .size(px(28.))
+                            .p_0()
+                            .justify_center()
+                            .aria_label(close)
+                            .child(Icon::Close.glyph(theme.muted).size(px(14.)))
+                            .on_click(cx.listener(|this, _, w, c| {
+                                if this.close_step_details(c) {
+                                    w.focus(&this.properties_menu, c);
+                                }
+                            })),
+                    ),
             );
-        if expanded {
-            for (axis, text) in support_details(draft, self.locale)? {
-                group = group.child(
-                    div()
-                        .id(axis)
-                        .debug_selector(move || format!("ea-support-{axis}"))
-                        .role(Role::Label)
-                        .aria_label(text.clone())
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(text),
-                );
-            }
+        for (axis, text) in support_details(draft, self.locale)? {
+            details = details.child(
+                div()
+                    .id(axis)
+                    .debug_selector(move || format!("ea-support-{axis}"))
+                    .role(Role::Label)
+                    .aria_label(text.clone())
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(rgb(theme.muted))
+                    .child(text),
+            );
         }
-        Some(group)
+        Some(details)
     }
 }
 
@@ -1610,6 +1553,22 @@ fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String
         Some(scope) => format!("{name} · {choice} · {scope}"),
         None => format!("{name} · {choice}"),
     }
+}
+
+/// What the variable in this field holds.
+fn bound_type(
+    bindings: &Bindings,
+    field: &Field,
+    variables: &[Variable],
+) -> Option<lensweft_editor::Scalar> {
+    let id = match field.role {
+        FieldRole::Output => bindings.outputs.get(field.key)?,
+        _ => match bindings.inputs.get(field.key)? {
+            Input::Variable(id) => id,
+            _ => return None,
+        },
+    };
+    Some(variables.iter().find(|variable| variable.id == *id)?.ty)
 }
 
 fn binding_display(
@@ -10225,41 +10184,14 @@ impl Studio {
         body.children(form.batch_preview(self, locale, theme, cx))
     }
 
-    fn edit_all_button(
-        &self,
+    pub(super) fn edit_every_field(
+        &mut self,
         entry: &'static Entry,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let locale = self.locale;
-        let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-            this.edit_fields(entry, FormMode::All, this.edit_all_focus.clone(), w, c);
-        };
-        let title = locale.label(Msg::FormEditAllMenu);
-        let bounds = Rc::clone(&self.edit_all_bounds);
-        let control = button(theme, "edit-all-fields")
-            .debug_selector(|| "edit-all-fields".into())
-            .bg(rgb(theme.panel))
-            .border_color(rgb(theme.border))
-            .px_2()
-            .child(Icon::Properties.glyph(theme.accent))
-            .track_focus(&self.edit_all_focus)
-            .relative()
-            .child(
-                canvas(
-                    // The absolute child measures the padding box, inside the 1 DIP border.
-                    move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .key_context("ActivateChoice")
-            .aria_label(title)
-            .child(title)
-            .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
-            .on_click(cx.listener(move |this, _, w, c| open(this, w, c)));
-        self.follow_inline_press(control, open, cx)
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_fields(entry, FormMode::All, restore, window, cx);
     }
 
     fn step_header(
@@ -10299,7 +10231,8 @@ impl Studio {
         .render()
     }
 
-    /// The name of any saved step the library knows, and whether it can run.
+    /// The name of any saved step the library knows, what else it offers, and
+    /// a word only when this version cannot run it.
     pub(super) fn step_heading(
         &self,
         draft: &Draft,
@@ -10307,29 +10240,96 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
+        self.step_heading_with(draft, self.step_header(draft, entry, theme, cx), theme, cx)
+    }
+
+    pub(super) fn step_heading_with(
+        &self,
+        draft: &Draft,
+        header: impl IntoElement,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let support = draft
+            .selected_node()
+            .map(|node| library::RunSupport::of_node(draft.document(), node))
+            .filter(|support| !support.runs());
         div()
             .flex()
             .flex_col()
             .gap_2()
             .min_w_0()
-            .child(self.step_header(draft, entry, theme, cx))
             .child(
-                draft
-                    .selected_node()
-                    .map_or_else(
-                        || library::RunSupport::of(entry),
-                        |node| library::RunSupport::of_node(draft.document(), node),
-                    )
-                    .line(theme, self.locale),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().flex_1().min_w_0().child(header))
+                    .children(self.step_menu_button(draft, theme, cx)),
             )
+            .children(support.map(|support| support.line(theme, self.locale)))
+            .children(self.step_details(draft, theme, cx))
     }
 
+    /// Puts a variable in the place of the words of a message.
     pub(super) fn log_source_button(
         &self,
         draft: &Draft,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
+        let (choose, caption) =
+            self.choose_log_source(button(theme, "log-message-source"), draft, cx)?;
+        Some(
+            choose
+                .size(px(28.))
+                .p_0()
+                .justify_center()
+                .aria_label(caption)
+                .tooltip(super::commands::tip(theme, caption))
+                .child(Icon::Variable.glyph(theme.muted)),
+        )
+    }
+
+    /// The field of a message that a variable holds.
+    pub(super) fn log_source_field(
+        &self,
+        draft: &Draft,
+        variable: Option<&Variable>,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let (choose, caption) = self.choose_log_source(
+            field_anatomy::named_property_control(theme, "log-message-source"),
+            draft,
+            cx,
+        )?;
+        let name = variable.map_or_else(
+            || self.locale.label(Msg::BindingUnavailable).to_owned(),
+            |variable| variable_label(variable, &name_counts(draft.document().variables())),
+        );
+        Some(
+            choose
+                .w_full()
+                .min_w_0()
+                .px_2()
+                .aria_label(format!("{caption}: {name}"))
+                .child(field_anatomy::held(
+                    name,
+                    variable.map(|variable| variable.ty),
+                    theme,
+                ))
+                .child(field_anatomy::value_mark(true, theme)),
+        )
+    }
+
+    fn choose_log_source(
+        &self,
+        control: Stateful<Div>,
+        draft: &Draft,
+        cx: &Context<Self>,
+    ) -> Option<(Stateful<Div>, &'static str)> {
         let target = draft.binding_target()?;
         let field = log_message_field(&crate::catalog::LOG)?;
         let selected = draft.selected_node()?;
@@ -10364,17 +10364,18 @@ impl Studio {
             }
         };
         let activate = open.clone();
-        Some(
-            button(theme, "log-message-source")
+        Some((
+            control
                 .debug_selector(|| "log-message-source".into())
                 .track_focus(&focus)
                 .key_context("ActivateChoice")
-                .aria_label(caption)
-                .px_2()
-                .child(caption)
                 .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| activate(this, w, c)))
-                .on_click(cx.listener(move |this, _, w, c| open(this, w, c))),
-        )
+                .on_click(cx.listener(move |this, _, w, c| {
+                    c.stop_propagation();
+                    open(this, w, c);
+                })),
+            caption,
+        ))
     }
 
     pub(super) fn binding_properties(
@@ -10450,14 +10451,15 @@ impl Studio {
                 && (bindings.outputs.contains_key(field.key) && field.role == FieldRole::Output
                     || field.role == FieldRole::Input
                         && matches!(bindings.inputs.get(field.key), Some(Input::Variable(_))));
-            // Bound declarations can wrap in the fixed-width Inspector. Keep
-            // literal/path values on the previous exactly single-line surface.
-            let value_label = div()
-                .flex_1()
-                .min_w_0()
-                .when(bound_caption, |label| label.line_clamp(2))
-                .when(!bound_caption, |label| label.truncate())
-                .child(visible);
+            let holds = bound_caption
+                .then(|| bound_type(bindings, field, draft.document().variables()))
+                .flatten();
+            let visible = if bound_caption {
+                field_anatomy::bare(&visible).to_owned()
+            } else {
+                visible
+            };
+            let value_label = field_anatomy::held(visible, holds, theme);
             // The extra visible text is only the already-admitted declaration
             // caption and scope, never a literal, path or inspected value.
             let value_label =
@@ -10495,7 +10497,7 @@ impl Studio {
                     c,
                 );
             };
-            let mut field_row = field_anatomy::row()
+            let field_row = field_anatomy::row()
                 .debug_selector(move || format!("r4-property-row-{i}"))
                 .child(field_anatomy::property_heading(
                     i,
@@ -10530,13 +10532,6 @@ impl Studio {
                                     .debug_selector(move || format!("file-edit-{i}"))
                                     .w_full()
                                     .min_w_0()
-                                    .when(bound_caption, |row| {
-                                        row.h_auto()
-                                            .min_h(px(metrics::BUTTON))
-                                            .py_1()
-                                            .bg(rgb(theme.selection))
-                                            .child(Icon::Variable.glyph(theme.accent).flex_none())
-                                    })
                                     .when(unavailable, |row| {
                                         row.border_color(rgb(theme.danger))
                                             .child(Icon::Warning.glyph(theme.danger).flex_none())
@@ -10566,32 +10561,14 @@ impl Studio {
                         )
                         .into_any_element(),
                 });
-            if let Some(hint) = relationship {
-                field_row = field_row.child(
-                    div()
-                        .debug_selector(move || format!("r4-property-field-scope-{i}"))
-                        .flex()
-                        .items_start()
-                        .gap_1()
-                        .min_w_0()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(div().flex_1().min_w_0().child(hint)),
-                );
-            }
-            panel = panel.child(field_row);
+            panel = panel
+                .child(field_row)
+                .children(self.declaration_return_button(draft, entry, i, theme, cx));
         }
-        panel = panel.child(self.edit_all_button(entry, theme, cx));
         #[cfg(all(test, target_os = "linux"))]
         if draft.step.is_some() {
             return panel;
         }
-        // Keep the existing field/Edit All traversal before optional inspection.
-        panel = panel.children(entry.fields().enumerate().filter_map(|(i, field)| {
-            let name = field_anatomy::caption(field, label(field, locale), locale);
-            self.binding_lens_button(draft, entry, i, name, theme, cx)
-        }));
-        panel = panel.children(self.properties_support_disclosure(draft, theme, cx));
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
             panel.child(csv_preview_view::panel(
                 draft,

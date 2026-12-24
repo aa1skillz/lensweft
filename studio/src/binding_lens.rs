@@ -224,7 +224,6 @@ struct FieldScopeOccurrences {
 
 #[derive(Clone)]
 struct FieldVisit {
-    opener: usize,
     expanded: bool,
     // This scope's current occurrence is Panel::selected. Pair navigation
     // also parks the counterpart and the two occurrences from its other scope.
@@ -238,7 +237,6 @@ struct FieldVisit {
 impl FieldVisit {
     fn on_scope_change(&self, lens: &Lens, selected: usize, paired: bool) -> Self {
         Self {
-            opener: self.opener,
             expanded: self.expanded,
             find_origin_branch: None,
             counterpart: paired
@@ -396,12 +394,14 @@ impl DeclarationReturn {
     }
 }
 
+/// Fields of one step that Properties can point the keyboard at.
+const FIELDS: usize = 5;
+
 // Properties content is nested under a single scroll child, so the field and
 // its separate inspection control need their own anchors on narrow drawers.
 pub(super) struct Anchors {
     pub(super) scroll: ScrollHandle,
-    pub(super) fields: [ScrollAnchor; 5],
-    triggers: [ScrollAnchor; 5],
+    pub(super) fields: [ScrollAnchor; FIELDS],
     declaration_return: RefCell<Option<DeclarationReturn>>,
     use_return: RefCell<Option<UseReturn>>,
 }
@@ -411,12 +411,18 @@ impl Anchors {
         let scroll = ScrollHandle::new();
         Self {
             fields: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll.clone())),
-            triggers: std::array::from_fn(|_| ScrollAnchor::for_handle(scroll.clone())),
             declaration_return: RefCell::new(None),
             use_return: RefCell::new(None),
             scroll,
         }
     }
+}
+
+pub(super) const WHERE_USED: Msg = Msg::Source("Where used", "Nơi sử dụng");
+
+/// The fields of the selected step that hold a variable.
+pub(super) fn fields_with_uses(draft: &Draft) -> impl Iterator<Item = usize> + use<'_> {
+    (0..FIELDS).filter(|field| inspectable_variable(draft, *field).is_some())
 }
 
 impl Studio {
@@ -429,12 +435,7 @@ impl Studio {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
             return;
         }
-        for (handle, anchor) in self
-            .file_focus
-            .iter()
-            .zip(&self.binding_scroll.fields)
-            .chain(self.lens_focus.iter().zip(&self.binding_scroll.triggers))
-        {
+        for (handle, anchor) in self.file_focus.iter().zip(&self.binding_scroll.fields) {
             if handle.is_focused(window) {
                 anchor.scroll_to(window, cx);
                 cx.on_next_frame(window, |_, _, cx| cx.notify());
@@ -443,81 +444,23 @@ impl Studio {
         }
     }
 
-    pub(super) fn binding_lens_button(
-        &self,
-        draft: &Draft,
-        entry: &'static Entry,
-        i: usize,
-        field_label: &'static str,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        let back = self.declaration_return_button(draft, entry, i, theme, cx);
-        let variable = inspectable_variable(draft, i)?.id.clone();
-        let workflow = draft.document().id().clone();
-        let revision = draft.document().revision();
-        let source = draft.selected.clone()?;
-        let pin = Rc::new(DraftPin::current(self)?);
-        let label = format!(
-            "{} · {field_label}",
-            self.locale.label(Msg::Source("Where used", "Nơi sử dụng"))
-        );
-        let open = move |this: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
-            if !pin.matches(this)
-                || this.blocked(c)
-                || this.binding_lens.is_some()
-                || this.variables.is_some()
-                || this.test_panel.is_some()
-            {
-                return;
-            }
-            let Some(draft) = this.document.editable() else {
-                return;
-            };
-            let Some(Node::Action { action, .. }) = draft.selected_node() else {
-                return;
-            };
-            if action.id() != entry.id || action.version() != entry.version {
-                return;
-            }
-            let Some(lens) = inspect(draft, i) else {
-                return;
-            };
-            if lens.workflow != workflow
-                || lens.revision != revision
-                || draft.selected.as_ref() != Some(&source)
-                || lens.variable.id != variable
-                || lens.uses.is_empty()
-            {
-                return;
-            }
-
-            this.show_binding_lens(lens, w, c);
-        };
-        let click = open.clone();
-        let lens = button(theme, ("binding-lens", i))
-            .debug_selector(move || format!("binding-lens-{i}"))
-            .track_focus(&self.lens_focus[i])
-            .anchor_scroll(Some(self.binding_scroll.triggers[i].clone()))
-            .key_context("ActivateChoice")
-            .aria_label(label.clone())
-            .px_2()
-            .text_color(rgb(theme.accent))
-            .child(div().min_w_0().truncate().child(label))
-            .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| open(this, w, c)))
-            .on_click(cx.listener(move |this, _, w, c| click(this, w, c)));
-        Some(if let Some(back) = back {
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .gap_1()
-                .child(lens)
-                .child(back)
-                .into_any_element()
-        } else {
-            lens.into_any_element()
-        })
+    /// Where the variable in a field of the selected step is used.
+    pub(super) fn show_where_used(&mut self, field: usize, w: &mut Window, c: &mut Context<Self>) {
+        if self.blocked(c)
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.test_panel.is_some()
+        {
+            return;
+        }
+        if let Some(lens) = self
+            .document
+            .editable()
+            .and_then(|draft| inspect(draft, field))
+            .filter(|lens| !lens.uses.is_empty())
+        {
+            self.show_binding_lens(lens, w, c);
+        }
     }
 
     pub(super) fn prune_authored_use_return(&mut self) {
@@ -627,7 +570,7 @@ impl Studio {
         self.show_binding_lens_at(lens, offer.row, Some(offer.visit), w, c);
     }
 
-    fn declaration_return_button(
+    pub(super) fn declaration_return_button(
         &self,
         draft: &Draft,
         entry: &'static Entry,
@@ -776,8 +719,7 @@ impl Studio {
         let focus = rows.get(selected).cloned().unwrap_or_else(|| close.clone());
         w.focus(&focus, c);
         let field_visit = match &lens.origin {
-            Origin::Field { index, .. } => Some(visit.unwrap_or(FieldVisit {
-                opener: *index,
+            Origin::Field { .. } => Some(visit.unwrap_or(FieldVisit {
                 expanded: false,
                 find_origin_branch: None,
                 counterpart: None,
@@ -924,10 +866,9 @@ impl Studio {
         .then(|| DraftPin::current(self))
         .flatten();
         if current && let Some(draft) = self.document.editable_mut() {
-            if let Some(visit) = &panel.field_visit
-                && let Some(opener) = self.lens_focus.get(visit.opener)
-            {
-                focus = opener.clone();
+            if panel.field_visit.is_some() {
+                // The menu that asked is gone. Its button stays.
+                focus = self.properties_menu.clone();
             }
             if let Some(i) = row
                 && let Some(current) = (match &panel.lens.origin {
@@ -1019,6 +960,7 @@ impl Studio {
         // The workbench is absent from the dispatch tree until the next frame.
         c.on_next_frame(w, move |this, w, c| {
             this.reveal_binding(w, c);
+            this.reveal_step_menu_button(w, c);
             c.on_next_frame(w, move |this, w, c| {
                 if focus.is_focused(w) && !focus.is_rendered(w) {
                     w.focus(&this.focus, c);
@@ -1943,7 +1885,6 @@ impl Studio {
             return;
         };
         let visit = FieldVisit {
-            opener: visit.opener,
             expanded: visit.expanded,
             find_origin_branch: None,
             counterpart: Some(leaving),
@@ -3686,7 +3627,7 @@ mod use_table_tests {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 s.document.editable().unwrap().workflow_bytes()
             });
@@ -3806,7 +3747,7 @@ mod use_table_tests {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 s.document.editable().unwrap().workflow_bytes()
             });
@@ -4239,7 +4180,7 @@ mod use_table_tests {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
                 app.notify();
                 snapshot(s)
@@ -4790,7 +4731,7 @@ mod use_table_tests {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.write_to_clipboard(ClipboardItem::new_string("unchanged".into()));
                 app.notify();
                 unchanged(s)
@@ -5394,7 +5335,7 @@ mod lens_branch_scope_test {
                 if !s.show_panel(super::super::Panel::Properties, w) {
                     s.workbench.drawer = Some(Side::Right);
                 }
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 let draft = s.document.editable().unwrap();
                 (
@@ -5538,7 +5479,7 @@ mod lens_branch_scope_test {
                 if !s.show_panel(super::super::Panel::Properties, w) {
                     s.workbench.drawer = Some(Side::Right);
                 }
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 let draft = s.document.editable().unwrap();
                 (draft.workflow_bytes(), draft.editor().history_state())
@@ -5616,12 +5557,13 @@ mod lens_branch_scope_test {
             cx.update(|w, app| {
                 let s = studio.read(app);
                 let draft = s.document.editable().unwrap();
-                assert!(s.binding_lens.is_none() && s.lens_focus[0].is_focused(w));
+                assert!(s.binding_lens.is_none() && s.properties_menu.is_focused(w));
                 assert_eq!(draft.selected.as_ref().map(Id::as_str), Some("origin"));
                 assert_eq!(draft.workflow_bytes(), wire);
                 assert_eq!(draft.editor().history_state(), history);
                 assert_eq!(draft.editor().undo_depth(), 0);
             });
+            studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
             cx.simulate_keystrokes("enter");
             settle(cx);
             studio.read_with(cx, |s, _| {
@@ -5648,7 +5590,7 @@ mod lens_branch_scope_test {
             if !s.show_panel(super::super::Panel::Properties, w) {
                 s.workbench.drawer = Some(Side::Right);
             }
-            w.focus(&s.lens_focus[0], app);
+            s.focus_where_used(0, w, app);
             app.notify();
         };
         let snapshot = |s: &Studio| {
@@ -5760,9 +5702,10 @@ mod lens_branch_scope_test {
             cx.update(|w, app| {
                 let s = studio.read(app);
                 assert!(s.binding_lens.is_none());
-                assert!(s.lens_focus[0].is_focused(w));
+                assert!(s.properties_menu.is_focused(w));
                 assert_eq!(snapshot(s), original);
             });
+            studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
             cx.simulate_keystrokes("enter");
             settle(cx);
             expect(cx, "source", false, 0, 0, "main_0", false);
@@ -5780,6 +5723,7 @@ mod lens_branch_scope_test {
             settle(cx);
             studio.update_in(cx, |s, w, app| open_fixture(s, w, app));
             settle(cx);
+            studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
             cx.simulate_keystrokes("enter");
             settle(cx);
             studio.update_in(cx, |s, w, app| {
@@ -5813,7 +5757,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 s.document.editable().unwrap().workflow_bytes()
             });
@@ -5878,7 +5822,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 s.document.editable().unwrap().workflow_bytes()
             });
@@ -6001,7 +5945,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 s.document.editable().unwrap().workflow_bytes()
             });
@@ -6181,7 +6125,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 (query, snapshot(s))
             });
@@ -6332,7 +6276,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 (crate::catalog::fold_search(label), snapshot(s))
             });
@@ -6466,7 +6410,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 s.document.editable().unwrap().workflow_bytes()
             });
@@ -6619,7 +6563,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
             });
             let before = studio.read_with(test, |s, _| state(s));
@@ -6770,7 +6714,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 snapshot(s)
             });
@@ -6869,7 +6813,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
                 snapshot(s)
             });
@@ -6993,7 +6937,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
             });
             let before = studio.read_with(test, |s, _| snapshot(s));
@@ -7124,7 +7068,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.notify();
             });
             let before = studio.read_with(test, |s, _| state(s));
@@ -7254,7 +7198,7 @@ mod lens_branch_scope_test {
                     if !s.show_panel(super::super::Panel::Properties, w) {
                         s.workbench.drawer = Some(Side::Right);
                     }
-                    w.focus(&s.lens_focus[0], app);
+                    s.focus_where_used(0, w, app);
                     app.notify();
                 });
                 settle(test);
@@ -7571,7 +7515,7 @@ mod lens_branch_scope_test {
                 if !s.show_panel(super::super::Panel::Properties, w) {
                     s.workbench.drawer = Some(Side::Right);
                 }
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
                 app.notify();
                 let draft = s.document.editable().unwrap();
@@ -7649,7 +7593,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
                 app.notify();
                 let draft = s.document.editable().unwrap();
@@ -7735,7 +7679,7 @@ mod lens_branch_scope_test {
                     s.workbench.drawer = Some(Side::Right);
                 }
                 w.activate_window();
-                w.focus(&s.lens_focus[0], app);
+                s.focus_where_used(0, w, app);
                 app.write_to_clipboard(ClipboardItem::new_string("keep".into()));
                 app.notify();
                 let draft = s.document.editable().unwrap();
@@ -7834,7 +7778,7 @@ mod lens_branch_scope_test {
             if !s.show_panel(super::super::Panel::Properties, w) {
                 s.workbench.drawer = Some(Side::Right);
             }
-            w.focus(&s.lens_focus[0], app);
+            s.focus_where_used(0, w, app);
             app.notify();
             s.document.editable().unwrap().workflow_bytes()
         });

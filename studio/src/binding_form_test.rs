@@ -1276,8 +1276,8 @@ fn inactive_text_repair_and_group_edit_keep_the_node_and_one_undo(cx: &mut TestA
     };
     assert_eq!(inputs(&single.0)["from"]["value"]["value"], "x");
     assert_eq!(inputs(&single.0)["text"]["value"]["value"], "");
-    let focus = studio.read_with(cx, |s, _| s.edit_all_focus.clone());
-    cx.update(|w, app| w.focus(&focus, app));
+    let focus = studio.read_with(cx, |s, _| s.properties_menu.clone());
+    studio.update_in(cx, |s, w, c| s.focus_all_fields(w, c));
     cx.simulate_keystrokes("enter z tab ctrl-a y tab b tab space tab tab enter");
     let (updated, depth, selected) = snapshot(&studio, cx);
     assert_eq!((depth, selected), (2, before.2));
@@ -1288,7 +1288,8 @@ fn inactive_text_repair_and_group_edit_keep_the_node_and_one_undo(cx: &mut TestA
     let step = &serde_json::from_slice::<Value>(&updated).unwrap()["body"][0]["else"][0];
     assert_eq!(step["outputs"]["text"], "clean");
     cx.update(|w, _| assert!(focus.is_focused(w)));
-    cx.simulate_keystrokes("enter enter");
+    // The menu, its first entry, and Apply.
+    cx.simulate_keystrokes("enter enter enter");
     assert_eq!(snapshot(&studio, cx).1, 2, "unchanged Apply");
     cx.simulate_keystrokes("alt-1 ctrl-z");
     assert_eq!(inputs(&snapshot(&studio, cx).0), inputs(&single.0));
@@ -1300,9 +1301,7 @@ fn inactive_text_repair_and_group_edit_keep_the_node_and_one_undo(cx: &mut TestA
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
-    cx: &mut TestAppContext,
-) {
+fn the_menu_of_the_step_comes_into_view_and_cancel_goes_back_to_it(cx: &mut TestAppContext) {
     fn fits(outer: Bounds<Pixels>, inner: Bounds<Pixels>) -> bool {
         inner.size.height > px(0.)
             && inner.top() >= outer.top() - px(0.5)
@@ -1326,7 +1325,7 @@ fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
         };
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
         cx.simulate_resize(viewport);
-        let (pin, output, edit_all, history) = studio.update_in(cx, |s, w, c| {
+        let (pin, first, menu, history) = studio.update_in(cx, |s, w, c| {
             let mut draft = Draft::new(workflow);
             draft.selected = Some(Id::new("clean_label").unwrap());
             s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
@@ -1337,8 +1336,8 @@ fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
             c.notify();
             (
                 DraftPin::current(s).unwrap(),
-                s.file_focus[3].clone(),
-                s.edit_all_focus.clone(),
+                s.file_focus[0].clone(),
+                s.properties_menu.clone(),
                 s.document.editable().unwrap().editor().history_state(),
             )
         });
@@ -1366,16 +1365,14 @@ fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
         let aperture = cx
             .debug_bounds("properties-scroll")
             .expect("normal Properties viewport");
-        let field = cx
-            .debug_bounds("file-edit-3")
-            .expect("canonical Text destination");
+        let field = cx.debug_bounds("file-edit-0").expect("the first field");
         if compact {
             // Deterministic starting scroll only. Real Tab below is the only
-            // operation that may reveal Edit all after this setup.
+            // operation that may bring the button into view after this setup.
             studio.update(cx, |s, c| {
                 let scroll = &s.binding_scroll.scroll;
                 let offset = scroll.offset();
-                let delta = aperture.bottom() - px(3.) - field.bottom();
+                let delta = aperture.top() + px(3.) - field.top();
                 scroll.set_offset(point(
                     offset.x,
                     (offset.y + delta).clamp(-scroll.max_offset().y, px(0.)),
@@ -1384,15 +1381,15 @@ fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
             });
         }
         cx.update(|w, c| {
-            assert!(output.is_rendered(w));
-            w.focus(&output, c);
+            assert!(first.is_rendered(w));
+            w.focus(&first, c);
         });
         frame(cx);
         let aperture = cx.debug_bounds("properties-scroll").unwrap();
-        let output_rect = cx.debug_bounds("file-edit-3").unwrap();
+        let output_rect = cx.debug_bounds("file-edit-0").unwrap();
         let bulk = cx
-            .debug_bounds("edit-all-fields")
-            .expect("actual Edit all fields");
+            .debug_bounds("properties-menu")
+            .expect("the menu of the step");
         let offset = studio.read_with(cx, |s, _| s.binding_scroll.scroll.offset());
         assert!(
             fits(aperture, output_rect),
@@ -1401,25 +1398,27 @@ fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
         if compact {
             assert!(!fits(aperture, bulk), "setup: next real control is clipped");
         }
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("shift-tab");
         frame(cx);
         let aperture = cx.debug_bounds("properties-scroll").unwrap();
-        let bulk = cx.debug_bounds("edit-all-fields").unwrap();
+        let bulk = cx.debug_bounds("properties-menu").unwrap();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(edit_all.is_rendered(w) && edit_all.is_focused(w));
+            assert!(menu.is_rendered(w) && menu.is_focused(w));
             assert!(s.picker.is_none() && pin.matches(s));
             let after = s.binding_scroll.scroll.offset();
-            eprintln!("EDIT_ALL_FOCUS {locale:?} {viewport:?}: clip={aperture:?} control={bulk:?} offset={offset:?}->{after:?}");
+            eprintln!("STEP_MENU_FOCUS {locale:?} {viewport:?}: clip={aperture:?} control={bulk:?} offset={offset:?}->{after:?}");
             if !compact {
                 assert_eq!(after, offset);
             }
         });
         assert!(
             fits(aperture, bulk),
-            "Tab leaves the actual Edit all control clipped in Properties"
+            "Tab leaves the button clipped in Properties"
         );
 
+        cx.simulate_keystrokes("enter");
+        frame(cx);
         cx.simulate_keystrokes("enter");
         frame(cx);
         studio.read_with(cx, |s, _| {
@@ -1431,10 +1430,10 @@ fn normal_properties_tab_reveals_edit_all_and_cancel_restores_that_control(
         cx.simulate_keystrokes("escape");
         frame(cx);
         let aperture = cx.debug_bounds("properties-scroll").unwrap();
-        let bulk = cx.debug_bounds("edit-all-fields").unwrap();
+        let bulk = cx.debug_bounds("properties-menu").unwrap();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.picker.is_none() && edit_all.is_focused(w) && edit_all.is_rendered(w));
+            assert!(s.picker.is_none() && menu.is_focused(w) && menu.is_rendered(w));
             assert!(pin.matches(s));
             assert_eq!(
                 s.document.editable().unwrap().editor().history_state(),
@@ -1572,9 +1571,9 @@ fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_me
         cx.simulate_keystrokes("escape");
         frame(cx);
         assert_eq!(snapshot(&studio, cx), before);
-        // The message itself is the bigger target for the same editor.
+        // The first line of the text opens the same editor as the middle of it.
         let clip = cx.debug_bounds("properties-scroll").unwrap();
-        let message = cx.debug_bounds("edit-message-value").unwrap();
+        let message = cx.debug_bounds("edit-message").unwrap();
         if message.top() + px(6.) >= clip.bottom() {
             cx.simulate_event(gpui::ScrollEvent {
                 position: clip.center(),
@@ -1583,7 +1582,7 @@ fn long_authored_log_can_be_edited_from_compact_properties_without_losing_its_me
             });
             frame(cx);
         }
-        let message = cx.debug_bounds("edit-message-value").unwrap();
+        let message = cx.debug_bounds("edit-message").unwrap();
         let at = message.origin + point(px(10.), px(6.));
         assert!(clip.contains(&at), "{clip:?} {message:?}");
         cx.simulate_click(at, Default::default());
@@ -1842,9 +1841,9 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
             cx.notify();
         });
         cx.run_until_parked();
-        // R4 keeps the five support axes behind one disclosure, below the fields.
+        // What the action does is behind the menu of the step.
         let scroll = cx.debug_bounds("properties-scroll").unwrap();
-        let toggle = cx.debug_bounds("ea-support-disclosure").unwrap();
+        let toggle = cx.debug_bounds("properties-menu").unwrap();
         let travel = if toggle.bottom() > scroll.bottom() {
             scroll.bottom() - toggle.bottom() - px(2.)
         } else if toggle.top() < scroll.top() {
@@ -1858,12 +1857,12 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
             ..Default::default()
         });
         cx.run_until_parked();
-        let toggle = cx.debug_bounds("ea-support-disclosure").unwrap();
+        let toggle = cx.debug_bounds("properties-menu").unwrap();
         assert!(
             scroll.contains(&toggle.center()),
             "{toggle:?} outside {scroll:?}"
         );
-        click(cx, "ea-support-disclosure");
+        crate::studio::step_menu::test_presses::choose(cx, "step.about");
         for selector in [
             "ea-support-action",
             "ea-support-step",
@@ -1872,7 +1871,8 @@ fn ea01_text_modes_apply_only_the_active_binding_and_restore_the_exact_id(cx: &m
         ] {
             assert!(cx.debug_bounds(selector).is_some(), "{selector}");
         }
-        click(cx, "ea-support-disclosure");
+        click(cx, "step-details-close");
+        assert!(cx.debug_bounds("step-details").is_none());
     }
 
     open(cx);
@@ -2646,8 +2646,12 @@ fn r6_sanitize_does_not_extend_other_modes_or_apply_stale_source(cx: &mut TestAp
     let (studio, cx) = setup(cx);
     sanitize_single_fixture(&studio, cx);
     let before = snapshot(&studio, cx);
-    for (selector, rows) in [("file-edit-1", 1), ("edit-all-fields", 2)] {
-        dv21_click(cx, selector);
+    for (selector, rows) in [("file-edit-1", 1), ("step.all-fields", 2)] {
+        if selector == "step.all-fields" {
+            crate::studio::step_menu::test_presses::choose(cx, selector);
+        } else {
+            dv21_click(cx, selector);
+        }
         studio.read_with(cx, |s, _| {
             let form = dv21_form(s);
             assert_eq!(form.rows.len(), rows);
@@ -2733,8 +2737,12 @@ fn r6_split_single_source_reopens_stable_id_and_preserves_delimiter_and_parts(
     });
     cx.simulate_keystrokes("alt-3");
     let before = snapshot(&studio, cx);
-    for selector in ["file-edit-1", "file-edit-2", "edit-all-fields"] {
-        dv21_click(cx, selector);
+    for selector in ["file-edit-1", "file-edit-2", "step.all-fields"] {
+        if selector == "step.all-fields" {
+            crate::studio::step_menu::test_presses::choose(cx, selector);
+        } else {
+            dv21_click(cx, selector);
+        }
         studio.read_with(cx, |s, _| {
             let form = dv21_form(s);
             if selector == "file-edit-1" {
@@ -2921,7 +2929,7 @@ fn replace_edit_all_reports_wire_capacity_and_keeps_retryable_draft(cx: &mut Tes
             })
         };
         let open_and_stage = |cx: &mut VisualTestContext| {
-            dv21_click(cx, "edit-all-fields");
+            crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
             assert_eq!(selected(cx).as_deref(), Some("dest"));
             studio.update_in(cx, |s, w, c| {
                 let form = dv21_form(s);
@@ -3652,7 +3660,7 @@ fn file_read_text_imported_empty_encoding_survives_supported_single_field_edits(
 
     // The saved step also opens whole; this test edits one field at a time.
     assert!(
-        cx.debug_bounds("edit-all-fields").is_some(),
+        crate::studio::step_menu::test_presses::offers_all_fields(cx),
         "Read Text offers its fields together as well as one by one"
     );
     dv21_click(cx, "file-edit-2");
@@ -3739,8 +3747,8 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
                 c.notify();
                 (
                     DraftPin::current(s).unwrap(),
-                    s.edit_all_focus.clone(),
-                    s.file_focus[3].clone(),
+                    s.properties_menu.clone(),
+                    s.file_focus[0].clone(),
                     s.document.editable().unwrap().editor().history_state(),
                 )
             });
@@ -3758,11 +3766,14 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
                 w.focus(&field, c);
             });
             frame(cx);
-            cx.simulate_keystrokes("tab");
+            cx.simulate_keystrokes("shift-tab");
             frame(cx);
             cx.update(|w, _| assert!(edit_all.is_rendered(w) && edit_all.is_focused(w)));
-            cx.simulate_keystrokes("enter");
-            frame(cx);
+            // The menu, then its first entry.
+            for _ in 0..2 {
+                cx.simulate_keystrokes("enter");
+                frame(cx);
+            }
             studio.read_with(cx, |s, _| {
                 let form = dv21_form(s);
                 assert_eq!(form.entry.id, "text.replace");
@@ -3824,7 +3835,7 @@ fn properties_edit_all_cancel_after_compact_reflow_reveals_only_the_exact_live_o
             });
             if !retired {
                 let aperture = cx.debug_bounds("properties-scroll").unwrap();
-                let bounds = cx.debug_bounds("edit-all-fields").unwrap();
+                let bounds = cx.debug_bounds("properties-menu").unwrap();
                 assert!(
                     bounds.size.height > px(0.)
                         && bounds.top() >= aperture.top() - px(0.5)
@@ -3891,15 +3902,18 @@ fn properties_edit_all_replace_recovers_exact_required_inputs_without_reapplying
         }
         let original = snapshot(&studio, cx);
         cx.update(|w, c| {
-            let field = studio.read(c).file_focus[3].clone();
+            let field = studio.read(c).file_focus[0].clone();
             assert!(field.is_rendered(w));
             w.focus(&field, c);
         });
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("shift-tab");
         frame(cx);
-        dv21_check_focus(&studio, cx, |s, _| s.edit_all_focus.clone());
-        cx.simulate_keystrokes("enter");
-        frame(cx);
+        dv21_check_focus(&studio, cx, |s, _| s.properties_menu.clone());
+        // The menu, then its first entry.
+        for _ in 0..2 {
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
         let visit = studio.read_with(cx, |s, _| {
             let form = dv21_form(s);
             assert!(form.editing() && form.rows.len() == 4 && form.entry.id == "text.replace");
@@ -4042,8 +4056,12 @@ fn edit_all_marks_each_changed_field_and_resets_only_that_field(app: &mut TestAp
             frame(cx);
         }
         let before = snapshot(&studio, cx);
-        cx.update(|w, c| w.focus(&studio.read(c).file_focus[3].clone(), c));
-        cx.simulate_keystrokes("tab enter");
+        // The menu of the step stands before the first field. Its first entry
+        // is every field at once.
+        cx.update(|w, c| w.focus(&studio.read(c).file_focus[0].clone(), c));
+        cx.simulate_keystrokes("shift-tab enter");
+        frame(cx);
+        cx.simulate_keystrokes("enter");
         frame(cx);
         let value = |cx: &mut VisualTestContext, index: usize| {
             studio.read_with(cx, |s, c| {
@@ -4179,15 +4197,18 @@ fn saved_edit_all_sections_keep_typed_inputs_and_outputs_reachable_without_apply
         }
         let before = snapshot(&studio, cx);
         cx.update(|w, c| {
-            let output = studio.read(c).file_focus[3].clone();
+            let output = studio.read(c).file_focus[0].clone();
             assert!(output.is_rendered(w));
             w.focus(&output, c);
         });
-        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("shift-tab");
         frame(cx);
-        dv21_check_focus(&studio, cx, |s, _| s.edit_all_focus.clone());
-        cx.simulate_keystrokes("enter");
-        frame(cx);
+        dv21_check_focus(&studio, cx, |s, _| s.properties_menu.clone());
+        // The menu, then its first entry.
+        for _ in 0..2 {
+            cx.simulate_keystrokes("enter");
+            frame(cx);
+        }
         studio.read_with(cx, |s, _| {
             let form = dv21_form(s);
             assert!(form.editing() && form.rows.len() == 4);
@@ -4234,7 +4255,7 @@ fn saved_edit_all_sections_keep_typed_inputs_and_outputs_reachable_without_apply
         });
         cx.simulate_keystrokes("escape");
         frame(cx);
-        dv21_check_focus(&studio, cx, |s, _| s.edit_all_focus.clone());
+        dv21_check_focus(&studio, cx, |s, _| s.properties_menu.clone());
         assert_eq!(snapshot(&studio, cx), before);
         assert!(!cx.did_prompt_for_paths() && !cx.did_prompt_for_new_path());
     }
@@ -4442,13 +4463,13 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
             }
         };
         studio.update_in(cx, |s, w, app| {
-            w.focus(&s.edit_all_focus, app);
-            s.reveal_edit_all_focus(w, app);
+            w.focus(&s.properties_menu, app);
+            s.reveal_step_menu_button(w, app);
         });
         frame(cx);
         let aperture = cx.debug_bounds("properties-scroll").unwrap();
-        assert!(aperture.contains(&cx.debug_bounds("edit-all-fields").unwrap().center()));
-        dv21_click(cx, "edit-all-fields");
+        assert!(aperture.contains(&cx.debug_bounds("properties-menu").unwrap().center()));
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         frame(cx);
         assert!(cx.debug_bounds("r4-edit-all-sheet").is_some());
         studio.read_with(cx, |s, _| {

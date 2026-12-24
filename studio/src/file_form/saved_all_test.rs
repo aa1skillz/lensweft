@@ -263,7 +263,7 @@ fn form(studio: &Studio) -> &BindingForm {
 
 /// Open from the keyboard, the way the Properties control is reached.
 fn open(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    studio.update_in(cx, |s, w, c| w.focus(&s.edit_all_focus.clone(), c));
+    studio.update_in(cx, |s, w, c| s.focus_all_fields(w, c));
     frame(cx);
     cx.simulate_keystrokes("enter");
     frame(cx);
@@ -317,7 +317,7 @@ fn journey(app: &mut TestAppContext, locale: Locale, viewport: gpui::Size<Pixels
         let before = snapshot(&studio, cx);
         assert!(
             studio.read_with(cx, |s, _| {
-                s.edit_all_bounds.get().is_some()
+                s.properties_menu_bounds.get().is_some()
                     && editable(s.document.editable().unwrap()).is_some()
             }),
             "{name}: Properties must offer Edit All"
@@ -511,7 +511,7 @@ fn cancel_refusal_and_stale_form_never_change_the_saved_step(app: &mut TestAppCo
     frame(cx);
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
     assert_eq!(snapshot(&studio, cx), before);
-    cx.update(|w, c| assert!(studio.read(c).edit_all_focus.is_focused(w)));
+    cx.update(|w, c| assert!(studio.read(c).properties_menu.is_focused(w)));
 
     // An edit behind the open form makes it stale.
     open(&studio, cx);
@@ -607,7 +607,7 @@ fn only_a_step_the_form_can_hold_in_full_offers_edit_all(app: &mut TestAppContex
             .push(json!({"id":"flag","name":"Flag","type":"Boolean","scope":"local"}));
         mount(&studio, cx, &wire, Locale::En);
         assert_eq!(
-            cx.debug_bounds("edit-all-fields").is_some(),
+            crate::studio::step_menu::test_presses::offers_all_fields(cx),
             offered,
             "{action} {inputs}"
         );
@@ -715,7 +715,9 @@ fn a_step_without_an_editor_shows_its_fields_read_only(app: &mut TestAppContext)
         );
         mount(&studio, cx, &wire, locale);
         let before = snapshot(&studio, cx);
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         for heading in [
             "r4-property-field-heading-0",
             "r4-property-field-heading-1",

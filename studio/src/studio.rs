@@ -72,6 +72,8 @@ mod panel_strip_label;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "status_clarity_test.rs"]
 mod status_clarity_test;
+#[path = "step_menu.rs"]
+mod step_menu;
 #[path = "typed_condition_editor.rs"]
 mod typed_condition_editor;
 use crate::workbench::{Mode, Side, State};
@@ -283,7 +285,7 @@ const DISCARD: Msg = Msg::Source("Discard changes", "Bỏ thay đổi");
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !TypedConditionSearch",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !StepMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !TypedConditionSearch",
     );
     // From a panel tab or collapse button these would edit a step out of context.
     // Navigation keys such as Alt+3 keep working there.
@@ -511,9 +513,10 @@ pub struct Studio {
     right_tabs: variables_tab::RightTabs,
     flow_summary_focus: FocusHandle,
     binding_lens: Option<binding_lens::Panel>,
-    lens_focus: [FocusHandle; 5],
     binding_scroll: binding_lens::Anchors,
-    properties_support: file_form::SupportDisclosure,
+    step_details: file_form::StepDetails,
+    properties_menu: FocusHandle,
+    properties_menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     debugger: Option<debugger::Panel>,
     test_trigger: FocusHandle,
     runtime_run_trigger: FocusHandle,
@@ -601,6 +604,8 @@ enum Menu {
     File,
     Layout,
     Zoom,
+    /// More for the step that Properties shows.
+    Step,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -887,8 +892,6 @@ impl Studio {
                 .unwrap_or(true)
         });
         let binding_scroll = binding_lens::Anchors::new();
-        let properties_support =
-            file_form::SupportDisclosure::new(cx, binding_scroll.scroll.clone());
         let mut studio = Self {
             preferences: None,
             separators: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -937,9 +940,10 @@ impl Studio {
             right_tabs: variables_tab::RightTabs::new(cx),
             flow_summary_focus: cx.focus_handle().tab_stop(true),
             binding_lens: None,
-            lens_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             binding_scroll,
-            properties_support,
+            step_details: None,
+            properties_menu: cx.focus_handle().tab_stop(true),
+            properties_menu_bounds: Rc::default(),
             debugger: None,
             test_trigger: cx.focus_handle().tab_stop(true),
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
@@ -1816,6 +1820,7 @@ impl Studio {
             window.focus(&field, cx);
             self.reveal_binding(window, cx);
             self.reveal_edit_all_focus(window, cx);
+            self.reveal_step_menu_button(window, cx);
             cx.notify();
         } else if retry {
             cx.on_next_frame(window, move |this, w, c| {
@@ -2240,7 +2245,7 @@ impl Studio {
         self.reveal_binding(window, cx);
         self.reveal_edit_all_focus(window, cx);
         self.reveal_typed_condition_focus(window, cx);
-        self.reveal_properties_support(window, cx);
+        self.reveal_step_menu_button(window, cx);
         if self.step_menu_focus.is_focused(window) {
             self.reveal_selected_step_menu(window);
             return;
@@ -3046,33 +3051,60 @@ impl Studio {
         } else {
             "edit-message"
         };
-        let edit = button(theme, selector)
-            .debug_selector(move || selector.into())
-            .key_context("MessageValue")
-            .track_focus(&self.message_focus)
-            .px_2()
-            .aria_label(label)
-            .child(label)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(EditMessage), cx));
-        let value = Self::property_value(value, theme);
         if is_json {
             // Preserve the existing JSON presentation and its separate typed authoring route.
-            div().child(edit).into_any_element()
-        } else {
-            // A long saved Log message must not hide the only way to edit it.
             div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(edit)
-                // Clicking the message itself edits it too, like other fields.
                 .child(
-                    value
-                        .id("edit-message-value")
-                        .debug_selector(|| "edit-message-value".into())
+                    button(theme, selector)
+                        .debug_selector(move || selector.into())
+                        .key_context("MessageValue")
+                        .track_focus(&self.message_focus)
+                        .px_2()
+                        .aria_label(label)
+                        .child(label)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(EditMessage), cx)
+                        }),
+                )
+                .into_any_element()
+        } else {
+            // One field: a press on the words edits them, and the button in
+            // it puts a variable in their place.
+            let words = if value.is_empty() {
+                self.locale.label(Msg::EmptyText).to_owned()
+            } else {
+                value.to_owned()
+            };
+            div()
+                .relative()
+                .child(
+                    file_form::field_anatomy::named_property_control(theme, selector)
+                        .debug_selector(move || selector.into())
+                        .key_context("MessageValue")
+                        .track_focus(&self.message_focus)
+                        .w_full()
+                        .min_w_0()
+                        .h_auto()
+                        .min_h(px(metrics::BUTTON))
+                        .py(px(6.))
+                        .pl_2()
+                        .pr(px(36.))
                         .cursor_text()
-                        .hover(|style| style.border_color(rgb(theme.accent)))
+                        .aria_label(format!("{label}: {words}"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .line_clamp(4)
+                                .text_ellipsis()
+                                .when(value.is_empty(), |words| words.text_color(rgb(theme.muted)))
+                                .child(words),
+                        )
                         .on_click(cx.listener(|this, _, window, cx| this.edit_message(window, cx))),
+                )
+                .children(
+                    self.log_source_button(draft, theme, cx)
+                        .map(|insert| div().absolute().top(px(2.)).right(px(2.)).child(insert)),
                 )
                 .into_any_element()
         }
@@ -3201,39 +3233,26 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(self.message_field(message, theme, draft, false, cx))
-                        .children(self.log_source_button(draft, theme, cx))
-                        .into_any_element(),
+                    self.message_field(message, theme, draft, false, cx),
                 ),
                 Node::Action {
                     action: identity @ Action::Catalog(action),
                     ..
                 } if identity.id() == LOG.id => {
-                    let name = match action.bindings().inputs.get("message") {
-                        Some(lensweft_editor::Input::Variable(id)) => draft
-                            .document()
-                            .variables()
-                            .iter()
-                            .find(|variable| &variable.id == id)
-                            .map_or_else(
-                                || id.as_str().to_owned(),
-                                |variable| variable.name.clone(),
-                            ),
-                        _ => String::new(),
+                    let variable = match action.bindings().inputs.get("message") {
+                        Some(lensweft_editor::Input::Variable(id)) => {
+                            let mut all = draft.document().variables().iter();
+                            all.find(|variable| &variable.id == id)
+                        }
+                        _ => None,
                     };
                     (
                         locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(Self::property_value(&name, theme))
-                            .children(self.log_source_button(draft, theme, cx))
-                            .into_any_element(),
+                        self.log_source_field(draft, variable, theme, cx)
+                            .map_or_else(
+                                || gpui::Empty.into_any_element(),
+                                IntoElement::into_any_element,
+                            ),
                     )
                 }
                 Node::Action {
@@ -3266,17 +3285,6 @@ impl Studio {
                         ""
                     } else {
                         label
-                    };
-                    let value = match self.saved_all_button(draft, theme, cx) {
-                        Some(edit) => div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .min_w_0()
-                            .child(value)
-                            .child(edit)
-                            .into_any_element(),
-                        None => value,
                     };
                     (label, value)
                 }
@@ -3343,44 +3351,41 @@ impl Studio {
                 .gap_2()
                 .child(match registered {
                     Some(entry) => self.step_heading(draft, entry, theme, cx),
-                    None => div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .flex_none()
-                                        .size(px(if low { 16. } else { 28. }))
-                                        .rounded(px(metrics::CONTROL_RADIUS))
-                                        .bg(rgb(theme.selection))
-                                        .child(node_icon(node).glyph(theme.accent)),
-                                )
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .text_size(px(if low {
-                                            metrics::BODY
-                                        } else {
-                                            metrics::TITLE
-                                        }))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(draft.localized_title(node, locale).to_owned()),
-                                ),
-                        )
-                        .child(
-                            library::RunSupport::of_node(draft.document(), node)
-                                .line(theme, locale),
-                        ),
+                    None => {
+                        let tone = theme.tone(node_family(node));
+                        let title = draft.localized_title(node, locale);
+                        let named = match file_form::step_position(draft, node.id()) {
+                            Some(row) => {
+                                let step = locale.format(Pattern::StepPosition { row });
+                                format!("{step} · {title}")
+                            }
+                            None => title.to_owned(),
+                        };
+                        let header = div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_none()
+                                    .size(px(if low { 16. } else { 28. }))
+                                    .rounded(px(metrics::CONTROL_RADIUS))
+                                    .bg(rgb(tone.fill))
+                                    .child(node_icon(node).glyph(tone.ink)),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .text_size(px(if low { metrics::BODY } else { metrics::TITLE }))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(named),
+                            );
+                        self.step_heading_with(draft, header, theme, cx)
+                    }
                 })
                 .child(
                     div()
@@ -3435,7 +3440,6 @@ impl Studio {
                         )
                     },
                 )
-                .children(self.properties_support_disclosure(draft, theme, cx))
         } else {
             self.flow_summary(draft, theme, cx)
         };
@@ -3731,7 +3735,12 @@ impl Studio {
         let step_height = self.step_row_height();
         let words;
         let detail = match node {
-            Node::Action { action, .. } if binding_entry(action).is_some() => self
+            // Never the id of an action: a step without a line of its own says
+            // whether it runs.
+            Node::Action {
+                action: Action::Catalog(_),
+                ..
+            } => self
                 .locale
                 .label(library::RunSupport::of_node(draft.document(), node).short()),
             Node::If { condition, .. } => self.locale.label(flowchart_card::always(*condition)),
@@ -4468,6 +4477,7 @@ impl Studio {
             Menu::Layout => &self.layout_trigger,
             Menu::Zoom => self.zoom_trigger(cx),
             Menu::File => &self.file_trigger,
+            Menu::Step => &self.properties_menu,
         };
         window.focus(trigger, cx);
         cx.notify();
@@ -5170,7 +5180,7 @@ impl Studio {
         self.reconcile_inline(window, cx);
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
-        self.reconcile_properties_support(window, cx);
+        self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
         self.prune_run_recheck();
         self.prune_authored_use_return();
@@ -5498,9 +5508,11 @@ impl Studio {
                 )
                 .children(self.bar_over_menu_backdrop(cx))
             })
-            .when(self.menu == Some(Menu::Node), |root| {
-                root.child(self.choice_menu(Menu::Node, &shell, theme, cx))
-            })
+            .when_some(
+                self.menu
+                    .filter(|menu| matches!(menu, Menu::Node | Menu::Step)),
+                |root, menu| root.child(self.choice_menu(menu, &shell, theme, cx)),
+            )
             .when_some(self.settings.as_ref(), |root, settings| {
                 root.child(self.below_bar(self.appearance(settings, theme, cx)))
             })

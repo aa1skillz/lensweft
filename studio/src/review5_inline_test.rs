@@ -135,22 +135,21 @@ fn review5_one_click_on_another_step_commits_and_selects_it(cx: &mut TestAppCont
 fn review5_one_click_below_an_open_choice_reaches_its_control(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     mount(&studio, cx, Locale::En, false, SIZES[0], "not");
-    press(cx, "ea-support-disclosure");
-    assert!(
-        cx.debug_bounds("ea-support-action").is_some(),
-        "control: one click opens the details"
-    );
-    press(cx, "ea-support-disclosure");
-    assert!(cx.debug_bounds("ea-support-action").is_none());
-    let shut = cx.debug_bounds("ea-support-disclosure").unwrap();
+    let shut = cx.debug_bounds("file-edit-1").unwrap();
     click_row(&studio, cx, 0);
-    let open = cx.debug_bounds("ea-support-disclosure").unwrap();
+    let open = cx.debug_bounds("file-edit-1").unwrap();
     assert!(!shut.contains(&open.center()), "the open choice moves it");
-    press(cx, "ea-support-disclosure");
-    assert!(
-        cx.debug_bounds("ea-support-action").is_some(),
-        "closing the choice moved the control from under the click"
-    );
+    press(cx, "file-edit-1");
+    studio.read_with(cx, |s, _| {
+        let Some(Picker {
+            phase: Phase::Bindings(form),
+            ..
+        }) = &s.picker
+        else {
+            panic!("closing the choice moved the control from under the click");
+        };
+        assert_eq!(form.rows[0].field.role, FieldRole::Output);
+    });
 }
 
 #[gpui::test]

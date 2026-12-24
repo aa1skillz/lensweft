@@ -56,6 +56,8 @@ impl Menu {
                 LayoutPreview,
             ],
             Self::Layout => &[Vertical, Horizontal],
+            // The step itself says what it offers.
+            Self::Step => &[],
             Self::Zoom => &[Fit, FitSelection, FitBlock, ActualSize],
         }
     }
@@ -92,6 +94,9 @@ fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
 impl Studio {
     pub(super) fn menu_entries(&self, menu: Menu) -> Vec<Cmd> {
         let draft = self.document.editable();
+        if menu == Menu::Step {
+            return draft.map(Self::step_menu_entries).unwrap_or_default();
+        }
         let entries: &[Cmd] = if menu == Menu::Node
             && matches!(
                 draft.and_then(Draft::selected_node),
@@ -347,7 +352,7 @@ impl Studio {
             Menu::Node => usize::from(
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
-            Menu::File | Menu::Zoom => 0,
+            Menu::File | Menu::Zoom | Menu::Step => 0,
             Menu::Layout => usize::from(
                 self.document
                     .editable()
@@ -518,6 +523,7 @@ impl Studio {
             Menu::File => ("file-menu", "FileMenu"),
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
             Menu::Zoom => ("canvas-zoom-menu", "CanvasZoomMenu"),
+            Menu::Step => ("step-menu", "StepMenu"),
         };
         let entries = self.menu_entries(menu);
         let n = entries.len();
@@ -531,6 +537,7 @@ impl Studio {
                 Menu::File => self.locale.label(shell_bar::WORKFLOW_MENU),
                 Menu::Layout => self.locale.label(Msg::Layout),
                 Menu::Zoom => self.locale.label(super::camera::ZOOM),
+                Menu::Step => self.locale.label(Msg::Source("More for this step", "Thêm cho bước này")),
             })
             .key_context(context)
             .w(px(shell.menu_width).min(shell.menu_max_size.width))
@@ -554,6 +561,9 @@ impl Studio {
             .shadow_lg()
             .occlude()
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
+                if n == 0 {
+                    return;
+                }
                 let current = this
                     .menu_items
                     .iter()
@@ -572,8 +582,11 @@ impl Studio {
                 c.notify();
             }))
             .children(entries.iter().enumerate().map(|(i, &cmd)| {
-                let label = menu_label(menu, cmd)
-                    .map_or_else(|| cmd.label(self.locale), |name| self.locale.label(name));
+                let label = self.step_menu_words(cmd).unwrap_or_else(|| {
+                    let name = menu_label(menu, cmd);
+                    name.map_or_else(|| cmd.label(self.locale), |name| self.locale.label(name))
+                        .into()
+                });
                 let reason = self.reason(cmd);
                 // Files, what is shown, settings.
                 let starts_group = match menu {
@@ -602,6 +615,7 @@ impl Studio {
                     }),
                     Cmd::Fit => menu == Menu::Zoom && self.camera == Camera::Fit,
                     Cmd::ActualSize => self.shows_actual_size(),
+                    Cmd::AboutStep => self.step_details_open(),
                     _ => false,
                 };
                 let shortcut = cmd.shortcut();
@@ -636,6 +650,12 @@ impl Studio {
                 let item = button_base(theme, item_id)
                     .when(menu == Menu::Zoom || cmd == Cmd::LayoutPreview, |d| {
                         d.debug_selector(move || cmd.id().into())
+                    })
+                    .when(menu == Menu::Step, |d| {
+                        d.debug_selector(move || match cmd {
+                            Cmd::WhereUsed(field) => format!("binding-lens-{field}"),
+                            _ => cmd.id().into(),
+                        })
                     })
                     .when(cmd == Cmd::FocusSelected, |d| {
                         d.debug_selector(|| "layout-focus-selected".into())
@@ -675,7 +695,7 @@ impl Studio {
                     .min_h(px(height))
                     .py_1()
                     .px_2()
-                    .aria_label(label)
+                    .aria_label(label.clone())
                     .when(active, |d| {
                         d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
                     })
@@ -732,11 +752,16 @@ impl Studio {
                     )
                 },
             );
-        let surface = if let Some((_, anchor)) = &self.node_menu {
+        let below = match menu {
+            Menu::Node => self.node_menu.as_ref().map(|(_, anchor)| *anchor),
+            Menu::Step => self.properties_menu_bounds.get(),
+            _ => None,
+        };
+        let surface = if let Some(anchor) = below {
             div()
                 .absolute()
                 .inset_0()
-                .child(placement::node_menu(*anchor).child(content))
+                .child(placement::node_menu(anchor).child(content))
                 .into_any_element()
         } else {
             // Keep each trigger's existing side, then clamp the popover to the

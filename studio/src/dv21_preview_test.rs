@@ -196,13 +196,13 @@ fn support_wheel(cx: &mut VisualTestContext, delta: Pixels) {
 
 fn reveal_support_toggle(cx: &mut VisualTestContext) {
     let viewport = bounds(cx, "properties-scroll");
-    let row = bounds(cx, "ea-support-disclosure");
+    let row = bounds(cx, "properties-menu");
     if row.top() < viewport.top() {
         support_wheel(cx, viewport.top() - row.top() + px(2.));
     } else if row.bottom() > viewport.bottom() {
         support_wheel(cx, viewport.bottom() - row.bottom() - px(2.));
     }
-    assert!(viewport.contains(&bounds(cx, "ea-support-disclosure").center()));
+    assert!(viewport.contains(&bounds(cx, "properties-menu").center()));
 }
 
 fn open_support(cx: &mut VisualTestContext) {
@@ -213,13 +213,14 @@ fn open_support(cx: &mut VisualTestContext) {
         );
     }
     reveal_support_toggle(cx);
-    click(cx, "ea-support-disclosure");
+    click(cx, "properties-menu");
+    click(cx, "step.about");
 }
 
 fn close_support(cx: &mut VisualTestContext) {
     reveal_support_toggle(cx);
-    // Native keyboard activation of the same focused disclosure.
-    cx.simulate_keystrokes("space");
+    // The keyboard is back on the button of the menu, and Escape closes.
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     for axis in AXES {
         assert!(

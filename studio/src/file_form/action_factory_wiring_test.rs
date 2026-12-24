@@ -246,7 +246,7 @@ fn factory_wiring_mounted_trim_replace_and_date_keep_directed_order(cx: &mut Tes
         assert_eq!(row.selected().unwrap().0.as_str(), "rewritten");
     });
     cx.simulate_keystrokes("escape");
-    click(cx, "edit-all-fields");
+    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
     studio.read_with(cx, |s, _| {
         let rows: Vec<_> = binding_form(s).rows.iter().map(|row| row.field).collect();
         assert_eq!(
@@ -527,7 +527,7 @@ fn saved_split_parts_search_selects_only_an_existing_list_in_memory(cx: &mut Tes
         select(cx, 0);
         let before = snapshot(&studio, cx);
 
-        click(cx, "edit-all-fields");
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         assert!(cx.debug_bounds("binding-destination-filter").is_none());
         click(cx, "cancel-insert");
         assert_eq!(snapshot(&studio, cx), before);
@@ -766,7 +766,7 @@ fn saved_split_edit_all_refuses_joint_overflow_and_retries_exact_fit_in_memory(
             cx.simulate_input(text);
             cx.run_until_parked();
         };
-        click(cx, "edit-all-fields");
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         staged(cx, OLD_SOURCE, OLD_OUTPUT);
         type_source(cx, NEXT_SOURCE);
         studio.update_in(cx, |s, w, app| {
@@ -806,7 +806,7 @@ fn saved_split_edit_all_refuses_joint_overflow_and_retries_exact_fit_in_memory(
 
         install(cx, &raw);
         assert_eq!(snapshot(&studio, cx), (saved.clone(), 0));
-        click(cx, "edit-all-fields");
+        crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
         staged(cx, FIT_SOURCE, NEXT_OUTPUT);
         click(cx, "commit-insert");
         assert_eq!(snapshot(&studio, cx), (saved, 0));
@@ -827,7 +827,7 @@ fn factory_split_mounted_properties_preserve_list_destination_and_undo(cx: &mut 
     let (before, undo) = snapshot(&studio, cx);
     assert_eq!(undo, 0);
 
-    click(cx, "edit-all-fields");
+    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         assert_eq!((form.entry.id, form.entry.version), ("text.split", 1));
@@ -995,7 +995,7 @@ fn factory_sanitize_and_lookup_mount_without_widening_binding_modes(cx: &mut Tes
     select(cx, 0);
     let (san_before, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 0);
-    click(cx, "edit-all-fields");
+    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
     studio.read_with(cx, |s, app| {
         let form = binding_form(s);
         assert_eq!(
@@ -1048,7 +1048,7 @@ fn factory_sanitize_and_lookup_mount_without_widening_binding_modes(cx: &mut Tes
     select(cx, 1);
     let (lookup_before, depth) = snapshot(&studio, cx);
     assert_eq!(depth, 0);
-    click(cx, "edit-all-fields");
+    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
     studio.read_with(cx, |s, _| {
         let form = binding_form(s);
         assert_eq!((form.entry.id, form.entry.version), ("data.lookup", 1));
@@ -1234,7 +1234,9 @@ fn factory_parse_json_picker_inserts_opaque_text_and_keeps_specialized_propertie
     assert!(cx.debug_bounds("json-literal-syntax").is_some());
     assert!(cx.debug_bounds("edit-json-text").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (undone, depth) = snapshot(&studio, cx);
@@ -1739,7 +1741,9 @@ fn business_picker_inserts_two_inputs_no_output_and_keeps_optional_message(
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -1935,7 +1939,9 @@ fn environment_picker_authors_stable_text_bindings_without_permission(cx: &mut T
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -2181,7 +2187,9 @@ fn date_parse_initial_factory_keeps_unset_empty_opaque_and_referenced_timezone(
         // This candidate restores only initial authoring, not that saved route.
         assert!(cx.debug_bounds("edit-date-timezone").is_none());
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -2438,7 +2446,7 @@ fn factory_date_format_insert_keeps_typed_date_and_explicit_locale_modes(cx: &mu
         select(cx, 0);
         assert!(
             cx.debug_bounds("file-edit-0").is_none()
-                && cx.debug_bounds("edit-all-fields").is_some()
+                && crate::studio::step_menu::test_presses::offers_all_fields(cx)
         );
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
@@ -2611,7 +2619,9 @@ fn saved_date_parse_format_switches_modes_and_restores_the_same_keyboard_trigger
     assert_eq!(baseline.1, 0);
     assert!(cx.debug_bounds("edit-date-timezone").is_none());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
 
     let trigger = "edit-date-parse-format";
     let assert_trigger_focus = |cx: &mut VisualTestContext| {
@@ -2842,7 +2852,9 @@ fn saved_date_parse_source_rebind_keeps_format_timezone_and_destination(cx: &mut
     ] {
         assert!(cx.debug_bounds(outside_scope).is_none(), "{outside_scope}");
     }
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     click(cx, trigger);
     click(cx, "commit-insert");
     assert_eq!(
@@ -3070,7 +3082,9 @@ fn factory_map_columns_insert_keeps_same_key_rows_and_has_no_saved_authority(
         assert!(!portable_split_draft::eligible(draft.document()));
     });
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
 
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
@@ -3135,7 +3149,9 @@ fn saved_map_columns_edits_only_the_pinned_existing_table_destination(cx: &mut T
     assert!(cx.debug_bounds("edit-map-columns-table").is_none());
     assert!(cx.debug_bounds("edit-map-columns-mapping").is_none());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     let assert_trigger_focus = |cx: &mut VisualTestContext| {
         cx.update(|window, app| {
             let handle = &studio.read(app).file_focus[0];
@@ -3376,7 +3392,9 @@ fn notify_picker_authors_only_two_text_fields_with_roundtrip_and_undo(cx: &mut T
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -3679,7 +3697,9 @@ fn saved_date_parse_edits_only_an_existing_writable_date_destination(cx: &mut Te
     for excluded in ["edit-date-parse-timezone", "edit-date-timezone"] {
         assert!(cx.debug_bounds(excluded).is_none());
     }
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     let selected = |cx: &mut VisualTestContext, id| {
         studio.read_with(cx, |s, _| {
             assert_eq!(binding_form(s).rows[0].selected().unwrap().0.as_str(), id)
@@ -4326,7 +4346,9 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
     assert!(cx.debug_bounds("edit-text-format-template").is_some());
     assert!(cx.debug_bounds("edit-text-format-values").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (undone, depth) = snapshot(&studio, cx);
@@ -4360,7 +4382,9 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
     for selector in ["edit-text-format-output", "file-edit-0"] {
         assert!(cx.debug_bounds(selector).is_none(), "{selector}");
     }
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     assert_eq!(snapshot(&studio, cx), (singleton, 0));
 }
 
@@ -4446,7 +4470,9 @@ fn exercise_saved_format_values_record_rebind(cx: &mut TestAppContext, disk_roun
         });
     };
 
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     click(cx, trigger);
     expect_choice(cx, "record_b");
     click(cx, apply);
@@ -4771,7 +4797,9 @@ fn saved_format_template_values_and_output_round_trip_and_undo_independently_in_
 
     install(cx, &seed);
     select(cx, 0);
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     let base = snapshot(&studio, cx);
     assert_eq!(base.1, 0);
     let check_row =
@@ -4987,7 +5015,9 @@ fn saved_format_values_search_stages_only_existing_record_inputs_on_release_in_m
     install(cx, &seed);
     select(cx, 0);
     let before = snapshot(&studio, cx);
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     let row = |cx: &mut VisualTestContext, id: &str| {
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -5266,7 +5296,9 @@ fn factory_regex_picker_inserts_opaque_pattern_without_generic_edit_authority(
     assert!(cx.debug_bounds("edit-regex-pattern").is_some());
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (undone, depth) = snapshot(&studio, cx);
@@ -5570,7 +5602,7 @@ fn saved_replace_output_direct_search_preserves_same_key_input_and_retired_draft
     click(cx, "ea-text-mode-0");
     assert!(cx.debug_bounds("binding-destination-filter").is_none());
     click(cx, "cancel-insert");
-    click(cx, "edit-all-fields");
+    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
     assert!(cx.debug_bounds("binding-destination-filter").is_none());
     click(cx, "cancel-insert");
 
@@ -6313,7 +6345,9 @@ fn saved_regex_source_and_pattern_keep_disjoint_modes_and_reject_same_wire_repla
     let mode = "ea-text-mode-0";
     let variable = "ea-text-variable-0";
     let apply = "commit-insert";
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     assert!(cx.debug_bounds("file-edit-0").is_none());
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
 
@@ -6491,7 +6525,9 @@ fn saved_regex_pattern_search_stages_only_on_result_release_in_memory(cx: &mut T
     assert!(cx.debug_bounds("binding-source-filter").is_some());
     click(cx, "cancel-insert");
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
 
     let staged = |cx: &mut VisualTestContext, expected: &str| {
         studio.read_with(cx, |s, _| {
@@ -6689,7 +6725,9 @@ fn saved_regex_source_and_pattern_direct_search_keep_two_distinct_transactions_i
     seed_saved_regex(&studio, cx, Locale::Vi, &seed);
     select(cx, 0);
     let before = snapshot(&studio, cx);
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     assert!(cx.debug_bounds("edit-regex-matches-destination").is_some());
     let mode = "ea-text-mode-0";
     let staged = |cx: &mut VisualTestContext, key: &str, expected: Option<&str>| {
@@ -7060,7 +7098,9 @@ fn saved_regex_matches_rebinds_writable_list_and_round_trips_in_memory(cx: &mut 
         &serde_json::to_vec(&fixture).unwrap(),
     );
     select(cx, 0);
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     assert!(cx.debug_bounds("file-edit-0").is_none());
     let original = snapshot(&studio, cx);
     let trigger = "edit-regex-matches-destination";
@@ -7208,7 +7248,9 @@ fn saved_regex_matches_search_stages_only_the_exact_writable_list_before_apply_i
     select(cx, 0);
     let before = snapshot(&studio, cx);
     let trigger = "edit-regex-matches-destination";
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     let staged = |cx: &mut VisualTestContext, expected: &str| {
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -7494,7 +7536,9 @@ fn saved_format_template_opens_with_passive_output_and_rejects_a_retired_mode(
     ] {
         assert!(cx.debug_bounds(absent).is_none(), "{absent}");
     }
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
 
     let trigger = "edit-text-format-template";
     assert!(
@@ -12276,7 +12320,9 @@ fn file_write_text_saved_path_is_opaque_and_refuses_blank_before_any_edit(cx: &m
                 .is_some()
         );
         assert!(cx.debug_bounds("file-write-saved-edit-result").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.update(|w, app| {
             w.refresh();
             w.draw(app).clear(app);
@@ -14092,7 +14138,9 @@ fn file_write_text_saved_text_masks_passive_content_and_applies_only_active_mode
         cx.run_until_parked();
         select(cx, 0);
         let before = snapshot(&studio, cx);
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         assert!(
             cx.debug_bounds("file-write-saved-edit-text").is_some(),
             "already-authored File Write Text must expose the exact saved Text control"
@@ -15389,7 +15437,9 @@ fn file_write_text_saved_output_rebinds_existing_destination_only(cx: &mut TestA
                 .is_some(),
             "File Write Text must expose the exact saved destination for two writable declarations"
         );
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         let before = snapshot(&studio, cx);
 
         click(cx, "file-write-saved-edit-destination");
@@ -16772,7 +16822,9 @@ fn file_write_text_saved_encoding_edits_only_unset_or_explicit_utf8(cx: &mut Tes
         );
         assert!(cx.debug_bounds("file-write-saved-edit-path").is_some());
         assert!(cx.debug_bounds("file-write-saved-edit-text").is_some());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         let stage = |cx: &mut VisualTestContext, expected: bool| {
             studio.read_with(cx, |s, app| {
                 let form = binding_form(s);
@@ -17372,7 +17424,9 @@ fn saved_date_parse_opaque_text_navigation_stays_on_the_logical_line(cx: &mut Te
         let before = snapshot(&studio, cx);
         assert_eq!(before.1, 0);
         assert!(cx.debug_bounds("edit-date-timezone").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
 
         let open_value = |cx: &mut VisualTestContext| {
             click(cx, trigger);
@@ -17525,7 +17579,7 @@ fn saved_trim_source_search_keeps_same_key_output_and_round_trips_in_memory(
     assert!(cx.debug_bounds("binding-source-filter").is_none());
     click(cx, "cancel-insert");
     assert_eq!(snapshot(&studio, cx), before);
-    click(cx, "edit-all-fields");
+    crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
     assert!(cx.debug_bounds("binding-source-filter").is_none());
     click(cx, "cancel-insert");
     assert_eq!(snapshot(&studio, cx), before);
@@ -18146,7 +18200,9 @@ fn factory_excel_read_v1_saved_table_rebinds_only_an_existing_directed_destinati
             assert!(!crate::studio::portable_draft::eligible(d.document()));
             assert!(!crate::studio::portable_split_draft::eligible(d.document()));
         });
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         assert!(cx.debug_bounds("csv-test-step").is_none());
         let before = snapshot(&studio, cx);
         let open = |cx: &mut VisualTestContext| {
@@ -18369,7 +18425,9 @@ fn factory_excel_read_v1_saved_sheet_and_range_preserve_presence_and_stable_type
             );
         });
         assert!(cx.debug_bounds("file-edit-3").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         let start = snapshot(&studio, cx);
 
         click(cx, "edit-excel-read-range");
@@ -18540,7 +18598,9 @@ fn saved_excel_read_range_home_end_keeps_opaque_logical_lines(cx: &mut TestAppCo
         cx.run_until_parked();
         select(cx, 0);
         let before = snapshot(&studio, cx);
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
 
         let open_range = |cx: &mut VisualTestContext| {
             click(cx, "edit-excel-read-range");
@@ -19579,7 +19639,9 @@ fn saved_excel_read_file_path_edits_only_existing_literal_or_workflow_input(
             assert!(!ax.contains("Đơn hàng.xlsx"));
             assert!(!ax.contains("Sổ cái"));
         });
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         assert!(cx.debug_bounds("csv-test-step").is_none());
         let before = snapshot(&studio, cx);
         let open = |cx: &mut VisualTestContext| {
@@ -19732,7 +19794,9 @@ fn saved_excel_read_table_filters_existing_destinations_without_reading_a_workbo
         cx.debug_bounds("excel-read-saved-table-declaration")
             .is_some()
     );
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     let before = snapshot(&studio, cx);
     let selected = |cx: &mut VisualTestContext, wanted: &str| {
         studio.read_with(cx, |s, _| {
@@ -20138,7 +20202,9 @@ fn saved_csv_read_optional_presence_fixture(
         select(cx, 0);
         let before = snapshot(&studio, cx);
         assert_eq!((&before.0, before.1), (&imported, 0));
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         click(cx, opener);
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -21145,7 +21211,9 @@ fn factory_wait_v2_authors_literal_milliseconds_without_running_during_edit(
         assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), wire);
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let (undone, depth) = snapshot(&studio, cx);
@@ -21572,7 +21640,9 @@ fn factory_file_write_text_authors_existing_destination_without_opening_files(
         cx.run_until_parked();
         assert_eq!(std::fs::read(&workflow).unwrap(), bytes);
         select(cx, 0);
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let mut restored = before.0;
@@ -22271,7 +22341,9 @@ fn system_session_round_trip(cx: &mut TestAppContext, locale: Locale) {
     assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), wire);
     select(cx, 0);
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (restored, depth) = snapshot(&studio, cx);
@@ -22848,7 +22920,9 @@ fn clipboard_read_pick_save_as_reopen_undo_never_requests_clipboard(cx: &mut Tes
         select(cx, 0);
         assert_eq!(snapshot(&studio, cx), (inserted.0, 0));
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         studio.read_with(cx, |s, _| {
             let document = s.document.editable().unwrap().document();
             let [Node::Action { action, .. }] = document.body() else {
@@ -24233,7 +24307,9 @@ fn request_input_v2_insert_journey(cx: &mut TestAppContext, locale: Locale) {
     cx.run_until_parked();
     select(cx, 0);
     assert_eq!(snapshot(&studio, cx), (inserted, 0));
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     // Reopened persisted workflows now have the exact saved Single controls.
     // The F150 Insert form and its forbidden Edit-All mode above are unchanged.
     assert!(
@@ -24314,7 +24390,9 @@ fn request_input_v2_saved_single_journey(cx: &mut TestAppContext, locale: Locale
             .is_some(),
         "R3_SAVED_REQUEST_EXACT_SINGLE_HOST_MISSING"
     );
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         let Some(Node::Action { action, .. }) = draft.selected_node() else {
@@ -25188,7 +25266,9 @@ fn file_info_insert_journey(cx: &mut TestAppContext, locale: Locale) {
     cx.run_until_parked();
     select(cx, 0);
     assert_eq!(snapshot(&studio, cx), (inserted, 0));
-    assert!(cx.debug_bounds("edit-all-fields").is_some());
+    assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     assert!(cx.debug_bounds("edit-file-info-path").is_some());
     assert!(cx.debug_bounds("file-info-insert-path").is_none());
     assert_eq!(fs::read(&saved).unwrap(), saved_bytes);
@@ -25839,7 +25919,9 @@ fn inert_choose_file_english_library_saves_and_reopens_without_launching_chooser
     assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), wire);
     select(cx, 0);
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (mut reverted, undo) = snapshot(&studio, cx);
@@ -26307,7 +26389,9 @@ fn factory_file_unzip_authors_inert_directed_bindings_and_reopens(cx: &mut TestA
         ));
         select(cx, 0);
         assert!(cx.debug_bounds("file-edit-0").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_none());
+        assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         let mut restored = before.0;
@@ -26650,7 +26734,9 @@ fn mkdir_witness_roundtrip(cx: &mut TestAppContext, locale: Locale) {
     assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap(), wire);
     select(cx, 0);
     assert!(cx.debug_bounds("file-edit-0").is_none());
-    assert!(cx.debug_bounds("edit-all-fields").is_none());
+    assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+        cx
+    ));
     cx.simulate_keystrokes("ctrl-z");
     cx.run_until_parked();
     let (restored, undo) = snapshot(&studio, cx);
@@ -27235,7 +27321,9 @@ fn saved_date_parse_format_wire_refusal_returns_keyboard_to_its_literal_in_memor
     };
     let open_format = |cx: &mut VisualTestContext| {
         assert!(cx.debug_bounds("edit-date-parse-timezone").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         click(cx, "edit-date-parse-format");
         studio.read_with(cx, |s, _| {
             let form = binding_form(s);
@@ -27433,7 +27521,9 @@ fn saved_date_parse_format_reference_wire_refusal_returns_to_the_existing_choice
     };
     let try_overflow = |cx: &mut VisualTestContext, locale: Locale| {
         assert!(cx.debug_bounds("edit-date-parse-timezone").is_none());
-        assert!(cx.debug_bounds("edit-all-fields").is_some());
+        assert!(crate::studio::step_menu::test_presses::offers_all_fields(
+            cx
+        ));
         click(cx, "edit-date-parse-format");
         selected(cx, INCUMBENT);
         click(cx, "ea-text-variable-0");
@@ -28721,7 +28811,7 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
         assert_eq!(after["body"][1]["outputs"]["text"], "result");
         if locale == Locale::En {
             frame(cx);
-            assert!(cx.debug_bounds("r4-property-field-scope-0").is_some());
+            assert!(cx.debug_bounds("r4-property-field-scope-0").is_none());
             cx.update(|w, _| {
                 let tree = w.debug_a11y_tree_json().unwrap();
                 let origin = locale.format(crate::catalog::Pattern::StepPosition { row: 1 });
@@ -29534,7 +29624,7 @@ fn r4_prior_text_source_discloses_destination_conflict_before_apply_and_recovers
         assert_eq!(after["body"][1]["outputs"]["text"], "result");
         if locale == Locale::En {
             frame(cx);
-            assert!(cx.debug_bounds("r4-property-field-scope-0").is_some());
+            assert!(cx.debug_bounds("r4-property-field-scope-0").is_none());
             cx.update(|w, _| {
                 let tree = w.debug_a11y_tree_json().unwrap();
                 let step = locale.format(crate::catalog::Pattern::StepPosition { row: 2 });
@@ -30498,11 +30588,11 @@ fn file_write_text_saved_edit_all_is_one_atomic_inert_journey(app: &mut TestAppC
         let before = snapshot(&studio, cx);
         let open_all = |cx: &mut VisualTestContext| {
             studio.update_in(cx, |s, w, c| {
-                w.focus(&s.edit_all_focus, c);
-                s.reveal_edit_all_focus(w, c);
+                w.focus(&s.properties_menu, c);
+                s.reveal_step_menu_button(w, c);
             });
             cx.run_until_parked();
-            click(cx, "edit-all-fields");
+            crate::studio::step_menu::test_presses::choose(cx, "step.all-fields");
             studio.read_with(cx, |s, _| {
                 let form = binding_form(s);
                 assert!(form.saved_all() && form.inert_insert_pin.is_some());

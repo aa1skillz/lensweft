@@ -105,6 +105,10 @@ pub(super) enum Command {
     Test,
     Debugger,
     Variables,
+    /// For the step that Properties shows, from its own menu.
+    AllFields,
+    WhereUsed(usize),
+    AboutStep,
     TestPortableText,
     TestPortableSplit,
 }
@@ -409,6 +413,12 @@ impl Command {
     }
 
     pub(super) fn id(self) -> &'static str {
+        match self {
+            AllFields => return "step.all-fields",
+            WhereUsed(_) => return "step.where-used",
+            AboutStep => return "step.about",
+            _ => (),
+        }
         COMMANDS
             .iter()
             .find(|row| row.0 == self)
@@ -422,6 +432,9 @@ impl Command {
             Actions => Msg::Actions,
             Focus => Msg::Focus,
             Insert => Msg::Insert,
+            AllFields => Msg::FormEditAllMenu,
+            WhereUsed(_) => super::binding_lens::WHERE_USED,
+            AboutStep => super::file_form::ABOUT_ACTION,
             _ => {
                 COMMANDS
                     .iter()
@@ -868,6 +881,7 @@ impl Studio {
             EnterThen | EnterElse | ReturnBranchCaller | ReturnCameraPose => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
             Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
+            AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),
             RedoIfEdit => self.redo_if_edit(window, cx),
             Focus => self.toggle_focus(window, cx),

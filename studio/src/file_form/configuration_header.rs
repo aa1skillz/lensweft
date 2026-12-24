@@ -37,6 +37,7 @@ impl Header<'_> {
             description.push_str(&format!(" · {step}"));
         }
         let tip = format!("{title} · {description}");
+        let tone = theme.tone(library::icons::family(entry.id));
         div()
             .id(identity)
             .debug_selector(move || format!("{surface}-action-header"))
@@ -61,8 +62,8 @@ impl Header<'_> {
                     .flex_none()
                     .size(px(if compact { 20. } else { 28. }))
                     .rounded(px(metrics::CONTROL_RADIUS))
-                    .bg(rgb(theme.selection))
-                    .child(library::library_icon(entry).glyph(theme.accent)),
+                    .bg(rgb(tone.fill))
+                    .child(library::library_icon(entry).glyph(tone.ink)),
             )
             .child(
                 div()

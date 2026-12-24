@@ -154,6 +154,11 @@ impl Studio {
                 }
             }
         }
+        // Its button went with the panel.
+        if self.menu == Some(Menu::Step) && !self.show_panel(Panel::Properties, window) {
+            self.menu = None;
+            window.focus(self.trigger(Side::Right), cx);
+        }
         if let Some(settings) = &self.settings {
             settings.reveal_setting_row(window);
         }

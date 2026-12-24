@@ -250,14 +250,12 @@ fn u1_properties_says_whether_each_kind_of_step_runs(app: &mut TestAppContext) {
                 c.notify();
             });
             settle(cx);
-            let line = cx.debug_bounds("r4-properties-support-notice").expect(id);
+            // Only a step that does not run says so.
+            let line = cx.debug_bounds("r4-properties-support-notice");
+            assert_eq!(line.is_none(), runs, "{id}");
+            let Some(line) = line else { continue };
             assert!(line.left() >= px(0.) && line.right() <= px(case.2), "{id}");
-            let support = if runs {
-                RunSupport::Runs
-            } else {
-                RunSupport::EditOnly
-            };
-            let sentence = locale.label(support.sentence());
+            let sentence = locale.label(RunSupport::EditOnly.sentence());
             assert!(!named(cx, sentence).is_empty(), "{id} {locale:?}");
         }
     }
