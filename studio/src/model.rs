@@ -228,6 +228,11 @@ impl Target {
         key
     }
 
+    /// After the last step, outside every branch and loop.
+    pub fn ends_workflow(&self) -> bool {
+        self.slot.scope.is_empty() && self.slot.right.is_none()
+    }
+
     pub fn description(&self, locale: Locale) -> String {
         let label = match &self.label {
             GapLabel::Before(title) => locale.format(Pattern::BeforeAction {
@@ -2669,6 +2674,10 @@ pub fn node_detail(node: &Node) -> &str {
             condition: lensweft_editor::IfV2Condition::Variable(_),
             ..
         } => "Condition · Boolean variable",
+        Node::IfV2 {
+            condition: lensweft_editor::IfV2Condition::Rules(_),
+            ..
+        } => "Condition · Rules",
     }
 }
 

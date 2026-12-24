@@ -5,6 +5,7 @@ use crate::studio::*;
 use lensweft_editor::Variable;
 use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
+    if_rules::IfRules,
     typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_typed_join},
     typed_table::{
         Calculation, CellCompare, EmptyKeys, MatchingRows, RuleMatch, RuleOperator, RuleValue,
@@ -23,6 +24,11 @@ const WRONG_CELLS_SORT: Msg = Msg::Source(
 const WRONG_CELLS_FILTER: Msg = Msg::Source(
     "A rule is not true for a cell that does not fit its comparison.",
     "Quy tắc không đúng với ô không khớp kiểu so sánh.",
+);
+
+const WRONG_VALUES_IF: Msg = Msg::Source(
+    "The rules are read in this order until the answer is clear. A value that does not fit its comparison ends the run here.",
+    "Các quy tắc được xét theo thứ tự này cho đến khi rõ kết quả. Giá trị không khớp kiểu so sánh sẽ dừng lượt chạy tại đây.",
 );
 
 const EXTRA_SPACES: Msg = Msg::Source(", ignoring extra spaces", ", bỏ qua khoảng trắng thừa");
@@ -248,17 +254,71 @@ fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     lines
 }
 
-fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> Vec<String> {
+/// "Amount is greater than "5" (number, …)".
+fn rule_line(
+    subject: &str,
+    (operator, values, compare): (RuleOperator, &[RuleValue], CellCompare),
+    variables: &[Variable],
+    locale: Locale,
+) -> String {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
-    let column = |column: &ColumnRef| column_name(column, locale);
     let value = |value: &RuleValue| match value {
         RuleValue::Literal(text) => format!("\"{text}\""),
         RuleValue::Variable(id) => {
-            let variable = variables.iter().find(|variable| &variable.id == id);
-            let name = variable.map_or(id.as_str(), |variable| &variable.name);
-            format!("{} {name}", say("variable", "biến"))
+            format!("{} {}", say("variable", "biến"), name(id, variables))
         }
     };
+    let mut line = format!("{subject} {}", operator_label(operator, locale));
+    let shown: Vec<_> = values.iter().take(SHOWN_VALUES).map(value).collect();
+    if !shown.is_empty() {
+        let and = if operator == RuleOperator::Between {
+            say(" and ", " đến ")
+        } else {
+            ", "
+        };
+        line += &format!(" {}", shown.join(and));
+    }
+    let more = values.len() - shown.len();
+    if more > 0 {
+        line += &format!(" {} {more}", say("and more:", "và thêm:"));
+    }
+    line + &format!(" ({})", compare_label(compare, locale))
+}
+
+fn name<'a>(id: &'a Id, variables: &'a [Variable]) -> &'a str {
+    let variable = variables.iter().find(|variable| &variable.id == id);
+    variable.map_or(id.as_str(), |variable| &variable.name)
+}
+
+/// The rules of an If in words. The form for them does not exist yet.
+pub(in crate::studio) fn if_rules_lines(
+    rules: &IfRules,
+    variables: &[Variable],
+    locale: Locale,
+) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let head = match rules.rule_match {
+        RuleMatch::All => say("When all rules are true", "Khi mọi quy tắc đều đúng"),
+        RuleMatch::Any => say("When any rule is true", "Khi có ít nhất một quy tắc đúng"),
+    };
+    let mut lines = vec![head.to_owned()];
+    lines.extend(rules.rules.iter().enumerate().map(|(n, rule)| {
+        let subject = name(&rule.source, variables);
+        let shown = (rule.operator, &rule.values[..], rule.compare);
+        format!(
+            "{}. {}",
+            n + 1,
+            rule_line(subject, shown, variables, locale)
+        )
+    }));
+    lines.push(locale.label(WRONG_VALUES_IF).into());
+    lines.push(locale.label(READ_ONLY).into());
+    lines
+}
+
+fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let column = |column: &ColumnRef| column_name(column, locale);
     match config {
         TypedTableConfig::Group(group) => group_lines(group, locale),
         TypedTableConfig::Sort(keys) => {
@@ -298,23 +358,10 @@ fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> V
             };
             let mut lines = vec![head.to_owned()];
             for (n, rule) in condition.rules.iter().enumerate() {
-                let operator = operator_label(rule.operator, locale);
-                let mut line = format!("{}. {} {operator}", n + 1, column(&rule.column));
-                let shown: Vec<_> = rule.values.iter().take(SHOWN_VALUES).map(value).collect();
-                if !shown.is_empty() {
-                    let and = if rule.operator == RuleOperator::Between {
-                        say(" and ", " đến ")
-                    } else {
-                        ", "
-                    };
-                    line += &format!(" {}", shown.join(and));
-                }
-                let more = rule.values.len() - shown.len();
-                if more > 0 {
-                    line += &format!(" {} {more}", say("and more:", "và thêm:"));
-                }
-                line += &format!(" ({})", compare_label(rule.compare, locale));
-                lines.push(line);
+                let subject = column(&rule.column);
+                let rule = (rule.operator, &rule.values[..], rule.compare);
+                let line = rule_line(&subject, rule, variables, locale);
+                lines.push(format!("{}. {line}", n + 1));
             }
             lines.push(locale.label(WRONG_CELLS_FILTER).into());
             lines

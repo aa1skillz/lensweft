@@ -17,6 +17,7 @@ pub(super) mod define_columns;
 pub(super) mod saved;
 #[path = "tabular_authoring/typed.rs"]
 mod typed;
+pub(super) use typed::if_rules_lines;
 
 pub(super) struct AttachedTabularMetadata {
     pub(super) pin: DraftPin,

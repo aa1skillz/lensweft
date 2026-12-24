@@ -608,6 +608,9 @@ fn project_if_v2_condition(value: &Value) -> Projection<IfV2Condition> {
             only(binding, &["kind", "id"])?;
             Ok(IfV2Condition::Variable(id(required(binding, "id")?)?))
         }
+        "rules" => super::if_rules::IfRules::from_json(value)
+            .map(IfV2Condition::Rules)
+            .ok_or(ProjectionError::Unsupported("If rules")),
         _ => Err(ProjectionError::Unsupported("If condition binding kind")),
     }
 }
@@ -844,6 +847,12 @@ fn encode_body(
                     condition: IfV2Condition::Variable(id),
                     ..
                 } => (2, id.as_str().len()),
+                // The condition, its list, a rule, the list of its values and
+                // one of them.
+                Node::IfV2 {
+                    condition: IfV2Condition::Rules(rules),
+                    ..
+                } => (6, rules.wire_bytes()),
             };
             if depth + wire_depth > MAX_JSON_DEPTH
                 && !(depth_check == EncodeDepth::TextInsertCapacity
@@ -904,6 +913,7 @@ fn encode_body(
                     let condition = match condition {
                         IfV2Condition::Literal(value) => typed_literal("Boolean", value),
                         IfV2Condition::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
+                        IfV2Condition::Rules(rules) => rules.to_json(),
                     };
                     wire.insert("condition".into(), condition);
                 }

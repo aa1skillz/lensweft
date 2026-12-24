@@ -280,6 +280,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
         };
         let result = execute(
             &steps,

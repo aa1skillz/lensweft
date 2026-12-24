@@ -69,7 +69,7 @@ fn bound_variables(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
                 else_body,
                 ..
             } => {
-                if let lensweft_editor::IfV2Condition::Variable(id) = condition {
+                for id in condition.variables().into_iter().collect::<HashSet<_>>() {
                     bound.entry(id).or_default().readers += 1;
                 }
                 pending.extend(then_body.iter().chain(else_body).rev());

@@ -22,11 +22,14 @@ mod filter;
 mod group;
 mod join;
 mod sort;
+mod summary;
 mod typed;
 mod typed_group;
 mod typed_join;
 
 use filter::{passes, split, Rule};
+pub use summary::{column_summary, ColumnSummary, SUMMARY_BARS, SUMMARY_EXAMPLES};
+pub(super) use typed::rules_hold;
 use typed::Typed;
 pub use typed::{view_order, ViewOrder, ViewOrderError};
 

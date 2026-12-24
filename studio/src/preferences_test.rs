@@ -875,3 +875,94 @@ fn floating_placement_remembers_only_local_view_geometry_and_preserves_other_pre
             .is_none()
     );
 }
+
+#[gpui::test]
+fn the_theme_follows_the_system_until_a_person_chooses(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(FILE);
+    let (s, cx) = setup(cx);
+    let load = |s: &Entity<Studio>, cx: &mut VisualTestContext| {
+        s.update(cx, |s, c| {
+            s.attach_preferences(Store::load(temp.path().into()), c);
+        });
+    };
+    load(&s, cx);
+    // Nothing chosen: every change of the system is taken over, also under an
+    // open Settings page, whose Apply then keeps following.
+    cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
+    s.update(cx, |s, c| {
+        s.system_theme_changed(true, c);
+        assert!(s.dark && s.follows_system_theme);
+    });
+    cx.simulate_keystrokes("tab space shift-tab shift-tab enter");
+    let saved = snapshot(&path);
+    assert_eq!(
+        (&saved["locale"], &saved["theme"], &saved["theme_source"]),
+        (&json!("vi"), &json!("dark"), &json!("system"))
+    );
+    // The colours of the last session do not win over the system of today.
+    s.update(cx, |s, c| {
+        s.apply_theme(false, c);
+        s.follows_system_theme = false;
+    });
+    load(&s, cx);
+    s.read_with(cx, |s, _| assert!(!s.dark && s.follows_system_theme));
+    // Pressing the colours that are already shown is a choice too, and a later
+    // change of the system does not turn it round on the open page.
+    cx.update(|w, c| s.update(c, |s, c| s.open_settings(w, c)));
+    // The page starts at the language in use, Vietnamese; Light is next.
+    cx.simulate_keystrokes("tab space");
+    s.update(cx, |s, c| s.system_theme_changed(true, c));
+    s.read_with(cx, |s, _| assert!(s.dark));
+    s.update(cx, |s, c| s.system_theme_changed(false, c));
+    cx.simulate_keystrokes("tab tab tab tab tab enter");
+    s.read_with(cx, |s, _| {
+        assert!(s.settings.is_none() && !s.dark && !s.follows_system_theme);
+    });
+    s.update(cx, |s, _| s.follows_system_theme = true);
+    // A choice is kept, and its file is the one an older build writes.
+    s.update(cx, |s, c| {
+        s.follows_system_theme = false;
+        s.save_preferences(true);
+        s.system_theme_changed(true, c);
+        assert!(!s.dark);
+    });
+    let saved = snapshot(&path);
+    assert_eq!(saved["theme"], "light");
+    assert_eq!(saved.get("theme_source"), None);
+    load(&s, cx);
+    s.read_with(cx, |s, _| assert!(!s.dark && !s.follows_system_theme));
+    // A source this build does not know is left alone.
+    let other = br#"{"version":1,"theme":"dark","theme_source":"sunset"}"#;
+    fs::write(&path, other).unwrap();
+    load(&s, cx);
+    s.update(cx, |s, _| {
+        assert_eq!(s.preference_access(), Access::Unsupported);
+        s.save_preferences(true);
+    });
+    assert_eq!(fs::read(&path).unwrap(), other);
+}
+
+#[gpui::test]
+fn an_open_field_takes_over_the_system_theme_and_keeps_its_text(cx: &mut TestAppContext) {
+    let (s, cx) = setup(cx);
+    cx.simulate_keystrokes("a enter x enter");
+    cx.update(|w, c| s.update(c, |s, c| s.edit_message(w, c)));
+    cx.simulate_input("Half typed");
+    let input = s.read_with(cx, |s, _| s.property.as_ref().unwrap().input.clone());
+    let before = input.read_with(cx, |input, _| input.value().to_owned());
+    assert!(before.contains("Half typed"));
+    for dark in [true, false] {
+        s.update(cx, |s, c| s.system_theme_changed(dark, c));
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let (theme, input) = (s.read(c).theme(), input.read(c));
+            assert_eq!(input.theme().canvas, theme.canvas);
+            assert_eq!(input.value(), before);
+            assert!(input.focus_handle(c).is_focused(w));
+        });
+    }
+    cx.simulate_input("!");
+    let after = input.read_with(cx, |input, _| input.value().to_owned());
+    assert_eq!(after, before.replace("Half typed", "Half typed!"));
+}

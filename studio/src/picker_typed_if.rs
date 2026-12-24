@@ -72,7 +72,8 @@ impl Studio {
             Some(IfV2Condition::Literal(flag)) => locale
                 .label(if *flag { Msg::True } else { Msg::False })
                 .into(),
-            None => locale
+            // Rules are no choice of this picker.
+            Some(IfV2Condition::Rules(_)) | None => locale
                 .label(Msg::Source(
                     "Choose Boolean condition",
                     "Chọn điều kiện Boolean",

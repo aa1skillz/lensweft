@@ -56,6 +56,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
                     rejected_node: None,
                     refused_file: None,
                     refused_column: None,
+                    refused_variable: None,
                     log: Default::default(),
                     business_reason: None,
                     cells: Vec::new(),

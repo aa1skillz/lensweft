@@ -374,7 +374,7 @@ impl RuleOperator {
         Self::IsNotEmpty,
     ];
 
-    fn tag(self) -> &'static str {
+    pub(super) fn tag(self) -> &'static str {
         match self {
             Self::Is => "eq",
             Self::IsNot => "ne",
@@ -390,6 +390,10 @@ impl RuleOperator {
             Self::IsEmpty => "is_empty",
             Self::IsNotEmpty => "is_not_empty",
         }
+    }
+
+    pub(super) fn from_tag(tag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|operator| operator.tag() == tag)
     }
 
     /// Whether this operator looks for a part of a text.
@@ -429,6 +433,19 @@ pub struct TypedRule {
 pub enum RuleMatch {
     All,
     Any,
+}
+
+impl RuleMatch {
+    pub(super) fn tag(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+
+    pub(super) fn from_tag(tag: &str) -> Option<Self> {
+        [Self::All, Self::Any].into_iter().find(|m| m.tag() == tag)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -561,85 +578,100 @@ pub(super) fn column_from_json(value: &Value) -> Option<ColumnRef> {
 
 impl TypedRule {
     fn to_json(&self, column: &ColumnRef) -> Value {
-        let values = self.values.iter().map(|value| match value {
-            RuleValue::Literal(text) => json!({"kind": "literal", "value": text}),
-            RuleValue::Variable(id) => json!({"kind": "variable", "id": id.as_str()}),
-        });
         json!({
             "column": column_json(column),
             "compare": self.compare.to_json(),
             "op": self.operator.tag(),
-            "values": values.collect::<Vec<_>>(),
+            "values": values_json(&self.values),
         })
     }
 
     fn from_json(value: &Value) -> Option<Self> {
         let rule = closed(value, &["column", "compare", "op", "values"])?;
-        let op = rule["op"].as_str()?;
-        let values = rule["values"].as_array()?.iter();
-        let values = values.map(|value| match value.get("kind")?.as_str()? {
-            "literal" => {
-                let text = closed(value, &["kind", "value"])?["value"].as_str()?;
-                Some(RuleValue::Literal(text.to_owned()))
-            }
-            "variable" => {
-                let id = closed(value, &["kind", "id"])?["id"].as_str()?;
-                Some(RuleValue::Variable(Id::new(id).ok()?))
-            }
-            _ => None,
-        });
         Some(Self {
             column: column_from_json(&rule["column"])?,
             compare: CellCompare::from_json(&rule["compare"])?,
-            operator: RuleOperator::ALL.into_iter().find(|o| o.tag() == op)?,
-            values: values.collect::<Option<_>>()?,
+            operator: RuleOperator::from_tag(rule["op"].as_str()?)?,
+            values: values_from_json(&rule["values"])?,
         })
     }
 
     fn check(&self) -> Result<(), TypedTableIssue> {
-        use TypedTableIssue as E;
-
-        let is_text = matches!(self.compare, CellCompare::Text { .. });
-        if self.operator.searches() && !is_text {
-            return Err(E::Operator);
-        }
-        if !self.operator.values().contains(&self.values.len()) {
-            return Err(E::ValueCount);
-        }
-        let literals = self.values.iter().filter_map(|value| match value {
-            RuleValue::Literal(text) => Some(text.as_str()),
-            RuleValue::Variable(_) => None,
-        });
-        // Both ends of a range are typed when this finds two values.
-        let ends_in_order = |order: Option<Ordering>| {
-            if self.operator == RuleOperator::Between && order.is_some_and(Ordering::is_gt) {
-                return Err(E::Range);
-            }
-            Ok(())
-        };
-        match self.compare {
-            CellCompare::Text { .. } => {
-                if self.operator.searches() && literals.into_iter().any(str::is_empty) {
-                    return Err(E::Value);
-                }
-                Ok(())
-            }
-            CellCompare::Number(_) => {
-                let numbers: Vec<_> = literals
-                    .map(|text| ExactNumber::parse(NumberFormat::PLAIN, text).ok_or(E::Value))
-                    .collect::<Result<_, _>>()?;
-                ends_in_order(numbers.first().zip(numbers.get(1)).map(|(a, b)| a.cmp(b)))
-            }
-            CellCompare::Date(_) => {
-                let dates: Vec<_> = literals
-                    .map(|text| Date::from_wire(text).map(Date::components).ok_or(E::Value))
-                    .collect::<Result<_, _>>()?;
-                ends_in_order(dates.first().zip(dates.get(1)).map(|(a, b)| a.cmp(b)))
-            }
-        }
+        check_comparison(self.compare, self.operator, &self.values)
     }
 }
 
+pub(super) fn values_json(values: &[RuleValue]) -> Value {
+    let values = values.iter().map(|value| match value {
+        RuleValue::Literal(text) => json!({"kind": "literal", "value": text}),
+        RuleValue::Variable(id) => json!({"kind": "variable", "id": id.as_str()}),
+    });
+    values.collect()
+}
+
+pub(super) fn values_from_json(values: &Value) -> Option<Vec<RuleValue>> {
+    let values = values.as_array()?.iter();
+    let values = values.map(|value| match value.get("kind")?.as_str()? {
+        "literal" => {
+            let text = closed(value, &["kind", "value"])?["value"].as_str()?;
+            Some(RuleValue::Literal(text.to_owned()))
+        }
+        "variable" => {
+            let id = closed(value, &["kind", "id"])?["id"].as_str()?;
+            Some(RuleValue::Variable(Id::new(id).ok()?))
+        }
+        _ => None,
+    });
+    values.collect()
+}
+
+/// Whether the operator and its values go with this way to read.
+pub(super) fn check_comparison(
+    compare: CellCompare,
+    operator: RuleOperator,
+    values: &[RuleValue],
+) -> Result<(), TypedTableIssue> {
+    use TypedTableIssue as E;
+
+    let is_text = matches!(compare, CellCompare::Text { .. });
+    if operator.searches() && !is_text {
+        return Err(E::Operator);
+    }
+    if !operator.values().contains(&values.len()) {
+        return Err(E::ValueCount);
+    }
+    let literals = values.iter().filter_map(|value| match value {
+        RuleValue::Literal(text) => Some(text.as_str()),
+        RuleValue::Variable(_) => None,
+    });
+    // Both ends of a range are typed when this finds two values.
+    let ends_in_order = |order: Option<Ordering>| {
+        if operator == RuleOperator::Between && order.is_some_and(Ordering::is_gt) {
+            return Err(E::Range);
+        }
+        Ok(())
+    };
+    match compare {
+        CellCompare::Text { .. } => {
+            if operator.searches() && literals.into_iter().any(str::is_empty) {
+                return Err(E::Value);
+            }
+            Ok(())
+        }
+        CellCompare::Number(_) => {
+            let numbers: Vec<_> = literals
+                .map(|text| ExactNumber::parse(NumberFormat::PLAIN, text).ok_or(E::Value))
+                .collect::<Result<_, _>>()?;
+            ends_in_order(numbers.first().zip(numbers.get(1)).map(|(a, b)| a.cmp(b)))
+        }
+        CellCompare::Date(_) => {
+            let dates: Vec<_> = literals
+                .map(|text| Date::from_wire(text).map(Date::components).ok_or(E::Value))
+                .collect::<Result<_, _>>()?;
+            ends_in_order(dates.first().zip(dates.get(1)).map(|(a, b)| a.cmp(b)))
+        }
+    }
+}
 impl TypedTableConfig {
     pub fn action_id(&self) -> &'static str {
         match self {
@@ -748,10 +780,7 @@ impl TypedTableConfig {
             Self::Filter(condition) => {
                 let rules = condition.rules.iter().zip(columns);
                 json!({
-                    "match": match condition.rule_match {
-                        RuleMatch::All => "all",
-                        RuleMatch::Any => "any",
-                    },
+                    "match": condition.rule_match.tag(),
                     "rows": match condition.rows {
                         MatchingRows::Keep => "keep",
                         MatchingRows::Remove => "remove",
@@ -793,11 +822,7 @@ impl TypedTableConfig {
             let root = closed(value, &["match", "rows", "rules"])?;
             let rules = root["rules"].as_array()?.iter().map(TypedRule::from_json);
             Some(Self::Filter(TypedCondition {
-                rule_match: match root["match"].as_str()? {
-                    "all" => RuleMatch::All,
-                    "any" => RuleMatch::Any,
-                    _ => return None,
-                },
+                rule_match: RuleMatch::from_tag(root["match"].as_str()?)?,
                 rows: match root["rows"].as_str()? {
                     "keep" => MatchingRows::Keep,
                     "remove" => MatchingRows::Remove,

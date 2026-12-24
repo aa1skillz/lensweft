@@ -446,7 +446,7 @@ pub static ENTRIES: &[Entry] = &[
             ] }) },
     Entry { id: "data.group", title: Titles { en: "Group and aggregate", vi: "Nhóm và tổng hợp" },
         group: &GROUP_DATA, subgroup: "data", subgroup_title: Some("Data tables & JSON"), icon: "group",
-        aliases: &["data.group", "Group and aggregate", "Nhóm và tổng hợp"],
+        aliases: &["data.group", "Group and aggregate", "Nhóm và tổng hợp", "pivot"],
         kind: Kind::Action(Action { version: 1, effect: Effect::Pure,
             capabilities: &[], fields: &[
                 Field { key: "table", role: Role::Input, ty: FieldType::DataTable, required: true, choices: Choices::Unspecified },

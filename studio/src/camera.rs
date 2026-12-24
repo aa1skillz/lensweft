@@ -114,8 +114,6 @@ pub(super) struct Navigation {
     pub(super) under: Cell<f32>,
     /// Where they are, as painted last.
     pub(super) buttons: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Whether Overview was among them before a menu opened.
-    offered_overview: Cell<bool>,
 }
 
 struct Pan {
@@ -1266,8 +1264,11 @@ impl Studio {
         // Zoom changes presentation only. Continue the same authored branch
         // visit, while still retiring every camera/gesture paint receipt.
         let caller = self.current_branch_caller();
+        let map = self.navigation.overview.take_open();
         self.cancel_navigation();
         self.navigation.branch_caller = caller;
+        let visit = &self.navigation.fit_visit;
+        self.navigation.overview.keep_open(map, visit);
     }
 
     pub(super) fn reset_zoom(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1351,14 +1352,21 @@ impl Studio {
         let graph = self.navigation.extent.get();
         let bounds = self.clear_view();
         let viewport = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let cursor = if bounds.contains(&cursor) {
+        // The graph also shows beside the buttons. A press on them, or a key,
+        // points at no place in it.
+        let cursor = if self.scroll.bounds().contains(&cursor) && !self.over_buttons(cursor) {
             cursor
         } else {
             bounds.center()
         };
-        let Some((x, y)) = self.screen_to_world(cursor) else {
+        let Some(origin) = self.world_to_screen((0., 0.)) else {
             return;
         };
+        let old = self.camera.scale(graph, viewport);
+        let (x, y) = (
+            f32::from(cursor.x - origin.x) / old,
+            f32::from(cursor.y - origin.y) / old,
+        );
         let anchor = cursor - bounds.origin;
         self.retire_focus_camera_return();
         self.retire_fit_return();
@@ -2124,15 +2132,10 @@ impl Studio {
             theme,
             cx,
         );
-        if self.menu.is_none() {
-            self.navigation.offered_overview.set(overview.is_some());
-        }
-        // A menu puts Overview to rest. Its place stays, so nothing moves.
-        let resting = overview.is_none() && self.navigation.offered_overview.get();
         let used = footer.width(
             usize::from(partial.is_some())
                 + usize::from(fit_return.is_some())
-                + usize::from(overview.is_some() || resting),
+                + usize::from(overview.is_some()),
         );
         let parent = self.flow_parent_button(
             scale.is_some() && parent_reveal::has_room(canvas_width, used),
@@ -2210,18 +2213,6 @@ impl Studio {
                         .when_some(overview, |bar, (button, inset)| {
                             bar.child(button)
                                 .when_some(inset, |bar, inset| bar.child(gpui::deferred(inset)))
-                        })
-                        .when(resting && self.menu.is_some(), |bar| {
-                            bar.child(
-                                div()
-                                    .h(height)
-                                    .w(px(footer.cell))
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(Icon::Canvas.glyph(theme.muted)),
-                            )
                         })
                         .child(
                             button(theme, "canvas-layout")
@@ -3284,6 +3275,159 @@ mod selection_fit_tests {
         });
         draw(cx);
         (studio, cx)
+    }
+
+    /// Overview opens beside, over or under the graph, by the width there is.
+    #[gpui::test]
+    fn canvas_buttons_stand_still_and_the_map_stays_open(cx: &mut TestAppContext) {
+        for (width, height, place) in [
+            (1600., 820., "flowchart-overview-side-column"),
+            (800., 620., "flowchart-overview-map"),
+            (420., 560., "flowchart-overview-bottom-strip"),
+        ] {
+            let (studio, cx) = mount_block(cx, false);
+            cx.simulate_resize(size(px(width), px(height)));
+            draw(cx);
+            draw(cx);
+            let buttons = |cx: &mut VisualTestContext| {
+                [
+                    "flowchart-overview-toggle",
+                    "canvas-layout",
+                    "zoom-out",
+                    "zoom-reset",
+                    "zoom-in",
+                ]
+                .map(|id| {
+                    cx.debug_bounds(id)
+                        .unwrap_or_else(|| panic!("{width}: {id}"))
+                })
+            };
+            let settle = |cx: &mut VisualTestContext| {
+                for _ in 0..3 {
+                    cx.update(|w, c| {
+                        w.simulate_next_frame(c);
+                        w.draw(c).clear(c);
+                    });
+                }
+            };
+            let zoom = |cx: &mut VisualTestContext| {
+                studio.read_with(cx, |s, _| {
+                    let pane = s.flow_bounds().unwrap().size;
+                    s.camera.scale(
+                        s.navigation.extent.get(),
+                        (pane.width.into(), pane.height.into()),
+                    )
+                })
+            };
+            let before = buttons(cx);
+            let press = |cx: &mut VisualTestContext, index: usize| {
+                cx.simulate_click(before[index].center(), Default::default());
+                settle(cx);
+            };
+            press(cx, 0);
+            let map = cx.debug_bounds("flowchart-overview-map").unwrap();
+            assert!(cx.debug_bounds(place).is_some(), "{width}: {place}");
+            assert_eq!(buttons(cx), before, "{width}: open");
+            for button in before {
+                assert!(!button.intersects(&map), "{width}: {button:?} over {map:?}");
+            }
+            choose_zoom(cx, "view.actual-size");
+            settle(cx);
+            assert_eq!((zoom(cx), buttons(cx)), (1., before), "{width}: 100%");
+            // Two presses at one place are two steps.
+            press(cx, 4);
+            press(cx, 4);
+            assert_eq!((zoom(cx), buttons(cx)), (1.2, before), "{width}: +");
+            assert!(
+                cx.debug_bounds(place).is_some(),
+                "{width}: zoom keeps the map"
+            );
+            for menu in [1, 3] {
+                press(cx, menu);
+                assert!(studio.read_with(cx, |s, _| s.menu.is_some()), "{width}");
+                assert_eq!(buttons(cx), before, "{width}: menu {menu}");
+                assert_eq!(cx.debug_bounds("flowchart-overview-map"), Some(map));
+                cx.simulate_keystrokes("escape");
+                settle(cx);
+                assert_eq!(buttons(cx), before, "{width}: menu {menu} closed");
+                assert!(cx.debug_bounds(place).is_some());
+            }
+            // The map works on at the new zoom.
+            let offset = studio.read_with(cx, |s, _| s.scroll.offset());
+            let edge = cx.debug_bounds("flowchart-overview-map").unwrap();
+            cx.simulate_click(
+                edge.origin + point(edge.size.width / 2., px(8.)),
+                Default::default(),
+            );
+            cx.simulate_click(
+                edge.origin + point(edge.size.width / 2., edge.size.height - px(8.)),
+                Default::default(),
+            );
+            settle(cx);
+            assert_ne!(
+                studio.read_with(cx, |s, _| s.scroll.offset()),
+                offset,
+                "{width}"
+            );
+            press(cx, 0);
+            assert!(
+                cx.debug_bounds(place).is_none(),
+                "{width}: the same button closes it"
+            );
+            assert_eq!(buttons(cx), before, "{width}: closed");
+        }
+    }
+
+    #[gpui::test]
+    fn ctrl_wheel_beside_the_buttons_zooms_around_the_pointer(cx: &mut TestAppContext) {
+        let (studio, cx) = mount_block(cx, false);
+        cx.simulate_resize(size(px(1024.), px(620.)));
+        draw(cx);
+        choose_zoom(cx, "view.actual-size");
+        draw(cx);
+        let bar = cx.debug_bounds("camera-footer").unwrap();
+        let world = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+            studio.read_with(cx, |s, _| {
+                let pane = s.flow_bounds().unwrap().size;
+                let zoom = s.camera.scale(
+                    s.navigation.extent.get(),
+                    (pane.width.into(), pane.height.into()),
+                );
+                let origin = s.world_to_screen((0., 0.)).unwrap();
+                (
+                    f32::from(at.x - origin.x) / zoom,
+                    f32::from(at.y - origin.y) / zoom,
+                    zoom,
+                )
+            })
+        };
+        // In the middle of a long graph, so that no edge holds the view back.
+        studio.update_in(cx, |s, w, _| {
+            let max = s.scroll.max_offset();
+            s.scroll_to(point(-max.x / 2., -max.y / 2.), w);
+        });
+        draw(cx);
+        let turn = |cx: &mut VisualTestContext, at: Point<Pixels>| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: at,
+                delta: gpui::ScrollDelta::Lines(point(0., 1.)),
+                modifiers: gpui::Modifiers::control(),
+                ..Default::default()
+            });
+            draw(cx);
+        };
+        let beside = point(bar.left() - px(60.), bar.center().y);
+        let before = world(cx, beside);
+        turn(cx, beside);
+        let after = world(cx, beside);
+        assert!(after.2 > before.2, "{before:?} {after:?}");
+        assert!(
+            (after.0 - before.0).abs() < 1. && (after.1 - before.1).abs() < 1.,
+            "{before:?} {after:?}"
+        );
+        // Over the buttons the wheel does nothing, as before.
+        turn(cx, bar.center());
+        assert_eq!(world(cx, beside), after);
     }
 
     #[gpui::test]
@@ -4970,6 +5114,99 @@ mod r3_aperture_producer_witness {
         });
     }
 
+    /// What lies behind the buttons is out of reach there, even in the gap
+    /// between the two groups.
+    #[gpui::test]
+    fn a_step_behind_the_canvas_buttons_takes_no_press_wheel_or_drop(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            crate::ui::init_studio_kit(c);
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, cx, _) = open_real_fit_floor(cx, Locale::En, true);
+        cx.simulate_resize(size(px(380.), px(620.)));
+        cx.simulate_keystrokes("alt-1 ctrl-0");
+        draw(cx);
+        let bar = cx.debug_bounds("camera-footer").unwrap();
+        let reset = cx.debug_bounds("zoom-out").unwrap();
+        let gap = point(reset.left() - px(5.), bar.center().y);
+        // Bring what has this key behind the point.
+        let behind = |cx: &mut VisualTestContext, key: &str, at: Point<Pixels>| {
+            studio.update_in(cx, |s, w, _| {
+                let place = s.canvas_controls.borrow()[key].bounds.get();
+                s.scroll_to(s.scroll.offset() + (at - place.center()), w);
+            });
+            draw(cx);
+            let place = studio.read_with(cx, |s, _| s.canvas_controls.borrow()[key].bounds.get());
+            assert!(place.contains(&at), "{key}: {place:?} / {at:?}");
+        };
+        let state = |cx: &mut VisualTestContext| {
+            studio.read_with(cx, |s, c| {
+                let d = s.document.editable().unwrap();
+                assert!(s.picker.is_none() && s.reorder.is_none() && !c.has_active_drag());
+                (
+                    d.workflow_bytes(),
+                    d.editor().history_state(),
+                    d.selected.clone(),
+                    s.scroll.offset(),
+                    s.camera_pose().camera == Camera::Actual,
+                )
+            })
+        };
+        behind(cx, "node-wheel-floor-20", gap);
+        let before = state(cx);
+        assert!(before.4);
+        cx.simulate_click(gap, Default::default());
+        cx.simulate_mouse_down(gap, MouseButton::Middle, Default::default());
+        cx.simulate_mouse_move(
+            gap - point(px(0.), px(80.)),
+            MouseButton::Middle,
+            Default::default(),
+        );
+        cx.simulate_mouse_up(gap, MouseButton::Middle, Default::default());
+        for modifiers in [Default::default(), gpui::Modifiers::control()] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: gap,
+                delta: gpui::ScrollDelta::Lines(point(0., -2.)),
+                modifiers,
+                ..Default::default()
+            });
+        }
+        draw(cx);
+        assert_eq!(state(cx), before, "press, pan and wheel");
+
+        // The same step can be moved, only not to a place behind the buttons.
+        let key = "insert/wheel-floor-if/else/wheel-floor-23";
+        behind(cx, key, gap);
+        let before = state(cx);
+        let card = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["node-wheel-floor-20"]
+                .bounds
+                .get()
+                .center()
+        });
+        let move_to = |cx: &mut VisualTestContext, end: Point<Pixels>| {
+            cx.simulate_mouse_down(card, MouseButton::Left, Default::default());
+            for at in [card + point(px(12.), px(0.)), end] {
+                cx.simulate_mouse_move(at, MouseButton::Left, Default::default());
+            }
+            assert!(studio.read_with(cx, |_, c| c.has_active_drag()));
+            cx.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            draw(cx);
+        };
+        move_to(cx, gap);
+        let after = state(cx);
+        assert_eq!((&after.0, &after.1), (&before.0, &before.1), "drop");
+        let open = studio.read_with(cx, |s, _| {
+            s.canvas_controls.borrow()["insert/wheel-floor-if/else/wheel-floor-22"]
+                .bounds
+                .get()
+                .center()
+        });
+        move_to(cx, open);
+        assert_ne!(state(cx).0, before.0, "beside them the drop counts");
+    }
+
     #[gpui::test]
     fn r4_readable_fit_keeps_midsize_overview_explicit_and_floating(cx: &mut TestAppContext) {
         cx.update(|c| {
@@ -5081,10 +5318,15 @@ mod r3_aperture_producer_witness {
                 .debug_bounds("flowchart-overview-map")
                 .expect("small map");
             let graph = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
-            assert_eq!(strip.size.height, px(128.));
+            // The map above, and the row in which the buttons stay.
+            let row = px(footer::VERTICAL_SPACE) + px(32.);
+            assert_eq!(strip.size.height, px(128.) + row);
             assert_eq!(map.size, size(px(155.), px(116.)));
             assert_eq!(graph.size.width, original.size.width);
-            assert_eq!(graph.size.height + strip.size.height, original.size.height);
+            assert_eq!(
+                graph.size.height + strip.size.height,
+                original.size.height + row
+            );
             assert!(strip.top() >= graph.bottom() && strip.contains(&map.center()));
             test.simulate_keystrokes("right");
             draw(test);
