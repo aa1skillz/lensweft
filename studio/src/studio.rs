@@ -3947,7 +3947,13 @@ impl Studio {
     ) -> impl IntoElement {
         let orientation = draft.editor().orientation();
 
-        let flows = flowchart_node_output::Flows::new(draft);
+        let flows = flowchart_node_output::Flows::new(
+            draft,
+            graph.items.iter().filter_map(|item| match item.kind {
+                Kind::Node(node, _) => Some(node),
+                _ => None,
+            }),
+        );
         let (bx, by, dx, dy) = match orientation {
             Orientation::Vertical => (0., -7., 4., 0.),
             Orientation::Horizontal => (-7., 0., 0., 4.),
@@ -3989,7 +3995,6 @@ impl Studio {
             let (x, y) = item.origin;
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
-            let flow = flows.ink(item.source, theme);
             match item.kind {
                 Kind::Slot(_) => {
                     // On the line while a 24 DIP target fits between two
@@ -4039,7 +4044,7 @@ impl Studio {
                     .into_any_element()
                 }
                 Kind::Slot(target) => self
-                    .slot(target, Some((flow, z)), theme, cx)
+                    .slot(target, Some((flows.ink(item.source, theme), z)), theme, cx)
                     .w_full()
                     .h_full()
                     .into_any_element(),
@@ -4066,7 +4071,7 @@ impl Studio {
                     .debug_selector(|| "flowchart-merge-port".into())
                     .size_full()
                     .rounded_full()
-                    .bg(rgb(flow))
+                    .bg(rgb(flows.ink(item.source, theme)))
                     .into_any_element(),
             };
             div()

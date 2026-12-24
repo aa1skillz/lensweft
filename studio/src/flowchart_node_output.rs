@@ -94,35 +94,29 @@ pub(super) fn caption(draft: &Draft, node: &Node, locale: Locale) -> Option<Stri
 
 /// What flows along the lines of one draft: the kind of value the step they
 /// leave puts out first. A step that puts out nothing, and Start, stay neutral.
-pub(super) struct Flows<'a>(std::collections::HashMap<&'a lensweft_editor::Id, Family>);
+/// Worked out once per draw, because a step has several lines.
+pub(super) struct Flows(std::collections::HashMap<lensweft_editor::Id, Family>);
 
-impl<'a> Flows<'a> {
-    pub(super) fn new(draft: &'a Draft) -> Self {
+impl Flows {
+    pub(super) fn new<'a>(draft: &Draft, sources: impl Iterator<Item = &'a Node>) -> Self {
+        let types: std::collections::HashMap<_, _> = draft
+            .document()
+            .variables()
+            .iter()
+            .map(|v| (&v.id, v.ty))
+            .collect();
         Self(
-            draft
-                .document()
-                .variables()
-                .iter()
-                .map(|v| (&v.id, variables::type_tile(v.ty).family))
+            sources
+                .map(|node| (node.id().clone(), family(node, |id| types.get(id).copied())))
                 .collect(),
         )
     }
 
     pub(super) fn family(&self, source: crate::graph::Source<'_>) -> Family {
-        match source {
-            Some(Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. }) => Family::Logic,
-            Some(Node::Action {
-                action: action @ Action::Catalog(step),
-                ..
-            }) => crate::catalog::binding_entry(action)
-                .into_iter()
-                .flat_map(|entry| entry.fields())
-                .filter(|field| field.role == lensweft_catalog::Role::Output)
-                .find_map(|field| self.0.get(step.bindings().outputs.get(field.key)?))
-                .copied()
-                .unwrap_or(Family::Neutral),
-            Some(Node::Action { .. }) | None => Family::Neutral,
-        }
+        source
+            .and_then(|node| self.0.get(node.id()))
+            .copied()
+            .unwrap_or(Family::Neutral)
     }
 
     pub(super) fn ink(&self, source: crate::graph::Source<'_>, theme: Theme) -> u32 {
@@ -130,55 +124,97 @@ impl<'a> Flows<'a> {
     }
 }
 
+fn family(
+    node: &Node,
+    ty: impl Fn(&lensweft_editor::Id) -> Option<lensweft_editor::Scalar>,
+) -> Family {
+    match node {
+        Node::Action {
+            action: action @ Action::Catalog(step),
+            ..
+        } => put_out(action.id(), action.version(), &step.bindings().outputs, ty),
+        Node::Action { .. } => Family::Neutral,
+        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } => Family::Logic,
+    }
+}
+
+/// The first named output in the catalog's order. The catalog is asked, and not
+/// the forms, because many steps have a form of their own.
+fn put_out(
+    id: &str,
+    version: u32,
+    outputs: &std::collections::BTreeMap<String, lensweft_editor::Id>,
+    ty: impl Fn(&lensweft_editor::Id) -> Option<lensweft_editor::Scalar>,
+) -> Family {
+    let fields = match lensweft_catalog::resolve(id, Some(version)) {
+        Ok(lensweft_catalog::Entry {
+            kind: lensweft_catalog::Kind::Action(entry),
+            ..
+        }) => entry.fields,
+        _ => &[],
+    };
+    fields
+        .iter()
+        .filter(|field| field.role == lensweft_catalog::Role::Output)
+        .filter_map(|field| outputs.get(field.key))
+        .chain(outputs.values())
+        .find_map(ty)
+        .map_or(Family::Neutral, |ty| variables::type_tile(ty).family)
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use gpui::TestAppContext;
-    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use lensweft_editor::{
+        Scalar,
+        workflow::{OpenedWorkflow, decode},
+    };
     use std::time::Duration;
 
     #[test]
     fn a_line_carries_what_the_step_it_leaves_puts_out() {
-        let fixture = serde_json::json!({
-            "schema_version":1,"workflow_id":"flows","name":"Flows","revision":1,
-            "variables":[
-                {"id":"raw","name":"Raw","type":"Text","scope":"input"},
-                {"id":"clean","name":"Clean","type":"Text","scope":"local"},
-                {"id":"count","name":"Count","type":"Integer","scope":"local"}
-            ],
-            "resources":[],"subflows":[],"layout":{"positions":{}},
-            "body":[
-                {"kind":"action","id":"trim","action":"text.trim","version":1,
-                    "inputs":{"text":{"kind":"variable","id":"raw"}},"outputs":{"text":"clean"}},
-                {"kind":"action","id":"unbound","action":"text.trim","version":1,
-                    "inputs":{"text":{"kind":"variable","id":"raw"}},"outputs":{}}
-            ]
-        });
-        let OpenedWorkflow::Editable(workflow) =
-            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
-        else {
-            panic!("editable")
+        let types = |id: &Id| {
+            Some(match id.as_str() {
+                "rows" => Scalar::DataTable,
+                "day" => Scalar::Date,
+                "path" => Scalar::FilePath,
+                "words" => Scalar::Text,
+                "done" => Scalar::Boolean,
+                _ => return None,
+            })
         };
-        let typed = Draft::new(workflow);
-        let sample = Draft::sample();
-        let of = |draft: &Draft, id: &str| {
-            let graph = crate::graph::Graph::new(draft.root(), draft.editor().orientation());
-            let flows = Flows::new(draft);
-            let left = graph
-                .segments
+        type Outputs = &'static [(&'static str, &'static str)];
+        let cases: [(&str, Outputs, Family); 9] = [
+            ("text.trim", &[("text", "words")], Family::Text),
+            ("csv.read", &[("table", "rows")], Family::Table),
+            ("excel.read_file", &[("table", "rows")], Family::Table),
+            ("data.filter", &[("table", "rows")], Family::Table),
+            ("date.parse", &[("date", "day")], Family::Number),
+            ("file.exists", &[("exists", "done")], Family::Logic),
+            // A name the catalog does not know still has a type.
+            ("text.trim", &[("other", "path")], Family::File),
+            // Nothing is named, or the name is gone: nothing is claimed to flow.
+            ("text.trim", &[], Family::Neutral),
+            ("text.trim", &[("text", "gone")], Family::Neutral),
+        ];
+        for (action, outputs, expected) in cases {
+            let outputs = outputs
                 .iter()
-                .filter(|line| line.source.is_some_and(|node| node.id().as_str() == id));
-            left.map(|line| flows.family(line.source))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(of(&typed, "trim"), [Family::Text]);
-        // Nothing is bound, so nothing is claimed to flow.
-        assert_eq!(of(&typed, "unbound"), [Family::Neutral]);
-        assert_eq!(Flows::new(&typed).family(None), Family::Neutral);
-        // Fork, two arms, their first gaps, the join and the line after it.
-        let fork = of(&sample, "intake_valid");
-        assert!(fork.len() >= 5 && fork.iter().all(|family| *family == Family::Logic));
-        assert_eq!(of(&sample, "accepted"), [Family::Neutral; 2]);
+                .map(|(key, id)| ((*key).to_owned(), Id::new(id).unwrap()))
+                .collect();
+            assert_eq!(put_out(action, 1, &outputs, types), expected, "{action}");
+        }
+        let sample = Draft::sample();
+        let nodes = sample.document().body();
+        let flows = Flows::new(&sample, nodes.iter());
+        assert_eq!(flows.family(None), Family::Neutral);
+        assert_eq!(
+            flows.family(Some(&nodes[0])),
+            Family::Neutral,
+            "a log message"
+        );
+        assert_eq!(flows.family(Some(&nodes[1])), Family::Logic, "a condition");
     }
 
     #[gpui::test]

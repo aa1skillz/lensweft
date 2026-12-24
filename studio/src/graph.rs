@@ -341,6 +341,65 @@ mod tests {
         assert_eq!(vertical.len(), 7);
         assert_eq!(vertical, slots(Orientation::Horizontal));
     }
+
+    #[test]
+    fn every_line_names_the_step_it_leaves() {
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+        let id = |id: &str| Id::new(id).unwrap();
+        let log = |name: &str| Node::Action {
+            id: id(name),
+            action: lensweft_editor::Action::Log {
+                message: "ok".into(),
+            },
+        };
+        let fork = |name: &str, then_body, else_body| Node::If {
+            id: id(name),
+            condition: true,
+            then_body,
+            else_body,
+        };
+        let body = vec![
+            log("first"),
+            fork(
+                "outer",
+                vec![fork("inner", vec![log("deep")], vec![])],
+                vec![],
+            ),
+            log("last"),
+        ];
+        let doc = WorkflowDocument::new(id("lines"), 0, body).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Lines", EditorSession::new(doc)));
+        for orientation in [Orientation::Vertical, Orientation::Horizontal] {
+            let graph = Graph::new(draft.root(), orientation);
+            let name =
+                |source: Source| source.map_or("start", |node| node.id().as_str()).to_owned();
+            // Into each card in reading order, then into End.
+            let arrows = graph.arrows.iter().map(|arrow| name(arrow.source));
+            assert_eq!(
+                arrows.collect::<Vec<_>>(),
+                ["start", "first", "outer", "inner", "outer", "last"]
+            );
+            let gaps = graph
+                .items
+                .iter()
+                .filter(|item| matches!(item.kind, Kind::Slot(_)))
+                .map(|item| name(item.source));
+            assert_eq!(
+                gaps.collect::<Vec<_>>(),
+                // The empty Else of a condition carries that condition.
+                [
+                    "start", "first", "outer", "inner", "deep", "inner", "inner", "outer", "outer",
+                    "last"
+                ]
+            );
+            let joins = graph
+                .items
+                .iter()
+                .filter(|item| matches!(item.kind, Kind::Join))
+                .map(|item| name(item.source));
+            assert_eq!(joins.collect::<Vec<_>>(), ["inner", "outer"]);
+        }
+    }
 }
 
 #[cfg(test)]

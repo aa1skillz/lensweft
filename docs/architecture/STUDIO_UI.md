@@ -71,13 +71,13 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 **Step cards.** Icon tile, name, then what goes in and what comes out: `Typed text → Trimmed order`. A card names the kind of a typed value and never shows the value.
 
-**Canvas.** A line has the colour of the kind of value that the step it leaves puts out, from `Theme::wire`. After a condition or a loop it has the logic colour. Before the first step, and after a step that puts out nothing, it stays neutral. The colour only repeats what the cards say in words. The plus button lies on the line in the same colour; below 75% it stands beside the line so that the card stays easy to select. The dots belong to the canvas: they move and spread with it, and they are gone below 45%.
+**Canvas.** A line has the colour of the kind of value that the step it leaves puts out, from `Theme::wire`. After a condition or a loop it has the logic colour. Before the first step, and after a step that puts out nothing, it stays neutral. The colour is a hint for the eye and never the only place that says something: the card names the values, and Data names their kind. The plus button lies on the line in the same colour; below 75% it stands beside the line so that the card stays easy to select. The dots belong to the canvas: they move and spread with it, get fewer on the way out, and are gone below 45%.
 
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
 
 ## Shell layout
 
-One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the `titlebar` ground, 8 DIP apart (`workbench::m::GUTTER`). There is no icon rail, second toolbar or status strip.
+One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the darker `titlebar` ground, 8 DIP apart (`workbench::m::GUTTER`). There is no icon rail, second toolbar or status strip.
 
 - **Left of the bar:** workflow name with its saved state, File, Save and Undo.
 - **Centre:** Flowchart, Steps and Results. One of them is always selected.

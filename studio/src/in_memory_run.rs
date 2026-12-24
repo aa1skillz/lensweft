@@ -2135,8 +2135,7 @@ impl Studio {
         // whenever that column can hold the one-line head; otherwise the dock
         // spans the window and the panels end above it.
         let centred = shared && shell.layout.drawer.is_none() && shell.layout.canvas.w >= 620;
-        // R4 keeps the document status under the dock. Short windows take its
-        // padding back for the Canvas, which has the least room there.
+        // The ground below the sheets stays under the dock as well.
         let status = match shell.layout.chrome.status {
             full if !shared || full == 0 => 0,
             full => full,
@@ -2849,7 +2848,7 @@ impl Studio {
             .flex()
             .flex_col()
             .bg(rgb(theme.workspace))
-            .rounded_b(px(metrics::DIALOG_RADIUS))
+            .rounded_b(px(metrics::CARD_RADIUS))
             .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
                 if e.keystroke.modifiers == Modifiers::shift() && e.keystroke.key == "f5" {
                     // Only the exact, still-rendered Stop control can request

@@ -240,6 +240,8 @@ impl Studio {
 
     fn separator(&self, side: Side, width: i32, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme();
+        const HIT: f32 = 9.;
+        let gap = crate::workbench::m::GUTTER as f32;
         let (min, max, _) = side.range();
         let label = if side == Side::Left {
             self.locale.label(Msg::ResizeActions)
@@ -259,14 +261,14 @@ impl Studio {
             .absolute()
             .top_0()
             .bottom_0()
-            .w(px(9.))
+            .w(px(HIT))
             // Centred in the ground between two sheets.
-            .when(side == Side::Left, |d| d.right(px(-10.)))
-            .when(side == Side::Right, |d| d.left(px(-10.)))
+            .when(side == Side::Left, |d| d.right(px(-(gap + HIT) / 2.)))
+            .when(side == Side::Right, |d| d.left(px(-(gap + HIT) / 2.)))
             .child(
                 div()
                     .absolute()
-                    .left(px(3.5))
+                    .left(px(HIT / 2. - 1.))
                     .w(px(2.))
                     .top_4()
                     .bottom_4()
@@ -502,16 +504,17 @@ impl Studio {
             .flex_none()
             .w(px(solved.size as f32))
             .bg(rgb(theme.workspace))
-            .rounded(px(metrics::CARD_RADIUS))
-            // A docked sheet lies on the ground, so only a drawer has a shadow.
+            // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
                 d.mx(px(layout.gutter as f32))
+                    .rounded(px(metrics::CARD_RADIUS))
             })
             // A docked panel stretches with its row. A percentage height cannot
             // resolve above the Run dock and would end at the panel's content.
             .when(solved.mode == Mode::Overlay, |d| {
                 d.absolute()
                     .overflow_hidden()
+                    .rounded(px(metrics::DIALOG_RADIUS))
                     .top(px(8.))
                     .bottom(px(8.))
                     .shadow_lg()

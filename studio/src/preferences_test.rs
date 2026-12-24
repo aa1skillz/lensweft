@@ -559,7 +559,7 @@ fn too_large_after_edit_or_race_during_staging_preserves_file() {
 #[gpui::test]
 fn splitter_has_nine_dip_hit_target_on_both_sides(cx: &mut TestAppContext) {
     let (s, cx) = setup(cx);
-    for (side, start) in [(Side::Left, 261.), (Side::Right, 1034.)] {
+    for (side, start) in [(Side::Left, 255.), (Side::Right, 1039.)] {
         for offset in -1..=9 {
             let p = pos(start + offset as f32 + 0.5);
             cx.simulate_mouse_down(p, MouseButton::Left, Default::default());
