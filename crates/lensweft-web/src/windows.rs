@@ -232,12 +232,16 @@ impl Work<'_> {
         let status = status(&request)?;
         let says = |what| text_header(&request, what);
         // These two have no content by their nature.
-        let ends = matches!(status, 204 | 304)
-            || says(WINHTTP_QUERY_CONTENT_LENGTH).is_some()
-            || says(WINHTTP_QUERY_TRANSFER_ENCODING).is_some();
-        if !ends {
-            return Err(WebError::UnknownEnd);
-        }
+        let empty = matches!(status, 204 | 304);
+        // In pieces the last one says that it is the last, and a length beside
+        // that does not count.
+        let in_pieces = says(WINHTTP_QUERY_TRANSFER_ENCODING).is_some();
+        let length = says(WINHTTP_QUERY_CONTENT_LENGTH).filter(|_| !empty && !in_pieces);
+        let length = match length {
+            Some(length) => Some(length.trim().parse().map_err(|_| WebError::UnknownEnd)?),
+            None if empty || in_pieces => None,
+            None => return Err(WebError::UnknownEnd),
+        };
         let packed = says(WINHTTP_QUERY_CONTENT_ENCODING);
         if packed.is_some_and(|how| !how.eq_ignore_ascii_case("identity")) {
             return Err(WebError::Packed);
@@ -248,11 +252,16 @@ impl Work<'_> {
             }
             _ => None,
         };
+        let bytes = self.content(&request)?;
+        // WinHTTP calls it a success when the server goes away before the end.
+        if length.is_some_and(|length: usize| length != bytes.len()) {
+            return Err(WebError::NoConnection);
+        }
         Ok(Answer {
             status,
             content_type: says(WINHTTP_QUERY_CONTENT_TYPE),
             redirect,
-            bytes: self.content(&request)?,
+            bytes,
         })
     }
 
@@ -427,12 +436,23 @@ mod tests {
 
     #[test]
     fn an_answer_that_breaks_off_is_no_answer() {
-        for head in ["Content-Length: 20", "Transfer-Encoding: chunked"] {
-            let cut = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\na\r\n0123456789");
-            let (address, _server) = serve(cut.into_bytes(), Duration::ZERO);
-            let found = get(&address, None, LIMITS, &|| false);
-            assert!(found.is_err(), "{head}: {found:?}");
-        }
+        let found = |head: &str, content: &str| {
+            let all = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n{content}");
+            let (address, _server) = serve(all.into_bytes(), Duration::ZERO);
+            get(&address, None, LIMITS, &|| false).map(|answer| answer.bytes)
+        };
+        let (length, pieces) = ("Content-Length: 10", "Transfer-Encoding: chunked");
+        let whole = Ok(b"0123456789".to_vec());
+        let cut = [
+            found(length, "012345678"),
+            found(length, ""),
+            found(pieces, "a\r\n01234"),
+            found(pieces, "a\r\n0123456789"),
+            found(pieces, "a\r\n0123456789\r\n"),
+        ];
+        assert!(cut.iter().all(Result::is_err), "{cut:?}");
+        assert_eq!(found(length, "0123456789"), whole);
+        assert_eq!(found(pieces, "a\r\n0123456789\r\n0\r\n\r\n"), whole);
     }
 
     #[test]
