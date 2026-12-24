@@ -18,7 +18,7 @@ Evidence levels are separate and never transfer: source review, producer test, i
 
 | Workspace | Path | Toolchain | Contents |
 |---|---|---|---|
-| Core | repository root (`Cargo.toml`) | Rust 1.99.1 (`rust-toolchain.toml`) | Eight library crates plus `test-lab/log-trace` |
+| Core | repository root (`Cargo.toml`) | Rust 1.99.1 (`rust-toolchain.toml`) | Ten library crates plus `test-lab/log-trace` |
 | Studio | `studio/` (own `Cargo.toml`, `Cargo.lock`) | Rust 1.100.0 (`studio/rust-toolchain.toml`) | GPUI desktop application and two fixture binaries |
 
 Cargo invoked from the root with `--manifest-path studio/Cargo.toml` can select the wrong toolchain. Always `cd studio`. See the [build and test guide](../guides/BUILD_TEST.md).
@@ -33,6 +33,7 @@ graph TD
   journal[lensweft-journal]
   queue[lensweft-queue]
   wait[lensweft-wait]
+  connections[lensweft-connections]
   runtime[lensweft-runtime]
   recon[lensweft-reconciliation]
   studio[studio / lensweft-studio]
@@ -63,6 +64,7 @@ Edges are `[dependencies]` in each `Cargo.toml`. `lensweft-reconciliation` also 
 | [`lensweft-journal`](../../crates/lensweft-journal/README.md) | Local SQLite durable-intent fixture and recovery spike, scoped read step. | Queue policy. |
 | [`lensweft-queue`](../../crates/lensweft-queue/README.md) | Transactional admission, coordinator claims, restore quarantine, batch reservation, employee Save verification. | Studio presentation. |
 | `lensweft-wait` | Read-only polling of one target and one condition against an action deadline. | Dispatch; a satisfied wait is observation only. |
+| `lensweft-connections` | Which host a password or key may be sent to and in which header; its storage in the Windows Credential Manager. Nothing uses it yet. | Network access, the list of connections, consent for a run. |
 | [`lensweft-runtime`](../../crates/lensweft-runtime/README.md) | Bounded portable Text/Date/business adapters, draft simulation, scoped CSV reads, run control, terminal history, Text run session. | Opening files from workflow strings (only a trusted host supplies grants). |
 | [`lensweft-reconciliation`](../../crates/lensweft-reconciliation/README.md) | Pure business projections over complete bounded CSV snapshots. | Paths, grants, dispatch, publication. |
 
