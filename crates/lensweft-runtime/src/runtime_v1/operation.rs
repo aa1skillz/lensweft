@@ -14,7 +14,7 @@ use super::{
     text_compare::MemoryTextCompare,
     text_index::TextIndexV1,
     text_transform::TextTransform,
-    Budget, Columns, Failure, Value,
+    Budget, Columns, Failure, Value, MAX_LOG_ENTRY_BYTES,
 };
 use crate::portable_date::{
     runtime_v1::{
@@ -26,7 +26,31 @@ use crate::portable_date::{
 };
 use crate::portable_text::{Error as TextError, MemoryText, MAX_TEXT_BYTES};
 use lensweft_editor::{scalar_ops::ScalarOperation, Action, Date, Id, Input, Scalar, Variable};
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
+
+impl<'a> Binding<'a> {
+    fn text(input: &'a Input) -> Result<Self, Failure> {
+        match input {
+            Input::Text(text) => Ok(Binding::Literal(text)),
+            Input::Variable(id) => Ok(Binding::Reference(id)),
+            _ => Err(Failure::InvalidBinding),
+        }
+    }
+
+    pub(super) fn resolve<'b>(
+        &'b self,
+        host: &'b HashMap<Id, Value>,
+        values: &'b HashMap<Id, Value>,
+    ) -> Result<&'b str, Failure> {
+        match self {
+            Self::Literal(text) => Ok(text),
+            Self::Reference(id) => match values.get(*id).or_else(|| host.get(*id)) {
+                Some(Value::Text(text)) => Ok(text),
+                _ => Err(Failure::MissingValue),
+            },
+        }
+    }
+}
 
 pub(super) enum Binding<'a> {
     Literal(&'a str),
@@ -233,6 +257,9 @@ pub(super) enum Operation<'a> {
     Text(TextInputs, Vec<Binding<'a>>, &'a Id),
     Table(TableOperation<'a>),
     Read(ReadOperation<'a>),
+    Log(Binding<'a>),
+    Wait(Duration),
+    Business(Binding<'a>, Option<Binding<'a>>),
 }
 
 impl<'a> Operation<'a> {
@@ -241,6 +268,9 @@ impl<'a> Operation<'a> {
         variables: &HashMap<&Id, &'a Variable>,
         columns: &Columns,
     ) -> Result<Self, Failure> {
+        if let Action::Log { message } = action {
+            return Ok(Self::Log(Binding::Literal(message)));
+        }
         let Action::Catalog(node) = action else {
             return Err(Failure::UnsupportedAction);
         };
@@ -249,6 +279,43 @@ impl<'a> Operation<'a> {
         let destination = |key: &str| bindings.outputs.get(key).ok_or(Failure::InvalidBinding);
         let family = registry::resolve(id, version).ok_or(Failure::UnsupportedAction)?;
         Ok(match family {
+            Family::Log => Self::Log(Binding::text(
+                bindings
+                    .inputs
+                    .get("message")
+                    .ok_or(Failure::InvalidBinding)?,
+            )?),
+            Family::Wait => {
+                let Some(Input::Duration(value)) = bindings.inputs.get("duration") else {
+                    return Err(Failure::InvalidBinding);
+                };
+                let millis = if version == 1 {
+                    // Runtime V1 interprets its legacy integer as whole milliseconds.
+                    lensweft_editor::workflow::WaitDurationMillis::from_wire(value.as_wire())
+                } else {
+                    value.milliseconds()
+                }
+                .ok_or(Failure::UnsupportedOption("duration"))?;
+                Self::Wait(Duration::from_millis(u64::from(millis.millis())))
+            }
+            Family::Business => {
+                let code =
+                    Binding::text(bindings.inputs.get("code").ok_or(Failure::InvalidBinding)?)?;
+                if matches!(code, Binding::Literal(text) if text.trim().is_empty() || text.len() > MAX_LOG_ENTRY_BYTES)
+                {
+                    return Err(Failure::InvalidBinding);
+                }
+                let message = bindings
+                    .inputs
+                    .get("message")
+                    .map(Binding::text)
+                    .transpose()?;
+                if matches!(message, Some(Binding::Literal(text)) if text.len() > MAX_LOG_ENTRY_BYTES)
+                {
+                    return Err(Failure::InvalidBinding);
+                }
+                Self::Business(code, message)
+            }
             Family::SetText => Self::SetText(SetTextV1::admit(action, variables)?),
             Family::SetScalar => Self::Set(SetScalarV2::admit(action, variables)?),
             Family::Extract => Self::Extract(ExtractJsonV2::admit(action)?),
@@ -360,6 +427,15 @@ impl<'a> Operation<'a> {
         matches!(self, Self::Table(_) | Self::Read(_))
     }
 
+    /// Tables and file contents have a budget of their own in a run.
+    pub(super) fn gives_data(&self) -> bool {
+        match self {
+            Self::Table(_) => true,
+            Self::Read(read) => read.gives_content(),
+            _ => false,
+        }
+    }
+
     pub(super) fn read(&self) -> Option<&ReadOperation<'a>> {
         match self {
             Self::Read(read) => Some(read),
@@ -377,6 +453,19 @@ impl<'a> Operation<'a> {
     pub(super) fn references(&self) -> Vec<(&'a Id, Scalar)> {
         let mut refs = Vec::new();
         match self {
+            Self::Log(message) => {
+                if let Binding::Reference(id) = message {
+                    refs.push((*id, Scalar::Text));
+                }
+            }
+            Self::Business(code, message) => {
+                for input in std::iter::once(code).chain(message.iter()) {
+                    if let Binding::Reference(id) = input {
+                        refs.push((*id, Scalar::Text));
+                    }
+                }
+            }
+            Self::Wait(_) => {}
             Self::Read(a) => refs.extend(a.reference()),
             Self::Table(a) => refs.extend(a.sources().map(|id| (id, Scalar::DataTable))),
             Self::SetText(_) => {}
@@ -415,6 +504,7 @@ impl<'a> Operation<'a> {
 
     pub(super) fn outputs(&self) -> Vec<(&'a Id, Scalar)> {
         vec![match self {
+            Self::Log(_) | Self::Wait(_) | Self::Business(..) => return Vec::new(),
             Self::Read(a) => a.output(),
             Self::Table(a) => return a.outputs().map(|id| (id, Scalar::DataTable)).collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
@@ -455,6 +545,14 @@ impl<'a> Operation<'a> {
             _ => Err(DateError::InvalidBinding),
         };
         let value = match self {
+            Self::Wait(duration) => {
+                budget
+                    .control
+                    .delay(*duration, budget.deadline)
+                    .map_err(Failure::Wait)?;
+                return Ok((Vec::new(), 0));
+            }
+            Self::Log(_) | Self::Business(..) => return Err(Failure::InvalidBinding),
             Self::Read(a) => {
                 let read = FileRead {
                     node,
@@ -483,13 +581,7 @@ impl<'a> Operation<'a> {
             Self::Text(op, inputs, _) => {
                 let inputs = inputs
                     .iter()
-                    .map(|source| match source {
-                        Binding::Literal(text) => Ok(*text),
-                        Binding::Reference(id) => match values.get(*id).or_else(|| host.get(*id)) {
-                            Some(Value::Text(text)) => Ok(text.as_str()),
-                            _ => Err(Failure::MissingValue),
-                        },
-                    })
+                    .map(|source| source.resolve(host, values))
                     .collect::<Result<Vec<_>, _>>()?;
 
                 return single(op.evaluate(&inputs, text_check)?);

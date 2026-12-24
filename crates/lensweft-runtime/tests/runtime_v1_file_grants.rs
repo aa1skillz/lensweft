@@ -12,13 +12,20 @@ mod workbook;
 
 use folder::*;
 use lensweft_editor::{workflow::decode, workflow::OpenedWorkflow, Id};
-use lensweft_runtime::{file_grants::FileGrants, runtime_v1::*, ReadError, MAX_BYTES};
+use lensweft_runtime::{file_grants::FileGrants, limits::*, runtime_v1::*, ReadError};
 use lensweft_wait::{Deadline, StopSignal};
 use serde_json::json;
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::{cell::Cell, collections::HashMap, sync::Arc, time::Duration};
 use tables::*;
+
+/// One byte more than the largest file for a table.
+const TOO_BIG: ReadError = ReadError::OverLimit(Excess {
+    what: Quantity::FileBytes,
+    found: MAX_TABLE_FILE_BYTES as u64 + 1,
+    limit: MAX_TABLE_FILE_BYTES as u64,
+});
 
 fn one_read(path: &str) -> Vec<u8> {
     wire(
@@ -124,7 +131,9 @@ fn an_untaken_branch_still_needs_its_grant_and_is_listed() {
         [FileNeed {
             node: id("read"),
             action: "csv.read",
-            access: Access::Content { limit: MAX_BYTES },
+            access: Access::Content {
+                limit: MAX_TABLE_FILE_BYTES
+            },
             path: NeededPath::Literal(path.into()),
         }]
     );
@@ -331,8 +340,8 @@ fn two_steps_can_share_one_choice_and_both_notice_a_change() {
 #[test]
 fn size_encoding_and_shape_problems_name_the_step_and_the_file_only() {
     let folder = Folder::new();
-    let big = folder.file("big.csv", &vec![b'x'; MAX_BYTES + 1]);
-    assert_eq!(pick(&big).err(), Some(ReadError::TooLarge));
+    let big = folder.file("big.csv", &vec![b'x'; MAX_TABLE_FILE_BYTES + 1]);
+    assert_eq!(pick(&big).err(), Some(TOO_BIG));
     for (bytes, expected) in [
         (&b"a\n\xff\n"[..], ReadError::InvalidUtf8),
         (b"a,b\nprivate\n", ReadError::InvalidCsv),
@@ -372,7 +381,7 @@ fn a_chosen_file_offers_the_names_that_a_run_would_find() {
         (&b"a,a\n1,2\n"[..], ReadError::InvalidCsv),
         (b"a,b\nprivate\n", ReadError::InvalidCsv),
         (b"a\n\xff\n", ReadError::InvalidUtf8),
-        (&[b'x'; MAX_BYTES + 1], ReadError::TooLarge),
+        (&vec![b'x'; MAX_TABLE_FILE_BYTES + 1], TOO_BIG),
     ] {
         assert_eq!(header(&csv, &folder.file("bad.csv", bytes)), Err(expected));
     }

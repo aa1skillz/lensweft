@@ -42,7 +42,7 @@ impl<'a> DisplayApproval<'a> {
             if self.columns.get(index) != Some(&true) {
                 *name = "[redacted]".into();
                 for row in &mut table.rows {
-                    row.cells[index] = "[redacted]".into();
+                    Arc::make_mut(&mut row.cells)[index] = "[redacted]".into();
                 }
             }
         }

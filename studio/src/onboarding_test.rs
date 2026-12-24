@@ -137,3 +137,133 @@ fn text_examples_distinguish_editor_validation_simulation_and_local_testing() {
         Err(PreviewError::Unsupported)
     );
 }
+
+#[test]
+fn shipped_workflows_pass_run_preflight_with_their_documented_inputs() {
+    use lensweft_runtime::{
+        ReadError,
+        runtime_v1::{
+            self, Access, FileClaim, FileHost, FileRead, Host, ReadCheck, Request, RunKey,
+            Terminal, Value,
+        },
+    };
+    use lensweft_wait::Deadline;
+    use sha2::{Digest, Sha256};
+    use std::{collections::HashMap, path::Path, time::Duration};
+
+    const CSV_PATH: &str = "C:\\Samples\\synthetic.csv";
+    struct SampleCsv;
+    impl FileHost for SampleCsv {
+        fn grants(&self, _: &RunKey, claim: FileClaim<'_>) -> bool {
+            claim.node.as_str() == "read"
+                && matches!(claim.access, Access::Content { .. })
+                && claim.path == Some(CSV_PATH)
+        }
+        fn content(
+            &self,
+            read: FileRead<'_>,
+            limit: usize,
+            check: &ReadCheck<'_>,
+        ) -> Result<Vec<u8>, ReadError> {
+            check()?;
+            let bytes = include_bytes!("../samples/synthetic.csv");
+            assert_eq!((read.node.as_str(), read.path), ("read", CSV_PATH));
+            assert!(bytes.len() <= limit);
+            Ok(bytes.to_vec())
+        }
+    }
+    let run = |wire: &[u8], document: &WorkflowDocument| {
+        let inputs: HashMap<_, _> = document
+            .variables()
+            .iter()
+            .filter(|v| v.scope == Scope::Input)
+            .map(|v| {
+                let value = match (v.id.as_str(), v.ty) {
+                    ("src", lensweft_editor::Scalar::Text) => Value::Text(" xA-07 ".into()),
+                    ("source", lensweft_editor::Scalar::FilePath) => {
+                        Value::FilePath(CSV_PATH.into())
+                    }
+                    _ => panic!("Supply synthetic Run input for {}", v.id.as_str()),
+                };
+                (v.id.clone(), value)
+            })
+            .collect();
+        runtime_v1::run_with(
+            Request {
+                workflow: wire,
+                workflow_id: document.id(),
+                revision: document.revision(),
+                revision_hash: Sha256::digest(wire).into(),
+                generation: 1,
+                inputs: &inputs,
+                control: &StopSignal::default().control(),
+                deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+            },
+            Host {
+                columns: &[],
+                files: &SampleCsv,
+            },
+            &|_| {},
+        )
+    };
+
+    let intake = crate::model::Draft::sample();
+    let report = run(&intake.workflow_bytes(), intake.document());
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.log.entries.len(), 2);
+
+    for example in Example::ALL {
+        let draft = example.draft().unwrap();
+        let report = run(&draft.to_bytes().unwrap(), draft.editor().document());
+        assert_eq!(
+            report.terminal,
+            Terminal::Succeeded,
+            "{example:?}: {:?}",
+            report.rejected_node
+        );
+    }
+
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+    let mut count = 0;
+    for entry in std::fs::read_dir(samples).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("lwflow") {
+            continue;
+        }
+        count += 1;
+        let original = std::fs::read(&path).unwrap();
+        let OpenedWorkflow::Editable(mut draft) = decode(&original).unwrap() else {
+            panic!("sample became read-only: {path:?}");
+        };
+        if path.file_name().and_then(|name| name.to_str()) == Some("repair-text.lwflow") {
+            // This walkthrough ships with an intentional invalid Find. Prove the
+            // sample refuses before running and that the documented repair works.
+            let doc = draft.editor().document();
+            let refused = run(&original, doc);
+            assert_eq!(
+                refused.terminal,
+                Terminal::Rejected(runtime_v1::Failure::EmptyPattern)
+            );
+            assert!(refused.events.is_empty());
+            let workflow = doc.id().clone();
+            for (key, value) in [("from", "-"), ("text", "A-07")] {
+                draft
+                    .dispatch(Command::SetBinding {
+                        workflow: workflow.clone(),
+                        revision: draft.editor().document().revision(),
+                        node_id: Id::new("clean_label").unwrap(),
+                        binding: replace(key, value),
+                    })
+                    .unwrap();
+            }
+        }
+        let report = run(&draft.to_bytes().unwrap(), draft.editor().document());
+        assert_eq!(
+            report.terminal,
+            Terminal::Succeeded,
+            "{path:?}: {:?}",
+            report.rejected_node
+        );
+    }
+    assert!(count >= 7);
+}

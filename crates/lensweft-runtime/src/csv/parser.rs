@@ -2,12 +2,14 @@
 //! Stop on a syntax error because subsequent record boundaries are uncertain.
 
 use lensweft_editor::Scalar;
+use std::sync::Arc;
 
 #[cfg_attr(test, derive(Debug))]
 #[derive(Clone)]
 pub struct Row {
     pub(crate) line: usize,
-    pub(crate) cells: Vec<String>,
+    /// Shared by every table that a step only passes the row on to.
+    pub(crate) cells: Arc<[String]>,
 }
 
 #[cfg_attr(test, derive(Debug))]
@@ -21,13 +23,17 @@ pub struct DataTable {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Failure<E> {
     Syntax,
+    /// This record has more cells than allowed, and how many.
+    Wide(usize),
     Check(E),
 }
 
 // Strict quoted fields, preserving embedded newlines. Locations use the last
 // physical line of each record, including an unfinished record at EOF.
+// A record keeps at most `most` cells in memory; a wider one ends the input.
 pub(crate) fn checked_records<'a, E: 'a>(
     input: &'a str,
+    most: usize,
     mut check: impl FnMut() -> Result<(), E> + 'a,
 ) -> impl Iterator<Item = (usize, Result<Vec<String>, Failure<E>>)> + 'a {
     let mut chars = input
@@ -37,14 +43,17 @@ pub(crate) fn checked_records<'a, E: 'a>(
         .peekable();
     let mut line = 1;
     let mut failed = false;
+    // Used for every cell, so that a cell keeps no more memory than its text.
+    let mut field = String::new();
     std::iter::from_fn(move || {
         if failed {
             return None;
         }
         chars.peek()?;
         let mut row = Vec::new();
+        let mut count = 0;
         let mut until_check = 0;
-        let mut field = String::new();
+        field.clear();
         let mut quoted = false;
         let mut closed = false;
         loop {
@@ -82,14 +91,23 @@ pub(crate) fn checked_records<'a, E: 'a>(
                     }
                 }
                 Some(',') => {
-                    row.push(std::mem::take(&mut field));
+                    count += 1;
+                    if count <= most {
+                        row.push(field.as_str().to_owned());
+                    }
+                    field.clear();
                     closed = false;
                 }
                 None | Some('\r' | '\n') => {
-                    if !row.is_empty() || !field.is_empty() || closed {
-                        row.push(field);
+                    if count > 0 || !field.is_empty() || closed {
+                        count += 1;
+                        row.push(field.as_str().to_owned());
                     }
                     line += 1;
+                    if count > most {
+                        failed = true;
+                        return Some((line - 1, Err(Failure::Wide(count))));
+                    }
                     return Some((line - 1, Ok(row)));
                 }
                 _ if closed => {
@@ -106,7 +124,7 @@ pub(crate) fn checked_records<'a, E: 'a>(
 #[cfg(test)]
 mod tests {
     fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<String>, ()>)> + '_ {
-        super::checked_records(input, || Ok::<_, ()>(()))
+        super::checked_records(input, usize::MAX, || Ok::<_, ()>(()))
             .map(|(line, record)| (line, record.map_err(|_| ())))
     }
 
@@ -134,7 +152,7 @@ mod tests {
             let input = format!("\"{}\"", encoded.repeat(count));
             assert_eq!(input.len(), 258);
             let mut polls = 0;
-            let mut rows = super::checked_records(&input, || {
+            let mut rows = super::checked_records(&input, usize::MAX, || {
                 polls += 1;
                 if polls == 2 {
                     return Err("cancelled");
@@ -150,6 +168,20 @@ mod tests {
                 records(&input).next(),
                 Some((end_line, Ok(vec![decoded.repeat(count)])))
             );
+        }
+    }
+
+    #[test]
+    fn a_wide_record_is_counted_whole_but_not_kept() {
+        for (input, expected) in [
+            ("a,b,c", Ok(vec!["a".to_owned(), "b".into(), "c".into()])),
+            ("a,b,c,", Err(super::Failure::Wide(4))),
+            ("a,\"b,b\",c,d,e\nf", Err(super::Failure::Wide(5))),
+        ] {
+            let mut rows = super::checked_records(input, 3, || Ok::<_, ()>(()));
+            let wide = expected.is_err();
+            assert_eq!(rows.next(), Some((1, expected)));
+            assert_eq!(rows.next().is_none(), wide || input.len() == 5);
         }
     }
 

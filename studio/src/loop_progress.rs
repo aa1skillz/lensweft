@@ -106,10 +106,10 @@ pub(super) fn limit(failure: Failure, name: &str, locale: Locale) -> Option<Stri
         (Failure::ExecutedStepLimit, Locale::Vi) => format!(
             "Lượt chạy dừng trong vòng lặp “{name}” sau {steps} bước. Hãy dùng danh sách ngắn hơn hoặc bớt bước trong vòng lặp."
         ),
-        (Failure::Limit, Locale::En) => format!(
+        (Failure::Limit | Failure::OverLimit(_), Locale::En) => format!(
             "The run stopped in the loop “{name}” because its data grew too large. Use a shorter list or smaller values."
         ),
-        (Failure::Limit, Locale::Vi) => format!(
+        (Failure::Limit | Failure::OverLimit(_), Locale::Vi) => format!(
             "Lượt chạy dừng trong vòng lặp “{name}” vì dữ liệu quá lớn. Hãy dùng danh sách ngắn hơn hoặc giá trị nhỏ hơn."
         ),
         _ => return None,

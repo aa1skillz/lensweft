@@ -3,7 +3,7 @@
 //! Every round runs by default. `LENSWEFT_PROBES=quick` runs a fifth of the three
 //! slowest probes while editing. The seeds are the same either way.
 use lensweft_editor::{
-    workflow::{decode, OpenedWorkflow, WorkflowDraft},
+    workflow::{decode, DurationLiteral, OpenedWorkflow, WaitDurationMillis, WorkflowDraft},
     Action, Binding, Bindings, Branch, BranchStep, Change, Command, Date, EditorSession, Id,
     IfV2Condition, IfV2Target, Input, InsertionSlot, Node, PriorTextTarget, Scalar, Scope,
     Variable, WorkflowDocument,
@@ -774,14 +774,72 @@ fn integer_boolean_and_branch_results_match_an_independent_model() {
 }
 
 #[test]
-fn every_registered_profile_is_covered_by_the_generator() {
+fn every_registered_profile_has_a_generator_or_a_specialized_probe() {
+    // These profiles have no output to rebind. Exercise their terminal
+    // contracts separately from the generated producer/consumer documents.
+    let zero = [
+        DurationLiteral::from_wire("0").unwrap(),
+        DurationLiteral::from_millis(WaitDurationMillis::new(0).unwrap()),
+    ];
+    let probes = [
+        (
+            "system.log",
+            1,
+            "message",
+            Input::Text("probe".into()),
+            Terminal::Succeeded,
+        ),
+        (
+            "system.wait",
+            1,
+            "duration",
+            Input::Duration(zero[0].clone()),
+            Terminal::Succeeded,
+        ),
+        (
+            "system.wait",
+            2,
+            "duration",
+            Input::Duration(zero[1].clone()),
+            Terminal::Succeeded,
+        ),
+        (
+            "queue.raise_business",
+            1,
+            "code",
+            Input::Text("PROBE".into()),
+            Terminal::Failed(Failure::BusinessException),
+        ),
+    ];
+    for (name, version, key, input, expected) in &probes {
+        let action = Action::catalog(
+            name,
+            *version,
+            Bindings {
+                inputs: [((*key).into(), input.clone())].into(),
+                ..Bindings::default()
+            },
+        )
+        .unwrap();
+        let (wire, draft) = reopened(
+            document(vec![Node::Action {
+                id: id("probe"),
+                action,
+            }])
+            .unwrap(),
+        );
+        let report = execute(&wire, draft.editor().document(), &HashMap::new());
+        assert_eq!(report.terminal, *expected, "{name} {version}");
+        assert!(report.outputs.is_empty());
+    }
     for entry in lensweft_catalog::ENTRIES {
         for version in 1..=3 {
             assert_eq!(
                 is_supported(entry.id, version),
                 ROWS.iter().any(|row| (row.0, row.1) == (entry.id, version))
                     // Table and read steps have their own tests with a host.
-                    || needs_host(entry.id, version),
+                    || needs_host(entry.id, version)
+                    || probes.iter().any(|row| (row.0, row.1) == (entry.id, version)),
                 "{} {version}",
                 entry.id
             );

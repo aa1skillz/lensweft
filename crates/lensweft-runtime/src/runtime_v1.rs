@@ -22,7 +22,11 @@ mod table;
 mod text_compare;
 mod text_index;
 mod text_transform;
-use crate::{csv::DataTable, ReadError};
+use crate::{
+    csv::DataTable,
+    limits::{Excess, Quantity, MAX_RUN_DATA},
+    ReadError,
+};
 use lensweft_editor::{
     workflow::{
         column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
@@ -38,7 +42,7 @@ pub use registry::{is_supported, is_supported_control, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use structured::{MemoryStructured, StructuredOutput};
 pub use table::Columns;
 
@@ -48,7 +52,13 @@ pub const MAX_LOOP_ITEMS: usize = 1_000;
 /// Bounds both nested expansion and the value-free terminal trace.
 pub const MAX_EXECUTED_STEPS: usize = 10_000;
 const MAX_DEPTH: usize = lensweft_editor::MAX_CONTROL_DEPTH;
+/// Every value of a run except its tables and the contents of files.
 const MAX_RUN_BYTES: usize = 64 * 1024;
+/// The longest a run may take when its host allows waits, waits included.
+pub const MAX_RUN_TIME: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_LOG_ENTRIES: usize = 128;
+const MAX_LOG_ENTRY_BYTES: usize = MAX_TEXT_BYTES;
+const MAX_LOG_BYTES: usize = 64 * 1024;
 
 pub enum Value {
     Text(String),
@@ -141,6 +151,9 @@ pub enum Failure {
     InvalidBinding,
     MissingValue,
     Limit,
+    /// The result of this step, or all data of the run with it, is larger than
+    /// a run may hold.
+    OverLimit(Excess),
     LoopItemLimit,
     ExecutedStepLimit,
     EmptyPattern,
@@ -156,7 +169,18 @@ pub enum Failure {
     File(ReadError),
     /// A one-to-one Join found a key twice on one side.
     DuplicateKey,
+    /// An authored business exception ended the workflow without outputs.
+    BusinessException,
+    /// The waits that every run must pass leave no time under `MAX_RUN_TIME`.
+    /// `RunReport::rejected_node` is the wait that reaches it.
+    WaitsTooLong,
     Wait(WaitError),
+}
+
+impl From<Excess> for Failure {
+    fn from(excess: Excess) -> Self {
+        Self::OverLimit(excess)
+    }
 }
 
 impl From<TextError> for Failure {
@@ -221,6 +245,57 @@ pub struct StepUpdate {
     pub event: Event,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LogLevel {
+    Info,
+}
+
+/// Workflow data, intentionally excluded from Debug and the observation stream.
+pub struct RunLogEntry {
+    pub level: LogLevel,
+    pub text: String,
+    pub node: Id,
+    /// One-based position in the innermost loop, when inside a loop.
+    pub iteration: Option<usize>,
+    pub truncated: bool,
+}
+
+/// The authored reason for a local business exception. Never a Queue disposition.
+pub struct BusinessReason {
+    pub code: String,
+    pub message: Option<String>,
+}
+
+#[derive(Default)]
+pub struct RunLog {
+    pub entries: Vec<RunLogEntry>,
+    pub omitted: usize,
+    bytes: usize,
+}
+
+impl RunLog {
+    fn record(&mut self, node: &Id, iteration: Option<usize>, text: &str) {
+        let end = text.floor_char_boundary(text.len().min(MAX_LOG_ENTRY_BYTES));
+        // The report has one count for all that is missing, after the last
+        // entry. A shorter entry after an omitted one would hide the gap.
+        if self.omitted > 0
+            || self.entries.len() == MAX_LOG_ENTRIES
+            || self.bytes + end > MAX_LOG_BYTES
+        {
+            self.omitted += 1;
+            return;
+        }
+        self.bytes += end;
+        self.entries.push(RunLogEntry {
+            level: LogLevel::Info,
+            text: text[..end].to_owned(),
+            node: node.clone(),
+            iteration,
+            truncated: end < text.len(),
+        });
+    }
+}
+
 pub struct RunReport {
     pub workflow_id: Id,
     pub revision: u64,
@@ -237,6 +312,9 @@ pub struct RunReport {
     pub refused_column: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
+    /// Run-owned workflow data. The host applies its usual publication fence.
+    pub log: RunLog,
+    pub business_reason: Option<BusinessReason>,
     /// Declaration order. Only assigned Output IDs, and only on success.
     pub outputs: Vec<(Id, Value)>,
 }
@@ -253,8 +331,12 @@ fn terminal(err: Failure, started: bool) -> Terminal {
 
 struct Budget<'a> {
     control: &'a WaitControl,
+    /// The end of the working time. A wait moves it when `waits_until` is set.
     deadline: Deadline,
+    /// The end of the whole run, when time inside a wait is not working time.
+    waits_until: Option<Instant>,
     bytes: usize,
+    data: usize,
 }
 
 impl Budget<'_> {
@@ -269,11 +351,24 @@ impl Budget<'_> {
         Ok(())
     }
 
+    fn start_wait(&mut self, pause: Duration) {
+        if let Some(cap) = self.waits_until {
+            self.deadline = self.deadline.extended(pause, cap);
+        }
+    }
+
     fn charge(&mut self, bytes: usize) -> Result<(), Failure> {
         self.bytes = self.bytes.checked_add(bytes).ok_or(Failure::Limit)?;
         if self.bytes > MAX_RUN_BYTES {
             return Err(Failure::Limit);
         }
+        Ok(())
+    }
+
+    /// `bytes` is the estimated memory for a table or for a file.
+    fn charge_data(&mut self, bytes: usize) -> Result<(), Failure> {
+        self.data = self.data.saturating_add(bytes);
+        Quantity::RunData.within(self.data as u64, MAX_RUN_DATA)?;
         Ok(())
     }
 }
@@ -459,6 +554,8 @@ struct Trace<'a> {
     revision: u64,
     generation: u64,
     events: &'a mut Vec<Event>,
+    log: &'a mut RunLog,
+    business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
     executed: usize,
     last_loop: Option<Id>,
@@ -509,8 +606,9 @@ fn execute(
     values: &mut HashMap<Id, Value>,
     trace: &mut Trace<'_>,
     budget: &mut Budget<'_>,
-    active_loop: Option<&Id>,
+    iteration: Option<(&Id, usize)>,
 ) -> Result<(), Failure> {
+    let active_loop = iteration.map(|(id, _)| id);
     for step in steps {
         budget.check()?;
         trace.step(active_loop)?;
@@ -518,6 +616,39 @@ fn execute(
             Step::Action { id, operation } => {
                 trace.emit(id, Phase::Started);
                 budget.check()?;
+                match operation {
+                    Operation::Log(message) => {
+                        let text = message.resolve(host, values)?;
+                        budget.check()?;
+                        trace
+                            .log
+                            .record(id, iteration.map(|(_, number)| number), text);
+                        trace.emit(id, Phase::Completed);
+                        continue;
+                    }
+                    Operation::Business(code, message) => {
+                        trace.failed_step = Some((*id).clone());
+                        let code = code.resolve(host, values)?;
+                        let message = message
+                            .as_ref()
+                            .map(|source| source.resolve(host, values))
+                            .transpose()?;
+                        if code.trim().is_empty()
+                            || code.len() > MAX_LOG_ENTRY_BYTES
+                            || message.is_some_and(|text| text.len() > MAX_LOG_ENTRY_BYTES)
+                        {
+                            return Err(Failure::InvalidBinding);
+                        }
+                        budget.check()?;
+                        *trace.business_reason = Some(BusinessReason {
+                            code: code.to_owned(),
+                            message: message.map(str::to_owned),
+                        });
+                        return Err(Failure::BusinessException);
+                    }
+                    Operation::Wait(pause) => budget.start_wait(*pause),
+                    _ => {}
+                }
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
@@ -535,6 +666,10 @@ fn execute(
                             trace.refused_column =
                                 operation.missing_column(values).map(str::to_owned);
                         }
+                        // The contents of a file can be too long for a text step.
+                        if *error == Failure::Limit {
+                            trace.failed_step = Some((*id).clone());
+                        }
                     })?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
@@ -546,9 +681,12 @@ fn execute(
                     return Err(Failure::InvalidBinding);
                 }
                 // One charge and one cooperative fence before the whole batch.
-                budget
-                    .charge(bytes)
-                    .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
+                if operation.gives_data() {
+                    budget.charge_data(bytes)
+                } else {
+                    budget.charge(bytes)
+                }
+                .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 trace.failed_step = None;
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
@@ -588,7 +726,15 @@ fn execute(
                         .charge(text.len())
                         .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
                     values.insert((*item).clone(), Value::Text(text));
-                    let result = execute(body, host, files, values, trace, budget, Some(id));
+                    let result = execute(
+                        body,
+                        host,
+                        files,
+                        values,
+                        trace,
+                        budget,
+                        Some((id, index + 1)),
+                    );
                     values.remove(*item);
                     result?;
                 }
@@ -617,13 +763,52 @@ fn execute(
                     (Branch::Else, else_steps)
                 };
                 trace.emit(id, Phase::Selected(branch));
-                execute(selected, host, files, values, trace, budget, active_loop)?;
+                execute(selected, host, files, values, trace, budget, iteration)?;
                 budget.check()?;
                 trace.emit(id, Phase::Completed);
             }
         }
     }
     Ok(())
+}
+
+/// The waits that every run of these steps must pass, added to `before`, or the
+/// wait that reaches `MAX_RUN_TIME`. A loop counts as nothing: its items are
+/// not known yet.
+fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a Id> {
+    let mut total = before;
+    for step in steps {
+        total = match step {
+            Step::Action {
+                id,
+                operation: Operation::Wait(pause),
+            } => match total.saturating_add(*pause) {
+                total if total < MAX_RUN_TIME => total,
+                _ => return Err(id),
+            },
+            Step::Action { .. } | Step::ForEach { .. } => total,
+            Step::If {
+                condition,
+                then_steps,
+                else_steps,
+                ..
+            } => match condition {
+                IfV2Condition::Literal(true) => fixed_waits(then_steps, total)?,
+                IfV2Condition::Literal(false) => fixed_waits(else_steps, total)?,
+                IfV2Condition::Variable(_) => {
+                    match (
+                        fixed_waits(then_steps, total),
+                        fixed_waits(else_steps, total),
+                    ) {
+                        (Ok(one), Ok(other)) => one.min(other),
+                        (Ok(one), Err(_)) | (Err(_), Ok(one)) => one,
+                        (Err(id), Err(_)) => return Err(id),
+                    }
+                }
+            },
+        };
+    }
+    Ok(total)
 }
 
 /// The first read step, in either branch of an If, that the host does not
@@ -746,7 +931,7 @@ fn preflight<'a>(
 /// Execute one pinned revision with no mutable editor borrow. The caller must
 /// reject reports from retired/replaced generations before updating its UI.
 pub fn run(request: Request<'_>) -> RunReport {
-    run_inner(request, Host::default(), None)
+    run_inner(request, Host::default(), None, false)
 }
 
 /// Observe the run through a bounded host-owned inbox. No Text is sent on it.
@@ -761,15 +946,32 @@ pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunR
 /// Like `run_observed`, with the host's own delivery. The callback runs on the
 /// worker between fences: it delays the run for as long as it takes.
 pub fn run_reporting(request: Request<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, Host::default(), Some(deliver))
+    run_inner(request, Host::default(), Some(deliver), false)
 }
 
 /// Like `run_reporting`, with what only this host can give to the steps.
 pub fn run_with(request: Request<'_>, host: Host<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, host, Some(deliver))
+    run_inner(request, host, Some(deliver), false)
 }
 
-fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
+/// Like `run_with`, for a host that lets a run last up to `MAX_RUN_TIME`. Time
+/// inside a wait does not count against `Request::deadline`: each wait adds its
+/// own duration when it starts. Waits that cannot fit are refused before any
+/// step runs. Stop and cancellation still end a wait at once.
+pub fn run_with_waits(
+    request: Request<'_>,
+    host: Host<'_>,
+    deliver: &dyn Fn(StepUpdate),
+) -> RunReport {
+    run_inner(request, host, Some(deliver), true)
+}
+
+fn run_inner(
+    request: Request<'_>,
+    host: Host<'_>,
+    sink: Option<&dyn Fn(StepUpdate)>,
+    waits: bool,
+) -> RunReport {
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
@@ -779,6 +981,8 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
         refused_file: None,
         refused_column: None,
         events: Vec::new(),
+        log: RunLog::default(),
+        business_reason: None,
         outputs: Vec::new(),
     };
     let result = (|| {
@@ -791,7 +995,11 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
         let mut budget = Budget {
             control: request.control,
             deadline,
+            waits_until: waits
+                .then(|| Instant::now().checked_add(MAX_RUN_TIME))
+                .flatten(),
             bytes: 0,
+            data: 0,
         };
         let draft = decode_pinned(&request, &budget)?;
         let document = draft.editor().document();
@@ -802,6 +1010,12 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             &mut budget,
             &mut report.rejected_node,
         )?;
+        if waits {
+            if let Err(id) = fixed_waits(&plan, Duration::ZERO) {
+                report.rejected_node = Some(id.clone());
+                return Err(Failure::WaitsTooLong);
+            }
+        }
         let run = RunKey {
             workflow_id: request.workflow_id.clone(),
             revision: request.revision,
@@ -819,6 +1033,8 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             revision: request.revision,
             generation: request.generation,
             events: &mut report.events,
+            log: &mut report.log,
+            business_reason: &mut report.business_reason,
             sink,
             executed: 0,
             last_loop: None,
@@ -840,7 +1056,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             report.refused_column = trace.refused_column;
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
-            } else if err == Failure::Limit {
+            } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
                 report.rejected_node = trace.size_loop.or(trace.failed_step);
             } else if !matches!(err, Failure::Wait(_)) {
                 report.rejected_node = trace.failed_step;
@@ -866,6 +1082,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
 #[cfg(test)]
 mod tests {
     mod for_each;
+    mod system;
     use super::*;
     use lensweft_editor::{workflow::WorkflowDraft, Action, Bindings, EditorSession, Input};
     use lensweft_wait::StopSignal;
@@ -963,7 +1180,9 @@ mod tests {
         let mut budget = Budget {
             control: &control,
             deadline: deadline(),
+            waits_until: None,
             bytes: 0,
+            data: 0,
         };
         let mut planner = Planner {
             variables: vars.iter().map(|v| (&v.id, v)).collect(),
@@ -982,6 +1201,8 @@ mod tests {
             revision: 7,
             generation: 12,
             events: &mut events,
+            log: &mut RunLog::default(),
+            business_reason: &mut None,
             sink: None,
             executed: 0,
             last_loop: None,
@@ -1068,7 +1289,9 @@ mod tests {
         let budget = Budget {
             control: &control,
             deadline: deadline(),
+            waits_until: None,
             bytes: 0,
+            data: 0,
         };
         let mut planner = Planner {
             variables: [(&flag.id, &flag)].into(),
@@ -1139,6 +1362,25 @@ mod tests {
         }
     }
 
+    fn unlisted_notification() -> Node {
+        Node::Action {
+            id: id("notify"),
+            action: Action::catalog(
+                "system.notify",
+                1,
+                Bindings {
+                    inputs: [
+                        ("title".into(), literal("should never dispatch")),
+                        ("message".into(), literal("should never dispatch")),
+                    ]
+                    .into(),
+                    ..Bindings::default()
+                },
+            )
+            .unwrap(),
+        }
+    }
+
     #[test]
     fn an_untaken_effect_refuses_before_any_step() {
         let draft = draft(
@@ -1147,12 +1389,7 @@ mod tests {
                 Node::If {
                     id: id("condition"),
                     condition: false,
-                    then_body: vec![Node::Action {
-                        id: id("log"),
-                        action: Action::Log {
-                            message: "should never dispatch".into(),
-                        },
-                    }],
+                    then_body: vec![unlisted_notification()],
                     else_body: vec![],
                 },
             ],
@@ -1166,7 +1403,7 @@ mod tests {
             report.terminal,
             Terminal::Rejected(Failure::UnsupportedAction)
         );
-        assert_eq!(report.rejected_node, Some(id("log")));
+        assert_eq!(report.rejected_node, Some(id("notify")));
         assert!(report.events.is_empty());
         assert!(report.outputs.is_empty());
     }

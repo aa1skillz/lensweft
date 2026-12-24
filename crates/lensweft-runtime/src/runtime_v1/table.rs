@@ -3,6 +3,7 @@
 //! text: no trimming, case folding, number parsing or locale order.
 use super::{Failure, Value};
 use crate::csv::{transform::Test, DataTable, Row};
+use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_TEXT};
 use lensweft_editor::workflow::{
     column_identity::{
         saved::{grouping_options, join_options},
@@ -12,6 +13,7 @@ use lensweft_editor::workflow::{
     sort_binding::saved_sort_keys,
 };
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 /// Names of column identities that the saved step itself does not name, given
@@ -217,15 +219,55 @@ impl<'a> TableOperation<'a> {
             Kind::Join { left, right } => pair(join(source, table(1)?, left, right, &check)?),
         };
         check()?;
-        let bytes = tables.iter().map(table_bytes).sum();
+        // Rows that a step only passes on stay the rows of its source.
+        let held = match &self.kind {
+            Kind::Group { .. } | Kind::Join { .. } => held_bytes,
+            _ => passed_bytes,
+        };
+        let bytes = tables.iter().map(held).sum();
         Ok((tables.into_iter().map(Value::Table).collect(), bytes))
     }
 }
 
-/// Text plus one byte per cell, so empty cells and headers are not free.
-pub(super) fn table_bytes(table: &DataTable) -> usize {
-    let cells = table.rows.iter().flat_map(|row| &row.cells);
-    table.columns.iter().chain(cells).map(|c| c.len() + 1).sum()
+/// What an allocator takes for this many bytes: a header, in steps of 16 bytes.
+fn allocated(bytes: usize) -> usize {
+    match bytes {
+        0 => 0,
+        _ => (bytes + 8).next_multiple_of(16).max(32),
+    }
+}
+
+/// Memory for the text of these cells or names, and for the list itself.
+fn list_bytes(texts: &[String]) -> usize {
+    let text: usize = texts.iter().map(|text| allocated(text.capacity())).sum();
+    text + allocated(SHARED_LIST_BYTES + size_of_val(texts))
+}
+
+/// The two counters in front of the cells that several tables share.
+const SHARED_LIST_BYTES: usize = 16;
+
+/// Memory for a table with rows of its own.
+pub(super) fn held_bytes(table: &DataTable) -> usize {
+    let rows = table.rows.iter().map(|row| list_bytes(&row.cells));
+    rows.sum::<usize>() + passed_bytes(table)
+}
+
+/// Memory for a table whose rows belong to another one.
+fn passed_bytes(table: &DataTable) -> usize {
+    list_bytes(&table.columns) + allocated(table.rows.capacity() * size_of::<Row>())
+}
+
+/// Refuse a result with `rows` rows, before any of it is allocated.
+fn fits(columns: usize, rows: usize, text: usize) -> Result<(), Failure> {
+    Quantity::TableColumns.within(columns as u64, MAX_TABLE_COLUMNS)?;
+    let cells = columns as u64 * (rows as u64 + 1);
+    Quantity::TableCells.within(cells, MAX_TABLE_CELLS)?;
+    Quantity::TableText.within(text as u64, MAX_TABLE_TEXT)?;
+    Ok(())
+}
+
+fn text<'c>(cells: impl IntoIterator<Item = &'c String>) -> usize {
+    cells.into_iter().map(String::len).sum()
 }
 
 fn pair((first, second): (DataTable, DataTable)) -> Vec<DataTable> {
@@ -289,6 +331,8 @@ fn split<'t>(
         check()?;
         if first(row) { &mut kept } else { &mut rest }.push(row.clone());
     }
+    kept.shrink_to_fit();
+    rest.shrink_to_fit();
     Ok((like(table, kept), like(table, rest)))
 }
 
@@ -302,10 +346,7 @@ fn sort(
         .iter()
         .map(|(name, direction)| Ok((position(table, name)?, *direction)))
         .collect::<Result<Vec<_>, Failure>>()?;
-    let mut rows: Vec<&Row> = table.rows.iter().collect();
-    check()?;
-    // Bounded by the size budget of a run, so one sort needs no inner fence.
-    rows.sort_by(|a, b| {
+    let rows = merge_sort(table.rows.iter().collect(), check, |a: &&Row, b: &&Row| {
         keys.iter()
             .map(|&(i, direction)| {
                 let order = a.cells[i].cmp(&b.cells[i]);
@@ -315,10 +356,51 @@ fn sort(
                 }
             })
             .find(|order| order.is_ne())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    check()?;
+            .unwrap_or(Ordering::Equal)
+    })?;
     Ok(like(table, rows.into_iter().cloned().collect()))
+}
+
+/// Rows sorted or merged between two checks.
+const SORT_RUN: usize = 1024;
+
+/// A stable sort that Stop can end: short sorted runs, then merged in pairs.
+fn merge_sort<T: Copy>(
+    mut rows: Vec<T>,
+    check: &dyn Fn() -> Result<(), Failure>,
+    order: impl Fn(&T, &T) -> Ordering,
+) -> Result<Vec<T>, Failure> {
+    for run in rows.chunks_mut(SORT_RUN) {
+        check()?;
+        run.sort_by(&order);
+    }
+    let mut merged = Vec::with_capacity(rows.len());
+    let mut width = SORT_RUN;
+    while width < rows.len() {
+        merged.clear();
+        for pair in rows.chunks(2 * width) {
+            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            while let (Some(a), Some(b)) = (left.first(), right.first()) {
+                if merged.len() % SORT_RUN == 0 {
+                    check()?;
+                }
+                // The left row came first, so it wins when both are equal.
+                if order(a, b).is_le() {
+                    merged.push(*a);
+                    left = &left[1..];
+                } else {
+                    merged.push(*b);
+                    right = &right[1..];
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        std::mem::swap(&mut rows, &mut merged);
+        width *= 2;
+    }
+    check()?;
+    Ok(rows)
 }
 
 /// One row per distinct key, in the order the keys first appear.
@@ -342,6 +424,22 @@ fn group(
         });
         order[at].1 += 1;
     }
+    let mut size = text(names) + count.len();
+    for (row, total) in &order {
+        check()?;
+        size += columns.iter().map(|&i| row.cells[i].len()).sum::<usize>();
+        size += total.to_string().len();
+    }
+    fits(names.len() + 1, order.len(), size)?;
+    let mut rows = Vec::with_capacity(order.len());
+    for (row, total) in order {
+        check()?;
+        let cells = columns.iter().map(|&i| row.cells[i].clone());
+        rows.push(Row {
+            line: row.line,
+            cells: cells.chain([total.to_string()]).collect(),
+        });
+    }
     Ok(DataTable {
         columns: names.iter().cloned().chain([count.to_owned()]).collect(),
         kinds: columns
@@ -349,17 +447,7 @@ fn group(
             .map(|&i| table.kinds[i])
             .chain([Scalar::Integer])
             .collect(),
-        rows: order
-            .into_iter()
-            .map(|(row, total)| Row {
-                line: row.line,
-                cells: key(row, &columns)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .chain([total.to_string()])
-                    .collect(),
-            })
-            .collect(),
+        rows,
     })
 }
 
@@ -404,19 +492,37 @@ fn join(
     }
     keyed(left, &left_keys, check)?;
     let index = keyed(right, &right_keys, check)?;
-    let mut used = HashSet::new();
-    let (mut matched, mut unmatched) = (Vec::new(), Vec::new());
+    // Find every pair first, so that the size is known before a row is copied.
+    let mut used = vec![false; right.rows.len()];
+    let mut partners = Vec::with_capacity(left.rows.len());
+    let mut size = text(&columns);
+    for row in &left.rows {
+        check()?;
+        let partner = index.get(&key(row, &left_keys)).copied();
+        if let Some(partner) = partner {
+            used[partner] = true;
+            let partner = &right.rows[partner].cells;
+            size += text(&*row.cells) + text(retained.iter().map(|&i| &partner[i]));
+        }
+        partners.push(partner);
+    }
+    drop(index);
+    let pairs = used.iter().filter(|used| **used).count();
+    let alone = left.rows.len() + right.rows.len() - 2 * pairs;
+    fits(columns.len(), pairs, size)?;
+    fits(3, alone, 0)?;
+    let mut matched = Vec::with_capacity(pairs);
+    let mut unmatched = Vec::with_capacity(alone);
     let lonely = |side: &str, at: usize, row: &Row| Row {
         line: row.line,
-        cells: vec![side.into(), (at + 1).to_string(), "no_match".into()],
+        cells: [side.into(), (at + 1).to_string(), "no_match".into()].into(),
     };
-    for (at, row) in left.rows.iter().enumerate() {
+    for (at, (row, partner)) in left.rows.iter().zip(partners).enumerate() {
         check()?;
-        let Some(&partner) = index.get(&key(row, &left_keys)) else {
+        let Some(partner) = partner else {
             unmatched.push(lonely("left", at, row));
             continue;
         };
-        used.insert(partner);
         let partner = &right.rows[partner];
         matched.push(Row {
             line: row.line,
@@ -430,7 +536,7 @@ fn join(
     }
     for (at, row) in right.rows.iter().enumerate() {
         check()?;
-        if !used.contains(&at) {
+        if !used[at] {
             unmatched.push(lonely("right", at, row));
         }
     }

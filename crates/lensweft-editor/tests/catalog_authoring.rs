@@ -445,6 +445,7 @@ fn scalar_binding_round_trips_match_the_supported_pairs() {
         ("system.environment", "literal"),
         ("system.environment", "variable"),
         ("system.log", "literal"),
+        ("system.log", "variable"),
         ("system.notify", "literal"),
         ("system.notify", "variable"),
         ("text.case", "literal"),
@@ -580,7 +581,7 @@ fn rejected_edits_preserve_mixed_action_history() {
                 "system.log",
                 Change::Input {
                     key: "message".into(),
-                    value: Some(Input::Variable(id("src"))),
+                    value: Some(Input::Variable(id("flag"))),
                 },
             ),
         ),

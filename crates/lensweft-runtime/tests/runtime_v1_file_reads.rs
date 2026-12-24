@@ -19,7 +19,7 @@ use lensweft_editor::{
     workflow::{decode, OpenedWorkflow},
     Id,
 };
-use lensweft_runtime::{file_grants::FileGrants, runtime_v1::*, ReadError, MAX_BYTES};
+use lensweft_runtime::{file_grants::FileGrants, limits::*, runtime_v1::*, ReadError};
 use lensweft_wait::StopSignal;
 use serde_json::{json, Value as Json};
 use std::{
@@ -104,17 +104,30 @@ fn names(report: &RunReport) -> Vec<String> {
         .collect()
 }
 
+/// The refusal of a file with one byte more than `limit`.
+fn too_big(limit: usize) -> ReadError {
+    let limit = limit as u64;
+    ReadError::OverLimit(Excess {
+        what: Quantity::FileBytes,
+        found: limit + 1,
+        limit,
+    })
+}
+
 #[test]
 fn read_text_returns_the_exact_text_or_a_named_refusal() {
     let folder = Folder::new();
     let path = folder.file("Ghi chú.txt", "dòng 1\r\n\u{feff}dòng 2".as_bytes());
     let report = accepted("file.read_text", &path);
     assert!(matches!(value(&report), Value::Text(text) if text == "dòng 1\r\n\u{feff}dòng 2"));
-    let path = folder.file("full.txt", &vec![b'x'; MAX_BYTES]);
+    let path = folder.file("full.txt", &vec![b'x'; MAX_TEXT_FILE_BYTES]);
     assert!(matches!(value(&accepted("file.read_text", &path)),
-        Value::Text(text) if text.len() == MAX_BYTES));
+        Value::Text(text) if text.len() == MAX_TEXT_FILE_BYTES));
     for (bytes, error) in [
-        (vec![b'x'; MAX_BYTES + 1], ReadError::TooLarge),
+        (
+            vec![b'x'; MAX_TEXT_FILE_BYTES + 1],
+            too_big(MAX_TEXT_FILE_BYTES),
+        ),
         (b"private \xff".to_vec(), ReadError::InvalidUtf8),
     ] {
         let path = folder.file("bad.txt", &bytes);
@@ -125,7 +138,7 @@ fn read_text_returns_the_exact_text_or_a_named_refusal() {
 #[test]
 fn info_reports_name_size_time_and_path_of_a_file_of_any_size() {
     let folder = Folder::new();
-    let path = folder.file("Báo cáo.bin", &vec![0xff; MAX_BYTES * 3]);
+    let path = folder.file("Báo cáo.bin", &vec![0xff; 12_288]);
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_766_477_109);
     fs::File::options()
         .write(true)
@@ -149,7 +162,7 @@ fn info_reports_name_size_time_and_path_of_a_file_of_any_size() {
         shown,
         [
             "name=Báo cáo.bin".to_owned(),
-            format!("size_bytes={}", MAX_BYTES * 3),
+            format!("size_bytes={}", 12_288),
             "modified_utc=2025-12-23T08:05:09Z".to_owned(),
             format!("path={path}"),
         ]
@@ -796,7 +809,6 @@ fn a_granted_workbook_becomes_the_table_of_later_steps() {
 #[test]
 fn a_workbook_is_refused_by_name_and_never_by_its_content() {
     let folder = Folder::new();
-    let limit = lensweft_runtime::workbook::MAX_WORKBOOK_BYTES;
     for (bytes, error) in [
         (b"Region,Item\n".to_vec(), ReadError::InvalidWorkbook),
         (book(&[&["Region", "Region"]]), ReadError::InvalidHeader),
@@ -804,7 +816,10 @@ fn a_workbook_is_refused_by_name_and_never_by_its_content() {
             workbook::xlsx(&[("Other", "")], &[]),
             ReadError::MissingSheet,
         ),
-        (vec![b'P'; limit + 1], ReadError::TooLarge),
+        (
+            vec![b'P'; MAX_TABLE_FILE_BYTES + 1],
+            too_big(MAX_TABLE_FILE_BYTES),
+        ),
     ] {
         let path = folder.file("private.xlsx", &bytes);
         failed(&accepted("excel.read_file", &path), error, &path);

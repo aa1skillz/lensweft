@@ -26,6 +26,11 @@ impl Deadline {
         self.0
     }
 
+    /// Moves the deadline by a planned pause, but never past `cap`.
+    pub fn extended(self, pause: Duration, cap: Instant) -> Self {
+        Self(self.0.checked_add(pause).unwrap_or(cap).min(cap))
+    }
+
     /// Adapters can clip each request to the remaining action budget.
     pub fn remaining(self) -> Duration {
         self.0.saturating_duration_since(Instant::now())
@@ -181,6 +186,22 @@ impl WaitControl {
         } else {
             Ok(())
         }
+    }
+
+    /// Wait on the calling worker, waking immediately on Stop or cancellation.
+    /// A duration ending at or after the absolute deadline times out.
+    pub fn delay(&self, duration: Duration, deadline: Deadline) -> Result<(), WaitError> {
+        self.check()?;
+        let until = Instant::now()
+            .checked_add(duration)
+            .unwrap_or(deadline.0)
+            .min(deadline.0);
+        self.wait_until(until);
+        self.check()?;
+        if deadline.remaining().is_zero() {
+            return Err(WaitError::TimedOut);
+        }
+        Ok(())
     }
 
     fn wait_until(&self, until: Instant) {

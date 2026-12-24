@@ -1,9 +1,7 @@
 //! Private Studio Runtime V1 Results presentation, not the Runtime bridge.
 //!
-//! The future host owns the selected run, observation and inspection lifetimes.
-//! It must lend the already-authorized, current snapshot for each render and
-//! withdraw it on replacement or revocation. This surface never starts,
-//! cancels, polls, persists or copies anything. Draft Test is a separate view.
+//! The host lends the current snapshot for each render and withdraws it on
+//! replacement or revocation. Draft Test is a separate view.
 use super::{button, run_rows, settings::dialog_shell};
 use crate::{
     catalog::{Locale, Msg},
@@ -13,9 +11,14 @@ use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Stateful,
     Window, div, point, prelude::*, px, rgb,
 };
-use lensweft_runtime::ReadError;
 use lensweft_runtime::run_control::{Connection, RunIdentity, Status, StopProgress, TerminalKind};
-use lensweft_runtime::runtime_v1::{Failure, Phase, RunReport, Terminal as NativeTerminal, Value};
+use lensweft_runtime::runtime_v1::{
+    Failure, LogLevel, Phase, RunReport, Terminal as NativeTerminal, Value,
+};
+use lensweft_runtime::{
+    ReadError,
+    limits::{Excess, Quantity},
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
@@ -23,6 +26,7 @@ use std::{
 
 #[path = "run_reader.rs"]
 mod reader;
+use reader::Subject;
 pub(super) use reader::{OnPage, PageStep, Placed};
 
 const HISTORY_LIMIT: usize = 8;
@@ -59,6 +63,7 @@ pub(super) enum Progress {
 pub(super) enum Diagnostic {
     NoReport,
     Protected,
+    BusinessException,
     PreflightRefused,
     UnsupportedAction,
     InputsUnavailable,
@@ -274,6 +279,11 @@ fn diagnostic_label(locale: Locale, diagnostic: Diagnostic) -> &'static str {
             "Diagnostic details withheld",
             "Đã ẩn chi tiết chẩn đoán",
         ),
+        Diagnostic::BusinessException => label(
+            locale,
+            "The workflow ended itself with a business exception",
+            "Quy trình tự kết thúc bằng một ngoại lệ nghiệp vụ",
+        ),
         Diagnostic::PreflightRefused => label(
             locale,
             "The check before the run found a problem",
@@ -375,6 +385,8 @@ pub(super) struct Controls {
     pub(super) section: NativeTab,
     pub(super) sections: [FocusHandle; 4],
     reader: reader::Reader,
+    pub(super) export_save: FocusHandle,
+    pub(super) export_copy: FocusHandle,
 }
 
 impl Controls {
@@ -389,6 +401,8 @@ impl Controls {
             section: NativeTab::Summary,
             sections: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             reader: reader::Reader::new(cx),
+            export_save: cx.focus_handle().tab_stop(true),
+            export_copy: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -766,6 +780,14 @@ impl RunHistory {
                 NativeTerminal::Rejected(_) => {
                     (label(locale, "Rejected", "Bị từ chối"), theme.warning)
                 }
+                NativeTerminal::Failed(Failure::BusinessException) => (
+                    label(
+                        locale,
+                        "Ended: business exception",
+                        "Kết thúc: ngoại lệ nghiệp vụ",
+                    ),
+                    theme.warning,
+                ),
                 NativeTerminal::Failed(_) => (label(locale, "Failed", "Thất bại"), theme.danger),
                 NativeTerminal::Stopped => (label(locale, "Stopped", "Đã dừng"), theme.muted),
                 NativeTerminal::Cancelled => (label(locale, "Cancelled", "Đã hủy"), theme.muted),
@@ -800,6 +822,8 @@ pub(super) struct NativeReport<'a> {
     pub(super) report: &'a RunReport,
     pub(super) stop: StopProgress,
     pub(super) outputs_visible: bool,
+    /// The log and the business reason. Unlike results they survive a Stop.
+    pub(super) log_visible: bool,
     pub(super) sent_inputs: &'a [SentInput],
     pub(super) inputs_visible: bool,
     pub(super) history: Option<&'a RunHistory>,
@@ -812,6 +836,7 @@ pub(super) struct NativeReport<'a> {
     /// Room for Return to editing beside the tabs instead of a footer row.
     pub(super) inline_back: bool,
     pub(super) on_page: OnPage,
+    pub(super) export: Option<super::result_export::Toolbar>,
 }
 
 impl NativeReport<'_> {
@@ -947,6 +972,7 @@ fn native_diagnostic(failure: Option<Failure>, refused: bool) -> Diagnostic {
         Some(Failure::StaleRevision) => Diagnostic::RevisionChanged,
         Some(Failure::UnsupportedAction) => Diagnostic::UnsupportedAction,
         Some(Failure::MissingValue) => Diagnostic::InputsUnavailable,
+        Some(Failure::BusinessException) => Diagnostic::BusinessException,
         Some(_) if refused => Diagnostic::PreflightRefused,
         Some(_) => Diagnostic::Protected,
         None => Diagnostic::NoReport,
@@ -969,6 +995,13 @@ pub(super) fn native_problem(report: &RunReport, locale: Locale) -> Option<&'sta
             return None;
         }
     };
+    if failure == Failure::BusinessException {
+        return Some(label(
+            locale,
+            "Ended: business exception",
+            "Kết thúc: ngoại lệ nghiệp vụ",
+        ));
+    }
     Some(diagnostic_label(
         locale,
         native_diagnostic(Some(failure), refused),
@@ -1184,8 +1217,9 @@ pub(super) fn readable(path: &str) -> String {
 }
 
 /// Why a file cannot be used, for the setup before a run and the report after.
-pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
-    match error {
+pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
+    let text = match error {
+        ReadError::OverLimit(excess) => return excess_message(excess, locale),
         ReadError::Denied => label(
             locale,
             "Nobody confirmed this file for the run. Run again and choose it in Run setup.",
@@ -1198,8 +1232,8 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
         ),
         ReadError::TooLarge => label(
             locale,
-            "Over the limit of this version: 4,096 bytes for a text or CSV file, 256 names and 8,192 bytes of paths for a list of files. An Excel file can have 1 MB, and the part you read 4,096 cells and 16 KB of text; enter a smaller Range.",
-            "Vượt giới hạn của phiên bản này: 4.096 byte cho tệp văn bản hoặc CSV, 256 tên và 8.192 byte đường dẫn cho danh sách tệp. Tệp Excel tối đa 1 MB, phần được đọc tối đa 4.096 ô và 16 KB văn bản; hãy nhập Range nhỏ hơn.",
+            "This is too big for this version. A list of files can have 256 names and 8,192 bytes of paths. The data in an Excel file can unpack to 128 MB; save the sheet you need as its own file.",
+            "Quá lớn đối với phiên bản này. Danh sách tệp có tối đa 256 tên và 8.192 byte đường dẫn. Dữ liệu trong tệp Excel giải nén tối đa 128 MB; hãy lưu riêng trang cần dùng thành một tệp.",
         ),
         ReadError::OutsideFolder => label(
             locale,
@@ -1231,6 +1265,11 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
             "The file is not an .xlsx or .xls workbook that this version can read. It may be damaged or have a password.",
             "Tệp không phải sổ tính .xlsx hoặc .xls mà phiên bản này đọc được. Tệp có thể bị hỏng hoặc có mật khẩu.",
         ),
+        ReadError::UnknownStructure => label(
+            locale,
+            "This workbook has a structure Excel does not write, so none of it was used. Open it in Excel, save it as a new .xlsx file, then choose that file.",
+            "Sổ tính này có cấu trúc mà Excel không ghi ra nên không dùng nội dung nào. Hãy mở bằng Excel, lưu thành tệp .xlsx mới rồi chọn tệp đó.",
+        ),
         ReadError::MissingSheet => label(
             locale,
             "The workbook has no sheet with this exact name. Compare Sheet in the step with the tabs in the file, including upper and lower case.",
@@ -1254,13 +1293,53 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
             "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive or a network path.",
             "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa hay đường dẫn mạng.",
         ),
+    };
+    text.to_owned()
+}
+
+/// What there is too much of, how much, and how much is allowed.
+fn excess_message(excess: Excess, locale: Locale) -> String {
+    let number = |value: u64| locale.quantity(usize::try_from(value).unwrap_or(usize::MAX));
+    let (found, limit) = (number(excess.found), number(excess.limit));
+    match (excess.what, locale) {
+        (Quantity::FileBytes, Locale::En) => format!(
+            "The file has {found} bytes. This step reads at most {limit}. Split the file into smaller ones."
+        ),
+        (Quantity::FileBytes, Locale::Vi) => format!(
+            "Tệp có {found} byte. Bước này đọc tối đa {limit} byte. Hãy chia thành các tệp nhỏ hơn."
+        ),
+        (Quantity::TableColumns, Locale::En) => format!(
+            "The table has {found} columns. One table can have at most {limit}. Remove columns; for an Excel file, enter a smaller Range."
+        ),
+        (Quantity::TableColumns, Locale::Vi) => format!(
+            "Bảng có {found} cột. Một bảng có tối đa {limit} cột. Hãy bớt cột; với tệp Excel, hãy nhập Range nhỏ hơn."
+        ),
+        (Quantity::TableCells, Locale::En) => format!(
+            "The table would have {found} cells, empty ones included. One table can have at most {limit}. Use fewer rows or columns; for an Excel file, enter a smaller Range."
+        ),
+        (Quantity::TableCells, Locale::Vi) => format!(
+            "Bảng sẽ có {found} ô, tính cả ô trống. Một bảng có tối đa {limit} ô. Hãy dùng ít dòng hoặc cột hơn; với tệp Excel, hãy nhập Range nhỏ hơn."
+        ),
+        (Quantity::TableText, Locale::En) => format!(
+            "The cells of the table would hold {found} bytes of text. One table can hold at most {limit}. Use fewer rows or columns; for an Excel file, enter a smaller Range."
+        ),
+        (Quantity::TableText, Locale::Vi) => format!(
+            "Các ô của bảng sẽ chứa {found} byte văn bản. Một bảng chứa tối đa {limit} byte. Hãy dùng ít dòng hoặc cột hơn; với tệp Excel, hãy nhập Range nhỏ hơn."
+        ),
+        (Quantity::RunData, Locale::En) => format!(
+            "The files and tables of this run need about {found} bytes of memory. One run can use at most {limit}. Use smaller files or fewer steps that read files or make tables."
+        ),
+        (Quantity::RunData, Locale::Vi) => format!(
+            "Các tệp và bảng của lượt chạy này cần khoảng {found} byte bộ nhớ. Một lượt chạy dùng tối đa {limit} byte. Hãy dùng tệp nhỏ hơn hoặc bớt bước đọc tệp hay tạo bảng."
+        ),
     }
 }
 
 /// What to change after a file or table step refused its data.
-fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
-    Some(match failure {
-        Failure::File(error) => file_message(error, locale),
+fn data_message(failure: Failure, locale: Locale) -> Option<String> {
+    let text = match failure {
+        Failure::File(error) => return Some(file_message(error, locale)),
+        Failure::OverLimit(excess) => return Some(excess_message(excess, locale)),
         Failure::UnknownColumn => label(
             locale,
             "This step was saved without the names of its columns. Define the columns of its table, then choose them in the step again.",
@@ -1302,7 +1381,106 @@ fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
             "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ biến.",
         ),
         _ => return None,
-    })
+    };
+    Some(text.to_owned())
+}
+
+/// The start of a text from the run, safe to show on one line.
+fn excerpt(text: &str, cut: bool) -> String {
+    let (mut shown, clipped) = bounded_text(text);
+    if cut || clipped {
+        shown.push('…');
+    }
+    shown
+}
+
+fn log_text(text: String) -> Div {
+    div().min_w_0().whitespace_normal().child(text)
+}
+
+fn native_log(
+    native: &NativeReport<'_>,
+    controls: &Controls,
+    locale: Locale,
+    theme: Theme,
+) -> Stateful<Div> {
+    let heading = label(locale, "Run log", "Nhật ký lượt chạy");
+    let log = &native.report.log;
+    div()
+        .id("run-results-log")
+        .debug_selector(|| "run-results-log".into())
+        .role(Role::List)
+        .aria_label(heading)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap_1()
+        .child(run_rows::heading(theme, heading, None))
+        .children(log.entries.iter().enumerate().map(|(index, entry)| {
+            let level = match entry.level {
+                LogLevel::Info => label(locale, "Info", "Thông tin"),
+            };
+            let title = native.step_title(&entry.node);
+            let step = match entry.iteration {
+                Some(item) => format!(
+                    "{level} · {title} · {} {}",
+                    label(locale, "Item", "Mục"),
+                    locale.quantity(item)
+                ),
+                None => format!("{level} · {title}"),
+            };
+            let text = excerpt(&entry.text, entry.truncated);
+            let offer = controls.offer(Subject::Log(index));
+            let selector = format!("run-log-entry-{}", index + 1);
+            div()
+                .id(("run-log-entry", index))
+                .debug_selector(move || selector.clone())
+                .role(Role::ListItem)
+                .aria_label(format!("{step} · {text}"))
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .px_2()
+                .py_1()
+                .child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(step.clone()),
+                )
+                .child(log_text(text))
+                .when_some(offer, |row, offer| {
+                    row.child(reader::offer_row(
+                        Subject::Log(index),
+                        &step,
+                        offer,
+                        &native.on_page,
+                        false,
+                        (locale, theme),
+                    ))
+                })
+        }))
+        .when(log.omitted > 0, |section| {
+            let text = format!(
+                "{} · {}",
+                label(
+                    locale,
+                    "Additional entries omitted",
+                    "Đã lược bớt mục nhật ký"
+                ),
+                locale.quantity(log.omitted)
+            );
+            section.child(
+                div()
+                    .id("run-log-omitted")
+                    .debug_selector(|| "run-log-omitted".into())
+                    .role(Role::ListItem)
+                    .aria_label(text.clone())
+                    .px_2()
+                    .text_color(rgb(theme.muted))
+                    .child(text),
+            )
+        })
 }
 
 fn native_report_details(
@@ -1328,6 +1506,34 @@ fn native_report_details(
                 .child(note),
         );
     }
+    if native.log_visible
+        && tab == NativeTab::Summary
+        && let Some(reason) = &report.business_reason
+    {
+        let title = label(locale, "Business exception", "Ngoại lệ nghiệp vụ");
+        let code = excerpt(&reason.code, false);
+        let message = excerpt(reason.message.as_deref().unwrap_or_default(), false);
+        let spoken = if message.is_empty() {
+            format!("{title} · {code}")
+        } else {
+            format!("{title} · {code} · {message}")
+        };
+        details = details.child(
+            div()
+                .id("run-results-business-reason")
+                .debug_selector(|| "run-results-business-reason".into())
+                .role(Role::Status)
+                .aria_label(spoken)
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(run_rows::heading(theme, title, None))
+                .child(log_text(code))
+                .when(!message.is_empty(), |section| {
+                    section.child(log_text(message))
+                }),
+        );
+    }
     let remediation = match report.terminal {
         NativeTerminal::Rejected(Failure::InvalidBinding | Failure::MissingValue) => Some(label(
             locale,
@@ -1339,6 +1545,16 @@ fn native_report_details(
             locale,
             "Set a non-empty Find value in Replace.",
             "Nhập giá trị Tìm không trống cho Replace.",
+        )),
+        NativeTerminal::Rejected(Failure::UnsupportedOption("duration")) => Some(label(
+            locale,
+            "Use a whole number of milliseconds from 0 to 86,400,000 for Wait.",
+            "Nhập số mili giây nguyên từ 0 đến 86.400.000 cho bước Chờ.",
+        )),
+        NativeTerminal::Rejected(Failure::WaitsTooLong) => Some(label(
+            locale,
+            "The waits in this workflow add up to 24 hours or more, and one run lasts at most 24 hours. Shorten or remove a Wait step.",
+            "Các bước Chờ trong quy trình cộng lại từ 24 giờ trở lên, mà một lượt chạy kéo dài tối đa 24 giờ. Hãy rút ngắn hoặc xoá một bước Chờ.",
         )),
         NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
             locale,
@@ -1353,15 +1569,20 @@ fn native_report_details(
         NativeTerminal::Rejected(Failure::Limit) | NativeTerminal::Failed(Failure::Limit) => {
             Some(label(
                 locale,
-                "Reduce the workflow size or the amount of data supplied to this run.",
-                "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này.",
+                "Reduce the workflow size or the amount of data supplied to this run. A text step takes at most 8,192 bytes, and all values outside tables and files together 65,536.",
+                "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này. Một bước văn bản nhận tối đa 8.192 byte; mọi giá trị ngoài bảng và tệp cộng lại tối đa 65.536 byte.",
             ))
-        }
-        NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure) => {
-            data_message(failure, locale)
         }
         _ => None,
     };
+    let remediation = remediation
+        .map(str::to_owned)
+        .or_else(|| match report.terminal {
+            NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure) => {
+                data_message(failure, locale)
+            }
+            _ => None,
+        });
     if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
         let message = supported_actions(locale);
         details = details.child(
@@ -1379,7 +1600,8 @@ fn native_report_details(
                 .id("run-results-remediation")
                 .debug_selector(|| "run-results-remediation".into())
                 .role(Role::Status)
-                .aria_label(remediation)
+                .aria_label(remediation.clone())
+                .whitespace_normal()
                 .child(remediation),
         );
     }
@@ -1451,7 +1673,7 @@ fn native_report_details(
             } else {
                 (label(locale, "Withheld", "Đã ẩn"), theme.muted)
             };
-            let offer = controls.offer(index).filter(|_| reveal);
+            let offer = controls.offer(Subject::Output(index)).filter(|_| reveal);
             let mut size = None;
             let value_id = ("run-results-native-value", index);
             let shown = match value {
@@ -1531,7 +1753,7 @@ fn native_report_details(
                 )
                 .when_some(offer, |group, offer| {
                     group.child(reader::offer_row(
-                        index,
+                        Subject::Output(index),
                         &name,
                         offer,
                         &native.on_page,
@@ -1644,10 +1866,14 @@ fn native_report_details(
                 ),
         );
     }
+    let visible_log = (native.log_visible
+        && matches!(tab, NativeTab::Summary | NativeTab::Debugger)
+        && !report.log.entries.is_empty())
+    .then(|| native_log(&native, controls, locale, theme));
     match tab {
         // Summary shows exact step states beside published outputs; the
         // current observed event trace remains in Debugger and History.
-        NativeTab::Summary => details.child(outputs),
+        NativeTab::Summary => details.child(outputs).children(visible_log),
         NativeTab::Values => details
             .child(render_sent_inputs(
                 native.sent_inputs,
@@ -1688,6 +1914,7 @@ fn native_report_details(
             ),
         NativeTab::Debugger => details
             .child(unavailable_debugger_controls(locale, theme))
+            .children(visible_log)
             .child(history),
         NativeTab::History => details
             .child(RunHistory::to_view(native.history, locale, theme))
@@ -1779,6 +2006,11 @@ fn render_impl(
         None => (tabs, None),
     };
     let reader_open = reader_page.is_some();
+    let export_bar = native.as_ref().and_then(|native| {
+        let toolbar = native.export.as_ref()?;
+        reader_open
+            .then(|| toolbar.view(&controls.export_save, &controls.export_copy, locale, theme))
+    });
     let key_page = on_page.clone();
     let mut list = div()
         .id(stable_element("run-results-reading", &reading, selected))
@@ -2124,6 +2356,7 @@ fn render_impl(
                     )),
             )
         })
+        .children(export_bar)
         .child(list)
         .children(footer)
 }
@@ -2144,6 +2377,8 @@ mod tests {
                     refused_file: None,
                     refused_column: None,
                     events: vec![],
+                    log: Default::default(),
+                    business_reason: None,
                     outputs: vec![],
                 },
                 locale,

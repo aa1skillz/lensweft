@@ -290,7 +290,7 @@ mod run_files_journey {
             keys(cx, "enter");
             assert!(says(
                 cx,
-                run_results::file_message(lensweft_runtime::ReadError::UnverifiedPath, locale)
+                &run_results::file_message(lensweft_runtime::ReadError::UnverifiedPath, locale)
             ));
 
             if mouse {
@@ -430,7 +430,7 @@ mod run_files_journey {
             });
             assert!(says(
                 cx,
-                run_results::file_message(lensweft_runtime::ReadError::Changed, locale)
+                &run_results::file_message(lensweft_runtime::ReadError::Changed, locale)
             ));
             assert!(says(cx, "orders.csv") && !says(cx, "Secret"));
         }
@@ -640,7 +640,7 @@ mod run_files_journey {
                         ended,
                         runtime_v1::Terminal::Failed(runtime_v1::Failure::File(error))
                     );
-                    assert!(says(cx, run_results::file_message(error, locale)));
+                    assert!(says(cx, &run_results::file_message(error, locale)));
                     assert!(!says(cx, "North"));
                 }
             }
@@ -650,4 +650,5 @@ mod run_files_journey {
     include!("saved_columns_test.rs");
     include!("edit_saved_tables_test.rs");
     include!("review8_edit_saved_test.rs");
+    include!("file_sizes_test.rs");
 }

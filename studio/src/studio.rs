@@ -172,6 +172,8 @@ mod properties_scope;
 mod rail;
 #[path = "reorder.rs"]
 mod reorder;
+#[path = "result_export.rs"]
+mod result_export;
 #[path = "run_presentation.rs"]
 mod run_presentation;
 #[path = "run_results.rs"]
@@ -451,6 +453,7 @@ pub struct Studio {
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
+    result_export: result_export::Job,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
@@ -868,6 +871,7 @@ impl Studio {
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
+            result_export: result_export::Job::default(),
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),
@@ -1056,7 +1060,7 @@ impl Studio {
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.file_busy {
+        if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
         // A refused value stays pending, so the question below still asks.
@@ -3312,8 +3316,41 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    self.message_field(message, theme, draft, false, cx),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.message_field(message, theme, draft, false, cx))
+                        .children(self.log_source_button(draft, theme, cx))
+                        .into_any_element(),
                 ),
+                Node::Action {
+                    action: identity @ Action::Catalog(action),
+                    ..
+                } if identity.id() == LOG.id => {
+                    let name = match action.bindings().inputs.get("message") {
+                        Some(lensweft_editor::Input::Variable(id)) => draft
+                            .document()
+                            .variables()
+                            .iter()
+                            .find(|variable| &variable.id == id)
+                            .map_or_else(
+                                || id.as_str().to_owned(),
+                                |variable| variable.name.clone(),
+                            ),
+                        _ => String::new(),
+                    };
+                    (
+                        locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(Self::property_value(&name, theme))
+                            .children(self.log_source_button(draft, theme, cx))
+                            .into_any_element(),
+                    )
+                }
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..

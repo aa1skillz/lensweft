@@ -260,7 +260,7 @@ fn a_file_without_usable_names_is_refused_without_its_content(app: &mut TestAppC
             answer(cx, &path);
             assert!(cx.debug_bounds("schema-from-file-state").is_some());
             if let Some(error) = error {
-                assert!(says(cx, run_results::file_message(error, locale)));
+                assert!(says(cx, &run_results::file_message(error, locale)));
             } else {
                 assert!(says(cx, "Tab"), "the reason names control characters");
             }

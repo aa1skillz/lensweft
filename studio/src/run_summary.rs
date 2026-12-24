@@ -14,6 +14,8 @@ struct Facts {
 enum State {
     Completed,
     Failed,
+    /// Raised the business exception that ended the run.
+    Raised,
     Started,
     SelectedOnly,
     Rejected,
@@ -28,6 +30,10 @@ impl State {
             Self::Failed => (
                 "Started here; run failed before completion",
                 "Đã bắt đầu bước này; lượt chạy thất bại trước khi hoàn tất",
+            ),
+            Self::Raised => (
+                "Ended the run with a business exception",
+                "Kết thúc lượt chạy bằng ngoại lệ nghiệp vụ",
             ),
             Self::Started => (
                 "Started; not known to have finished",
@@ -54,6 +60,7 @@ impl State {
         let (en, vi) = match self {
             Self::Completed => ("Completed", "Hoàn tất"),
             Self::Failed => ("Failed", "Thất bại"),
+            Self::Raised => ("Business exception", "Ngoại lệ nghiệp vụ"),
             Self::Started => ("Not finished", "Chưa xong"),
             Self::SelectedOnly => ("Branch reported", "Đã ghi nhận nhánh"),
             Self::Rejected => ("Refused", "Bị từ chối"),
@@ -67,6 +74,7 @@ impl State {
         match self {
             Self::Completed => TerminalMark::Completed.glyph(theme),
             Self::Failed => TerminalMark::Failed.glyph(theme),
+            Self::Raised => TerminalMark::Raised.glyph(theme),
             Self::Rejected => TerminalMark::Rejected.glyph(theme),
             Self::NotTaken => TerminalMark::NotTaken.glyph(theme),
             Self::Started => (Icon::Warning, theme.warning),
@@ -82,6 +90,7 @@ impl State {
 pub(in crate::studio) enum TerminalMark {
     Completed,
     Failed,
+    Raised,
     Rejected,
     NotTaken,
 }
@@ -91,6 +100,7 @@ impl TerminalMark {
         match self {
             Self::Completed => State::Completed,
             Self::Failed => State::Failed,
+            Self::Raised => State::Raised,
             Self::Rejected => State::Rejected,
             Self::NotTaken => State::NotTaken,
         }
@@ -101,6 +111,7 @@ impl TerminalMark {
         match self {
             Self::Completed => (Icon::Check, theme.success),
             Self::Failed => (Icon::Close, theme.danger),
+            Self::Raised => (Icon::Warning, theme.warning),
             Self::Rejected => (Icon::Warning, theme.danger),
             Self::NotTaken => (Icon::Stop, theme.muted),
         }
@@ -220,13 +231,11 @@ impl Summary {
                     let facts = self.facts.get(node.id()).copied().unwrap_or_default();
                     let state = if rejected {
                         // A loop that reached a limit had already run some rounds.
-                        if matches!(
-                            self.report.terminal,
-                            lensweft_runtime::runtime_v1::Terminal::Rejected(_)
-                        ) {
-                            State::Rejected
-                        } else {
-                            State::Failed
+                        use lensweft_runtime::runtime_v1::{Failure, Terminal};
+                        match self.report.terminal {
+                            Terminal::Rejected(_) => State::Rejected,
+                            Terminal::Failed(Failure::BusinessException) => State::Raised,
+                            _ => State::Failed,
                         }
                     } else if facts.started
                         && matches!(node, Node::Action { .. })
@@ -334,7 +343,14 @@ impl Summary {
     /// involved: the limit it hit, or the step and its item number.
     pub(super) fn loop_failure(&self, report: &RunReport, locale: Locale) -> Option<String> {
         if let Some(node) = &report.rejected_node {
-            return self.loop_limit(report, node, locale);
+            let limit = self.loop_limit(report, node, locale);
+            let too_long = lensweft_runtime::runtime_v1::Failure::Limit;
+            // A step inside the loop, not the loop, can be over a limit.
+            if limit.is_some()
+                || report.terminal != lensweft_runtime::runtime_v1::Terminal::Failed(too_long)
+            {
+                return limit;
+            }
         }
         let step = self.step(self.failed_step()?)?;
         let progress = step.progress(locale)?;
@@ -353,6 +369,7 @@ impl Summary {
         match self.steps.iter().find(|step| &step.id == node)?.state {
             State::Completed => Some(TerminalMark::Completed),
             State::Failed => Some(TerminalMark::Failed),
+            State::Raised => Some(TerminalMark::Raised),
             State::Rejected => Some(TerminalMark::Rejected),
             State::NotTaken => Some(TerminalMark::NotTaken),
             State::Started | State::SelectedOnly | State::NoEvent => None,
@@ -560,6 +577,8 @@ mod tests {
                     phase: Phase::Completed,
                 },
             ],
+            log: Default::default(),
+            business_reason: None,
             outputs: vec![],
         };
         cx.update(|c| {

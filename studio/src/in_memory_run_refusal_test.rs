@@ -1,3 +1,21 @@
+/// A saved step that this version cannot run, now that Log message can.
+fn unlisted_notification() -> Action {
+    assert!(!runtime_v1::is_supported("system.notify", 1));
+    Action::catalog(
+        "system.notify",
+        1,
+        Bindings {
+            inputs: [
+                ("title".into(), Input::Text("Notice".into())),
+                ("message".into(), Input::Text("never run".into())),
+            ]
+            .into(),
+            ..Bindings::default()
+        },
+    )
+    .unwrap()
+}
+
 #[gpui::test]
 fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppContext) {
     app.update(|c| {
@@ -20,9 +38,7 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
             .collect();
         body.push(Node::Action {
             id: id("refused"),
-            action: Action::Log {
-                message: "never run".into(),
-            },
+            action: unlisted_notification(),
         });
         let doc = WorkflowDocument::with_variables(id("refusal"), 0, body, vec![]).unwrap();
         let mut draft = Draft::new(WorkflowDraft::new("Refusal", EditorSession::new(doc)));
