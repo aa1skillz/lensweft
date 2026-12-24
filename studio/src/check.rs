@@ -4,7 +4,7 @@
 use super::*;
 use crate::catalog::Msg;
 use crate::ui::parts::{Button, Density, Parts};
-use lensweft_editor::workflow::column_identity::ColumnRef;
+use lensweft_editor::workflow::{WorkflowError, column_identity::ColumnRef};
 use lensweft_editor::{Input, Scalar};
 use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
 use lensweft_runtime::runtime_v1::{self, Failure};
@@ -25,10 +25,19 @@ enum What {
     CannotAsk(String),
     /// The run would not begin, for this reason.
     Refused(Failure),
+    /// A run takes the workflow as it would be saved, and it cannot be saved.
+    Unsavable(Unsavable),
     EmptyText,
     EmptyIf,
     EmptyLoop,
     EmptyTry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unsavable {
+    TooDeep,
+    TooLarge,
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +78,17 @@ impl Finding {
                 Locale::Vi => format!("Lượt chạy chưa hỏi được {name}"),
             },
             What::Refused(failure) => refused_title(*failure, locale),
+            What::Unsavable(Unsavable::TooDeep) => say(
+                "Too many steps lie inside each other",
+                "Quá nhiều bước lồng vào nhau",
+            ),
+            What::Unsavable(Unsavable::TooLarge) => {
+                say("The workflow is too large", "Quy trình quá lớn")
+            }
+            What::Unsavable(Unsavable::Other) => say(
+                "The workflow cannot be saved as it is",
+                "Chưa lưu được quy trình như hiện tại",
+            ),
         }
     }
 
@@ -101,6 +121,18 @@ impl Finding {
                 "Lượt chạy hỏi được văn bản, có hay không, số nguyên, ngày và tệp. Hãy lấy giá trị từ một bước đứng trước.",
             ),
             What::Refused(failure) => run_results::refused_advice(*failure, locale),
+            What::Unsavable(Unsavable::TooDeep) => say(
+                "It can be neither run nor saved like this. Move steps out of the innermost If, loop or Try.",
+                "Quy trình như vậy không chạy và cũng không lưu được. Hãy đưa bớt bước ra khỏi If, vòng lặp hoặc Try nằm trong cùng.",
+            ),
+            What::Unsavable(Unsavable::TooLarge) => say(
+                "It can be neither run nor saved like this. Take out steps or long texts.",
+                "Quy trình như vậy không chạy và cũng không lưu được. Hãy bỏ bớt bước hoặc các đoạn chữ dài.",
+            ),
+            What::Unsavable(Unsavable::Other) => say(
+                "It can be neither run nor saved like this. Undo the last change.",
+                "Quy trình như vậy không chạy và cũng không lưu được. Hãy hoàn tác lần sửa gần nhất.",
+            ),
         }
     }
 }
@@ -327,6 +359,17 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
     let mut found = Vec::new();
     known(draft, &mut found);
     not_asked(draft, &mut found);
+    if let Err(error) = draft.portable_test_wire() {
+        found.push(Finding {
+            step: None,
+            field: None,
+            what: What::Unsavable(match error {
+                WorkflowError::TooDeep => Unsavable::TooDeep,
+                WorkflowError::TooLarge => Unsavable::TooLarge,
+                _ => Unsavable::Other,
+            }),
+        });
+    }
     let known = found.len();
     // Studio has no window yet in which a step can ask a person.
     for finding in runtime_v1::check(draft.document(), columns, false) {

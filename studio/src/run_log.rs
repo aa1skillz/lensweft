@@ -48,14 +48,17 @@ pub(crate) enum End {
     /// The workflow itself ended the run for a business reason. Only the fact:
     /// its code and message are values.
     BusinessReason,
+    /// It came to its end, but a Try gave up on some of the work.
+    FinishedAfterErrors,
 }
 
 impl End {
-    const ALL: [(Self, &str); 4] = [
+    const ALL: [(Self, &str); 5] = [
         (Self::Finished, "finished"),
         (Self::Failed, "failed"),
         (Self::Stopped, "stopped"),
         (Self::BusinessReason, "business_reason"),
+        (Self::FinishedAfterErrors, "finished_after_errors"),
     ];
 
     fn key(self) -> &'static str {
@@ -922,6 +925,7 @@ mod tests {
             End::Failed,
             End::Stopped,
             End::BusinessReason,
+            End::FinishedAfterErrors,
         ];
         let chosen = |count| Files::of(vec![r"C:\secret\Đơn hàng.csv".into(); count], count == 5);
         let runs = ends.map(|end| Run {

@@ -733,6 +733,24 @@ fn the_rows_beside_the_form_follow_the_rules_and_the_file(cx: &mut TestAppContex
     assert_eq!(count(&studio, cx), [Some(1), Some(1), Some(0), None]);
     assert_eq!(first_row(&studio, cx), ["B-1", "7"]);
 
+    // After Stop, only a file that was really chosen is read.
+    studio.update(cx, |s, c| {
+        let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
+        form.preview.halt();
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
+    click(cx, "run-file-other-0");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    wait(cx);
+    wait(cx);
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
+    choose_other(cx, &other);
+    assert!(cx.debug_bounds("table-form-stopped").is_none());
+    assert_eq!(first_row(&studio, cx), ["B-1", "7"]);
+
     // The whole tables go with the form.
     exit(cx);
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));

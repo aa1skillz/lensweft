@@ -516,35 +516,37 @@ impl Studio {
                 (Some(path), _) => Ok(path),
                 (None, Some(prompt)) => match prompt.await {
                     // Cancelling the dialog keeps whatever was chosen before.
-                    Ok(Ok(None)) => Err(before),
+                    Ok(Ok(None)) => Err((before, true)),
                     Ok(Ok(Some(paths))) => match paths.first() {
                         Some(path) => path
                             .to_str()
                             .map(str::to_owned)
-                            .ok_or(Choice::Failed(NOT_TEXT)),
-                        None => Err(before),
+                            .ok_or((Choice::Failed(NOT_TEXT), false)),
+                        None => Err((before, true)),
                     },
-                    _ => Err(Choice::Failed(DIALOG_FAILED)),
+                    _ => Err((Choice::Failed(DIALOG_FAILED), false)),
                 },
                 (None, None) => return,
             };
-            let choice = match picked {
+            let (choice, kept) = match picked {
                 Err(choice) => choice,
                 Ok(path) => match executor.spawn(async move { want.hold(path) }).await {
-                    Ok(chosen) => Choice::Ready(Box::new(chosen)),
-                    Err(error) => Choice::Refused(error),
+                    Ok(chosen) => (Choice::Ready(Box::new(chosen)), false),
+                    Err(error) => (Choice::Refused(error), false),
                 },
             };
-            let _ = this.update_in(cx, |s, w, c| s.settle_run_file(&ticket, choice, w, c));
+            let _ = this.update_in(cx, |s, w, c| s.settle_run_file(&ticket, choice, kept, w, c));
         })
         .detach();
     }
 
     /// Only the setup that asked can take the answer.
+    /// `kept`: the user left the dialog, and the choice is the one before it.
     fn settle_run_file(
         &mut self,
         ticket: &Rc<()>,
         choice: Choice,
+        kept: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -572,7 +574,7 @@ impl Studio {
             if held && let Some((_, focus)) = next {
                 w.focus(&focus, c);
             }
-            self.preview_file_settled(ticket, c);
+            self.preview_file_settled(ticket, kept, c);
             return;
         };
         if ready && held {

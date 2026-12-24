@@ -36,8 +36,17 @@ fn a_run_that_went_on_after_an_error_says_so(app: &mut TestAppContext) {
         (Locale::En, (640., 430.)),
     ] {
         let (studio, test) = loop_mount(app, try_run_draft(&big), locale, extent);
+        let kept = tempfile::tempdir().unwrap();
+        let list = Rc::new(crate::run_log::Keeper::open(kept.path().into()));
+        studio.update(test, |s, _| s.run_log = Some(list.clone()));
         test.simulate_keystrokes("ctrl-f5");
         loop_finish(test);
+        // The list of runs does not call it a run without errors either.
+        assert!(list.flush(Duration::from_secs(10)));
+        let runs = list.snapshot().runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].end, crate::run_log::End::FinishedAfterErrors);
+        assert_eq!((&runs[0].step, runs[0].error), (&None, None));
         studio.read_with(test, |s, _| {
             let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);

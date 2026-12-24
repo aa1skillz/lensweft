@@ -737,11 +737,17 @@ impl Studio {
     pub(in crate::studio) fn preview_file_settled(
         &mut self,
         ticket: &Rc<()>,
+        kept: bool,
         cx: &mut Context<Self>,
     ) {
         let mut stopped = false;
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
             let preview = &mut form.preview;
+            // The same file as before is no reason to read what the user stopped.
+            if kept && matches!(preview.state, State::Stopped(_)) {
+                cx.notify();
+                return;
+            }
             preview.selection += 1;
             stopped = matches!(preview.state, State::Stopped(_))
                 && preview.left.iter().any(|left| Rc::ptr_eq(left, ticket));

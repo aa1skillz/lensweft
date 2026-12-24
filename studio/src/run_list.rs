@@ -146,12 +146,17 @@ impl Clock {
 fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     use in_memory_run::ExecutionStatus as Status;
     let status = match run.end {
-        End::Finished => Status::Succeeded,
+        End::Finished | End::FinishedAfterErrors => Status::Succeeded,
         End::Failed => Status::Failed,
         End::Stopped => Status::Stopped,
         End::BusinessReason => Status::BusinessException,
     };
     let words = status.label(locale);
+    if run.end == End::FinishedAfterErrors {
+        let (en, vi) = run_results::WENT_ON;
+        let words = format!("{words}, {}", locale.label(Msg::Source(en, vi)));
+        return (Icon::Warning, theme.warning, words);
+    }
     let words = match (&run.step, locale) {
         (None, _) => words.to_owned(),
         (Some(step), Locale::En) => format!("{words} at step {}", step.number),
@@ -328,7 +333,10 @@ impl RunList {
     }
 
     fn troubled(run: &Run) -> bool {
-        matches!(run.end, End::Failed | End::BusinessReason)
+        matches!(
+            run.end,
+            End::Failed | End::BusinessReason | End::FinishedAfterErrors
+        )
     }
 
     /// The places in `runs` of those that are shown.
@@ -994,7 +1002,8 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let place = shown.get(list.chosen).copied().unwrap_or_default();
         let run = &list.runs[place];
-        // Rows are known of a run that came to its end, so ask the last such one.
+        // Rows are known of a run that came to its end, so ask the last such one
+        // that did all of its work.
         let before = list.runs[place + 1..]
             .iter()
             .find(|run| run.end == End::Finished);

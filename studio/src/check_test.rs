@@ -563,3 +563,64 @@ fn the_steps_of_a_try_are_looked_at() {
         ]
     );
 }
+
+/// A run takes the workflow as it would be saved. One that cannot be saved has
+/// to say so here, because no step of it is wrong.
+#[test]
+fn a_workflow_that_cannot_be_saved_does_not_look_fine() {
+    use lensweft_editor::workflow::MAX_JSON_DEPTH;
+    use lensweft_editor::{Bindings, Branch, BranchStep, Command, InsertionSlot};
+    let levels = (MAX_JSON_DEPTH - 4) / 2;
+    let gate = |at: usize| format!("gate{at}");
+    let nested = (0..levels).rev().fold(json!([]), |body, at| {
+        json!([{"kind":"if","id":gate(at),
+            "condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+            "then":body,"else":[]}])
+    });
+    let mut draft = draft(nested);
+    let unsavable = |draft: &Draft| {
+        let found = look(draft, &[]);
+        let found = found
+            .into_iter()
+            .filter(|one| matches!(one.what, What::Unsavable(_)));
+        found.collect::<Vec<_>>()
+    };
+    assert!(draft.portable_test_wire().is_ok());
+    assert_eq!(unsavable(&draft), []);
+    let id = |value: &str| Id::new(value).unwrap();
+    let action = Action::catalog(
+        "text.trim",
+        1,
+        Bindings {
+            inputs: [("text".into(), Input::Text("a".into()))].into(),
+            outputs: [("text".into(), id("held"))].into(),
+        },
+    );
+    let slot = InsertionSlot {
+        workflow: draft.document().id().clone(),
+        revision: draft.document().revision(),
+        scope: (0..levels)
+            .map(|at| BranchStep {
+                parent: id(&gate(at)),
+                branch: Branch::Then,
+            })
+            .collect(),
+        left: None,
+        right: None,
+    };
+    let insert = Command::InsertAction {
+        slot,
+        node_id: id("inside"),
+        action: action.unwrap(),
+    };
+    draft.workflow_draft_mut().dispatch(insert).unwrap();
+    assert!(draft.portable_test_wire().is_err());
+    let found = unsavable(&draft);
+    assert_eq!(found.len(), 1);
+    assert!(found[0].stops() && found[0].step.is_none());
+    assert_eq!(
+        found[0].title(Locale::En),
+        "Too many steps lie inside each other"
+    );
+    assert_eq!(look(&draft, &[])[0], found[0], "it comes first");
+}

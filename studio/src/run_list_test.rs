@@ -502,3 +502,22 @@ fn a_number_that_is_not_known_is_not_compared() {
         "Ít hơn lần thành công trước 2"
     );
 }
+
+/// Such a run did not do all of its work, so nobody should take it for a good
+/// one, and the next run is not compared with it.
+#[gpui::test]
+fn a_run_that_went_on_after_an_error_is_a_problem_in_the_list(app: &mut TestAppContext) {
+    let runs = vec![
+        run(FLOW, HOUR * 50, End::Finished),
+        run(FLOW, HOUR * 26, End::FinishedAfterErrors),
+        run(FLOW, HOUR * 25, End::Finished),
+    ];
+    let (studio, _kept, cx) = listed(app, (1440., 900.), runs);
+    open(&studio, cx);
+    assert!(says(cx, "All 3") && says(cx, "Problems 1"));
+    assert!(says(cx, "Succeeded, went on after an error"));
+    assert!(says(cx, "25 fewer than the last time it succeeded"));
+    press(cx, "run-list-problems");
+    assert!(cx.debug_bounds("run-list-row-0").is_some());
+    assert!(cx.debug_bounds("run-list-row-1").is_none());
+}

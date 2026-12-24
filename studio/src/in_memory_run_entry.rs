@@ -201,6 +201,9 @@ impl Entry {
     ) {
         let (end, error) = match end(report.terminal) {
             (End::Finished, _) if stopped => (End::Stopped, None),
+            (End::Finished, _) if report.caught.iter().any(|caught| caught.gave_up > 0) => {
+                (End::FinishedAfterErrors, None)
+            }
             ended => ended,
         };
         // Where the run was, when it did not come to its end.
@@ -210,13 +213,13 @@ impl Entry {
                 .map(|event| &event.node)
         };
         let step = match end {
-            End::Finished => None,
+            End::Finished | End::FinishedAfterErrors => None,
             _ => report.rejected_node.as_ref().or_else(running),
         };
         let step = step.and_then(|node| step_of(draft?, node, locale));
         // A run that ended early has only a part of them.
         let rows = draft
-            .filter(|_| end == End::Finished)
+            .filter(|_| matches!(end, End::Finished | End::FinishedAfterErrors))
             .map(|draft| rows(draft, report));
         self.record(end, error, step, rows.unwrap_or_default());
     }
