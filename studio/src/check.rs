@@ -5,12 +5,13 @@ use super::*;
 use crate::catalog::Msg;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::workflow::column_identity::ColumnRef;
-use lensweft_editor::{Date, Input, Scalar, TextField};
+use lensweft_editor::{Date, Input, Scalar};
 use lensweft_runtime::ReadError;
 use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
 use lensweft_runtime::runtime_v1::{self, Failure, Terminal, Value};
 use lensweft_wait::{Deadline, StopSignal};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 /// A longer list helps nobody: the first ones are fixed first. The number at
 /// the top still counts all of them.
@@ -147,7 +148,7 @@ fn refused_title(failure: Failure, locale: Locale) -> String {
     locale.label(Msg::Source(en, vi)).to_owned()
 }
 
-/// The exact texts of Trim and Replace that a run refuses, and of Set variable.
+/// The exact texts of Trim, Replace and Clean file name that a run refuses, and of Set variable.
 /// No other step is judged here: the run itself does that.
 fn known(draft: &Draft, found: &mut Vec<Finding>) {
     let mut pending: Vec<_> = draft.document().body().iter().rev().collect();
@@ -175,20 +176,19 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
                     continue;
                 }
                 let keys: &[&'static str] = match (action.id(), action.version()) {
-                    ("text.trim", 1) => &["text"],
+                    ("text.trim" | "text.sanitize_filename", 1) => &["text"],
                     ("text.replace", 1) => &["text", "from", "to"],
                     _ => &[],
                 };
                 for &field in keys {
-                    let blank = |which| catalog.blank_fields().any(|field| field == which);
                     match catalog.bindings().inputs.get(field) {
                         Some(Input::Text(text)) if text.len() > MAX_TEXT_BYTES => {
                             add(Some(field), What::TooLong(text.len()))
                         }
-                        Some(Input::Text(_)) if field == "from" && blank(TextField::Find) => {
+                        Some(Input::Text(text)) if text.is_empty() && field == "from" => {
                             add(Some(field), What::NothingToFind)
                         }
-                        Some(Input::Text(_)) if field == "text" && blank(TextField::Source) => {
+                        Some(Input::Text(text)) if text.is_empty() && field == "text" => {
                             add(Some(field), What::EmptyText)
                         }
                         _ => {}
@@ -214,13 +214,52 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
     }
 }
 
-/// The first reason for which the run would not begin. The run is asked itself,
-/// so the two never differ. It is stopped at its first step and gets no file.
-fn refusal(draft: &Draft, columns: &[(ColumnRef, String)]) -> Option<Finding> {
-    let document = draft.document();
-    if document.body().is_empty() {
-        return None;
+/// What the run says when it is asked whether it would begin.
+enum Answer {
+    Begins,
+    /// The first reason for which it would not.
+    Refused(Finding),
+    /// It gave no answer in time, so nobody knows.
+    None,
+}
+
+/// The run is asked itself, so the two never differ. It is stopped at its first
+/// step, gets no file and nobody to ask, and leaves nothing behind.
+fn answer(draft: &Draft, columns: &[(ColumnRef, String)], limit: Duration) -> Answer {
+    if draft.document().body().is_empty() {
+        return Answer::Begins;
     }
+    let Some((report, unasked)) = ask_the_run(draft, columns, limit) else {
+        return Answer::None;
+    };
+    let failure = match report.terminal {
+        // Nobody chose a file yet. That is a question, not a problem.
+        Terminal::Rejected(Failure::File(ReadError::Denied)) => return Answer::Begins,
+        Terminal::Rejected(failure) => failure,
+        // Its first step says that it looked at every step before.
+        _ if !report.events.is_empty() => return Answer::Begins,
+        _ => return Answer::None,
+    };
+    let node = report.rejected_node.as_ref().and_then(|id| draft.node(id));
+    let (field, what) = match node {
+        Some(node) => refused_at(node, failure, &unasked),
+        None => (None, What::Refused(failure)),
+    };
+    Answer::Refused(Finding {
+        step: report.rejected_node,
+        field,
+        what,
+    })
+}
+
+/// What the run reported until its first step, and the values that no run can
+/// ask for.
+fn ask_the_run<'a>(
+    draft: &'a Draft,
+    columns: &[(ColumnRef, String)],
+    limit: Duration,
+) -> Option<(runtime_v1::RunReport, Vec<&'a lensweft_editor::Variable>)> {
+    let document = draft.document();
     let wire = draft.portable_test_wire().ok()?;
     let references = in_memory_run::referenced(document.body());
     // Any value of the right type: what is typed later is checked then.
@@ -256,7 +295,7 @@ fn refusal(draft: &Draft, columns: &[(ColumnRef, String)]) -> Option<Finding> {
             generation: 1,
             inputs: &values,
             control: &control,
-            deadline: Deadline::after(std::time::Duration::from_secs(1)).ok()?,
+            deadline: Deadline::after(limit).ok()?,
         },
         runtime_v1::Host {
             columns,
@@ -265,23 +304,7 @@ fn refusal(draft: &Draft, columns: &[(ColumnRef, String)]) -> Option<Finding> {
         },
         &|_| stop.stop(),
     );
-    let Terminal::Rejected(failure) = report.terminal else {
-        return None;
-    };
-    // Nobody chose a file yet. That is a question, not a problem.
-    if matches!(failure, Failure::File(ReadError::Denied)) {
-        return None;
-    }
-    let node = report.rejected_node.as_ref().and_then(|id| draft.node(id));
-    let (field, what) = match node {
-        Some(node) => refused_at(node, failure, &unasked),
-        None => (None, What::Refused(failure)),
-    };
-    Some(Finding {
-        step: report.rejected_node,
-        field,
-        what,
-    })
+    Some((report, unasked))
 }
 
 /// The run names the step. What it means there can be said closer.
@@ -320,15 +343,37 @@ fn refused_at(
                 return (key, What::TooLong(text.len()));
             }
         }
+        Failure::UnsupportedOption(key) => {
+            let action = match node {
+                Node::Action { action, .. } => binding_entry(action),
+                _ => None,
+            };
+            let mut fields = action.iter().flat_map(|entry| entry.fields());
+            let key = fields.find(|field| field.key == key).map(|field| field.key);
+            return (key, What::Refused(failure));
+        }
         _ => {}
     }
     (None, What::Refused(failure))
 }
 
-fn findings(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
+/// Everything there is to say about the workflow.
+#[derive(Debug, Default, PartialEq)]
+struct Look {
+    found: Vec<Finding>,
+    /// The run refused a step, and looked at none after it.
+    refused: bool,
+    /// The run gave no answer.
+    unknown: bool,
+}
+
+fn look(draft: &Draft, columns: &[(ColumnRef, String)], limit: Duration) -> Look {
     let mut found = Vec::new();
     known(draft, &mut found);
-    if let Some(refused) = refusal(draft, columns) {
+    let answer = answer(draft, columns, limit);
+    let unknown = matches!(answer, Answer::None);
+    let stopped_there = matches!(answer, Answer::Refused(_));
+    if let Answer::Refused(refused) = answer {
         let told = |one: &Finding| one.stops() && one.step == refused.step;
         if !found.iter().any(told) {
             found.push(refused);
@@ -340,13 +385,23 @@ fn findings(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
         step.and_then(|id| Studio::step_number(draft, id))
     };
     found.sort_by_key(|one| (!one.stops(), place(one)));
-    found
+    Look {
+        found,
+        refused: stopped_there,
+        unknown,
+    }
 }
 
 pub(super) struct Check {
     pin: Option<DraftPin>,
     columns: usize,
     found: Vec<Finding>,
+    refused: bool,
+    unknown: bool,
+    /// How long the run has for its answer.
+    limit: Duration,
+    /// Look again, when it gave none.
+    again: FocusHandle,
     /// "Open the step" of each entry.
     open: Vec<FocusHandle>,
     close: FocusHandle,
@@ -365,6 +420,10 @@ impl Check {
             pressed: None,
             columns: 0,
             found: Vec::new(),
+            refused: false,
+            unknown: false,
+            limit: Duration::from_secs(1),
+            again: cx.focus_handle().tab_stop(true),
             open: Vec::new(),
             close: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -399,20 +458,23 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             self.check.pin = None;
             self.check.found.clear();
+            (self.check.refused, self.check.unknown) = (false, false);
             return;
         };
         let same = self.check.pin.as_ref().is_some_and(|pin| pin.matches(self));
         if same && self.check.columns == self.known_column_count() {
             return;
         }
-        let found = findings(draft, &self.run_columns());
+        let look = look(draft, &self.run_columns(), self.check.limit);
         self.check.pin = DraftPin::current(self);
         self.check.columns = self.known_column_count();
-        self.check.found = found;
+        (self.check.refused, self.check.unknown) = (look.refused, look.unknown);
+        self.check.found = look.found;
         let len = self.check.found.len().min(LIMIT);
         let open = &mut self.check.open;
         // An entry that goes away hands the keyboard to the first one.
-        let gone = open.iter().skip(len).any(|open| open.is_focused(w));
+        let gone = open.iter().skip(len).any(|open| open.is_focused(w))
+            || (!self.check.unknown && self.check.again.is_focused(w));
         open.resize_with(len, || cx.focus_handle().tab_stop(true));
         if gone && self.check_open() {
             w.focus(&self.check_focus().clone(), cx);
@@ -524,7 +586,16 @@ impl Studio {
         // An entry about the whole workflow has no button.
         let first = self.check.found.iter().position(|one| one.step.is_some());
         let first = first.and_then(|at| self.check.open.get(at));
-        first.unwrap_or(&self.check.close)
+        first.unwrap_or(match self.check.unknown {
+            true => &self.check.again,
+            false => &self.check.close,
+        })
+    }
+
+    fn check_again(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.check.pin = None;
+        self.refresh_check(w, c);
+        c.notify();
     }
 
     /// The panel went away with the list in it, so the list is closed too.
@@ -620,7 +691,10 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let check = &self.check;
         let fix = check.stops();
-        let words = summary(fix, check.found.len() - fix, locale);
+        let words = match (check.unknown, check.found.len()) {
+            (true, 0) => say("Not looked at to the end", "Chưa xem được đến cuối").into(),
+            (_, found) => summary(fix, found - fix, locale),
+        };
         let close = parts
             .button(
                 "check-close",
@@ -648,6 +722,9 @@ impl Studio {
         };
         let note = |words: String| {
             div()
+                .id(SharedString::from(words.clone()))
+                .role(Role::Label)
+                .aria_label(words.clone())
                 .pt_1()
                 .whitespace_normal()
                 .text_color(rgb(theme.muted))
@@ -676,8 +753,26 @@ impl Studio {
             }
             list = list.child(self.finding_card(at, finding, draft, theme, c));
         }
-        let refused = |one: &Finding| matches!(one.what, What::Refused(_) | What::CannotAsk(_));
-        if check.found.iter().any(refused) {
+        if check.unknown {
+            let words = say(
+                "Studio could not look at every step just now, so there can be more to fix.",
+                "Lúc này Studio chưa xem được hết các bước, nên có thể còn chỗ cần sửa.",
+            );
+            let again = parts
+                .button(
+                    "check-again",
+                    Button::Secondary,
+                    say("Look again", "Xem lại"),
+                    None,
+                )
+                .debug_selector(|| "check-again".into())
+                .flex_none()
+                .self_start()
+                .track_focus(&check.again)
+                .on_click(c.listener(|s, _, w, c| s.check_again(w, c)));
+            list = list.child(note(words.into())).child(again);
+        }
+        if check.refused {
             // The run stops looking at the first step it refuses.
             let words = say(
                 "More can show up when this one is fixed.",
@@ -693,7 +788,7 @@ impl Studio {
                 Locale::Vi => format!("Còn {more} chỗ nữa, sẽ hiện ra khi sửa bớt."),
             }));
         }
-        if check.found.is_empty() {
+        if check.found.is_empty() && !check.unknown {
             let words = if draft.document().body().is_empty() {
                 say(
                     "There are no steps yet. Add one, and what needs a look shows up here.",

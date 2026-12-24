@@ -96,7 +96,7 @@ Documents are edited only through `lensweft-editor`; preview and observation nev
 1. The catalog describes; it never grants. Catalog presence, form authoring, backend availability, simulation and run eligibility are five different questions.
 2. Workflow strings are inert data. A path never opens a file; only a trusted host supplies grants and snapshots.
 3. The Editor is the sole mutator of workflow documents; Studio presents and routes typed commands.
-4. The [Text](../../studio/src/portable_draft.rs) and [Split](../../studio/src/portable_split_draft.rs) checks already call bounded portable adapters for explicit literal drafts. [JSON inspection](../../studio/src/portable_json_draft.rs) assesses syntax and type only. Keep those paths separate from F5 simulation and lab hosts. No new Runtime caller, queue publisher or execution grant follows from a Studio surface.
+4. The [Text](../../studio/src/portable_draft.rs) and [Split](../../studio/src/portable_split_draft.rs) checks already call bounded portable adapters for explicit literal drafts. [JSON inspection](../../studio/src/portable_json_draft.rs) assesses syntax and type only. Keep those paths separate from the draft simulation and lab hosts. F5 opens Check, which asks the runner whether a run would begin. No new Runtime caller, queue publisher or execution grant follows from a Studio surface.
 5. Native effects follow [G2 foundation](../decisions/G2-FOUNDATION.md): durable intent before dispatch, fencing, independent verification, unknown-effect reconciliation, independent stop.
 
 ## Column names in saved table steps
