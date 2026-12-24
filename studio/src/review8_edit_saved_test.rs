@@ -693,7 +693,9 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
 /// draft, the answer on the screen is that of the draft on the screen.
 #[gpui::test]
 fn the_named_tables_are_those_of_the_draft_on_the_screen(app: &mut TestAppContext) {
-    use lensweft_editor::workflow::column_identity::authoring_provider::recalled_tables;
+    use lensweft_editor::workflow::column_identity::{
+        authoring_provider::recalled_tables, saved::decode_for_run,
+    };
     let folder = folder();
     let file = folder.path().join("flow.lwflow");
     let other = folder.path().join("other.lwflow");
@@ -758,7 +760,7 @@ fn the_named_tables_are_those_of_the_draft_on_the_screen(app: &mut TestAppContex
     assert_eq!(shown(cx, "deleted again").0, ["places"]);
     for (path, tables) in [(&file, &both[..]), (&other, &both[..1]), (&file, &both[..])] {
         let bytes = std::fs::read(path).unwrap();
-        let OpenedWorkflow::Editable(next) = decode(&bytes).unwrap() else {
+        let OpenedWorkflow::Editable(next) = decode_for_run(&bytes).unwrap() else {
             panic!("editable fixture");
         };
         studio.update_in(cx, |s, w, c| {
