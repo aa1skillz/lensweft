@@ -162,6 +162,10 @@ impl Studio {
         !self.given_columns.reading.is_empty()
     }
 
+    pub(super) fn nothing_was_given(&self) -> bool {
+        self.given_columns.all.is_empty()
+    }
+
     fn columns_are_live(&self) -> bool {
         self.tabular_metadata
             .as_ref()
@@ -221,24 +225,28 @@ impl Studio {
         });
     }
 
-    /// Give one live table what its file says. The other tables stay as they
-    /// are, also those that only the steps of the workflow tell.
+    /// Give one live table what its file says, or nothing if the file can no
+    /// longer be read. The other tables stay as they are, also those that only
+    /// the steps of the workflow tell.
     fn bring_up_to_date(&mut self, table: &Id) {
-        let Some(columns) = self.given_now(table).map(<[_]>::to_vec) else {
-            return;
-        };
+        let columns = self.given_now(table).map(<[_]>::to_vec);
         let (Some(draft), Some(attached)) =
             (self.document.editable(), self.tabular_metadata.as_mut())
         else {
             return;
         };
         let (document, session) = (draft.document(), &self.document_session);
-        let change = match attached
+        let told_by_steps = attached.attachment.told_by_steps(table);
+        let schema = attached
             .attachment
-            .describe_schema(document, session, table)
-        {
-            Err(_) => SchemaChange::Define(columns),
-            Ok(schema) => {
+            .describe_schema(document, session, table);
+        let change = match (schema, columns) {
+            (Err(_), Some(columns)) => SchemaChange::Define(columns),
+            (Ok(schema), None) if !told_by_steps => SchemaChange::Retire {
+                expected: schema.revision().clone(),
+            },
+            (_, None) => return,
+            (Ok(schema), Some(columns)) => {
                 let mut before: Vec<_> = schema.columns().iter().collect();
                 let columns = columns.into_iter().map(|spec| {
                     let same = before
@@ -262,6 +270,8 @@ impl Studio {
             .attachment
             .change_described_schema(document, session, table, change);
         if changed.is_ok() {
+            // The file has the names that the steps told, so it tells them now.
+            attached.attachment.accept_recalled(document, table);
             attached.lease = Rc::new(());
             self.remember_columns();
         }
@@ -347,16 +357,16 @@ impl Studio {
             available: true,
         };
         let columns: Vec<_> = names.into_iter().map(text).collect();
-        if validate_schema_definition(&columns).is_err() {
+        if validate_schema_definition(&columns).is_ok() {
+            self.given_columns.put(Given {
+                table: table.clone(),
+                source,
+                columns,
+                by_user: false,
+            });
+        } else {
             self.given_columns.remove(&table, &source, false);
-            return;
         }
-        self.given_columns.put(Given {
-            table: table.clone(),
-            source,
-            columns,
-            by_user: false,
-        });
         self.given_columns.late.push(table);
         // An open form keeps the columns that it was opened with.
         if self.variables.is_none() && self.picker.as_ref().is_none_or(Picker::searching) {

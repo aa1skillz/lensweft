@@ -2,14 +2,11 @@
 //! changes. The answer of a file is given to the real step that takes it, so
 //! no scoped read is needed. `run_files_test.rs` reads real files.
 use super::*;
-use crate::{
-    model::{Binding, Document},
-    studio::tabular_authoring::define_columns::DefineColumnsSeed,
-};
+use crate::model::Document;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use lensweft_editor::{
-    Input,
-    workflow::{OpenedWorkflow, decode},
+    Binding, Input,
+    workflow::{OpenedWorkflow, column_identity::saved::decode_for_run},
 };
 use serde_json::{Value, json};
 
@@ -58,7 +55,7 @@ fn open(studio: &Entity<Studio>, cx: &mut VisualTestContext, body: Value) {
         "variables":[table("raw"),table("other"),table("sorted")],"body":body
     });
     let bytes = serde_json::to_vec(&wire).unwrap();
-    let OpenedWorkflow::Editable(draft) = decode(&bytes).unwrap() else {
+    let OpenedWorkflow::Editable(draft) = decode_for_run(&bytes).unwrap() else {
         panic!("editable fixture");
     };
     let mut draft = Draft::new(draft);
@@ -133,10 +130,8 @@ fn reads(studio: &Studio) -> bool {
 /// Type these columns in "Define columns" and apply them.
 fn define(studio: &Entity<Studio>, cx: &mut VisualTestContext, names: &[&str]) {
     studio.update_in(cx, |s, w, c| {
-        s.open_variables(w, c);
-        let DefineColumnsSeed {
-            request, revision, ..
-        } = s.begin_define_columns(&id("raw")).unwrap();
+        let request = s.define_columns_of(&id("raw"), w, c);
+        let revision = s.begin_define_columns(&id("raw")).unwrap().revision;
         let specs = names.iter().map(|name| ColumnSpec {
             caption: (*name).into(),
             kind: Scalar::Text,
@@ -183,6 +178,7 @@ fn columns_belong_to_one_file_and_one_way_to_read_it(app: &mut TestAppContext) {
             answer(s, "raw", &["Order"], c);
             answer(s, "raw", names, c);
             assert_eq!(given(s, "raw"), Vec::<String>::new());
+            assert_eq!(live(s, "raw"), Vec::<String>::new());
         }
     });
 }
@@ -243,10 +239,10 @@ fn undo_in_define_columns_goes_back_to_the_file(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, json!([read("read", "/orders.csv", "raw")]));
     studio.update(cx, |s, c| answer(s, "raw", &["Order"], c));
     define(&studio, cx, &["Order", "Total"]);
-    studio.update(cx, |s, c| {
-        let seed = s.begin_define_columns(&id("raw")).unwrap();
-        assert!(seed.can_undo);
-        s.undo_define_columns(&seed.request, c).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        let request = s.define_columns_of(&id("raw"), w, c);
+        assert!(s.begin_define_columns(&id("raw")).unwrap().can_undo);
+        s.undo_define_columns(&request, c).unwrap();
         assert_eq!(given(s, "raw"), ["Order"]);
         s.learn_file_columns(&id("read"), Some("/orders.csv".into()), c);
         assert!(reads(s), "nobody has typed columns any more");

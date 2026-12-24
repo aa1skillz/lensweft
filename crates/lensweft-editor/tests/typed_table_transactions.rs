@@ -1407,3 +1407,82 @@ fn a_step_declares_its_result_in_the_same_edit_and_undo() {
         assert_eq!(form.draft.editor().undo_depth(), depth);
     }
 }
+
+#[test]
+fn undo_after_later_declarations_takes_only_the_new_table() {
+    let mut form = Form::new();
+    let amount = form.choices("rows")[0].clone();
+    let config = by(&amount, plain());
+    form.put_new(
+        "rows",
+        form.end(),
+        "fresh",
+        vec![new_table("fresh")],
+        config,
+    )
+    .unwrap();
+    let with_step = form.bytes();
+    let document = form.draft.editor().document();
+    let later = Command::AddVariable {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        variable: new_table("another"),
+    };
+    form.draft.dispatch(later).unwrap();
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&with_step));
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(
+        graph(&form.bytes()),
+        graph(&Form::new().draft.to_bytes().unwrap())
+    );
+}
+
+#[test]
+fn a_staged_step_is_refused_after_another_edit_or_with_another_form() {
+    let mut form = Form::new();
+    let amount = form.choices("rows")[0].clone();
+    let target = form.end();
+    let (columns, session) = (&mut form.columns, &form.session);
+    let visit = columns
+        .begin_typed_table_visit(&form.draft, session, &id("rows"))
+        .unwrap();
+    let lease = columns
+        .typed_table_lease(&form.draft, session, &visit)
+        .unwrap();
+    let request = TypedTableStage {
+        target: target.clone(),
+        destination: id("fresh"),
+        declare: vec![new_table("fresh")],
+        config: by(&amount, plain()),
+    };
+    let staged = columns
+        .stage_typed_table(&form.draft, session, &visit, &lease, request)
+        .unwrap();
+
+    let next = columns
+        .begin_typed_table_visit(&form.draft, session, &id("rows"))
+        .unwrap();
+    let next_lease = columns
+        .typed_table_lease(&form.draft, session, &next)
+        .unwrap();
+    columns
+        .typed_table_wire(&form.draft, session, &next, &next_lease, &staged)
+        .unwrap_err();
+
+    let document = form.draft.editor().document();
+    let other = Command::AddVariable {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        variable: new_table("other"),
+    };
+    form.draft.dispatch(other).unwrap();
+    let before = form.draft.to_bytes().unwrap();
+    columns
+        .typed_table_wire(&form.draft, session, &visit, &lease, &staged)
+        .unwrap_err();
+    columns
+        .apply_typed_table(&mut form.draft, session, &visit, &lease, &target, staged)
+        .unwrap_err();
+    assert_eq!(form.draft.to_bytes().unwrap(), before);
+}

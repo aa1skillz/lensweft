@@ -362,6 +362,24 @@ impl Studio {
         cx.notify();
     }
 
+    /// Open "Define columns" for this table, as its button does.
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(in crate::studio) fn define_columns_of(
+        &mut self,
+        table: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Rc<DefineColumnsRequest> {
+        self.close_variables(window, cx);
+        self.open_variables(window, cx);
+        let variables = self.document.editable().unwrap().document().variables();
+        let index = variables.iter().position(|v| &v.id == table).unwrap();
+        let trigger = self.variables.as_ref().unwrap().schema_trigger.clone();
+        self.open_schema_columns(index, table, &trigger, window, cx);
+        let form = self.variables.as_ref().unwrap();
+        Rc::clone(&form.schema_columns.as_ref().unwrap().request)
+    }
+
     pub(in crate::studio) fn define_columns_request_is_current(
         &self,
         request: &DefineColumnsRequest,

@@ -19,7 +19,8 @@ pub enum TypedTableTarget {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StagedWire {
     pub bytes: Vec<u8>,
-    /// The revision that `bytes` has, one after that of the draft.
+    /// The revision that `bytes` has: the next one of the draft, or the present
+    /// one if a saved step stays the same.
     pub revision: u64,
 }
 

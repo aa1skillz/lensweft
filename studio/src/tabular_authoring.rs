@@ -7,6 +7,7 @@ use lensweft_editor::Id;
 use lensweft_editor::workflow::column_identity::{
     ColumnRef,
     authoring_provider::{BeforeLook, NativeSortSchemaAttachment, recalled_tables},
+    definable_table,
 };
 
 use super::{DraftPin, Studio};
@@ -87,9 +88,7 @@ impl Studio {
     /// Whether the columns of this table are known, or the steps of this
     /// workflow name at least one of them.
     fn table_is_known(&self, table: &Id) -> bool {
-        self.table_is_defined(table)
-            || self.table_is_named(table)
-            || self.columns_were_given(table)
+        self.table_is_defined(table) || self.table_is_named(table) || self.columns_were_given(table)
     }
 
     /// Make the columns that the saved steps name known for this session, if
@@ -177,10 +176,23 @@ impl Studio {
             self.tabular_metadata
                 .as_ref()
                 .filter(|attached| attached.pin.matches(self))
-                .map_or(!self.columns_were_given(table), |attached| {
-                    attached.attachment.told_by_steps(table) || !self.table_is_defined(table)
-                })
+                .map_or_else(
+                    || self.not_given(table),
+                    |attached| {
+                        attached.attachment.told_by_steps(table) || !self.table_is_defined(table)
+                    },
+                )
         })
+    }
+
+    /// Nothing live says where the columns come from. The result of a step has
+    /// its columns from other tables, so it is only certain without any file.
+    fn not_given(&self, table: &Id) -> bool {
+        let source = self
+            .document
+            .editable()
+            .is_some_and(|draft| definable_table(draft.document(), table));
+        !self.columns_were_given(table) && (source || self.nothing_was_given())
     }
 
     /// Call after each change of the live columns, before an identity retires.
