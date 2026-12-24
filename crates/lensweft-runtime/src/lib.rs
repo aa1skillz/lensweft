@@ -3,6 +3,7 @@
 //! Workflow strings never open a file.
 pub mod csv;
 pub mod debugger_observation;
+pub mod file_encoding;
 pub mod file_grants;
 pub mod folder;
 pub mod limits;
@@ -65,7 +66,15 @@ pub enum ReadError {
     InvalidBinding,
     Unsupported,
     InvalidUtf8,
+    /// Invalid input at this zero-based offset in the on-disk bytes.
+    InvalidEncoding {
+        byte: usize,
+    },
+    /// The selected encoding and the file’s byte-order mark disagree.
+    EncodingMark,
     InvalidCsv,
+    /// The current split has one column and another separator fits the sample.
+    CsvDelimiter(csv::Delimiter),
     /// Not an .xlsx or .xls workbook that can be read, or one with a password.
     InvalidWorkbook,
     /// An .xlsx workbook with XML in places where Excel writes none. How it was
@@ -102,6 +111,7 @@ pub struct PinnedFile {
     file: File,
     scope: String,
     stamp: local::Stamp,
+    source_len: usize,
     bytes: Box<[u8]>,
 }
 
@@ -230,6 +240,12 @@ impl SelectedFile {
     /// Capture under the checks of the run that reads the file, which starts
     /// after the user made the selection.
     pub(crate) fn capture_with(self, check: &Check<'_>) -> Result<PinnedFile, ReadError> {
+        self.capture_prefix(usize::MAX, check)
+    }
+
+    // Only the trusted preview uses a short snapshot. Run grants always capture
+    // the whole file. Both paths verify the same handle, length, name and stamp.
+    fn capture_prefix(self, limit: usize, check: &Check<'_>) -> Result<PinnedFile, ReadError> {
         let Self {
             file,
             scope,
@@ -242,7 +258,8 @@ impl SelectedFile {
             file,
             scope,
             stamp,
-            bytes: vec![0; len].into_boxed_slice(),
+            source_len: len,
+            bytes: vec![0; len.min(limit)].into_boxed_slice(),
         };
         check()?;
         let current = local::verify_selection(&pinned.file, &pinned.scope, len, check);
@@ -281,6 +298,7 @@ impl PinnedFile {
             file,
             scope,
             stamp,
+            source_len: expected.len(),
             bytes: expected.into(),
         })
     }
@@ -305,7 +323,7 @@ impl PinnedFile {
 
     fn verify(&self, check: &Check<'_>) -> Result<(), ReadError> {
         check()?;
-        let stamp = local::verify(&self.file, &self.scope, self.bytes.len(), check);
+        let stamp = local::verify(&self.file, &self.scope, self.source_len, check);
         check()?;
         if stamp? != self.stamp {
             return Err(ReadError::Changed);
@@ -330,7 +348,8 @@ impl PinnedFile {
             offset += n;
         }
         check()?;
-        let extra = local::read(&self.file, &mut buf[..1], offset as u64);
+        // A prefix ends before its file does, so look behind the whole file.
+        let extra = local::read(&self.file, &mut buf[..1], self.source_len as u64);
         check()?;
         if extra? != 0 {
             return Err(ReadError::Changed);

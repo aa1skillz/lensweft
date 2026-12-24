@@ -50,6 +50,8 @@ const NO_SESSION_DESTINATION: Msg = Msg::Source(
 
 #[path = "file_form/configuration_header.rs"]
 mod configuration_header;
+#[path = "file_form/csv_check.rs"]
+mod csv_check;
 #[path = "csv_preview_view.rs"]
 mod csv_preview_view;
 #[path = "file_form/excel_session_insert.rs"]
@@ -1431,6 +1433,88 @@ enum CsvReadOption {
 }
 
 impl CsvReadOption {
+    fn exact(field: &Field) -> Option<Self> {
+        let option = Self::for_field(field)?;
+        option.presentation(field)?;
+        Some(option)
+    }
+
+    const fn ids(self) -> &'static [&'static str] {
+        use lensweft_runtime::{csv::Delimiter, file_encoding::FileEncoding};
+        const ENCODINGS: &[&str] = &[
+            FileEncoding::Utf8.id(),
+            FileEncoding::Utf16.id(),
+            FileEncoding::Windows1252.id(),
+            FileEncoding::Windows1258.id(),
+        ];
+        const DELIMITERS: &[&str] = &[
+            Delimiter::Comma.id(),
+            Delimiter::Semicolon.id(),
+            Delimiter::Tab.id(),
+            Delimiter::Pipe.id(),
+        ];
+        match self {
+            Self::Encoding => ENCODINGS,
+            Self::Delimiter => DELIMITERS,
+        }
+    }
+
+    fn caption(self, value: Option<&Input>, locale: Locale) -> &'static str {
+        match value {
+            None => self.choice_label(0, locale),
+            Some(Input::Text(id)) => self.ids().iter().position(|choice| choice == id).map_or(
+                locale.label(Msg::Source(
+                    "Unsupported setting",
+                    "Tùy chọn không được hỗ trợ",
+                )),
+                |index| self.choice_label(index + 1, locale),
+            ),
+            _ => locale.label(Msg::Source(
+                "Unsupported setting",
+                "Tùy chọn không được hỗ trợ",
+            )),
+        }
+    }
+
+    fn choice_label(self, index: usize, locale: Locale) -> &'static str {
+        locale.label(match (self, index) {
+            (Self::Delimiter, 0) => Msg::Source("Default (comma)", "Mặc định (dấu phẩy)"),
+            (Self::Delimiter, 1) => Msg::Source("Comma ,", "Dấu phẩy ,"),
+            (Self::Delimiter, 2) => Msg::Source("Semicolon ;", "Dấu chấm phẩy ;"),
+            (Self::Delimiter, 3) => Msg::Source("Tab", "Tab"),
+            (Self::Delimiter, 4) => Msg::Source("Pipe |", "Dấu gạch đứng |"),
+            (Self::Encoding, 0) => Msg::Source("Default (UTF-8)", "Mặc định (UTF-8)"),
+            (Self::Encoding, 1) => Msg::Source("UTF-8", "UTF-8"),
+            (Self::Encoding, 2) => Msg::Source(
+                "UTF-16 (Unicode text from Excel)",
+                "UTF-16 (văn bản Unicode từ Excel)",
+            ),
+            (Self::Encoding, 3) => {
+                Msg::Source("Windows-1252 (Western European)", "Windows-1252 (Tây Âu)")
+            }
+            (Self::Encoding, 4) => {
+                Msg::Source("Windows-1258 (Vietnamese)", "Windows-1258 (tiếng Việt)")
+            }
+            _ => Msg::Source("Unsupported setting", "Tùy chọn không được hỗ trợ"),
+        })
+    }
+
+    fn stage(self, row: &mut Row, prior: Option<&Input>) {
+        row.options = self.ids();
+        row.choices.clear();
+        row.input = None;
+        row.index = match prior {
+            None => 0,
+            Some(Input::Text(value)) => self
+                .ids()
+                .iter()
+                .position(|id| id == value)
+                .map_or(row.options.len() + 1, |i| i + 1),
+            Some(_) => row.options.len() + 1,
+        };
+        row.read_choice_original = prior.cloned();
+    }
+
     fn for_field(field: &Field) -> Option<Self> {
         match field.key {
             "encoding" => Some(Self::Encoding),
@@ -1502,6 +1586,21 @@ impl CsvReadOption {
     }
 }
 
+pub(super) fn csv_delimiter_label(
+    delimiter: lensweft_runtime::csv::Delimiter,
+    locale: Locale,
+) -> &'static str {
+    let option = CsvReadOption::Delimiter;
+    option.choice_label(
+        option
+            .ids()
+            .iter()
+            .position(|&id| id == delimiter.id())
+            .map_or(0, |i| i + 1),
+        locale,
+    )
+}
+
 fn binding_choice_label(name: &str, choice: &str, scope: Option<&str>) -> String {
     match scope {
         Some(scope) => format!("{name} · {choice} · {scope}"),
@@ -1532,7 +1631,7 @@ fn binding_display(
         if let Some(variable) = variables.iter().find(|v| v.id == *id)
             && let Some(scope) = binding_relationship(variable, field, locale)
         {
-            let kind = match field.ty {
+            let kind = field_anatomy::csv_type_label(field, locale).unwrap_or(match field.ty {
                 FieldType::Text => "Text",
                 FieldType::Boolean => "Boolean",
                 FieldType::FilePath => "FilePath",
@@ -1541,7 +1640,7 @@ fn binding_display(
                 FieldType::Record => "Record",
                 FieldType::Date => "Date",
                 _ => "",
-            };
+            });
             let hint = if kind.is_empty() {
                 scope.to_owned()
             } else {
@@ -1714,6 +1813,7 @@ fn text_literal_refusal(
 
 struct Row {
     options: &'static [&'static str],
+    read_choice_original: Option<Input>,
     text_modes: Option<TextModeDraft>,
     collision: Option<CollisionChoice>,
     field: &'static Field,
@@ -1796,6 +1896,7 @@ impl Row {
         };
         Self {
             options: &[],
+            read_choice_original: None,
             text_modes: None,
             collision: None,
             field,
@@ -1972,6 +2073,10 @@ impl Row {
                     } else {
                         Input::Text(option.into())
                     })
+                } else if !self.options.is_empty() && CsvReadOption::exact(self.field).is_some() {
+                    (self.index != 0)
+                        .then(|| self.read_choice_original.clone())
+                        .flatten()
                 } else if saved_file_write_text_path::is_encoding_field(self.field) {
                     match self.index {
                         0 => None,
@@ -2753,6 +2858,7 @@ pub(super) struct BindingForm {
     destination_filter: Option<Box<DestinationFilter>>,
     rows: Vec<Row>,
     path_browse: path_browse::PathBrowse,
+    csv_check: Option<csv_check::Visit>,
     saved_values: Option<saved_values::SavedValues>,
     wait_display_units: Option<Box<wait_duration_units::Visit>>,
     inline_refusal: Option<Box<inline_configuration_refusal::InlineRefusal>>,
@@ -3315,6 +3421,12 @@ impl BindingForm {
                 controls.push(input.focus_handle(cx));
             }
             controls.extend(self.path_browse.focus(index, row).cloned());
+            controls.extend(
+                self.csv_check
+                    .as_ref()
+                    .and_then(|visit| visit.focus(index, row, cx))
+                    .cloned(),
+            );
             let excel = ExcelSessionRow::for_field(self.entry, row.field);
             if excel == Some(ExcelSessionRow::ClosePolicy)
                 || (row.has_choices() && excel != Some(ExcelSessionRow::CreateLocal))
@@ -3421,6 +3533,11 @@ impl BindingForm {
                 || self
                     .path_browse
                     .focus(*index, row)
+                    .is_some_and(|focus| focus.is_focused(window))
+                || self
+                    .csv_check
+                    .as_ref()
+                    .and_then(|visit| visit.focus(*index, row, cx))
                     .is_some_and(|focus| focus.is_focused(window))
                 || self
                     .wait_display_units
@@ -4811,6 +4928,31 @@ impl BindingForm {
                     };
                     draft.set_saved_trim_destination(edit, destination)
                 } else if csv_capacity {
+                    if let Some(visit) = &self.csv_check
+                        && let Change::Input {
+                            key,
+                            value: Some(value),
+                        } = &change
+                        && key == "path"
+                        && let Some(Node::Action {
+                            action: Action::Catalog(node),
+                            ..
+                        }) = draft.selected_node()
+                    {
+                        let mut bindings = node.bindings().clone();
+                        if visit.apply(&self.rows, &mut bindings, draft, document_session, cx) {
+                            bindings.inputs.insert(key.clone(), value.clone());
+                            let action =
+                                Action::catalog(self.entry.id, self.entry.version, bindings)
+                                    .map_err(|_| stale)?;
+                            let Action::Catalog(node) = action else {
+                                return Err(stale);
+                            };
+                            return draft
+                                .set_saved_step(edit, Binding::Catalog(node))
+                                .map_err(|msg| locale.label(msg));
+                        }
+                    }
                     // Keep an already imported empty Text literal when the
                     // exact saved CSV option still shows a blank literal.
                     // The ordinary parser otherwise maps a blank to omission.
@@ -4948,6 +5090,9 @@ impl BindingForm {
                 }
                 _ => (),
             }
+        }
+        if let Some(visit) = &self.csv_check {
+            visit.apply(&self.rows, &mut bindings, draft, document_session, cx);
         }
         if saved_all {
             return self.apply_saved_all(draft, bindings, document_session, locale, window, cx);
@@ -5997,7 +6142,10 @@ impl Studio {
         let csv_option_filter = if let (Some(_), FormMode::Single(field)) = (&edit, mode)
             && let Some(option) = CsvReadOption::for_field(field)
             && option.current(entry, draft, field)
-        {
+            && matches!(
+                current.and_then(|bindings| bindings.inputs.get(field.key)),
+                Some(Input::Variable(_))
+            ) {
             Some((field, SavedFilterTarget::CsvReadOption(option), None))
         } else {
             None
@@ -6756,10 +6904,24 @@ impl Studio {
                         .and_then(|id| row.choices.iter().position(|(choice, _)| choice == id))
                         .map_or(0, |index| index + 1);
                 }
+                if saved_csv_read_path_field(entry, f) {
+                    row.input = Some(LiteralEditor::new_csv_path(
+                        f,
+                        current.and_then(|bindings| bindings.inputs.get(f.key)),
+                        theme,
+                        locale,
+                        window,
+                        cx,
+                    ));
+                }
+                if let Some(option) = CsvReadOption::exact(f)
+                    && csv_option_filter.is_none()
+                {
+                    option.stage(&mut row, current.and_then(|bindings| bindings.inputs.get(f.key)));
+                }
                 if (matches!(mode, FormMode::All)
                     || matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, f)))
-                    && (saved_legacy_file_path_field(entry, f)
-                        || saved_csv_read_path_field(entry, f))
+                    && saved_legacy_file_path_field(entry, f)
                     && let Some(bindings) = current
                 {
                     // Reuse the opaque FilePath input; a single-line widget would
@@ -7359,6 +7521,7 @@ impl Studio {
             wraps_required_output,
             destination_filter: destination_filter.map(Box::new),
             path_browse: path_browse::PathBrowse::new(entry, &rows, cx),
+            csv_check: csv_check::Visit::new(entry, &rows, cx),
             rows,
             inline_refusal,
             scroll: ScrollHandle::new(),
@@ -7704,7 +7867,18 @@ impl Studio {
         } else {
             row.choices.len()
         };
-        row.index = if !row.options.is_empty() {
+        row.index = if !row.options.is_empty()
+            && let Some(option) = CsvReadOption::exact(row.field)
+        {
+            if let Some(visit) = &mut form.csv_check {
+                visit.override_choice(option);
+            }
+            if row.index >= choices {
+                0
+            } else {
+                row.index + 1
+            }
+        } else if !row.options.is_empty() {
             // A required token starts unset, then cycles only through valid choices.
             row.index % choices + 1
         } else if file_list_insert && file_list_output_field(row.field) {
@@ -9095,6 +9269,15 @@ impl Studio {
                     locale
                         .label(saved_file_write_text_path::encoding_label(row.index == 1))
                         .into()
+                } else if let Some(option) =
+                    CsvReadOption::exact(row.field).filter(|_| !row.options.is_empty())
+                {
+                    let shown = form
+                        .csv_check
+                        .as_ref()
+                        .and_then(|visit| visit.shown_choice(&form.rows, option, cx))
+                        .unwrap_or(row.index);
+                    option.choice_label(shown, locale).into()
                 } else if let Some(value) = row.option() {
                     pure::choice_title(value, locale).into()
                 } else if !row.options.is_empty() && row.index == 0 {
@@ -9204,7 +9387,11 @@ impl Studio {
                     }
                     let variable = draft.document().variables().iter().find(|v| &v.id == id)?;
                     binding_relationship(variable, row.field, locale)?;
-                    field_anatomy::scope_label(variable.scope, locale)
+                    if variable.scope == Scope::Local && form.entry.id == "csv.read" {
+                        Some(locale.label(Msg::Source("This workflow", "Quy trình này")))
+                    } else {
+                        field_anatomy::scope_label(variable.scope, locale)
+                    }
                 })
                 .flatten();
                 let indeterminate = form.indeterminate_mode(locale, cx);
@@ -9870,8 +10057,17 @@ impl Studio {
             }
             if let Some(input) = row.literal() {
                 let editor = div()
+                    .id(("binding-literal", i))
                     .relative()
                     .flex_none()
+                    .when(saved_csv_read_path_field(form.entry, row.field), |editor| {
+                        let full = input.read(cx).value();
+                        editor
+                            .debug_selector(|| "csv-file-path".into())
+                            .when(!full.is_empty(), |editor| {
+                                editor.tooltip(super::commands::tip(theme, full))
+                            })
+                    })
                     .children(form.exact_control_reveal(&input.focus_handle(cx)))
                     .when_some(excel_row.map(ExcelSessionRow::selector), |row, selector| {
                         row.debug_selector(move || selector.into())
@@ -9929,9 +10125,11 @@ impl Studio {
                                 .gap_2()
                                 .min_w_0()
                                 .child(editor.flex_1().min_w(px(160.)))
-                                .child(browse),
+                                .child(browse)
+                                .children(self.csv_check_button(form, i, theme, cx)),
                         )
-                        .children(form.path_browse.note(i, theme)),
+                        .children(form.path_browse.note(i, theme))
+                        .children(self.csv_check_preview(form, i, theme, cx)),
                     None => line.child(editor),
                 };
                 if let Some(units) = form
@@ -10215,6 +10413,12 @@ impl Studio {
                 ))
             });
             let (value, relationship) = prior.unwrap_or_else(|| {
+                if let Some(option) = CsvReadOption::exact(field) {
+                    let value = bindings.inputs.get(field.key);
+                    if !matches!(value, Some(Input::Variable(_))) {
+                        return (option.caption(value, locale).to_owned(), None);
+                    }
+                }
                 binding_display(
                     field,
                     bindings,
@@ -10225,6 +10429,13 @@ impl Studio {
             });
             let name = label(field, locale);
             let accessible = binding_choice_label(name, &value, relationship.as_deref());
+            let literal_csv_path = saved_csv_read_path_field(entry, field)
+                && matches!(bindings.inputs.get(field.key), Some(Input::FilePath(_)));
+            let visible = if literal_csv_path {
+                crate::input::path_summary(&value)
+            } else {
+                value.clone()
+            };
             let bound_caption = relationship.is_some();
             let unavailable = !bound_caption
                 && (bindings.outputs.contains_key(field.key) && field.role == FieldRole::Output
@@ -10237,7 +10448,7 @@ impl Studio {
                 .min_w_0()
                 .when(bound_caption, |label| label.line_clamp(2))
                 .when(!bound_caption, |label| label.truncate())
-                .child(value);
+                .child(visible);
             // The extra visible text is only the already-admitted declaration
             // caption and scope, never a literal, path or inspected value.
             let value_label =
@@ -10326,6 +10537,9 @@ impl Studio {
                                     .px_2()
                                     .key_context("ActivateChoice")
                                     .aria_label(accessible)
+                                    .when(literal_csv_path && !self.blocked(cx), |control| {
+                                        control.tooltip(super::commands::tip(theme, &value))
+                                    })
                                     .child(value_label)
                                     .child(field_anatomy::value_mark(bound_caption, theme))
                                     .on_action(cx.listener(

@@ -251,7 +251,7 @@ fn a_file_without_usable_names_is_refused_without_its_content(app: &mut TestAppC
         settle(cx);
         for (content, error) in [
             (&b"Secret,Secret\n1,2\n"[..], Some(ReadError::InvalidCsv)),
-            (b"Secret,\xff\n1,2\n", Some(ReadError::InvalidUtf8)),
+            (b"Secret,\xff\n1,2\n", Some(ReadError::InvalidEncoding { byte: 7 })),
             (b"\"Secret\nname\",b\n1,2\n", None),
             (b"\"Secret\tname\",b\n1,2\n", None),
         ] {

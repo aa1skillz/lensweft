@@ -19,6 +19,7 @@ pub const MAX_RUN_DATA: usize = 512 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Quantity {
     FileBytes,
+    DecodedBytes,
     TableColumns,
     TableCells,
     TableText,

@@ -37,6 +37,11 @@ impl Visit {
 
 /// The closed set of values of a row, with the row index each one stages.
 fn choices(row: &Row, locale: Locale) -> Vec<(usize, &'static str)> {
+    if let Some(option) = CsvReadOption::exact(row.field).filter(|_| !row.options.is_empty()) {
+        return (0..=row.options.len())
+            .map(|i| (i, option.choice_label(i, locale)))
+            .collect();
+    }
     if !row.options.is_empty() {
         return row
             .options
