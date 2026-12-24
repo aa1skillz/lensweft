@@ -58,6 +58,7 @@ impl Palette {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
+    Home,
     New,
     Insert,
     Earlier,
@@ -128,6 +129,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.redo-if",
         Msg::Source("Redo", "Làm lại"),
         "ctrl+shift+z",
+    ),
+    (
+        Home,
+        "view.home",
+        Msg::Source("Home", "Trang chủ"),
+        "home start recent templates trang chủ bắt đầu gần đây mẫu",
     ),
     (
         New,
@@ -445,6 +452,13 @@ impl Studio {
             cx.notify();
             return;
         }
+        // Commands act on the workflow, so the search stands in front of it.
+        if self.home.is_some() {
+            if self.nothing_open {
+                self.start_example(super::onboarding::Example::Blank, window, cx);
+            }
+            self.leave_home(window, cx);
+        }
         self.close_menu(window, cx);
         self.cancel_resize();
         cx.stop_active_drag(window);
@@ -566,8 +580,9 @@ impl Studio {
         let mut results: Vec<_> = COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
-                | Welcome | Resources | ExecutionSettings | LiveExecution | Operations => true,
+                Home | Open | Focus | Actions | Inspector | Appearance | About | Manager
+                | Templates | Welcome | Resources | ExecutionSettings | LiveExecution
+                | Operations => true,
                 Fit | ActualSize => draft.is_some_and(|d| d.view == View::Flowchart),
                 LayoutPreview => {
                     draft.is_some_and(|d| d.view == View::Flowchart)
@@ -778,6 +793,7 @@ impl Studio {
                 let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
                 self.open_execution_settings(restore, window, cx);
             }
+            Home => self.open_home(window, cx),
             About => self.open_about(window, cx),
             Manager => self.open_manager(window, cx),
             Templates => self.open_templates(window, cx),

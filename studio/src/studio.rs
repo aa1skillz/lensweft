@@ -65,6 +65,8 @@ mod disk_conflict;
 mod empty_workflow;
 #[path = "flow_summary.rs"]
 mod flow_summary;
+#[path = "home.rs"]
+mod home;
 #[path = "panel_strip_label.rs"]
 mod panel_strip_label;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
@@ -366,6 +368,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-1", Vertical, workspace),
         KeyBinding::new("alt-2", Horizontal, workspace),
         KeyBinding::new("alt-3", Steps, workspace),
+        KeyBinding::new("escape", Dismiss, Some("Home")),
+        KeyBinding::new("ctrl-k", SearchCommands, Some("Home")),
+        KeyBinding::new("ctrl-o", Open, Some("Home")),
+        KeyBinding::new("tab", Tab, Some("Home")),
+        KeyBinding::new("shift-tab", BackTab, Some("Home")),
+        KeyBinding::new("down", NextCommand, Some("Home")),
+        KeyBinding::new("up", PreviousCommand, Some("Home")),
+        KeyBinding::new("down", NextCommand, Some("HomeSearch > Input")),
+        KeyBinding::new("up", PreviousCommand, Some("HomeSearch > Input")),
+        KeyBinding::new("enter", Submit, Some("HomeSearch > Input")),
     ]);
 }
 
@@ -474,6 +486,9 @@ pub struct Studio {
     painted_title: String,
     bar_height: std::cell::Cell<f32>,
     palette: Option<palette::Palette>,
+    home: Option<home::Home>,
+    /// The program has just started: there is no workflow to go back to.
+    nothing_open: bool,
     settings: Option<settings::Settings>,
     #[cfg(test)]
     lab_run: Option<lab_run::Run>,
@@ -900,6 +915,8 @@ impl Studio {
             painted_title: String::new(),
             bar_height: std::cell::Cell::new(metrics::BAR),
             palette: None,
+            home: None,
+            nothing_open: false,
             settings: None,
             #[cfg(test)]
             lab_run: None,
@@ -1351,6 +1368,8 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.home = None;
+        self.nothing_open = false;
         self.in_memory = None;
         self.in_memory_history = None;
         self.typed_condition_editor = None;
@@ -5162,6 +5181,10 @@ impl Studio {
             return self
                 .smart_layout_preview_view(preview, window, cx)
                 .into_any_element();
+        }
+        if let Some(home) = &self.home {
+            self.recheck_height.set(0.);
+            return self.home_view(home, window, cx);
         }
         self.reconcile_right_tabs(window);
         self.reconcile_inline(window, cx);

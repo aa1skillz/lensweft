@@ -11,6 +11,11 @@ pub(crate) enum Example {
     Review,
     OrderCode,
     Trace,
+    CleanCode,
+    DueDate,
+    EachItem,
+    Bill,
+    ReadJson,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,6 +106,11 @@ impl Example {
             Self::Review => include_bytes!("../samples/route-request.lwflow"),
             Self::OrderCode => include_bytes!("../samples/test-portable-text.lwflow"),
             Self::Trace => include_bytes!("../samples/typed-provenance.lwflow"),
+            Self::CleanCode => include_bytes!("../samples/start-order-code.lwflow"),
+            Self::DueDate => include_bytes!("../samples/start-due-date.lwflow"),
+            Self::EachItem => include_bytes!("../samples/start-list.lwflow"),
+            Self::Bill => include_bytes!("../samples/start-bill.lwflow"),
+            Self::ReadJson => include_bytes!("../samples/start-json.lwflow"),
         };
         match decode(bytes)? {
             OpenedWorkflow::Editable(draft) => Ok(draft),

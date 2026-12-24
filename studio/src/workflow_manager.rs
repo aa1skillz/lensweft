@@ -69,7 +69,7 @@ pub(super) struct RecentHistory {
 }
 
 impl RecentHistory {
-    fn elapsed_label(locale: Locale, stamp: u64, now: u64) -> String {
+    pub(super) fn elapsed_label(locale: Locale, stamp: u64, now: u64) -> String {
         let minutes = now.saturating_sub(stamp) / 60_000_000;
         match minutes {
             0 => locale.label(Msg::Source("Just now", "Vừa xong")).to_owned(),
@@ -147,7 +147,7 @@ pub(super) enum Intent {
     Search,
 }
 
-fn duplicate_recent_folder(path: &Path, recents: &[PathBuf]) -> Option<String> {
+pub(super) fn duplicate_recent_folder(path: &Path, recents: &[PathBuf]) -> Option<String> {
     fn folder_components(path: &Path) -> Vec<String> {
         path.parent()
             .into_iter()
@@ -715,7 +715,7 @@ impl Studio {
             .retain(|path| self.recent_workflows.contains(path));
     }
 
-    fn change_recents(&mut self, edit: RecentEdit<'_>) {
+    pub(super) fn change_recents(&mut self, edit: RecentEdit<'_>) {
         if let Some(store) = &mut self.recent_history.store {
             if let Err(reason) = store.edit(&edit) {
                 self.recent_history.warning = Some(reason);
@@ -792,7 +792,16 @@ impl Studio {
     pub(super) fn workspace_items(&self, page: Page) -> Vec<Item> {
         let label = |msg| self.locale.label(msg);
         match page {
-            Page::Welcome | Page::Resources => self.onboarding_items(page),
+            Page::Welcome | Page::Resources => {
+                let mut items = self.onboarding_items(page);
+                // Home lists the workflows itself, and commands need one that
+                // is in front.
+                items.retain(|item| {
+                    self.home.is_none()
+                        || !matches!(item.intent, Intent::Manager | Intent::Commands)
+                });
+                items
+            }
             Page::Templates => {
                 let mut rows = std::iter::once(Example::Blank)
                     .chain(Example::ALL.iter().copied())
@@ -925,7 +934,7 @@ impl Studio {
         }
     }
 
-    fn before_replacing(
+    pub(super) fn before_replacing(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

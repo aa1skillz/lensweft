@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "workflow_id": "read_json_value",
+  "name": "Read one value from JSON",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "order",
+      "name": "Order",
+      "type": "JSON",
+      "scope": "local"
+    },
+    {
+      "id": "customer",
+      "name": "Customer",
+      "type": "JSON",
+      "scope": "output"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {
+    "positions": {}
+  },
+  "body": [
+    {
+      "id": "parse_order",
+      "kind": "action",
+      "action": "data.parse_json",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "{\"order\": 1042, \"customer\": \"Example Ltd\"}"
+          }
+        }
+      },
+      "outputs": {
+        "value": "order"
+      }
+    },
+    {
+      "id": "take_customer",
+      "kind": "action",
+      "action": "data.extract_json",
+      "version": 2,
+      "inputs": {
+        "value": {
+          "kind": "variable",
+          "id": "order"
+        },
+        "path": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "/customer"
+          }
+        }
+      },
+      "outputs": {
+        "value": "customer"
+      }
+    }
+  ]
+}

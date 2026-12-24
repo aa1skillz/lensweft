@@ -19,6 +19,7 @@ impl Menu {
         match self {
             Self::Node => &[Earlier, Later, Delete, Undo],
             Self::File if editable => &[
+                Home,
                 New,
                 Open,
                 Manager,
@@ -33,6 +34,7 @@ impl Menu {
                 Appearance,
             ],
             Self::File => &[
+                Home,
                 New,
                 Open,
                 Manager,
@@ -356,7 +358,8 @@ impl Studio {
         if self.document.editable().is_none()
             && !matches!(
                 cmd,
-                Cmd::New
+                Cmd::Home
+                    | Cmd::New
                     | Cmd::Open
                     | Cmd::Manager
                     | Cmd::Templates

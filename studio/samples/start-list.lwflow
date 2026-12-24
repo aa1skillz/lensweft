@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "workflow_id": "go_through_list",
+  "name": "Go through a list",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "names",
+      "name": "Names",
+      "type": "List",
+      "scope": "local"
+    },
+    {
+      "id": "name",
+      "name": "Name",
+      "type": "Text",
+      "scope": "local"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {
+    "positions": {}
+  },
+  "body": [
+    {
+      "id": "split_names",
+      "kind": "action",
+      "action": "text.split",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "Ada, Binh, Chloe"
+          }
+        },
+        "delimiter": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": ", "
+          }
+        }
+      },
+      "outputs": {
+        "parts": "names"
+      }
+    },
+    {
+      "id": "each_name",
+      "kind": "for_each",
+      "items": "names",
+      "item": "name",
+      "body": [
+        {
+          "id": "log_name",
+          "kind": "action",
+          "action": "system.log",
+          "version": 1,
+          "inputs": {
+            "message": {
+              "kind": "variable",
+              "id": "name"
+            }
+          },
+          "outputs": {}
+        }
+      ]
+    }
+  ]
+}

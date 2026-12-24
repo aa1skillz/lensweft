@@ -14,6 +14,10 @@ const NOTICE_INSET: f32 = 12.;
 /// Glyph, gap, both insets and borders around a caption.
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;
+const STOP_FIRST: Msg = Msg::Source(
+    "Stop the run before editing",
+    "Dừng lượt chạy trước khi sửa",
+);
 const MARK: f32 = 20.;
 /// Insets, mark for changes and arrow around the name on its button.
 const NAME_FRAME: f32 = 60.;
@@ -290,6 +294,32 @@ impl Studio {
                         }),
                 ),
         )
+    }
+
+    /// The logo leads to Home. It takes no more room on the bar than itself;
+    /// what can be pressed reaches a little further.
+    fn bar_home(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let name = self.locale.label(Msg::Source("Home", "Trang chủ"));
+        let home = button(theme, "designer-home")
+            .debug_selector(|| "designer-home".into())
+            .h(px(shell.control()))
+            .w(px(MARK + 2. * GAP))
+            .mx(px(-GAP))
+            .justify_center()
+            .aria_label(name)
+            .child(logo(theme));
+        if self.in_memory.is_some() && !self.can_leave_results() {
+            let reason = self.locale.label(STOP_FIRST);
+            return home
+                .tooltip(tip(theme, reason))
+                .aria_description(reason)
+                .tab_stop(false)
+                .cursor_default();
+        }
+        let home = home
+            .tooltip(tip(theme, name))
+            .on_click(cx.listener(|this, _, w, c| this.open_home(w, c)));
+        self.follow_inline_press(home, |s, w, c| s.open_home(w, c), cx)
     }
 
     /// The workflow name opens the one menu of the bar.
@@ -581,12 +611,7 @@ impl Studio {
             let selected = !running && view == Some(own);
             let back = running && self.can_leave_results();
             let reason = if running {
-                (!back).then(|| {
-                    locale.label(Msg::Source(
-                        "Stop the run before editing",
-                        "Dừng lượt chạy trước khi sửa",
-                    ))
-                })
+                (!back).then(|| locale.label(STOP_FIRST))
             } else {
                 self.reason(cmd)
             };
@@ -824,7 +849,6 @@ impl Studio {
             .items_center()
             .min_w_0()
             .gap(px(gap))
-            .when(detail > Detail::Tiny, |left| left.child(logo(theme)))
             .child(self.bar_document(shell, theme, cx))
             .child(self.bar_saved(shell, theme, cx))
             .when(detail > Detail::Slim, |left| {
@@ -913,7 +937,23 @@ impl Studio {
             .text_size(px(shell.font))
             .line_height(px(shell.line))
             .children(self.bar_drag_area())
-            .child(div().flex().flex_1().min_w_0().child(document))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .min_w_0()
+                    .gap(px(gap))
+                    // The way Home stays open while results are read.
+                    .when(detail > Detail::Tiny, |left| {
+                        left.child(
+                            acts(div())
+                                .flex_none()
+                                .child(self.bar_home(shell, theme, cx)),
+                        )
+                    })
+                    .child(document),
+            )
             .child(
                 acts(div())
                     .flex_none()

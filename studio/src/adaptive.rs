@@ -134,7 +134,8 @@ impl Studio {
             && self.settings.is_none()
             && self.menu.is_none()
         {
-            window.focus(&self.focus, cx);
+            let home = self.home_focus().cloned();
+            window.focus(home.as_ref().unwrap_or(&self.focus), cx);
         }
     }
 

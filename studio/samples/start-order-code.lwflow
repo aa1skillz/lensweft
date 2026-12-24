@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "workflow_id": "order_code",
+  "name": "Clean up an order code",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "trimmed",
+      "name": "Without spaces",
+      "type": "Text",
+      "scope": "local"
+    },
+    {
+      "id": "joined",
+      "name": "Without dashes",
+      "type": "Text",
+      "scope": "local"
+    },
+    {
+      "id": "order_code",
+      "name": "Order code",
+      "type": "Text",
+      "scope": "output"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {
+    "positions": {}
+  },
+  "body": [
+    {
+      "id": "trim_code",
+      "kind": "action",
+      "action": "text.trim",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "  ord-2026-08 "
+          }
+        }
+      },
+      "outputs": {
+        "text": "trimmed"
+      }
+    },
+    {
+      "id": "remove_dashes",
+      "kind": "action",
+      "action": "text.replace",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "variable",
+          "id": "trimmed"
+        },
+        "from": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "-"
+          }
+        },
+        "to": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": ""
+          }
+        }
+      },
+      "outputs": {
+        "text": "joined"
+      }
+    },
+    {
+      "id": "capital_letters",
+      "kind": "action",
+      "action": "text.case",
+      "version": 1,
+      "inputs": {
+        "text": {
+          "kind": "variable",
+          "id": "joined"
+        },
+        "mode": {
+          "kind": "literal",
+          "value": {
+            "type": "Text",
+            "value": "upper"
+          }
+        }
+      },
+      "outputs": {
+        "text": "order_code"
+      }
+    }
+  ]
+}

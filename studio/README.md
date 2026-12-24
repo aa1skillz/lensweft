@@ -2,6 +2,16 @@
 
 Download **lensweft-studio-dev-windows-x64** from the Windows Studio development build workflow, extract the ZIP, and launch `lensweft-studio.exe` in a signed-in Windows 11 x64 desktop session. The build is unsigned and portable. It uses the Windows graphics stack and embeds its artwork. Verify the executable against `SHA256SUMS` with `Get-FileHash .\lensweft-studio.exe -Algorithm SHA256`. `BUILD_COMMIT` identifies the exact source and `PE-IMPORTS.txt` lists its imported DLLs.
 
+## Home
+
+Studio starts on **Home**. **Recent** lists the workflows you opened last, with the time each file was edited. Choose a row to open it; **Run** on a row opens the workflow and runs it, with the same questions as always. **Start from a template** opens a new workflow that runs to its end and saves nothing. **New workflow** starts empty, and **Open…** (**Ctrl+O**) opens a file. A workflow file given to the program opens at once.
+
+- The logo at the left of the bar leads Home from the workflow and from finished results. The open workflow stays as it is, with its selection, zoom and Undo. **Esc** or the logo leads back to it. While a run goes on, stop it first.
+- Opening another workflow asks about unsaved changes, as **Open** does.
+- **Ctrl+K** searches the names of your workflows and the templates. **Enter** opens the result when there is only one.
+- **Tab** goes from the bar to the entries at the left, to Recent and to the templates. The arrow keys move within a list.
+- A file that was moved or deleted stays in the list and says so: **Find file…** gives it its new place, **Remove from list** forgets it. A file that does not open, or that can only be viewed, says that too.
+
 ## Repair a Text draft locally
 
 1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. The inactive No branch contains two missing inputs on `clean_label`. The same step also reports that simulation is unavailable.
@@ -28,8 +38,8 @@ Save and reopen to keep the same declaration and binding. In **Properties**, use
 
 ## Preview 8 · Test the sample
 
-1. Open Studio normally. On **Intake review**, press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see `intake`, `intake_valid` and `accepted`. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
-2. Select the If step and change True to False in **Properties**. Test again. The last message should be **Send to manual review**. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
+1. On **Home**, choose the template **Check for an attachment**. Press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see the steps of the way it takes. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
+2. Select the If step and change True to False in **Properties**. Test again. The last message should now come from the other branch. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
 3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Declarations made in the Variables dialog are separate edits.
 4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
 
@@ -37,7 +47,7 @@ Simulation accepts only literal Log messages and Boolean If conditions. The limi
 
 ### Thử nhanh bằng tiếng Việt
 
-Mở Studio, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước kiểm tra tệp tồn tại (file.exists) chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
+Mở Studio, chọn mẫu **Kiểm tra tệp đính kèm** ở Trang chủ, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước kiểm tra tệp tồn tại (file.exists) chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
 
 ## Preview 7 · Invoice demo and authoring
 
@@ -127,7 +137,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 - **Ctrl+Z** reverses one insertion, move, deletion or property edit. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions, changed bindings and undo advance the revision.
 - The workflow menu offers **Actions**, **Properties** and **Focus** at every width. On narrow windows either side panel opens over the canvas. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
 
-Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in the main way and in both branches of a condition. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
+The editor supports inserting `system.log` v1 with a literal message in the main way and in both branches of a condition. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
 
 ## Workspace preferences
 

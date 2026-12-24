@@ -27,7 +27,8 @@ pub(in crate::studio) fn step_tile(id: &str, theme: Theme) -> Div {
         .child(icons::glyph(id).unwrap_or(Icon::Actions).glyph(family.ink))
 }
 
-fn tile_ground() -> Div {
+/// The square behind the icon of an action, a step or a workflow.
+pub(in crate::studio) fn tile_ground() -> Div {
     div()
         .flex()
         .flex_none()

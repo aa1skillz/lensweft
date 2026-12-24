@@ -28,6 +28,23 @@ fn first_change(example: Example, doc: &WorkflowDocument) -> Command {
         Example::Review => ("has_attachment", Binding::Condition(true)),
         Example::OrderCode => ("remove_separators", replace("to", "/")),
         Example::Trace => ("review", Binding::Condition(false)),
+        Example::CleanCode => ("remove_dashes", replace("to", "/")),
+        Example::DueDate => (
+            "add_days",
+            input("date.add", 1, "amount", Input::Integer(14)),
+        ),
+        Example::EachItem => {
+            let mark = Input::Text(";".into());
+            ("split_names", input("text.split", 1, "delimiter", mark))
+        }
+        Example::Bill => (
+            "add_delivery",
+            input("number.add", 1, "right", Input::Integer(9)),
+        ),
+        Example::ReadJson => {
+            let path = Input::Text("/order".into());
+            ("take_customer", input("data.extract_json", 2, "path", path))
+        }
     };
     Command::SetBinding {
         workflow,
@@ -37,13 +54,26 @@ fn first_change(example: Example, doc: &WorkflowDocument) -> Command {
     }
 }
 
+/// The templates of Home.
+const HOME: [Example; 5] = [
+    Example::CleanCode,
+    Example::DueDate,
+    Example::EachItem,
+    Example::Bill,
+    Example::ReadJson,
+];
+
 fn replace(key: &str, literal: &str) -> Binding {
+    input("text.replace", 1, key, Input::Text(literal.into()))
+}
+
+fn input(action: &str, version: u32, key: &str, value: Input) -> Binding {
     Binding::Field {
-        action: "text.replace".into(),
-        version: 1,
+        action: action.into(),
+        version,
         change: Change::Input {
             key: key.into(),
-            value: Some(Input::Text(literal.into())),
+            value: Some(value),
         },
     }
 }
@@ -51,7 +81,10 @@ fn replace(key: &str, literal: &str) -> Binding {
 #[test]
 fn each_start_is_a_fresh_editable_copy_with_a_real_save_and_undo_boundary() {
     let dir = tempfile::tempdir().unwrap();
-    for example in std::iter::once(Example::Blank).chain(Example::ALL.iter().copied()) {
+    let every = std::iter::once(Example::Blank)
+        .chain(Example::ALL.iter().copied())
+        .chain(HOME);
+    for example in every {
         let mut draft = example.draft().unwrap();
         let before = draft.editor().document().clone();
         assert!(draft.path().is_none() && !draft.editor().can_undo());
@@ -233,8 +266,11 @@ fn shipped_workflows_pass_run_preflight_with_their_documented_inputs() {
         }
         count += 1;
         let original = std::fs::read(&path).unwrap();
-        let OpenedWorkflow::Editable(mut draft) = decode(&original).unwrap() else {
-            panic!("sample became read-only: {path:?}");
+        let mut draft = match decode(&original).unwrap() {
+            OpenedWorkflow::Editable(draft) => draft,
+            OpenedWorkflow::ReadOnly(copy) => {
+                panic!("sample became read-only: {path:?} {:?}", copy.reason())
+            }
         };
         if path.file_name().and_then(|name| name.to_str()) == Some("repair-text.lwflow") {
             // This walkthrough ships with an intentional invalid Find. Prove the

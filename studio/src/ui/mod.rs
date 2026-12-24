@@ -218,7 +218,17 @@ impl ActionSearch {
         theme: Theme,
         id: &'static str,
     ) -> impl IntoElement + use<> {
-        self.input(locale.label(Msg::SearchActions), id)
+        self.glass_field(locale.label(Msg::SearchActions), theme, id)
+    }
+
+    /// A search field with the glass in front.
+    pub(crate) fn glass_field(
+        &self,
+        label: &'static str,
+        theme: Theme,
+        id: &'static str,
+    ) -> impl IntoElement + use<> {
+        self.input(label, id)
             .start_content(Icon::Search.glyph(theme.muted))
     }
 
