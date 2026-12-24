@@ -11,6 +11,10 @@ use std::cell::RefCell;
 /// Windows draws no title bar of its own. Everywhere else the system does.
 pub(crate) const OWN_FRAME: bool = cfg!(target_os = "windows");
 
+/// A test says itself whether it is about the window buttons. The others lay
+/// out the same on every platform, also narrower than Windows lets a window be.
+pub(super) const PAINTED: bool = OWN_FRAME && !cfg!(test);
+
 const BUTTON_WIDTH: f32 = 46.;
 /// Between Run and the window buttons, so a press meant for one cannot land on
 /// the other.

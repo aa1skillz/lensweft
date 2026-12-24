@@ -881,7 +881,7 @@ impl Studio {
             recheck_height: std::cell::Cell::default(),
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
-            own_frame: window_frame::OWN_FRAME,
+            own_frame: window_frame::PAINTED,
             painted_title: String::new(),
             bar_height: std::cell::Cell::new(metrics::BAR),
             palette: None,
