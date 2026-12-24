@@ -49,8 +49,7 @@ mod review_l1 {
 
     fn terminal(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> runtime_v1::Terminal {
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            active.report.as_ref().unwrap().terminal
+            s.last_report().unwrap().terminal
         })
     }
 
@@ -80,14 +79,13 @@ mod review_l1 {
     ) {
         let (studio, cx) = run(app, json!([log("say", "L1_BEFORE"), raise()]), Locale::En);
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let entries = &active.report.as_ref().unwrap().log.entries;
+            let entries = &s.last_report().unwrap().log.entries;
             assert_eq!(entries.len(), 1, "control: the run kept the entry");
         });
         let reason = cx.debug_bounds("run-results-business-reason");
         assert!(reason.is_some(), "control: the reason is on screen");
         assert!(
-            cx.debug_bounds("run-results-log").is_some(),
+            cx.debug_bounds("result-log").is_some(),
             "LOG_LOST: the run has one entry and the results do not mention it"
         );
     }
@@ -127,15 +125,14 @@ mod review_l1 {
         cx.simulate_keystrokes("ctrl-f5");
         loop_finish(cx);
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let log = &active.report.as_ref().unwrap().log;
+            let log = &s.last_report().unwrap().log;
             assert_eq!((log.entries.len(), log.omitted), (128, 12));
             assert_eq!(log.entries[0].text, "L1_SPOKEN");
         });
         let entry = cx.debug_bounds("run-log-entry-1");
         assert!(entry.is_some(), "control: the entry is on screen");
         let tree = loop_tree(cx);
-        let missing: Vec<_> = ["L1_SPOKEN", "Additional entries omitted"]
+        let missing: Vec<_> = ["L1_SPOKEN", "12 more messages were left out."]
             .into_iter()
             .filter(|words| !tree.contains(words))
             .collect();
@@ -274,7 +271,10 @@ mod review_l1 {
                 Err(mpsc::RecvTimeoutError::Disconnected)
             );
             loop_finish(cx);
-            assert_eq!(status(cx), (ExecutionStatus::Succeeded, None));
+            studio.read_with(cx, |s, _| {
+                let report = s.last_report().unwrap();
+                assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
+            });
         }
     }
 }

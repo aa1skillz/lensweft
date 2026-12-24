@@ -187,7 +187,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert!(!draft(studio, cx).editor().can_undo());
         window.refresh();
         window.draw(cx).clear(cx);
-        // The name, Save, the two views, then Search, in the order they read.
+        // The name, Save, the three views, then Search, in the order they read.
         let steps = studio.read(cx).steps_focus.clone();
         let original_size = window.viewport_size();
         for viewport in [
@@ -200,18 +200,15 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert_eq!(window.viewport_size(), viewport);
             press(window, cx, &["tab", "tab", "tab"]);
             assert!(steps.is_focused(window));
-            press(window, cx, &["tab"]);
+            press(window, cx, &["tab", "tab"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(
-                window,
-                cx,
-                &["shift-tab", "shift-tab", "shift-tab", "shift-tab"],
-            );
+            press(window, cx, &["shift-tab"; 5]);
             assert!(trigger.is_focused(window));
             press(
                 window,
                 cx,
                 &[
+                    "tab",
                     "tab",
                     "tab",
                     "tab",
@@ -233,11 +230,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(studio.read(cx).picker.is_some());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(
-                window,
-                cx,
-                &["shift-tab", "shift-tab", "shift-tab", "shift-tab"],
-            );
+            press(window, cx, &["shift-tab"; 5]);
             assert!(trigger.is_focused(window));
         }
         press(

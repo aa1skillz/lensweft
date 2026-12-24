@@ -101,14 +101,11 @@ fn review3_a_failure_outside_any_loop_does_not_blame_a_loop(app: &mut TestAppCon
         let (studio, test) = loop_mount(app, review3_editable(&raw), locale, (1440., 900.));
         review3_run(test);
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
             assert_eq!(
-                active.report.as_ref().unwrap().terminal,
+                s.last_report().unwrap().terminal,
                 runtime_v1::Terminal::Failed(runtime_v1::Failure::Limit)
             );
         });
-        click_on(test, "run-dock-tool-problems");
-        loop_draw(test);
         let shown = loop_tree(test);
         let at = shown.find("“").map(|at| {
             let start = shown[..at].rfind('"').unwrap_or(0);
@@ -116,7 +113,7 @@ fn review3_a_failure_outside_any_loop_does_not_blame_a_loop(app: &mut TestAppCon
         });
         assert!(
             !shown.contains(&format!("{word} “")),
-            "the workflow has no loop, but Problems says: {at:?}"
+            "the workflow has no loop, but the results say: {at:?}"
         );
     }
 }

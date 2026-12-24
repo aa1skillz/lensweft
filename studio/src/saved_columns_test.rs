@@ -110,8 +110,7 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
             if runs {
                 assert_eq!(ended, runtime_v1::Terminal::Succeeded);
                 studio.read_with(cx, |s, _| {
-                    let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                    let outputs = &active.report.as_ref().unwrap().outputs;
+                    let outputs = &s.last_report().unwrap().outputs;
                     let [(_, Value::Table(table))] = outputs.as_slice() else {
                         panic!("one table");
                     };
@@ -122,9 +121,7 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                         .collect();
                     assert_eq!(rows, ["East,Cup", "North,Tea", "North,Pen"]);
                 });
-                reach_table(&studio, cx);
-                click(cx, "run-results-read-0");
-                assert!(cx.debug_bounds("run-table-row-3").is_some());
+                assert!(cx.debug_bounds("rows-row-2").is_some());
                 assert!(says(cx, "Region") && says(cx, "East") && !says(cx, "South"));
                 keys(cx, "escape");
             } else {
@@ -143,7 +140,7 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                 );
             }
             studio.update_in(cx, |s, w, c| {
-                s.in_memory = None;
+                (s.in_memory, s.results) = (None, None);
                 w.focus(&s.focus, c);
                 c.notify();
             });

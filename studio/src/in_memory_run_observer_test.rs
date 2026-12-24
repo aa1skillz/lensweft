@@ -76,6 +76,7 @@ const OBSERVER_SIZES: [(Locale, (f32, f32)); 3] = [
 #[gpui::test]
 fn observer_opens_and_closes_during_a_run_and_ends_with_it(app: &mut TestAppContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -133,7 +134,7 @@ fn observer_opens_and_closes_during_a_run_and_ends_with_it(app: &mut TestAppCont
         test.run_until_parked();
         assert!(test.debug_bounds("runtime-v1-observer").is_some());
         hold.set(false);
-        wait_for(test, "run-results-reading");
+        wait_for(test, "run-results-status");
         assert!(test.debug_bounds("runtime-v1-observer").is_none());
         assert!(test.debug_bounds("runtime-v1-observe").is_none());
         test.simulate_keystrokes("escape");
@@ -150,6 +151,7 @@ fn observer_opens_and_closes_during_a_run_and_ends_with_it(app: &mut TestAppCont
 #[gpui::test]
 fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -208,23 +210,21 @@ fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppCont
             (ExecutionStatus::Stopping, Some(5))
         );
         assert!(test.debug_bounds("runtime-v1-observed-6").is_some());
-        assert!(test.debug_bounds("run-results-reading").is_none());
+        assert!(test.debug_bounds("run-results-status").is_none());
         resume.send(()).expect("the worker still waits");
         // The worker is a real thread here: give it real time to report.
         for _ in 0..3_000 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
-            if test.debug_bounds("run-results-reading").is_some() {
+            if test.debug_bounds("run-results-status").is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(test.debug_bounds("run-results-reading").is_some());
+        assert!(test.debug_bounds("run-results-status").is_some());
         test.update(|w, c| {
             let s = studio.read(c);
-            let panel = s.in_memory.as_ref().unwrap();
-            assert_eq!(panel.execution_status(s), Some(ExecutionStatus::Stopped));
-            let report = panel.active.as_ref().unwrap().report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Stopped);
             // Two steps completed and the third never got a further event.
             assert_eq!(report.events.len(), 6);
@@ -243,6 +243,7 @@ fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppCont
 #[gpui::test]
 fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -290,7 +291,7 @@ fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
         }
         let fresh = studio.read_with(test, |s, _| {
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            assert!(active.report.is_none() && !active.disconnected);
+            assert!(!active.disconnected && s.last_report().is_none());
             assert!(
                 active
                     .observed
@@ -301,13 +302,12 @@ fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
         });
         assert!(old.run < fresh.run && old.revision == fresh.revision);
         hold.set(false);
-        wait_for(test, "run-results-reading");
+        wait_for(test, "run-results-status");
         test.update(|w, c| {
             let ax = w.debug_a11y_tree_json().unwrap();
             assert!(ax.contains("fresh_value") && !ax.contains("retired_value"));
             let s = studio.read(c);
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.generation, fresh.run.get());
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
         });

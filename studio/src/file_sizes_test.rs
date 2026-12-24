@@ -116,35 +116,31 @@ fn a_file_of_50_000_rows_runs_and_shows_its_result_in_pages(app: &mut TestAppCon
         keys(cx, "enter");
         assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
 
-        // Four pages hold the twenty columns of the first twenty rows.
-        reach_table(&studio, cx);
-        keys(cx, "enter");
-        let rows = |from: usize, to: usize| {
-            let total = locale.quantity(42_857);
-            format!("{from}–{to} / {total}")
+        // The last table of the workflow is open, and only the rows in sight
+        // are drawn.
+        let words = |rows: usize| {
+            let rows = locale.quantity(rows);
+            locale.label(Msg::Source("rows", "hàng")).to_owned() + "|" + &rows
         };
-        assert!(says(cx, &rows(1, 20)));
-        assert!(says(cx, "customer-999") && !says(cx, "customer-000"));
-        for _ in 0..3 {
-            keys(cx, "right");
-        }
-        assert!(says(cx, &rows(1, 20)) && says(cx, "value 19"));
-        keys(cx, "right");
-        assert!(says(cx, &rows(21, 40)));
-        assert!(cx.debug_bounds("run-table-row-21").is_some());
-        assert!(cx.debug_bounds("run-table-row-20").is_none());
-        studio.read_with(cx, |s, _| {
-            let panel = s.in_memory.as_ref().unwrap();
-            assert_eq!(panel.controls.reader_position(), Some((4, 2143 * 4)));
-        });
-        keys(cx, "escape");
-
-        // The focus is back at the first table; the next stop is the second.
-        keys(cx, "tab");
-        keys(cx, "enter");
-        assert!(says(cx, &format!("1–20 / {}", locale.quantity(900))));
+        let has = |cx: &mut VisualTestContext, count: usize| {
+            let words = words(count);
+            let (word, count) = words.split_once('|').unwrap();
+            says(cx, &format!("{count} {word}"))
+        };
+        assert!(has(cx, 900) && has(cx, 42_857));
         assert!(says(cx, "customer-999") && says(cx, "town 999"));
         assert!(!says(cx, "customer-990"), "this customer has no town");
+        assert!(cx.debug_bounds("rows-row-0").is_some());
+        assert!(cx.debug_bounds("rows-row-200").is_none());
+
+        // The other one is a key away, and End goes to its last row.
+        studio.update_in(cx, |s, w, c| {
+            let first = s.last_report().unwrap().outputs[0].0.as_str().to_owned();
+            s.open_result_named(&first, w, c);
+        });
+        settle(cx);
+        assert!(says(cx, "customer-999") && !says(cx, "customer-000"));
+        assert!(cx.debug_bounds("rows-row-0").is_some());
     }
 }
 
@@ -187,8 +183,7 @@ fn stop_ends_a_run_on_a_large_file_soon_and_keeps_nothing(app: &mut TestAppConte
             );
         });
         let report = |s: &Studio, _: &App| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref()?;
+            let report = s.last_report()?;
             let last = report.events.last().unwrap().node.as_str().to_owned();
             Some((report.terminal, report.outputs.len(), last))
         };

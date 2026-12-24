@@ -308,7 +308,7 @@ impl Studio {
             .justify_center()
             .aria_label(name)
             .child(logo(theme));
-        if self.in_memory.is_some() && !self.can_leave_results() {
+        if self.in_memory.is_some() && !self.can_leave_run() {
             let reason = self.locale.label(STOP_FIRST);
             return home
                 .tooltip(tip(theme, reason))
@@ -608,8 +608,8 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let selected = !running && view == Some(own);
-            let back = running && self.can_leave_results();
+            let selected = (running || !self.results_open) && view == Some(own);
+            let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
             } else {
@@ -629,9 +629,13 @@ impl Studio {
                 .when(reason.is_none(), |tab| {
                     let go = move |this: &mut Self, w: &mut Window, c: &mut Context<Self>| {
                         if this.in_memory.is_some() {
-                            this.leave_results(w, c);
+                            this.leave_run(w, c);
                         }
-                        if this.in_memory.is_none() && this.reason(cmd).is_none() {
+                        if this.in_memory.is_some() {
+                            return;
+                        }
+                        this.leave_results(w, c);
+                        if this.reason(cmd).is_none() {
                             this.execute(cmd, w, c);
                         }
                     };
@@ -643,14 +647,18 @@ impl Studio {
                 })
         };
         let results = locale.label(Msg::Source("Results", "Kết quả"));
-        let results_hint = locale.label(if running {
-            Msg::Source("This run and its results", "Lượt chạy này và kết quả")
+        let waits = running && !self.can_leave_run();
+        let results_hint = locale.label(if waits {
+            STOP_FIRST
+        } else if self.results.is_some() {
+            Msg::Source("What the last run gave", "Kết quả của lượt chạy gần nhất")
         } else {
             Msg::Source(
                 "Run the workflow to see its results",
                 "Chạy quy trình để xem kết quả",
             )
         });
+        let shows_results = !running && self.results_open;
         div()
             .id("designer-canvas-view-tabs")
             .debug_selector(|| "designer-canvas-view-tabs".into())
@@ -676,19 +684,22 @@ impl Studio {
                     Icon::Steps,
                     "designer-canvas-steps",
                 ))
-                .when(shell.detail > Detail::Tiny || running, |tabs| {
-                    tabs.child(
-                        shape(
-                            "designer-canvas-results",
-                            results,
-                            Icon::Runs,
-                            running,
-                            running,
-                        )
-                        .aria_description(results_hint)
-                        .tooltip(tip(theme, results_hint)),
+                .child(
+                    shape(
+                        "designer-canvas-results",
+                        results,
+                        Icon::Runs,
+                        shows_results,
+                        !waits,
                     )
-                })
+                    .aria_description(results_hint)
+                    .tooltip(tip(theme, results_hint))
+                    .key_context("ActivateChoice")
+                    .on_click(cx.listener(|this, _, w, c| this.results_tab(w, c)))
+                    .on_action(
+                        cx.listener(|this, _: &ActivateChoice, w, c| this.results_tab(w, c)),
+                    ),
+                )
             })
     }
 
@@ -735,7 +746,10 @@ impl Studio {
         let run = self.follow_inline_press(
             run,
             |s, w, c| {
-                if w.is_window_active() && s.runtime_run_trigger.is_rendered(w) {
+                if w.is_window_active()
+                    && s.runtime_run_trigger.is_rendered(w)
+                    && !s.stop_was_just_here(c)
+                {
                     w.focus(&s.runtime_run_trigger, c);
                     s.run_in_memory(None, w, c);
                 }
@@ -758,6 +772,7 @@ impl Studio {
             if w.is_window_active()
                 && click.matches(s)
                 && s.can_open_in_memory(c)
+                && !s.stop_was_just_here(c)
                 && s.runtime_run_trigger.is_rendered(w)
             {
                 w.focus(&s.runtime_run_trigger, c);
@@ -765,7 +780,9 @@ impl Studio {
             }
         }))
         .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-            s.run_in_memory(Some(&pin), w, c);
+            if !s.stop_was_just_here(c) {
+                s.run_in_memory(Some(&pin), w, c);
+            }
         }))
     }
 

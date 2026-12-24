@@ -124,7 +124,9 @@ impl Studio {
     /// Item number and total for the card of a loop or of a step inside one,
     /// live or after the run.
     pub(super) fn run_loop_progress(&self, node: &Id) -> Option<String> {
-        let panel = self.in_memory.as_ref()?;
+        let Some(panel) = &self.in_memory else {
+            return self.results_summary()?.progress(node, self.locale);
+        };
         let text = panel.loop_progress(self, node)?;
         let is_loop = loops_around(self.document.editable()?, node).last() == Some(node);
         (!is_loop || panel.loop_reported(node)).then_some(text)

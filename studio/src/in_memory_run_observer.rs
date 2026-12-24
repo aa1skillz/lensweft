@@ -21,7 +21,7 @@ impl Panel {
     pub(super) fn observer_available(&self) -> bool {
         self.active
             .as_ref()
-            .is_some_and(|active| active.report.is_none() && !active.disconnected)
+            .is_some_and(|active| !active.disconnected)
     }
 }
 

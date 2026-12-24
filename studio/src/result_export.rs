@@ -1,13 +1,7 @@
 //! Explicit export of a finished result. The workflow and its runtime never call this.
-use super::{ActivateChoice, Studio, button, rail};
-use crate::{
-    catalog::{Locale, Msg},
-    style::Theme,
-};
-use gpui::{
-    App, ClipboardItem, Context, Div, ElementId, FocusHandle, PromptButton, PromptLevel, Role,
-    SharedString, Stateful, Window, div, prelude::*, rgb,
-};
+use super::Studio;
+use crate::catalog::{Locale, Msg};
+use gpui::{ClipboardItem, Context, PromptButton, PromptLevel, SharedString, Window};
 use lensweft_publication::{Mode, PublicationError, publish};
 use lensweft_runtime::{
     csv::{DataTable, Delimiter},
@@ -20,9 +14,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
-    ops::Range,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
@@ -88,110 +80,6 @@ impl Drop for Job {
 
 fn label(l: Locale, en: &'static str, vi: &'static str) -> &'static str {
     l.label(Msg::Source(en, vi))
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(super) struct Page {
-    pub(super) output: usize,
-    pub(super) rows: Range<usize>,
-    pub(super) columns: Range<usize>,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Action {
-    Save,
-    Cancel,
-    Copy,
-}
-
-pub(super) type OnAction = Rc<dyn Fn(Action, &FocusHandle, &mut Window, &mut App)>;
-
-pub(super) struct Toolbar {
-    pub(super) busy: bool,
-    pub(super) feedback: Option<(SharedString, bool)>,
-    pub(super) on_action: OnAction,
-}
-
-impl Toolbar {
-    pub(super) fn view(
-        &self,
-        save: &FocusHandle,
-        copy: &FocusHandle,
-        locale: Locale,
-        theme: Theme,
-    ) -> Div {
-        let control = |selector: &'static str, title, focus: &FocusHandle, action| {
-            let key = self.on_action.clone();
-            let click = key.clone();
-            let key_focus = focus.clone();
-            let click_focus = key_focus.clone();
-            button(theme, (ElementId::from(focus), selector))
-                .debug_selector(move || selector.into())
-                .track_focus(focus)
-                .key_context("ActivateChoice")
-                .aria_label(title)
-                .px_2()
-                .child(title)
-                .on_action(move |_: &ActivateChoice, w, c| key(action, &key_focus, w, c))
-                .on_click(move |_, w, c| click(action, &click_focus, w, c))
-        };
-        let save_button: Stateful<Div> = control(
-            if self.busy {
-                "run-export-cancel"
-            } else {
-                "run-export-save"
-            },
-            if self.busy {
-                label(locale, "Cancel CSV save", "Hủy lưu CSV")
-            } else {
-                label(locale, "Save as CSV…", "Lưu thành CSV…")
-            },
-            save,
-            if self.busy {
-                Action::Cancel
-            } else {
-                Action::Save
-            },
-        );
-        div()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .gap_1()
-            .px_2()
-            .child(save_button.tooltip(rail::status_tip(
-                theme,
-                label(
-                    locale,
-                    "Save the whole table. Spreadsheet apps may run formula-like values.",
-                    "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
-                ),
-            )))
-            .child(control(
-                "run-export-copy",
-                label(
-                    locale,
-                    "Copy page (max 256 KiB)",
-                    "Sao chép trang (tối đa 256 KiB)",
-                ),
-                copy,
-                Action::Copy,
-            ))
-            .when_some(self.feedback.clone(), |row, (text, error)| {
-                row.child(
-                    div()
-                        .id("run-export-status")
-                        .debug_selector(|| "run-export-status".into())
-                        .role(Role::Status)
-                        .aria_label(text.clone())
-                        .w_full()
-                        .truncate()
-                        .text_color(rgb(if error { theme.danger } else { theme.muted }))
-                        .tooltip(rail::status_tip(theme, &text))
-                        .child(text),
-                )
-            })
-    }
 }
 
 #[derive(Debug)]
@@ -376,23 +264,24 @@ impl Write for ClipboardBytes {
     }
 }
 
-fn copy_page(table: &DataTable, page: &Page) -> io::Result<(String, usize)> {
+/// The whole table as text that a spreadsheet takes.
+fn copy_text(table: &DataTable) -> io::Result<(String, usize)> {
     let mut out = ClipboardBytes::default();
-    let columns = page.columns.clone();
-    let header = || table.columns().skip(columns.start).take(columns.len());
-    let raw_bytes = header().map(|col| col.name.len()).sum::<usize>()
-        + table.rows()[page.rows.clone()]
-            .iter()
-            .flat_map(|row| &row.cells()[columns.clone()])
-            .map(String::len)
-            .sum::<usize>();
-    if raw_bytes > COPY_LIMIT {
-        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    // Counted first, so that a large table is not written for nothing.
+    let mut bytes = table
+        .columns()
+        .map(|column| column.name.len())
+        .sum::<usize>();
+    for row in table.rows() {
+        bytes += row.cells().iter().map(String::len).sum::<usize>();
+        if bytes > COPY_LIMIT {
+            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+        }
     }
-    let names = header().map(|col| col.name);
+    let names = table.columns().map(|column| column.name);
     let mut formulas = write_record(names, Delimiter::Tab, &mut out, &|| Ok(()))?;
-    for row in &table.rows()[page.rows.clone()] {
-        let cells = row.cells()[columns.clone()].iter().map(String::as_str);
+    for row in table.rows() {
+        let cells = row.cells().iter().map(String::as_str);
         formulas += write_record(cells, Delimiter::Tab, &mut out, &|| Ok(()))?;
     }
     Ok((
@@ -457,18 +346,17 @@ fn io_reason(locale: Locale, error: &io::Error) -> String {
 }
 
 impl Studio {
-    pub(super) fn copy_result_page(
+    pub(super) fn copy_result_table(
         &mut self,
         table: &DataTable,
-        page: &Page,
-        run: RunIdentity,
+        source: Source,
         cx: &mut Context<Self>,
     ) {
-        self.result_export.about = Some((run, page.output));
-        match copy_page(table, page) {
+        self.result_export.about = Some(source);
+        match copy_text(table) {
             Ok((text, formulas)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                let saved = label(self.locale, "Table page copied.", "Đã sao chép trang bảng.");
+                let saved = label(self.locale, "Table copied.", "Đã sao chép bảng.");
                 self.set_export_feedback(
                     format!("{saved}{}", formula_notice(self.locale, formulas)),
                     false,
@@ -476,15 +364,15 @@ impl Studio {
             }
             Err(error) if error.kind() == io::ErrorKind::InvalidData => self.set_export_notice(
                 Msg::Source(
-                    "This page contains a NUL character. Use Save as CSV to preserve it.",
-                    "Trang này chứa ký tự NUL. Dùng Lưu thành CSV để giữ nguyên ký tự đó.",
+                    "A cell has a sign that cannot be copied. Save as CSV instead.",
+                    "Một ô có ký tự không sao chép được. Hãy lưu thành CSV.",
                 ),
                 true,
             ),
             Err(_) => self.set_export_notice(
                 Msg::Source(
-                    "This page exceeds 256 KiB. Use Save as CSV to keep the whole table.",
-                    "Trang này vượt 256 KiB. Dùng Lưu thành CSV để giữ toàn bộ bảng.",
+                    "Too large to copy. Save as CSV instead.",
+                    "Quá lớn để sao chép. Hãy lưu thành CSV.",
                 ),
                 true,
             ),

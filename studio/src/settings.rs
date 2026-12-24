@@ -643,6 +643,7 @@ impl Studio {
             self.comfortable = settings.comfortable;
             self.follows_system_theme &= !settings.theme_chosen;
             self.apply_theme(settings.dark, cx);
+            self.results_change_language(window, cx);
             if changed {
                 self.save_preferences(true);
             }

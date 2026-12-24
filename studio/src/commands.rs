@@ -123,6 +123,9 @@ impl Studio {
     }
 
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
+        if self.focus_open_result(w, c) {
+            return;
+        }
         let controls = self.canvas_controls.borrow();
         let control = self
             .document
@@ -1129,7 +1132,8 @@ mod tests {
             });
             assert!(test.debug_bounds("runtime-v1-submit").is_none());
             studio.read_with(test, |s, _| {
-                assert!(s.in_memory.is_some() && s.test_panel.is_none());
+                assert!(s.in_memory.is_some() || s.last_report().is_some());
+                assert!(s.test_panel.is_none());
                 assert_eq!(
                     s.in_memory_generation,
                     generation + 1,
@@ -1478,8 +1482,8 @@ mod tests {
                         })
                         .expect("R3 active canvas has one named native tab list");
                     let children = list["children"].as_array().unwrap();
-                    // Results joins the two views once there is room to name it.
-                    assert_eq!(children.len(), if width < 600. { 2 } else { 3 });
+                    // Results is one of the views at every size.
+                    assert_eq!(children.len(), 3);
                     for cmd in [Cmd::Flowchart, Cmd::Steps] {
                         let tab = children
                             .iter()

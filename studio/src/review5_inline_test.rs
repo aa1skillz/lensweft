@@ -444,7 +444,7 @@ fn review5_a_step_the_runtime_always_refuses_is_not_said_to_run(cx: &mut TestApp
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(20));
         settle(cx);
-        if cx.debug_bounds("run-results-reading").is_some() {
+        if cx.debug_bounds("run-results-status").is_some() {
             break;
         }
     }

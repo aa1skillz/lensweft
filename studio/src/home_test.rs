@@ -138,7 +138,7 @@ fn every_template_runs_to_its_end_without_a_question(app: &mut TestAppContext) {
         assert!(start.title(Locale::En) != start.title(Locale::Vi));
         studio.update_in(cx, |s, w, c| {
             s.home = None;
-            s.in_memory = None;
+            (s.in_memory, s.results) = (None, None);
             // The template before this one was never saved and need not be.
             s.document = Document::Editable(Box::new(Draft::new(start.draft().unwrap())));
             s.start_example(start, w, c);
@@ -156,13 +156,9 @@ fn every_template_runs_to_its_end_without_a_question(app: &mut TestAppContext) {
             cx.executor().advance_clock(Duration::from_millis(50));
         }
         studio.read_with(cx, |s, _| {
-            let panel = s
-                .in_memory
-                .as_ref()
-                .unwrap_or_else(|| panic!("{}", start.title(Locale::En)));
             assert_eq!(
-                panel.execution_status(s),
-                Some(in_memory_run::ExecutionStatus::Succeeded),
+                s.last_report().map(|report| report.terminal),
+                Some(lensweft_runtime::runtime_v1::Terminal::Succeeded),
                 "{}",
                 start.title(Locale::En)
             );
@@ -193,7 +189,8 @@ fn a_row_opens_and_its_button_also_runs(app: &mut TestAppContext) {
     click(cx, "home-row-run-1");
     studio.read_with(cx, |s, _| {
         assert_eq!(s.document.path(), Some(path.as_path()));
-        assert!(s.home.is_none() && s.in_memory.is_some());
+        assert!(s.home.is_none());
+        assert!(s.in_memory.is_some() || s.last_report().is_some());
     });
 }
 
@@ -522,7 +519,7 @@ fn the_logo_leads_home_from_results_and_not_from_a_run(app: &mut TestAppContext)
     let (studio, cx) = mount(app, (1440., 900.));
     studio.update_in(cx, |s, w, c| s.run_in_memory(None, w, c));
     settle(cx);
-    let done = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.can_leave_results());
+    let done = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| s.last_report().is_some());
     if !done(cx) {
         click(cx, "designer-home");
         assert!(!at_home(&studio, cx), "Stop stays in reach");

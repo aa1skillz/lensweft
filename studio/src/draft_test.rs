@@ -728,22 +728,6 @@ fn observed_outcome(outcome: &Outcome, locale: Locale) -> (Icon, String) {
     }
 }
 
-/// The fields and messages the draft still needs, in document order.
-pub(super) fn setup_issues(draft: &Draft, locale: Locale) -> Vec<(Option<Id>, String)> {
-    let found = Plan::diagnose(draft.document(), &[])
-        .err()
-        .unwrap_or_default();
-    found
-        .iter()
-        .map(|found| &found.problem)
-        .filter(|problem| ProblemGroup::for_problem(problem) == ProblemGroup::Setup)
-        .map(|problem| {
-            let (step, message) = issue(problem, locale);
-            (step.cloned(), message)
-        })
-        .collect()
-}
-
 fn issue(problem: &Problem, locale: Locale) -> (Option<&Id>, String) {
     let (id, message) = match problem {
         Problem::Empty => (None, locale.label(Msg::DraftEmpty)),
@@ -2082,6 +2066,7 @@ impl Studio {
                     let drawer = self.workbench.drawer;
                     draft.selected = Some(id.clone());
                     self.workbench.drawer = None;
+                    self.results_open = false;
                     reveal = true;
                     if matches!(choice, Choice::Primary) {
                         // Only a blank Log diagnostic opens the editor. A masked
@@ -2181,7 +2166,12 @@ impl Studio {
         self.reveal_test_step_in_designer(expected.node.clone(), w, c);
     }
 
-    fn reveal_test_step_in_designer(&mut self, id: Id, w: &mut Window, c: &mut Context<Self>) {
+    pub(super) fn reveal_test_step_in_designer(
+        &mut self,
+        id: Id,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
@@ -2194,6 +2184,7 @@ impl Studio {
         draft.selected = Some(id.clone());
         self.test_panel = None;
         self.workbench.drawer = None;
+        self.results_open = false;
         w.focus(&self.focus, c);
         // Let the Designer remount before delegating to the existing reveal.
         c.on_next_frame(w, move |_, w, c| {

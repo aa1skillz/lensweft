@@ -130,6 +130,19 @@ impl Studio {
             }
             return;
         }
+        // A smaller window can take the control that had the keyboard during a
+        // run. The run goes on, so its keys have to as well.
+        if let Some(panel) = &self.in_memory {
+            let stops = panel.key_stops();
+            let stop = stops.iter().find(|stop| stop.is_rendered(window));
+            let held = window
+                .focused(cx)
+                .is_some_and(|held| held.is_rendered(window));
+            if let Some(stop) = stop.filter(|_| !held) {
+                window.focus(stop, cx);
+                return;
+            }
+        }
         let bar = [
             &self.search_trigger,
             &self.test_trigger,
@@ -559,6 +572,7 @@ impl Studio {
 
 pub(super) const FAMILY: &str = crate::style::FAMILY;
 
+#[derive(Clone)]
 pub(super) struct Shell {
     pub layout: Layout,
     pub detail: shell_bar::Detail,

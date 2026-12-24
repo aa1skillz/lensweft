@@ -53,6 +53,7 @@ fn loop_mount(
     (width, height): (f32, f32),
 ) -> (gpui::Entity<Studio>, &mut VisualTestContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -76,7 +77,7 @@ fn loop_finish(test: &mut VisualTestContext) {
     for _ in 0..40 {
         test.executor().advance_clock(Duration::from_millis(20));
         loop_draw(test);
-        if test.debug_bounds("run-results-reading").is_some() {
+        if test.debug_bounds("run-results-status").is_some() {
             return;
         }
     }
@@ -99,22 +100,24 @@ fn loop_run_names_nested_items_and_keeps_values_withheld(app: &mut TestAppContex
         test.simulate_keystrokes("ctrl-f5");
         loop_finish(test);
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
             assert_eq!(
-                active.report.as_ref().unwrap().terminal,
+                s.last_report().unwrap().terminal,
                 runtime_v1::Terminal::Succeeded
             );
-            let summary = active.summary.as_ref().unwrap();
+            let summary = s.results_summary().unwrap();
             let id = |v: &str| Id::new(v).unwrap();
             let (outer, inner) = match locale {
                 Locale::En => ("item 2 of 2", "item 2 of 2 › item 3 of 3"),
                 Locale::Vi => ("phần tử 2/2", "phần tử 2/2 › phần tử 3/3"),
             };
-            assert_eq!(summary.progress(&id("outer")).as_deref(), Some(outer));
-            assert_eq!(summary.progress(&id("inner")).as_deref(), Some(inner));
-            assert_eq!(summary.progress(&id("swap_line")), None, "finished step");
+            assert_eq!(summary.progress(&id("outer"), locale).as_deref(), Some(outer));
+            assert_eq!(summary.progress(&id("inner"), locale).as_deref(), Some(inner));
+            assert_eq!(summary.progress(&id("swap_line"), locale), None, "finished step");
             assert_eq!(s.run_loop_progress(&id("outer")).as_deref(), Some(outer));
         });
+        // A low window shows the results in place of the steps.
+        test.simulate_keystrokes("escape");
+        loop_draw(test);
         let shown = loop_tree(test);
         assert!(shown.contains(match locale {
             Locale::En => "item 2 of 2",
@@ -169,10 +172,9 @@ fn loop_run_failure_names_step_and_item(app: &mut TestAppContext) {
             Locale::Vi => "phần tử 2/2",
         };
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert!(matches!(report.terminal, runtime_v1::Terminal::Failed(_)));
-            let summary = active.summary.as_ref().unwrap();
+            let summary = s.results_summary().unwrap();
             // It completed for item 1, but the last run of the step decides.
             assert_eq!(summary.failed_step(), Some(&Id::new("swap").unwrap()));
             let text = summary.loop_failure(report, locale).unwrap();
@@ -181,7 +183,7 @@ fn loop_run_failure_names_step_and_item(app: &mut TestAppContext) {
                     &s.document.editable().unwrap().document().body()[2].branch(
                         lensweft_editor::Branch::Body).unwrap()[0], locale)), "{text}");
         });
-        assert!(test.debug_bounds("run-results-loop-failure").is_some());
+        assert!(test.debug_bounds("run-results-failed-step").is_some());
         let shown = loop_tree(test);
         assert!(shown.contains(expected));
         assert!(!shown.contains("SECRETSECRET"), "an item value is on screen");
@@ -229,7 +231,7 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
             assert_eq!(progress(s, "outer").as_deref(), Some(second));
             assert_eq!(progress(s, "swap").as_deref(), Some(second));
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            assert!(active.report.is_none() && !active.missed_events);
+            assert!(!active.missed_events && s.last_report().is_none());
         });
         assert!(loop_tree(test).contains(second), "live text on screen");
 
@@ -249,31 +251,28 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         for _ in 0..3_000 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
-            if test.debug_bounds("run-results-reading").is_some() {
+            if test.debug_bounds("run-results-status").is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
         loop_draw(test);
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Stopped);
             assert_eq!(report.events.len(), HELD, "nothing ran after Stop");
             assert_eq!(progress(s, "outer").as_deref(), Some(second));
             assert_eq!(progress(s, "swap").as_deref(), Some(second));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
-        click_on(test, "run-dock-debugger");
+        // The steps of the run say it too, with the list that the loop reads.
+        studio.update_in(test, |s, w, c| s.open_results(w, c));
         loop_draw(test);
-        // The results also say which list the loop reads.
+        click_on(test, "results-tab-steps");
+        loop_draw(test);
         let caption = locale.label(Msg::Source("File in Files", "File trong Files"));
-        let row = |number: usize, round: &str| {
-            format!("{number} · {title} · {caption} · outer · {round}")
-        };
         let shown = loop_tree(test);
-        assert!(shown.contains(&row(6, first)), "the trace names item 1");
-        assert!(shown.contains(&row(14, second)), "the trace names item 2");
+        assert!(shown.contains(caption) && shown.contains(second), "{shown}");
     }
 }
 

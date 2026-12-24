@@ -4,7 +4,7 @@ use crate::catalog::Msg;
 use gpui::Modifiers;
 use lensweft_editor::{Scalar, Scope};
 use lensweft_runtime::{
-    run_control::{RunIdentity, StopProgress},
+    run_control::RunIdentity,
     runtime_v1::{self, Host, Phase, Request, RunKey, RunReport, StepUpdate, Value},
 };
 use lensweft_wait::Deadline;
@@ -18,9 +18,6 @@ use std::{
 
 #[path = "run_summary.rs"]
 pub(super) mod run_summary;
-
-#[path = "run_dock_tools.rs"]
-mod tools;
 
 #[path = "run_files.rs"]
 pub(super) mod files;
@@ -40,21 +37,13 @@ pub(super) use field_check::{RecheckNotice, RepairOrigin};
 
 struct DockNavigation {
     order: Vec<FocusHandle>,
-    additional_focus: Vec<FocusHandle>,
     /// Focusable children of a scrolled view, by child index.
     rows: Option<(ScrollHandle, Vec<(usize, FocusHandle)>)>,
-    /// Controls at any depth of a scrolled view, by painted place.
-    placed: Option<(ScrollHandle, Vec<run_results::Placed>)>,
 }
 
 impl DockNavigation {
     fn new(order: Vec<FocusHandle>) -> Self {
-        Self {
-            order,
-            additional_focus: Vec::new(),
-            rows: None,
-            placed: None,
-        }
+        Self { order, rows: None }
     }
 }
 
@@ -114,8 +103,6 @@ pub(super) struct Panel {
     launch: FocusHandle,
     stop: FocusHandle,
     back: FocusHandle,
-    controls: run_results::Controls,
-    tools: tools::Tools,
     setup_scroll: ScrollHandle,
     setup_history_focus: FocusHandle,
     dock_toggle: FocusHandle,
@@ -123,7 +110,6 @@ pub(super) struct Panel {
     reveal_observation: FocusHandle,
     observe: FocusHandle,
     observing: bool,
-    run_again: FocusHandle,
     collapsed: bool,
     forced_compact: bool,
     dock_return: Option<FocusHandle>,
@@ -155,7 +141,6 @@ pub(super) enum ExecutionStatus {
     Stopping,
     Disconnected,
     Succeeded,
-    Withheld,
     Rejected,
     BusinessException,
     Failed,
@@ -165,6 +150,21 @@ pub(super) enum ExecutionStatus {
 }
 
 impl ExecutionStatus {
+    /// How a run ended.
+    pub(super) fn ended(terminal: runtime_v1::Terminal) -> Self {
+        match terminal {
+            runtime_v1::Terminal::Succeeded => Self::Succeeded,
+            runtime_v1::Terminal::Rejected(_) => Self::Rejected,
+            runtime_v1::Terminal::Failed(runtime_v1::Failure::BusinessException) => {
+                Self::BusinessException
+            }
+            runtime_v1::Terminal::Failed(_) => Self::Failed,
+            runtime_v1::Terminal::Stopped => Self::Stopped,
+            runtime_v1::Terminal::Cancelled => Self::Cancelled,
+            runtime_v1::Terminal::TimedOut => Self::TimedOut,
+        }
+    }
+
     pub(super) fn label(self, locale: Locale) -> &'static str {
         let (en, vi) = match self {
             Self::Setup => ("Run setup", "Thiết lập lượt chạy"),
@@ -176,19 +176,15 @@ impl ExecutionStatus {
             Self::AwaitingReport => ("Waiting for final report", "Đang chờ kết quả cuối"),
             Self::Stopping => ("Stopping…", "Đang dừng…"),
             Self::Disconnected => ("No final report received", "Chưa nhận kết quả cuối"),
-            Self::Succeeded => ("Run succeeded", "Chạy thành công"),
-            Self::Withheld => (
-                "Run report received; values withheld",
-                "Đã nhận kết quả; không hiển thị giá trị",
-            ),
-            Self::Rejected => ("Run refused before step 1", "Bị từ chối trước bước 1"),
+            Self::Succeeded => ("Succeeded", "Thành công"),
+            Self::Rejected => ("Did not start", "Chưa chạy được"),
             Self::BusinessException => {
                 ("Ended: business exception", "Kết thúc: ngoại lệ nghiệp vụ")
             }
-            Self::Failed => ("Run failed", "Chạy thất bại"),
-            Self::Stopped => ("Run stopped", "Đã dừng"),
-            Self::Cancelled => ("Run cancelled", "Đã hủy"),
-            Self::TimedOut => ("Run timed out", "Hết thời gian"),
+            Self::Failed => ("Failed", "Thất bại"),
+            Self::Stopped => ("Stopped", "Đã dừng"),
+            Self::Cancelled => ("Cancelled", "Đã hủy"),
+            Self::TimedOut => ("Timed out", "Hết thời gian"),
         };
         locale.label(Msg::Source(en, vi))
     }
@@ -200,13 +196,12 @@ impl ExecutionStatus {
             | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
-            | Self::BusinessException
-            | Self::Withheld => theme.warning,
+            | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
             Self::Setup | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
-    fn icon(self) -> Icon {
+    pub(super) fn icon(self) -> Icon {
         match self {
             Self::Succeeded => Icon::Check,
             Self::Failed | Self::Rejected | Self::TimedOut => Icon::Close,
@@ -214,33 +209,15 @@ impl ExecutionStatus {
             | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
-            | Self::BusinessException
-            | Self::Withheld => Icon::Warning,
+            | Self::BusinessException => Icon::Warning,
             Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => Icon::Clock,
         }
     }
-    /// What the outcome means for the user. Only facts Runtime V1 or Studio
-    /// already established; the failure line itself stays in the report body.
+    /// What to know while the run is prepared or goes on.
     fn detail(self, locale: Locale) -> Option<&'static str> {
         let (en, vi) = match self {
-            Self::Succeeded => ("The results are below.", "Kết quả ở bên dưới."),
-            Self::Rejected => (
-                "This version cannot run the draft as it is. No step ran.",
-                "Phiên bản này chưa chạy được bản nháp hiện tại. Chưa bước nào chạy.",
-            ),
-            Self::BusinessException => (
-                "The workflow ended itself with this reason. There are no results.",
-                "Quy trình tự kết thúc với lý do này. Không có kết quả.",
-            ),
-            Self::Failed => (
-                "A step started and could not finish. There are no results.",
-                "Một bước đã bắt đầu nhưng không hoàn tất. Không có kết quả.",
-            ),
-            Self::Stopped | Self::Cancelled | Self::TimedOut => {
-                ("There are no results.", "Không có kết quả.")
-            }
             Self::Stopping => (
                 "Stop requested. A request is not yet a result.",
                 "Đã yêu cầu dừng. Yêu cầu chưa phải là kết quả.",
@@ -253,9 +230,7 @@ impl ExecutionStatus {
                 "Values stay in this run. The draft does not change.",
                 "Giá trị chỉ dùng trong lượt chạy này. Bản nháp không đổi.",
             ),
-            Self::UnsupportedInputs | Self::FieldRepair | Self::Disconnected | Self::Withheld => {
-                return None;
-            }
+            _ => return None,
         };
         Some(locale.label(Msg::Source(en, vi)))
     }
@@ -267,8 +242,7 @@ impl ExecutionStatus {
             | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
-            | Self::BusinessException
-            | Self::Withheld => "!",
+            | Self::BusinessException => "!",
             Self::Stopped | Self::Cancelled => "■",
             _ => "●",
         }
@@ -276,9 +250,9 @@ impl ExecutionStatus {
 }
 
 impl Panel {
-    #[cfg(test)]
-    pub(super) fn report(&self) -> Option<&RunReport> {
-        self.active.as_ref()?.report.as_deref()
+    /// What can take the keyboard while a run is on, the way to Stop first.
+    pub(super) fn key_stops(&self) -> [&FocusHandle; 4] {
+        [&self.launch, &self.stop, &self.back, &self.dock_toggle]
     }
 
     pub(super) fn execution_status(&self, studio: &Studio) -> Option<ExecutionStatus> {
@@ -295,20 +269,7 @@ impl Panel {
                 Setup
             });
         };
-        Some(if let Some(report) = &active.report {
-            match report.terminal {
-                runtime_v1::Terminal::Succeeded if active.requested_stop => Withheld,
-                runtime_v1::Terminal::Succeeded => Succeeded,
-                runtime_v1::Terminal::Rejected(_) => Rejected,
-                runtime_v1::Terminal::Failed(runtime_v1::Failure::BusinessException) => {
-                    BusinessException
-                }
-                runtime_v1::Terminal::Failed(_) => Failed,
-                runtime_v1::Terminal::Stopped => Stopped,
-                runtime_v1::Terminal::Cancelled => Cancelled,
-                runtime_v1::Terminal::TimedOut => TimedOut,
-            }
-        } else if active.disconnected {
+        Some(if active.disconnected {
             Disconnected
         } else if active.requested_stop {
             Stopping
@@ -334,14 +295,11 @@ impl Panel {
     pub(super) fn loop_reported(&self, node: &Id) -> bool {
         self.active
             .as_ref()
-            .is_some_and(|active| active.report.is_some() || active.loops.has(node))
+            .is_some_and(|active| active.loops.has(node))
     }
 
     pub(super) fn loop_progress(&self, studio: &Studio, node: &Id) -> Option<String> {
         let active = self.active.as_ref().filter(|_| self.current(studio))?;
-        if let Some(summary) = active.report.as_ref().and(active.summary.as_ref()) {
-            return summary.progress(node);
-        }
         if active.disconnected {
             return None;
         }
@@ -357,24 +315,8 @@ impl Panel {
         f32::from(window_frame::screen_size(window).height) >= 292.
     }
 
-    fn report_ready(&self) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|active| active.report.is_some())
-    }
-
-    fn compact_back(&self) -> FocusHandle {
-        if self.report_ready() {
-            self.controls.back.clone()
-        } else {
-            self.back.clone()
-        }
-    }
-
     fn expanded_default_focus(&self, c: &App) -> FocusHandle {
-        if self.report_ready() {
-            self.controls.reading.clone()
-        } else if let Some(active) = &self.active {
+        if let Some(active) = &self.active {
             if active.requested_stop || active.disconnected {
                 self.back.clone()
             } else {
@@ -415,12 +357,9 @@ struct Active {
     entry: entry::Entry,
     /// The setup asked for nothing, so Run again starts at once.
     direct: bool,
-    summary: Option<run_summary::Summary>,
     requested_stop: bool,
     disconnected: bool,
-    report: Option<Arc<RunReport>>,
-    /// When the report came and Run took the place of Stop on the bar.
-    ended: Option<Instant>,
+    started: Instant,
 }
 
 impl Active {
@@ -471,8 +410,6 @@ struct LiveReveal {
     focus: FocusHandle,
 }
 
-/// Longer than a double click and the reaction to a button that changed.
-const RUN_AFTER_STOP: Duration = Duration::from_millis(700);
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
 
 /// Every variable that a step in here reads.
@@ -510,9 +447,10 @@ impl Studio {
     pub(super) fn toolbar_stop_available(&self) -> bool {
         self.in_memory.as_ref().is_some_and(|panel| {
             panel.current(self)
-                && panel.active.as_ref().is_some_and(|active| {
-                    active.report.is_none() && !active.requested_stop && !active.disconnected
-                })
+                && panel
+                    .active
+                    .as_ref()
+                    .is_some_and(|active| !active.requested_stop && !active.disconnected)
         })
     }
 
@@ -552,7 +490,7 @@ impl Studio {
             return None;
         }
         let active = panel.active.as_ref()?;
-        if active.report.is_some() || active.disconnected {
+        if active.disconnected {
             return None;
         }
         if active.requested_stop {
@@ -621,16 +559,14 @@ impl Studio {
         )
     }
 
-    /// Run keeps its place on the bar through a visit. It starts what Run setup
-    /// shows, or runs the draft again once there is a report. Without one it is
-    /// not known what the run did, so the person closes that visit first.
+    /// Run keeps its place on the bar while the setup is open, and starts what
+    /// it shows.
     pub(super) fn bar_run_ready(&self) -> bool {
         self.in_memory.as_ref().is_some_and(|panel| {
             panel.current(self)
-                && match &panel.active {
-                    Some(active) => active.report.is_some(),
-                    None => panel.authored_check.is_none() && !panel.unsupported_inputs,
-                }
+                && panel.active.is_none()
+                && panel.authored_check.is_none()
+                && !panel.unsupported_inputs
         })
     }
 
@@ -638,27 +574,10 @@ impl Studio {
         if !w.is_window_active()
             || !self.runtime_run_trigger.is_rendered(w)
             || !self.bar_run_ready()
-            || self.stop_was_just_here(c)
         {
             return;
         }
-        if self.in_memory.as_ref().is_some_and(|p| p.active.is_none()) {
-            self.start_in_memory(w, c);
-        } else {
-            self.close_in_memory(w, c);
-            self.run_in_memory(None, w, c);
-        }
-    }
-
-    /// Run and Stop share one place. A press meant for Stop, or the second half
-    /// of a double click on it, can come just after the run ended by itself.
-    fn stop_was_just_here(&self, c: &Context<Self>) -> bool {
-        self.in_memory
-            .as_ref()
-            .and_then(|panel| panel.active.as_ref()?.ended)
-            .is_some_and(|ended| {
-                c.background_executor().now().duration_since(ended) < RUN_AFTER_STOP
-            })
+        self.start_in_memory(w, c);
     }
 
     fn toolbar_can_expand_dock(&self) -> bool {
@@ -795,7 +714,7 @@ impl Studio {
             return None;
         }
         let active = panel.active.as_ref()?;
-        if active.report.is_some() || active.disconnected {
+        if active.disconnected {
             return None;
         }
         let event = active.latest()?;
@@ -915,22 +834,12 @@ impl Studio {
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
-        self.ended_run()?.terminal_mark(node)
+        self.results_summary()?.terminal_mark(node)
     }
 
     /// The branch that a condition took in the run that is over.
     pub(super) fn run_taken_branch(&self, node: &Id) -> Option<lensweft_editor::Branch> {
-        self.ended_run()?.taken(node)
-    }
-
-    fn ended_run(&self) -> Option<&run_summary::Summary> {
-        let panel = self.in_memory.as_ref()?;
-        if !panel.current(self) {
-            return None;
-        }
-        let active = panel.active.as_ref()?;
-        active.report.as_ref()?;
-        active.summary.as_ref()
+        self.results_summary()?.taken(node)
     }
 
     pub(super) fn run_observation_mark(&self, node: &Id) -> Option<NodeObservationMark> {
@@ -939,7 +848,7 @@ impl Studio {
             return None;
         }
         let active = panel.active.as_ref()?;
-        if active.report.is_some() || active.disconnected {
+        if active.disconnected {
             return None;
         }
         let observed = active.latest()?;
@@ -1060,8 +969,6 @@ impl Studio {
             launch,
             stop: c.focus_handle().tab_stop(true),
             back,
-            controls: run_results::Controls::new(c),
-            tools: tools::Tools::new(c),
             setup_scroll: ScrollHandle::new(),
             setup_history_focus: c.focus_handle().tab_stop(true),
             dock_toggle: c.focus_handle().tab_stop(true),
@@ -1069,7 +976,6 @@ impl Studio {
             reveal_observation: c.focus_handle().tab_stop(true),
             observe: c.focus_handle().tab_stop(true),
             observing: false,
-            run_again: c.focus_handle().tab_stop(true),
             collapsed: false,
             forced_compact: !Panel::can_expand(w),
             dock_return: None,
@@ -1087,10 +993,7 @@ impl Studio {
             active: None,
         });
         let focus = if !Panel::can_expand(w) {
-            self.in_memory
-                .as_ref()
-                .expect("new Run visit")
-                .compact_back()
+            self.in_memory.as_ref().expect("new Run visit").back.clone()
         } else {
             focused
         };
@@ -1139,32 +1042,6 @@ impl Studio {
         }
     }
 
-    /// Retire this exact report, then open a fresh visit of the current draft.
-    /// Prior input values are never carried over: a run that needs inputs stops
-    /// at its setup, any other starts from the new visit's own launch control.
-    fn invoke_run_again(
-        &mut self,
-        identity: RunIdentity,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !painted.is_rendered(w)
-            || !self.in_memory.as_ref().is_some_and(|panel| {
-                panel.current(self)
-                    && &panel.run_again == painted
-                    && panel.active.as_ref().is_some_and(|active| {
-                        active.identity == identity && active.report.is_some()
-                    })
-            })
-        {
-            return;
-        }
-        self.close_in_memory(w, c);
-        self.run_in_memory(None, w, c);
-    }
-
     fn invoke_in_memory_action(
         &mut self,
         painted: &FocusHandle,
@@ -1179,9 +1056,7 @@ impl Studio {
                     && if stopping {
                         &panel.stop == painted
                             && panel.active.as_ref().is_some_and(|active| {
-                                active.report.is_none()
-                                    && !active.requested_stop
-                                    && !active.disconnected
+                                !active.requested_stop && !active.disconnected
                             })
                     } else {
                         &panel.launch == painted
@@ -1199,19 +1074,16 @@ impl Studio {
         }
     }
 
-    /// Whether a view tab may close this visit: never while work is running.
-    pub(super) fn can_leave_results(&self) -> bool {
+    /// Whether a view tab or Home may close this visit: never while work runs.
+    pub(super) fn can_leave_run(&self) -> bool {
         self.in_memory.as_ref().is_some_and(|panel| {
-            panel.current(self)
-                && panel
-                    .active
-                    .as_ref()
-                    .is_none_or(|active| active.report.is_some() || active.disconnected)
+            let active = panel.active.as_ref();
+            panel.current(self) && active.is_none_or(|active| active.disconnected)
         })
     }
 
-    pub(super) fn leave_results(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if w.is_window_active() && self.can_leave_results() {
+    pub(super) fn leave_run(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if w.is_window_active() && self.can_leave_run() {
             self.close_in_memory(w, c);
         }
     }
@@ -1219,101 +1091,21 @@ impl Studio {
     fn invoke_in_memory_back(
         &mut self,
         painted: &FocusHandle,
-        results: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
         let valid = w.is_window_active()
             && painted.is_rendered(w)
-            && self.in_memory.as_ref().is_some_and(|panel| {
-                panel.current(self)
-                    && if results {
-                        &panel.controls.back == painted
-                            && panel
-                                .active
-                                .as_ref()
-                                .is_some_and(|active| active.report.is_some())
-                    } else {
-                        &panel.back == painted
-                            && panel
-                                .active
-                                .as_ref()
-                                .is_none_or(|active| active.report.is_none())
-                    }
-            });
+            && self
+                .in_memory
+                .as_ref()
+                .is_some_and(|panel| panel.current(self) && &panel.back == painted);
         if valid {
             self.close_in_memory(w, c);
         }
     }
 
-    fn invoke_in_memory_tab(
-        &mut self,
-        identity: RunIdentity,
-        tab: run_results::NativeTab,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !painted.is_rendered(w)
-            || !self.in_memory.as_ref().is_some_and(|panel| {
-                panel.current(self)
-                    && panel.controls.tab_focus(tab) == painted
-                    && panel.active.as_ref().is_some_and(|active| {
-                        active.identity == identity && active.report.is_some()
-                    })
-            })
-        {
-            return;
-        }
-        let panel = self
-            .in_memory
-            .as_mut()
-            .expect("validated exact report visit");
-        panel.controls.select_tab(tab);
-        w.focus(painted, c);
-        c.notify();
-    }
-
-    /// Open, turn or close a page of this exact report. Reads nothing new:
-    /// the values were already published to this visit. A stopped run has no
-    /// output left to open, only its log and its step trace.
-    fn invoke_in_memory_page(
-        &mut self,
-        identity: RunIdentity,
-        step: run_results::PageStep,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !painted.is_rendered(w)
-            || !self
-                .in_memory
-                .as_ref()
-                .is_some_and(|panel| panel.current(self) && !panel.compact(w))
-        {
-            return;
-        }
-        let Some(panel) = self.in_memory.as_mut() else {
-            return;
-        };
-        let Some(report) = panel
-            .active
-            .as_ref()
-            .filter(|active| active.identity == identity)
-            .and_then(|active| active.report.as_ref())
-        else {
-            return;
-        };
-        if let Some(focus) = panel.controls.turn(step, painted, report) {
-            w.focus(&focus, c);
-            c.notify();
-        }
-    }
-
-    /// Callers prove the painted control first: the setup's own Run, or Run
-    /// again on the report this visit just replaced.
+    /// Callers prove the painted control first: the setup's own Run.
     fn start_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(mut panel) = self.in_memory.take() else {
             return;
@@ -1430,7 +1222,6 @@ impl Studio {
         panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
-        panel.tools.reset();
         panel.active = Some(Active {
             visit,
             receipt: receipt.clone(),
@@ -1449,12 +1240,11 @@ impl Studio {
             sent_inputs,
             entry: entry.listed(self.run_log.as_ref()),
             direct,
-            summary: None,
             requested_stop: false,
             disconnected: false,
-            report: None,
-            ended: None,
+            started: c.background_executor().now(),
         });
+        self.results = None;
         let stop = panel.stop.clone();
         #[cfg(test)]
         let hold_terminal_delivery = panel.hold_terminal_delivery.clone();
@@ -1570,7 +1360,6 @@ impl Studio {
         let Some(mut panel) = self.in_memory.take() else {
             return false;
         };
-        let compact = panel.compact(w);
         let Some(active) = panel.active.as_mut() else {
             self.in_memory = Some(panel);
             return false;
@@ -1600,7 +1389,7 @@ impl Studio {
             active.waiting = waiting;
             changed = true;
         }
-        if let Some(mut finished) = completed
+        if let Some(finished) = completed
             && finished.workflow_id == active.workflow
             && finished.revision == active.revision
             && finished.generation == generation.get()
@@ -1618,36 +1407,28 @@ impl Studio {
             active
                 .entry
                 .finish(self.document.editable(), &finished, self.locale);
-            // A Stop request cannot be followed by newly presented results.
-            // The log says what the run did until then, so it stays.
-            if active.requested_stop {
-                finished.outputs.clear();
-            }
-            active.summary = self
-                .document
-                .editable()
-                .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
-            panel.controls.offer_values(&finished, c);
-            active.report = Some(Arc::new(finished));
-            active.ended = Some(c.background_executor().now());
-            w.focus(
-                if compact {
-                    &panel.controls.back
-                } else {
-                    &panel.controls.reading
-                },
-                c,
-            );
-            changed = true;
+            let now = c.background_executor().now();
+            let ended = results::Ended {
+                identity: active.identity,
+                report: finished,
+                stopped: active.requested_stop,
+                sent_inputs: std::mem::take(&mut active.sent_inputs),
+                took: now.duration_since(active.started),
+                direct: active.direct,
+                pin: panel.pin,
+            };
+            // The visit is over. What it gave no longer holds the workbench.
+            self.show_ended_run(ended, w, c);
+            return false;
         }
-        if disconnected && active.report.is_none() {
+        if disconnected {
             active.disconnected = true;
             active.entry.lost();
             active.sent_inputs.clear();
             w.focus(&panel.back, c);
             changed = true;
         }
-        let keep_polling = active.report.is_none() && !active.disconnected;
+        let keep_polling = !active.disconnected;
         self.in_memory = Some(panel);
         if changed {
             c.notify();
@@ -1711,7 +1492,7 @@ impl Studio {
             if !panel.collapsed {
                 panel.dock_return = w.focused(c);
             }
-            w.focus(&panel.compact_back(), c);
+            w.focus(&panel.back.clone(), c);
         } else if !panel.collapsed {
             let toggle = panel.dock_toggle.clone();
             let candidate = panel.dock_return.take();
@@ -1761,9 +1542,10 @@ impl Studio {
             .execution_status(self)
             .expect("current compact Run visit");
         let status = phase.label(l);
-        let stoppable = panel.active.as_ref().is_some_and(|active| {
-            active.report.is_none() && !active.requested_stop && !active.disconnected
-        });
+        let stoppable = panel
+            .active
+            .as_ref()
+            .is_some_and(|active| !active.requested_stop && !active.disconnected);
         let can_expand = !panel.forced_compact;
         let expand = panel.dock_toggle.clone();
         let key_expand = expand.clone();
@@ -1771,10 +1553,9 @@ impl Studio {
         let stop = panel.stop.clone();
         let key_stop = stop.clone();
         let click_stop = stop.clone();
-        let back = panel.compact_back();
+        let back = panel.back.clone();
         let key_back = back.clone();
         let click_back = back.clone();
-        let results = panel.report_ready();
         let order = can_expand
             .then_some(expand.clone())
             .into_iter()
@@ -1804,7 +1585,7 @@ impl Studio {
                     && !e.is_held
                     && e.keystroke.key == "escape"
                 {
-                    s.invoke_in_memory_back(&key_back, results, w, c);
+                    s.invoke_in_memory_back(&key_back, w, c);
                 } else if e.keystroke.modifiers == Modifiers::default()
                     && !e.is_held
                     && matches!(e.keystroke.key.as_str(), "enter" | "space")
@@ -1814,7 +1595,7 @@ impl Studio {
                     } else if stoppable && key_stop.is_focused(w) {
                         s.invoke_in_memory_action(&key_stop, true, w, c);
                     } else if key_back.is_focused(w) {
-                        s.invoke_in_memory_back(&key_back, results, w, c);
+                        s.invoke_in_memory_back(&key_back, w, c);
                     } else {
                         return;
                     }
@@ -1896,131 +1677,11 @@ impl Studio {
                     .aria_label(back_label)
                     .px_2()
                     .child(back_label)
-                    .on_click(c.listener(move |s, _, w, c| {
-                        s.invoke_in_memory_back(&click_back, results, w, c)
-                    })),
+                    .on_click(
+                        c.listener(move |s, _, w, c| s.invoke_in_memory_back(&click_back, w, c)),
+                    ),
             );
         (line.into_any_element(), order)
-    }
-
-    fn run_summary_reveal_bounds(&self, node: &Id, w: &Window) -> Option<Bounds<Pixels>> {
-        let viewport = self.scroll.bounds();
-        if viewport.size.width <= px(0.) || viewport.size.height <= px(0.) {
-            return None;
-        }
-        self.canvas_controls
-            .borrow()
-            .get(&format!("node-{}", node.as_str()))
-            .filter(|control| {
-                control.drawn && control.node.as_ref() == Some(node) && control.focus.is_rendered(w)
-            })
-            .map(|control| control.bounds.get())
-            .filter(|b| b.size.width > px(0.) && b.size.height > px(0.))
-    }
-
-    fn invoke_run_summary_reveal(
-        &mut self,
-        identity: RunIdentity,
-        node: &Id,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !painted.is_rendered(w)
-            || !self.in_memory.as_ref().is_some_and(|p| {
-                p.current(self)
-                    && !p.compact(w)
-                    && p.controls.section == run_results::NativeTab::Summary
-                    && p.active.as_ref().is_some_and(|active| {
-                        active.identity == identity
-                            && active.report.is_some()
-                            && active.summary.as_ref().is_some_and(|s| {
-                                s.steps
-                                    .iter()
-                                    .any(|step| &step.id == node && &step.focus == painted)
-                            })
-                    })
-            })
-        {
-            return;
-        }
-        self.reveal_reported_step(node, painted, w, c);
-    }
-
-    /// The caller has checked the run visit and the painted control.
-    fn reveal_reported_step(
-        &mut self,
-        node: &Id,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        let Some(bounds) = self.run_summary_reveal_bounds(node, w) else {
-            return;
-        };
-        // Same existing authored Designer scroll route, no selection, edit,
-        // Run call, focus transfer to locked authoring controls, or zoom reset.
-        self.reveal(bounds, w);
-        self.in_memory
-            .as_mut()
-            .unwrap()
-            .active
-            .as_mut()
-            .unwrap()
-            .summary
-            .as_mut()
-            .unwrap()
-            .revealed = Some(node.clone());
-        w.focus(painted, c);
-        c.notify();
-    }
-
-    fn run_dock_theme_probe(_c: &App, _upper: bool) -> Option<AnyElement> {
-        #[cfg(test)]
-        if let Some(probe) = _c.try_global::<RunDockThemeProbe>() {
-            let slot = if _upper {
-                probe.upper.clone()
-            } else {
-                probe.dock.clone()
-            };
-            return Some(
-                gpui::canvas(
-                    move |_, window, _| {
-                        slot.set(Some(window.text_style().color));
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size(px(1.))
-                .into_any_element(),
-            );
-        }
-        None
-    }
-
-    // A blocked click above the dock deliberately returns to the current
-    // report. Preventing the mouse default alone can leave focus on a valid
-    // collapse/tab control, in which case the keyboard fallback never runs.
-    fn recover_terminal_scrim_focus(
-        &self,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        let Some(panel) = self.in_memory.as_ref().filter(|p| {
-            p.current(self) && p.dock_toggle == *painted && p.report_ready() && !p.compact(w)
-        }) else {
-            return;
-        };
-        if let Some(target) = [&panel.controls.reading, &panel.controls.back]
-            .into_iter()
-            .find(|focus| focus.is_rendered(w))
-        {
-            w.focus(target, c);
-        }
     }
 
     fn in_memory_dock_host(
@@ -2032,17 +1693,7 @@ impl Studio {
         navigation: DockNavigation,
         setup_scroll: Option<(ScrollHandle, usize)>,
     ) -> AnyElement {
-        let DockNavigation {
-            mut order,
-            mut additional_focus,
-            rows,
-            placed,
-        } = navigation;
-        let tools_shown = panel.tools_shown(window);
-        if tools_shown {
-            order.insert(0, panel.tools.focus().clone());
-            additional_focus.extend_from_slice(panel.tools.all());
-        }
+        let DockNavigation { mut order, rows } = navigation;
         let theme = self.theme();
         let l = self.locale;
         let height = f32::from(window_frame::screen_size(window).height);
@@ -2053,34 +1704,6 @@ impl Studio {
         let toggle = panel.dock_toggle.clone();
         let key_toggle = toggle.clone();
         let expected_collapsed = panel.collapsed;
-        let summary_nav = panel
-            .active
-            .as_ref()
-            .and_then(|active| Some((active, active.summary.as_ref()?, active.report.as_ref()?)))
-            .filter(|_| {
-                panel.controls.section == run_results::NativeTab::Summary
-                    && !panel.controls.reading_output()
-                    && panel.tool(window) == tools::Tool::Run
-            })
-            .map(|(active, summary, report)| {
-                (
-                    run_results::native_summary_outer_slot(
-                        report,
-                        if active.requested_stop {
-                            StopProgress::Requested
-                        } else {
-                            StopProgress::Unrequested
-                        },
-                    ),
-                    panel.controls.scroll.clone(),
-                    summary.scroll.clone(),
-                    summary
-                        .steps
-                        .iter()
-                        .map(|step| step.focus.clone())
-                        .collect::<Vec<_>>(),
-                )
-            });
         let click_toggle = toggle.clone();
         // Compact head wraps status and metadata into distinct measured rows.
         let narrow_head = f32::from(window_frame::screen_size(window).width) < 620.;
@@ -2088,22 +1711,9 @@ impl Studio {
             .execution_status(self)
             .expect("current Run dock visit");
         let phase_label = phase.label(l);
-        // The sentence points at the report, so it stays with the report.
-        let detail = phase
-            .detail(l)
-            .filter(|_| panel.tool(window) == tools::Tool::Run)
-            // A run can succeed without results; then there is nothing below.
-            .filter(|_| {
-                !matches!(phase, ExecutionStatus::Succeeded)
-                    || panel
-                        .active
-                        .as_ref()
-                        .and_then(|active| active.report.as_ref())
-                        .is_some_and(|report| !report.outputs.is_empty())
-            });
+        let detail = phase.detail(l);
         // Not part of the live status: it would be read out every second.
         let time_left = panel.time_left(self);
-        let terminal = panel.report_ready();
         let meta = if let Some(active) = &panel.active {
             format!(
                 "{} #{} · {} {}",
@@ -2119,16 +1729,8 @@ impl Studio {
             ))
             .to_owned()
         };
-        let again = panel
-            .active
-            .as_ref()
-            .filter(|_| terminal && !compact)
-            .map(|active| (active.identity, panel.run_again.clone(), active.direct));
         if !compact {
             order.insert(0, toggle.clone());
-            if let Some((_, focus, _)) = &again {
-                order.insert(1, focus.clone());
-            }
         }
         if self.toolbar_stop_available() {
             order.push(self.runtime_run_trigger.clone());
@@ -2226,29 +1828,17 @@ impl Studio {
             self.designer(draft, &shell, theme, c).into_any_element()
         };
         let scrim = |id| {
-            let painted = panel.dock_toggle.clone();
-            let painted_right = painted.clone();
+            let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
+                w.prevent_default();
+                c.stop_propagation();
+            };
             div()
                 .id(id)
                 .absolute()
                 .inset_0()
                 .occlude()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    c.listener(move |s, _, w, c| {
-                        s.recover_terminal_scrim_focus(&painted, w, c);
-                        w.prevent_default();
-                        c.stop_propagation();
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    c.listener(move |s, _, w, c| {
-                        s.recover_terminal_scrim_focus(&painted_right, w, c);
-                        w.prevent_default();
-                        c.stop_propagation();
-                    }),
-                )
+                .on_mouse_down(MouseButton::Left, still)
+                .on_mouse_down(MouseButton::Right, still)
         };
 
         let dock = div()
@@ -2257,7 +1847,6 @@ impl Studio {
             .role(Role::Group)
             .aria_label(l.label(Msg::Source("Run", "Chạy")))
             .relative()
-            .children(Self::run_dock_theme_probe(c, false))
             .flex()
             .flex_col()
             .flex_none()
@@ -2269,9 +1858,6 @@ impl Studio {
             })
             .when(!centred || shell.layout.focus, |dock| {
                 dock.border_t_1().border_color(rgb(theme.border))
-            })
-            .when(tools_shown, |dock| {
-                dock.children(self.run_tool_strip(panel, theme, c))
             })
             .when(!compact, |dock| {
                 let meta_view = |value: String| {
@@ -2286,15 +1872,10 @@ impl Studio {
                         .text_color(rgb(theme.muted))
                         .child(value)
                 };
-                let status_selector = if terminal {
-                    "run-results-status"
-                } else {
-                    "runtime-v1-phase"
-                };
                 let status = div()
                     .id("run-dock-head-status")
                     .when_some(detail, |status, detail| status.aria_description(detail))
-                    .debug_selector(move || status_selector.into())
+                    .debug_selector(|| "runtime-v1-phase".into())
                     .role(Role::Status)
                     .aria_label(phase_label)
                     .flex()
@@ -2342,41 +1923,6 @@ impl Studio {
                     .on_click(c.listener(move |s, _, w, c| {
                         s.toggle_in_memory_dock(&click_toggle, false, w, c)
                     }));
-                let run_again =
-                    again.map(|(identity, focus, direct)| {
-                        let label = if direct {
-                            l.label(Msg::Source("Run again", "Chạy lại"))
-                        } else {
-                            l.label(Msg::Source("Run again…", "Chạy lại…"))
-                        };
-                        let click = focus.clone();
-                        let key = focus.clone();
-                        button(theme, (ElementId::from(&focus), "run-dock-again"))
-                            .debug_selector(|| "run-dock-again".into())
-                            .track_focus(&focus)
-                            .aria_label(label)
-                            .tooltip(super::commands::tip(theme, label))
-                            .h(px(28.))
-                            .px_2()
-                            .border_color(rgb(theme.control_outline))
-                            .child(Icon::Start.glyph(theme.accent))
-                            .when(!narrow_head, |control| control.child(label))
-                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(c.listener(move |s, _, w, c| {
-                                s.invoke_run_again(identity, &click, w, c)
-                            }))
-                            .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                                if e.keystroke.modifiers == Modifiers::default()
-                                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                                {
-                                    if !e.is_held {
-                                        s.invoke_run_again(identity, &key, w, c);
-                                    }
-                                    w.prevent_default();
-                                    c.stop_propagation();
-                                }
-                            }))
-                    });
                 let head = div()
                     .id("run-dock-head")
                     .debug_selector(|| "run-dock-head".into())
@@ -2400,7 +1946,6 @@ impl Studio {
                             .when(!narrow_head, |row| {
                                 row.child(meta_view(meta.clone()).flex_none())
                             })
-                            .children(run_again)
                             .child(collapse),
                     )
                     .when(narrow_head, |header| header.child(meta_view(meta)));
@@ -2494,47 +2039,18 @@ impl Studio {
                     {
                         scroll.scroll_to_item(index - 1);
                     }
-                    if let Some((slot, outer, inner, steps)) = &summary_nav
-                        && let Some(index) = steps.iter().position(|step| step == focus)
-                    {
-                        outer.scroll_to_item(*slot);
-                        inner.scroll_to_item(index);
-                    }
                     if let Some((scroll, rows)) = &rows
                         && let Some((index, _)) = rows.iter().find(|(_, row)| row == focus)
                     {
                         scroll.scroll_to_item(*index);
                     }
-                    if let Some((scroll, places)) = &placed
-                        && let Some(place) = places.iter().find(|place| &place.focus == focus)
-                    {
-                        place.reveal(scroll, w);
-                    }
                     w.focus(focus, c);
                     w.prevent_default();
                     c.stop_propagation();
-                } else if current.is_none()
-                    && !additional_focus.iter().any(|focus| focus.is_focused(w))
-                {
-                    // Recover focus after a blocked authoring click/key to the
-                    // current terminal report, not its incidental first Tab
-                    // destination (the dock collapse control).
-                    let recovery = s
-                        .in_memory
-                        .as_ref()
-                        .filter(|p| {
-                            p.current(s)
-                                && p.dock_toggle == key_toggle
-                                && p.report_ready()
-                                && !p.compact(w)
-                        })
-                        .and_then(|p| {
-                            [&p.controls.reading, &p.controls.back]
-                                .into_iter()
-                                .find(|target| active.iter().any(|(_, focus)| focus == target))
-                        })
-                        .unwrap_or(active[0].1);
-                    w.focus(recovery, c);
+                } else if current.is_none() {
+                    // A key that belongs to the locked workbench brings the
+                    // keyboard back to the dock.
+                    w.focus(active[0].1, c);
                     w.prevent_default();
                     c.stop_propagation();
                 }
@@ -2542,6 +2058,15 @@ impl Studio {
             .child(
                 div()
                     .id("runtime-v1-run-designer")
+                    // Stop has its key wherever the keyboard is during a run.
+                    .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
+                        let key = &e.keystroke;
+                        let stops = key.key == "f5" && key.modifiers == Modifiers::shift();
+                        if stops && !e.is_held && w.is_window_active() {
+                            s.stop_in_memory(w, c);
+                            c.stop_propagation();
+                        }
+                    }))
                     .debug_selector(|| "runtime-v1-run-designer".into())
                     .relative()
                     .flex()
@@ -2549,7 +2074,6 @@ impl Studio {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .children(Self::run_dock_theme_probe(c, true))
                     .child(
                         div()
                             .relative()
@@ -2569,18 +2093,8 @@ impl Studio {
                                     .flex_1()
                                     .min_h_0()
                                     .min_w_0()
-                                    .id(if shared && terminal {
-                                        "runtime-terminal-shared-workbench"
-                                    } else {
-                                        "runtime-live-designer-aperture"
-                                    })
-                                    .debug_selector(move || {
-                                        if shared && terminal {
-                                            "runtime-terminal-shared-workbench".into()
-                                        } else {
-                                            "runtime-live-designer-aperture".into()
-                                        }
-                                    })
+                                    .id("runtime-live-designer-aperture")
+                                    .debug_selector(|| "runtime-live-designer-aperture".into())
                                     .child(designer)
                                     .child(scrim("runtime-v1-readonly-designer-scrim"))
                                     // Above the scrim: the only live surface.
@@ -2623,166 +2137,6 @@ impl Studio {
                 panel,
                 content,
                 DockNavigation::new(order),
-                None,
-            );
-        }
-        if let Some((content, navigation)) = self.run_tool_view(panel, window, c) {
-            return self.in_memory_dock_host(window, c, panel, content, navigation, None);
-        }
-        if let Some(active) = &panel.active
-            && let Some(report) = &active.report
-        {
-            let owner = c.entity().downgrade();
-            let painted_back = panel.controls.back.clone();
-            let reading = panel.controls.reading.clone();
-            let back = panel.controls.back.clone();
-            let tab = panel.controls.tab_focus(panel.controls.section).clone();
-            let all_tabs = panel.controls.sections.clone();
-            let placed = panel.controls.placed();
-            let tab_owner = c.entity().downgrade();
-            let report_identity = active.identity;
-            let reading_output = panel.controls.reading_output();
-            let page_owner = c.entity().downgrade();
-            let summary = active.summary.as_ref().filter(|_| {
-                !reading_output && panel.controls.section == run_results::NativeTab::Summary
-            });
-            let summary_focus: Vec<_> = summary
-                .into_iter()
-                .flat_map(|summary| summary.steps.iter())
-                .filter(|step| self.run_summary_reveal_bounds(&step.id, window).is_some())
-                .map(|step| step.focus.clone())
-                .collect();
-            let summary_view = summary.map(|summary| {
-                (
-                    summary.view(self, report_identity, window, c),
-                    summary_focus.clone(),
-                )
-            });
-            let export = panel
-                .controls
-                .export_page()
-                .filter(|_| !active.requested_stop && panel.current(self))
-                .map(|page| {
-                    let owner = c.entity().downgrade();
-                    let report = Arc::clone(report);
-                    result_export::Toolbar {
-                        busy: self.result_export.active.is_some(),
-                        feedback: self
-                            .result_export
-                            .feedback_for((report_identity, page.output)),
-                        on_action: Rc::new(move |action, painted, w, c| {
-                            let _ = owner.update(c, |s, c| {
-                                if !w.is_window_active()
-                                    || !painted.is_rendered(w)
-                                    || !s.in_memory.as_ref().is_some_and(|panel| {
-                                        panel.current(s)
-                                            && !panel.compact(w)
-                                            && panel.controls.export_page().as_ref() == Some(&page)
-                                            && panel.active.as_ref().is_some_and(|active| {
-                                                !active.requested_stop
-                                                    && active.report.as_ref().is_some_and(
-                                                        |current| Arc::ptr_eq(current, &report),
-                                                    )
-                                            })
-                                    })
-                                {
-                                    return;
-                                }
-                                let Value::Table(table) = &report.outputs[page.output].1 else {
-                                    return;
-                                };
-                                match action {
-                                    result_export::Action::Save => {
-                                        let source = (report_identity, page.output);
-                                        s.save_result(Arc::clone(&report), source, w, c)
-                                    }
-                                    result_export::Action::Cancel => s.cancel_result_save(c),
-                                    result_export::Action::Copy => {
-                                        s.copy_result_page(table, &page, report_identity, c)
-                                    }
-                                }
-                            });
-                        }),
-                    }
-                });
-            let report_view = run_results::render_native_report(
-                run_results::NativeReport {
-                    identity: active.identity,
-                    report,
-                    stop: if active.requested_stop {
-                        StopProgress::Requested
-                    } else {
-                        StopProgress::Unrequested
-                    },
-                    outputs_visible: !active.requested_stop && panel.pin.matches(self),
-                    log_visible: panel.pin.matches(self),
-                    sent_inputs: &active.sent_inputs,
-                    inputs_visible: !active.requested_stop
-                        && !active.disconnected
-                        && panel.pin.matches(self),
-                    history: run_results::RunHistory::current(
-                        &self.in_memory_history,
-                        &self.document_session,
-                    ),
-                    variables: self
-                        .document
-                        .editable()
-                        .expect("current run draft")
-                        .document()
-                        .variables(),
-                    titles: active
-                        .summary
-                        .as_ref()
-                        .map(run_summary::Summary::titles)
-                        .unwrap_or_default(),
-                    loop_failure: active
-                        .summary
-                        .as_ref()
-                        .and_then(|summary| summary.loop_failure(report, l)),
-                    inline_back: f32::from(window_frame::screen_size(window).width) >= 620.,
-                    export,
-                    on_page: Rc::new(move |step, painted, w, c| {
-                        let _ = page_owner.update(c, |s, c| {
-                            s.invoke_in_memory_page(report_identity, step, painted, w, c)
-                        });
-                    }),
-                },
-                &panel.controls,
-                (l, theme),
-                summary_view,
-                f32::from(window_frame::screen_size(window).width) > 1100.,
-                move |w, c| {
-                    let _ =
-                        owner.update(c, |s, c| s.invoke_in_memory_back(&painted_back, true, w, c));
-                },
-                move |section, painted, w, c| {
-                    let _ = tab_owner.update(c, |s, c| {
-                        s.invoke_in_memory_tab(report_identity, section, painted, w, c)
-                    });
-                },
-            );
-            return self.in_memory_dock_host(
-                window,
-                c,
-                panel,
-                report_view.into_any_element(),
-                DockNavigation {
-                    order: if reading_output {
-                        panel.controls.reader_order()
-                    } else {
-                        vec![tab, reading]
-                            .into_iter()
-                            .chain(summary_focus)
-                            .chain(placed.iter().map(|place| place.focus.clone()))
-                            .collect()
-                    }
-                    .into_iter()
-                    .chain(Some(back))
-                    .collect(),
-                    additional_focus: all_tabs.to_vec(),
-                    rows: None,
-                    placed: Some((panel.controls.scroll.clone(), placed)),
-                },
                 None,
             );
         }
@@ -2891,7 +2245,7 @@ impl Studio {
                     && !e.is_held
                     && e.keystroke.key == "escape"
                 {
-                    s.invoke_in_memory_back(&key_back, false, w, c);
+                    s.invoke_in_memory_back(&key_back, w, c);
                 } else if enabled
                     && action_focus.is_focused(w)
                     && e.keystroke.modifiers == Modifiers::default()
@@ -2904,7 +2258,7 @@ impl Studio {
                     && !e.is_held
                     && matches!(e.keystroke.key.as_str(), "enter" | "space")
                 {
-                    s.invoke_in_memory_back(&key_back, false, w, c);
+                    s.invoke_in_memory_back(&key_back, w, c);
                 } else if !(stopping
                     && e.keystroke.modifiers == Modifiers::default()
                     && run_results::scroll_reading(&live_scroll, &e.keystroke.key, w))
@@ -3093,7 +2447,7 @@ impl Studio {
                             .px_3()
                             .child(msg("Back", "Quay lại"))
                             .on_click(c.listener(move |s, _, w, c| {
-                                s.invoke_in_memory_back(&click_back, false, w, c)
+                                s.invoke_in_memory_back(&click_back, w, c)
                             })),
                     )
                     .when(enabled, |bar| {
@@ -3142,17 +2496,6 @@ impl Studio {
     }
 }
 
-#[cfg(test)]
-struct RunDockThemeProbe {
-    upper: Rc<std::cell::Cell<Option<gpui::Hsla>>>,
-    dock: Rc<std::cell::Cell<Option<gpui::Hsla>>>,
-    expected: std::cell::Cell<gpui::Hsla>,
-    dark: std::cell::Cell<bool>,
-    counts: std::cell::Cell<[usize; 2]>,
-}
-#[cfg(test)]
-impl gpui::Global for RunDockThemeProbe {}
-
 #[cfg(all(test, debug_assertions, target_os = "linux"))]
 mod tests {
     use super::*;
@@ -3162,6 +2505,7 @@ mod tests {
         workflow::WorkflowDraft,
     };
 
+    include!("in_memory_run_reader_test.rs");
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
     include!("loop_run_test.rs");
@@ -3170,7 +2514,6 @@ mod tests {
     include!("review7_run_test.rs");
     include!("review_l1_run_test.rs");
     include!("log_and_wait_run_test.rs");
-    include!("in_memory_run_reader_test.rs");
     include!("result_export_mounted_test.rs");
     include!("review10_export_mounted_test.rs");
     include!("in_memory_run_observer_test.rs");
@@ -3182,11 +2525,28 @@ mod tests {
         studio.update_in(test, |s, w, c| s.open_in_memory(None, w, c));
     }
 
+    /// Until the report of the run is on screen.
+    fn finish_run(test: &mut VisualTestContext) {
+        for _ in 0..40 {
+            test.executor().advance_clock(Duration::from_millis(20));
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+            if test.debug_bounds("run-results-status").is_some() {
+                return;
+            }
+        }
+        panic!("the run did not finish");
+    }
+
     #[gpui::test]
     fn r4_live_observed_reveal_preserves_selection_zoom_and_rejects_retired_event(
         app: &mut TestAppContext,
     ) {
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -3404,7 +2764,7 @@ mod tests {
             for _ in 0..12 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
-                if test.debug_bounds("run-results-reading").is_some() {
+                if test.debug_bounds("run-results-status").is_some() {
                     break;
                 }
             }
@@ -3427,6 +2787,7 @@ mod tests {
     ) {
         use run_summary::TerminalMark as Mark;
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -3534,24 +2895,16 @@ mod tests {
             for _ in 0..16 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
-                if test.debug_bounds("run-results-reading").is_some() {
+                if test.debug_bounds("run-results-status").is_some() {
                     break;
                 }
             }
-            let layout = test.debug_bounds("run-summary-layout").unwrap();
-            if fail {
-                let diagnostic = test.debug_bounds("run-results-diagnostic").unwrap();
-                assert!(diagnostic.bottom() <= layout.top());
-                assert!(test.debug_bounds("run-results-success-receipt").is_none());
-            } else {
-                let receipt = test.debug_bounds("run-results-success-receipt").unwrap();
-                assert!(layout.bottom() <= receipt.top());
-                assert!(test.debug_bounds("run-results-diagnostic").is_none());
-            }
+            // A failed run opens on its reason, the others on a result.
+            assert_eq!(test.debug_bounds("run-results-failed-step").is_some(), fail);
+            assert_eq!(test.debug_bounds("result-value").is_some(), !fail);
             studio.read_with(test, |s, _| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                let report = active.report.as_ref().unwrap();
-                let summary = active.summary.as_ref().unwrap();
+                let report = s.last_report().unwrap();
+                let summary = s.results_summary().unwrap();
                 assert_eq!(
                     report.terminal,
                     if fail {
@@ -3657,159 +3010,46 @@ mod tests {
                 }
             });
             if fail {
-                // Canvas keys on a tool tab edit nothing.
-                for tool in [
-                    "run-dock-tool-run",
-                    "run-dock-tool-data-lens",
-                    "run-dock-tool-problems",
-                ] {
-                    let at = test.debug_bounds(tool).unwrap().center();
-                    test.simulate_click(at, Modifiers::default());
+                // The reason leads to its step, in view and selected.
+                let show_step = test.debug_bounds("run-results-show-step").unwrap();
+                assert!(show_step.size.height >= px(24.));
+                test.simulate_click(show_step.center(), Modifiers::default());
+                for _ in 0..3 {
                     draw(test);
-                    for key in ["delete", "alt-down", "a"] {
-                        test.simulate_keystrokes(key);
-                        draw(test);
-                        test.update(|_, c| {
-                            let s = studio.read(c);
-                            assert!(s.in_memory.is_some() && s.picker.is_none(), "{tool} {key}");
-                            assert_eq!(snapshot(s, c), before, "{tool} {key}");
-                        });
-                    }
+                    test.update(|w, c| w.simulate_next_frame(c));
                 }
-                // The failed step's problem leads to its card and edits nothing.
-                let tool = test.debug_bounds("run-dock-tool-problems").unwrap();
-                test.simulate_click(tool.center(), Modifiers::default());
                 draw(test);
-                assert!(test.debug_bounds("run-problem-0").unwrap().size.height >= px(24.));
-                let shown = |s: &Studio| {
-                    let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                    active.summary.as_ref().unwrap().revealed.clone()
-                };
-                assert!(studio.read_with(test, |s, _| shown(s)).is_none());
-                test.simulate_keystrokes("tab tab enter");
-                draw(test);
-                test.update(|w, c| {
-                    let s = studio.read(c);
-                    assert_eq!(shown(s), Some(id("last")));
-                    let card = s.run_summary_reveal_bounds(&id("last"), w).unwrap();
+                studio.read_with(test, |s, _| {
+                    let draft = s.document.editable().unwrap();
+                    assert_eq!(draft.selected, Some(id("last")));
+                    assert_eq!(draft.workflow_bytes(), before.0);
+                    let card = s.canvas_controls.borrow()["node-last"].bounds.get();
                     assert!(card.intersects(&s.scroll.bounds()));
-                    let ax = w.debug_a11y_tree_json().unwrap();
-                    assert!(ax.contains("Hiện trong trình thiết kế"));
-                    assert_eq!(snapshot(s, c), before);
                 });
-                // A control from another run is refused.
-                studio.update_in(test, |s, w, c| {
-                    let panel = s.in_memory.as_mut().unwrap();
-                    let active = panel.active.as_mut().unwrap();
-                    active.summary.as_mut().unwrap().revealed = None;
-                    let mut other = active.identity;
-                    other.run = other.run.checked_add(1).unwrap();
-                    s.reveal_run_problem(other, 0, &id("last"), w, c);
-                    assert!(shown(s).is_none());
-                });
-                let row = test.debug_bounds("run-problem-0").unwrap();
-                test.simulate_click(row.center(), Modifiers::default());
-                draw(test);
-                assert_eq!(studio.read_with(test, |s, _| shown(s)), Some(id("last")));
-                test.simulate_keystrokes("escape");
-                draw(test);
             }
-            let debug = test.debug_bounds("run-dock-debugger").unwrap().center();
-            test.simulate_click(debug, Modifiers::default());
+            let open = test.debug_bounds("results-open").unwrap();
+            test.simulate_click(open.center(), Modifiers::default());
             draw(test);
-            assert!(
-                test.debug_bounds("run-debug-unavailable-controls")
-                    .is_some()
-            );
-            assert!(test.debug_bounds("run-trace-event-1").is_some());
-            if !fail {
-                assert!(test.debug_bounds("run-trace-event-9").is_some());
+            let steps = test.debug_bounds("results-tab-steps").unwrap();
+            test.simulate_click(steps.center(), Modifiers::default());
+            draw(test);
+            for step in ["first", "last", "never", "after"] {
+                let row = format!("run-summary-step-{step}").leak();
+                let row = test.debug_bounds(row).unwrap();
+                assert!(row.size.height >= px(24.), "{step}");
             }
-            for selector in [
-                "run-debug-pause",
-                "run-debug-step-over",
-                "run-debug-step-into",
-                "run-debug-step-out",
-                "run-debug-run-to-cursor",
-            ] {
-                let bounds = test.debug_bounds(selector).unwrap();
-                assert!(bounds.size.height >= px(24.));
-            }
-            test.update(|w, c| {
-                let ax = w.debug_a11y_tree_json().unwrap();
-                assert!(ax.contains(locale.label(Msg::Source(
-                    "Not available in this version",
-                    "Chưa có ở phiên bản này"
-                ))));
-                assert_eq!(snapshot(studio.read(c), c), before);
-            });
-            test.simulate_keystrokes("tab end");
-            draw(test);
-            test.update(|w, c| {
-                let panel = studio.read(c).in_memory.as_ref().unwrap();
-                assert!(panel.controls.reading.is_focused(w));
-                assert!(panel.controls.scroll.offset().y < px(0.));
-            });
-            let debug_offset = studio.read_with(test, |s, _| {
-                s.in_memory.as_ref().unwrap().controls.scroll.offset()
-            });
-            let identity = studio.read_with(test, |s, _| {
-                s.in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .identity
-            });
-            let hist = test.debug_bounds("run-dock-history").unwrap().center();
-            test.simulate_click(hist, Modifiers::default());
-            draw(test);
-            assert!(
-                test.debug_bounds("run-debug-unavailable-controls")
-                    .is_none()
-            );
-            if !fail {
-                assert!(test.debug_bounds("run-trace-event-1").is_none());
-                assert!(test.debug_bounds("run-trace-event-2").is_some());
-                assert!(test.debug_bounds("run-trace-event-9").is_some());
-            }
-            test.update(|w, c| {
-                let panel = studio.read(c).in_memory.as_ref().unwrap();
-                assert_eq!(panel.controls.scroll.offset().y, px(0.));
-                assert!(
-                    panel
-                        .controls
-                        .tab_focus(run_results::NativeTab::History)
-                        .is_focused(w)
-                );
-            });
-            let debug = test.debug_bounds("run-dock-debugger").unwrap().center();
-            test.simulate_click(debug, Modifiers::default());
-            draw(test);
-            test.update(|w, c| {
-                let panel = studio.read(c).in_memory.as_ref().unwrap();
-                assert_eq!(panel.active.as_ref().unwrap().identity, identity);
-                assert_eq!(panel.controls.scroll.offset(), debug_offset);
-                assert!(
-                    panel
-                        .controls
-                        .tab_focus(run_results::NativeTab::Debugger)
-                        .is_focused(w)
-                );
-            });
-            test.simulate_keystrokes("tab pageup");
-            draw(test);
-            test.update(|w, c| {
-                let panel = studio.read(c).in_memory.as_ref().unwrap();
-                assert!(panel.controls.reading.is_focused(w));
-                assert!(panel.controls.scroll.offset().y > debug_offset.y);
-            });
+            // Escape goes back. The marks stay while the workflow is the same.
             test.simulate_keystrokes("escape");
+            draw(test);
+            assert!(test.debug_bounds("results-page").is_none());
+            assert!(test.debug_bounds("r4-run-terminal-mark-first").is_some());
+            studio.update_in(test, |s, w, c| {
+                s.document.editable_mut().unwrap().selected = Some(id("after"));
+                s.execute(palette::Command::Duplicate, w, c);
+            });
             draw(test);
             assert!(test.debug_bounds("r4-run-terminal-mark-first").is_none());
             assert!(studio.read_with(test, |s, _| s.run_terminal_mark(&id("last")).is_none()));
-            assert_eq!(studio.read_with(test, snapshot), before);
         }
     }
 
@@ -3836,38 +3076,10 @@ mod tests {
     }
     #[gpui::test]
     fn r4_toolbar_status_reopens_exact_collapsed_run_visit(app: &mut TestAppContext) {
-        runtime_dock_journey(app, false, false, false, true, false);
+        runtime_dock_journey(app, true, false, false, true, false);
     }
     #[gpui::test]
-    fn r4_native_run_dock_inherits_actual_light_dark_studio_text_and_measured_height(
-        app: &mut TestAppContext,
-    ) {
-        app.update(|c| {
-            c.set_global(RunDockThemeProbe {
-                upper: Rc::new(std::cell::Cell::new(None)),
-                dock: Rc::new(std::cell::Cell::new(None)),
-                expected: std::cell::Cell::new(rgb(Theme::LIGHT.ink).into()),
-                dark: std::cell::Cell::new(false),
-                counts: std::cell::Cell::new([0, 0]),
-            })
-        });
-        // Existing real editor-authored workflow, held real terminal delivery,
-        // active Stop/terminal/reopened visits and compact result phases. The
-        // new assertions read actual mounted inherited text style.
-        runtime_dock_journey(app, true, false, false, false, false);
-        app.update(|c| {
-            let counts = c.global::<RunDockThemeProbe>().counts.get();
-            assert!(
-                counts[0] >= 3 && counts[1] >= 3,
-                "both actual mounted palettes were observed"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn r4_terminal_workbench_reuses_actual_panels_and_return_retires_values_before_edit(
-        app: &mut TestAppContext,
-    ) {
+    fn the_workbench_is_free_after_a_run_and_the_results_stay(app: &mut TestAppContext) {
         runtime_dock_journey(app, false, false, false, false, true);
     }
 
@@ -3877,9 +3089,10 @@ mod tests {
         marks: bool,
         toolbar_stop: bool,
         chip: bool,
-        terminal_host: bool,
+        editing: bool,
     ) {
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -3896,46 +3109,11 @@ mod tests {
         let draw = |test: &mut VisualTestContext| {
             test.run_until_parked();
             test.update(|w, c| {
-                if let Some(probe) = c.try_global::<RunDockThemeProbe>() {
-                    probe.upper.set(None);
-                    probe.dock.set(None);
-                }
                 w.refresh();
                 w.draw(c).clear(c);
-                if let Some(probe) = c.try_global::<RunDockThemeProbe>()
-                    && (probe.upper.get().is_some() || probe.dock.get().is_some())
-                {
-                    assert_eq!(
-                        probe.upper.get(),
-                        Some(probe.expected.get()),
-                        "mounted upper Designer must inherit canonical text ink"
-                    );
-                    assert_eq!(
-                        probe.dock.get(),
-                        Some(probe.expected.get()),
-                        "mounted Run dock must inherit canonical text ink"
-                    );
-                    let mut counts = probe.counts.get();
-                    counts[usize::from(probe.dark.get())] += 1;
-                    probe.counts.set(counts);
-                }
             });
         };
         for locale in [Locale::En, Locale::Vi] {
-            app.update(|c| {
-                if let Some(probe) = c.try_global::<RunDockThemeProbe>() {
-                    let dark = locale == Locale::Vi;
-                    probe.dark.set(dark);
-                    probe.expected.set(
-                        rgb(if dark {
-                            Theme::DARK.ink
-                        } else {
-                            Theme::LIGHT.ink
-                        })
-                        .into(),
-                    );
-                }
-            });
             let (studio, test) =
                 app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
             test.simulate_resize(if locale == Locale::En {
@@ -4138,6 +3316,52 @@ mod tests {
                         )
                     });
                 }
+                if chip {
+                    // Collapsed, the run keeps one line and its place on the bar.
+                    let visit = |s: &Studio, _: &App| {
+                        let panel = s.in_memory.as_ref().unwrap();
+                        (panel.active.as_ref().unwrap().identity, panel.collapsed)
+                    };
+                    let (identity, _) = studio.read_with(test, visit);
+                    test.simulate_keystrokes("ctrl-j");
+                    draw(test);
+                    let line = test.debug_bounds("runtime-v1-compact-line").unwrap();
+                    assert!(line.size.height > px(0.) && line.size.height <= px(44.));
+                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
+                    assert_eq!(dock.size.height, px(44.));
+                    assert!(test.debug_bounds("run-dock-expand").is_some());
+                    assert_eq!(studio.read_with(test, visit), (identity, true));
+                    let chip = studio
+                        .read_with(test, |s, _| s.in_memory.as_ref().unwrap().dock_chip.clone());
+                    let hit = test
+                        .debug_bounds("designer-runtime-open")
+                        .expect("actual collapsed Run status chip");
+                    let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+                    assert!(bar.contains(&hit.center()));
+                    let wide = locale == Locale::En;
+                    assert_eq!(hit.size.width, px(if wide { 176. } else { 36. }));
+                    let caption = "designer-runtime-caption";
+                    assert_eq!(test.debug_bounds(caption).is_some(), wide);
+                    if wide {
+                        test.simulate_click(hit.center(), Modifiers::default());
+                    } else {
+                        test.update(|w, c| w.focus(&chip, c));
+                        test.simulate_keystrokes("enter");
+                    }
+                    draw(test);
+                    assert!(test.debug_bounds("designer-runtime-open").is_none());
+                    let status = test.debug_bounds("designer-runtime-status").unwrap();
+                    assert_eq!(status.size.width, px(if wide { 176. } else { 36. }));
+                    assert_eq!(studio.read_with(test, visit), (identity, false));
+                    // The smallest window keeps the line and a way to Stop.
+                    test.simulate_resize(size(px(352.), px(260.)));
+                    draw(test);
+                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
+                    assert_eq!(dock.size.height, px(44.));
+                    assert!(test.debug_bounds("run-dock-expand").is_none());
+                    test.simulate_resize(size(px(1024.), px(768.)));
+                    draw(test);
+                }
                 let old_stop = studio.read_with(test, |s, _| {
                     let p = s.in_memory.as_ref().unwrap();
                     (p.active.as_ref().unwrap().identity, p.stop.clone())
@@ -4189,22 +3413,13 @@ mod tests {
                     Some(ExecutionStatus::Stopping)
                 );
                 hold.set(false);
-                for _ in 0..12 {
-                    test.executor().advance_clock(Duration::from_millis(20));
-                    draw(test);
-                    if test.debug_bounds("run-results-reading").is_some() {
-                        break;
-                    }
-                }
-                assert_eq!(
-                    studio.read_with(test, |s, _| s
-                        .in_memory
-                        .as_ref()
-                        .unwrap()
-                        .execution_status(s)),
-                    Some(ExecutionStatus::Withheld)
-                );
-                assert!(test.debug_bounds("designer-runtime-status").is_some());
+                finish_run(test);
+                studio.read_with(test, |s, _| {
+                    assert!(s.in_memory.is_none());
+                    // It ended before Stop was heard, so nothing of it is shown.
+                    assert!(s.last_report().unwrap().outputs.is_empty());
+                });
+                assert!(test.debug_bounds("designer-runtime-status").is_none());
                 assert!(test.debug_bounds("runtime-v1-run").is_some());
                 if marks {
                     assert!(
@@ -4221,11 +3436,12 @@ mod tests {
                 );
                 test.update(|w, _| {
                     let ax = w.debug_a11y_tree_json().unwrap();
-                    assert!(ax.contains(ExecutionStatus::Withheld.label(locale)));
+                    assert!(ax.contains(ExecutionStatus::Stopped.label(locale)));
                 });
                 assert_eq!(studio.read_with(test, snapshot), before);
                 test.simulate_keystrokes("shift-f5 escape");
                 draw(test);
+                assert!(test.debug_bounds("results-sheet").is_none());
                 assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
                 open_run_setup(&studio, test);
                 draw(test);
@@ -4238,46 +3454,25 @@ mod tests {
             }
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
-            for _ in 0..10 {
-                test.executor().advance_clock(Duration::from_millis(20));
+            finish_run(test);
+            for output in ["trimmed_label", "normalized_label"] {
+                let row = format!("run-results-output-{output}").leak();
+                let row = test.debug_bounds(row).unwrap().center();
+                test.simulate_click(row, Modifiers::default());
                 draw(test);
-                if test
-                    .debug_bounds("run-results-output-normalized_label")
-                    .is_some()
-                {
-                    break;
-                }
+                let text = if output == "trimmed_label" {
+                    "Đơn/2026/08"
+                } else {
+                    "Đơn-2026-08"
+                };
+                assert!(test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text)));
             }
-            assert!(
-                test.debug_bounds("run-results-output-trimmed_label")
-                    .is_some()
-            );
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_some()
-            );
             test.update(|w, c| {
                 let ax = w.debug_a11y_tree_json().unwrap();
-                assert!(ax.contains("Đơn-2026-08") && ax.contains("Đơn/2026/08"));
                 let s = studio.read(c);
-                let report = s
-                    .in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .report
-                    .as_ref()
-                    .unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
-                if shortcut {
-                    assert_eq!(
-                        s.in_memory.as_ref().unwrap().execution_status(s),
-                        Some(ExecutionStatus::Succeeded)
-                    );
-                    assert!(ax.contains(ExecutionStatus::Succeeded.label(locale)));
-                }
+                assert!(ax.contains(ExecutionStatus::Succeeded.label(locale)));
                 assert_eq!(
                     report
                         .events
@@ -4294,103 +3489,39 @@ mod tests {
                 assert!(s.test_panel.is_none() && s.debugger.is_none());
                 assert_eq!(snapshot(s, c), before);
             });
-            if terminal_host {
-                let upper = test.debug_bounds("runtime-v1-run-designer").unwrap();
-                let actual_body = test
-                    .debug_bounds("runtime-terminal-shared-workbench")
-                    .expect("normal editor_body actually hosted above terminal dock");
-                let bar = test
-                    .debug_bounds("studio-document-titlebar")
-                    .expect("the one bar above the workbench");
-                let properties = test
-                    .debug_bounds("toggle-properties")
-                    .expect("incumbent Properties panel or edge");
-                let actions = test
-                    .debug_bounds("toggle-actions")
-                    .expect("incumbent Actions panel or edge");
-                let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
-                assert!(
-                    upper.contains(&actual_body.center())
-                        && upper.contains(&bar.center())
-                        && bar.bottom() <= actual_body.top()
-                );
-                assert!(
-                    actual_body.contains(&properties.center())
-                        && actual_body.contains(&actions.center())
-                );
-                let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
-                assert!(canvas.bottom() <= dock.top());
-                if locale == Locale::En {
-                    // R4: a wide dock belongs to the centre column. Both side
-                    // panels keep their full height beside it.
-                    assert_eq!(dock.left(), canvas.left());
-                    assert_eq!(dock.right(), canvas.right());
-                    assert!(dock.right() <= properties.left() + properties.size.width);
-                } else {
-                    assert!(dock.size.width <= px(1024.));
-                }
-                let ready_generation = studio.read_with(test, |s, _| {
-                    s.in_memory
-                        .as_ref()
-                        .unwrap()
-                        .active
-                        .as_ref()
-                        .unwrap()
-                        .identity
-                        .run
-                        .get()
-                });
-                assert_eq!(ready_generation, 1);
-                // The normal body is real, but no command may edit while the
-                // current report owns raw values and the exact RunVisit.
-                test.simulate_click(properties.center(), Default::default());
-                test.simulate_keystrokes("ctrl-z a");
-                draw(test);
-                assert_eq!(studio.read_with(test, snapshot), before);
-                studio.read_with(test, |s, _| {
-                    assert!(s.in_memory.is_some() && s.picker.is_none() && s.property.is_none())
-                });
-                test.update(|w, _| {
-                    let ax = w.debug_a11y_tree_json().unwrap();
-                    assert!(ax.contains(
-                        locale.label(Msg::Source("Return to editing", "Quay lại chỉnh sửa"))
-                    ));
-                });
-                let back = test
-                    .debug_bounds("run-results-back")
-                    .expect("actual Return to editing");
-                // One way back: the toolbar offers no second button for it.
-                assert!(test.debug_bounds("runtime-v1-toolbar-return").is_none());
-                assert!(test.debug_bounds("runtime-v1-run").is_some());
-                assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
-                let retired_back = studio.read_with(test, |s, _| {
-                    s.in_memory.as_ref().unwrap().controls.back.clone()
-                });
-                test.simulate_click(back.center(), Default::default());
-                draw(test);
-                assert!(
-                    test.debug_bounds("runtime-terminal-shared-workbench")
-                        .is_none()
-                );
-                assert!(
-                    test.debug_bounds("run-results-output-normalized_label")
-                        .is_none()
-                );
-                assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
-                // Only after the current raw Panel has been retired does
-                // the incumbent normal Studio command run the actual Undo.
+            // The report lies over the lower part of the flowchart, between the
+            // side panels, and the bar offers Run again.
+            let sheet = test.debug_bounds("results-sheet").expect("the sheet");
+            let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+            let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
+            assert!(bar.bottom() <= canvas.top() && canvas.bottom() <= sheet.top());
+            assert_eq!(
+                (sheet.left(), sheet.right()),
+                (canvas.left(), canvas.right())
+            );
+            assert!(test.debug_bounds("runtime-v1-run-dock").is_none());
+            assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
+            assert!(test.debug_bounds("runtime-v1-run").is_some());
+            if editing {
+                // The workbench is free: one Undo is one Undo, and the results
+                // stay and say that they are from before it.
+                assert!(test.debug_bounds("toggle-properties").is_some());
+                assert!(test.debug_bounds("toggle-actions").is_some());
+                assert!(test.debug_bounds("run-results-old").is_none());
                 test.simulate_keystrokes("ctrl-z");
                 draw(test);
                 studio.read_with(test, |s, _| {
                     let d = s.document.editable().unwrap();
                     assert_eq!(d.document().body().len(), 1);
                     assert_ne!(d.workflow_bytes(), before.0);
-                    assert!(s.in_memory.is_none());
+                    assert!(s.last_report().is_some());
                     assert!(
                         run_results::RunHistory::current(&s.in_memory_history, &s.document_session)
                             .is_some()
                     );
                 });
+                assert!(test.debug_bounds("results-sheet").is_some());
+                assert!(test.debug_bounds("run-results-old").is_some());
                 open_run_setup(&studio, test);
                 draw(test);
                 assert!(test.debug_bounds("run-session-history").is_some());
@@ -4402,430 +3533,73 @@ mod tests {
                 test.update(|w, _| {
                     assert!(!w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
                 });
-                studio.update_in(test, |s, w, c| {
-                    s.invoke_in_memory_back(&retired_back, true, w, c);
-                    assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
-                });
                 test.simulate_keystrokes("escape");
                 draw(test);
                 continue;
             }
-            // Problems and Data Lens stand beside the report and change nothing.
-            let tool = test
-                .debug_bounds("run-dock-tool-problems")
-                .expect("terminal Run tools");
-            test.simulate_click(tool.center(), Modifiers::default());
-            draw(test);
-            assert!(test.debug_bounds("run-tool-reading").is_some());
-            assert!(test.debug_bounds("run-problem-0").is_none());
-            assert!(test.debug_bounds("run-results-reading").is_none());
-            assert!(test.debug_bounds("run-tool-back").is_some());
-            test.simulate_keystrokes("right");
-            draw(test);
-            // The selected Trim step binds one declared output.
-            assert!(test.debug_bounds("run-lens-0").is_some());
-            test.update(|w, c| {
-                let tree = w.debug_a11y_tree_json().unwrap();
-                assert!(tree.contains("trimmed_label"));
-                assert!(!tree.contains("Đơn-2026-08") && !tree.contains("Đơn/2026/08 "));
-                assert_eq!(snapshot(studio.read(c), c), before);
-            });
-            test.simulate_keystrokes("escape");
-            draw(test);
-            assert!(test.debug_bounds("run-tool-reading").is_none());
-            assert!(test.debug_bounds("run-results-reading").is_some());
-            studio.update_in(test, |s, w, c| {
-                let reading = s.in_memory.as_ref().unwrap().controls.reading.clone();
-                w.focus(&reading, c);
-            });
-            draw(test);
-            // Actual terminal step states are per authored ID, not inferred
-            // from ordinal or output. Explicitly reveal the second node
-            // using the native Summary focus row without changing the draft.
-            let step = test
-                .debug_bounds("run-summary-step-replace_order")
-                .expect("actual exact Summary row");
-            assert!(step.size.height > px(0.));
-            test.simulate_keystrokes("tab tab enter");
-            draw(test);
-            test.update(|w, c| {
-                let s = studio.read(c);
-                let summary = s
-                    .in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .summary
-                    .as_ref()
-                    .unwrap();
-                assert_eq!(summary.revealed.as_ref(), Some(&id("replace_order")));
-                let row = summary
-                    .steps
-                    .iter()
-                    .find(|step| step.id == id("replace_order"))
-                    .unwrap();
-                assert!(row.focus.is_focused(w));
-                let bounds = s
-                    .run_summary_reveal_bounds(&id("replace_order"), w)
-                    .unwrap();
-                assert!(bounds.intersects(&s.scroll.bounds()));
-                assert!(w.debug_a11y_tree_json().unwrap().contains("replace_order"));
-                assert_eq!(snapshot(s, c), before);
-            });
-            test.simulate_keystrokes("shift-tab shift-tab");
-            draw(test);
-            // The same actual report drives tab-specific views; actions
-            // cannot re-run or publish on tab activation. Traverse using the
-            // native roving tab stop and pointer controls.
-            test.simulate_keystrokes("shift-tab right");
-            draw(test);
-            test.update(|w, c| {
-                let p = studio.read(c).in_memory.as_ref().unwrap();
-                assert_eq!(p.controls.section, run_results::NativeTab::Values);
-                assert!(
-                    p.controls
-                        .tab_focus(run_results::NativeTab::Values)
-                        .is_focused(w)
-                );
-            });
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_some()
-            );
-            assert!(test.debug_bounds("run-results-native-history").is_none());
-            test.simulate_keystrokes("right");
-            draw(test);
-            test.update(|w, c| {
-                let p = studio.read(c).in_memory.as_ref().unwrap();
-                assert_eq!(p.controls.section, run_results::NativeTab::Debugger);
-                assert!(
-                    p.controls
-                        .tab_focus(run_results::NativeTab::Debugger)
-                        .is_focused(w)
-                );
-            });
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
-            );
-            assert!(test.debug_bounds("run-results-native-history").is_some());
-            test.update(|w, _| {
-                assert!(w.debug_a11y_tree_json().unwrap().contains("replace_order"))
-            });
-            let history = test.debug_bounds("run-dock-history").unwrap().center();
-            test.simulate_click(history, Modifiers::default());
-            draw(test);
-            assert_eq!(
-                studio.read_with(test, |s, _| s.in_memory.as_ref().unwrap().controls.section),
-                run_results::NativeTab::History
-            );
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
-            );
-            assert!(test.debug_bounds("run-results-native-history").is_some());
-            let (old_report_identity, old_report_tab) = studio.read_with(test, |s, _| {
-                let p = s.in_memory.as_ref().unwrap();
-                (
-                    p.active.as_ref().unwrap().identity,
-                    p.controls
-                        .tab_focus(run_results::NativeTab::History)
-                        .clone(),
-                )
-            });
-            test.simulate_keystrokes("home tab");
-            draw(test);
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_some()
-            );
-            assert_eq!(studio.read_with(test, snapshot), before);
-            test.simulate_keystrokes("ctrl-j");
-            draw(test);
-            let line = test
-                .debug_bounds("runtime-v1-compact-line")
-                .expect("explicit collapsed Run status line");
-            assert!(line.size.height > px(0.) && line.size.height <= px(44.));
-            assert_eq!(
-                test.debug_bounds("runtime-v1-run-dock")
-                    .unwrap()
-                    .size
-                    .height,
-                px(44.)
-            );
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
-            );
-            assert!(test.debug_bounds("run-dock-expand").is_some());
-            studio.read_with(test, |s, _| {
-                assert_eq!(
-                    s.in_memory
-                        .as_ref()
-                        .unwrap()
-                        .active
-                        .as_ref()
-                        .unwrap()
-                        .identity,
-                    old_report_identity
-                );
-                assert!(s.in_memory.as_ref().unwrap().collapsed);
-            });
-            let old_chip =
-                studio.read_with(test, |s, _| s.in_memory.as_ref().unwrap().dock_chip.clone());
-            if chip {
-                let hit = test
-                    .debug_bounds("designer-runtime-open")
-                    .expect("actual collapsed Run status chip");
-                assert!(
-                    test.debug_bounds("studio-document-titlebar")
-                        .unwrap()
-                        .contains(&hit.center())
-                );
-                assert_eq!(
-                    hit.size.width,
-                    px(if locale == Locale::En { 176. } else { 36. })
-                );
-                assert_eq!(
-                    test.debug_bounds("designer-runtime-caption").is_some(),
-                    locale == Locale::En
-                );
-                test.update(|w, _| {
-                    assert!(
-                        w.debug_a11y_tree_json()
-                            .unwrap()
-                            .contains(ExecutionStatus::Succeeded.label(locale))
-                    );
-                });
-                if locale == Locale::En {
-                    test.simulate_click(hit.center(), Modifiers::default());
-                } else {
-                    test.simulate_keystrokes("tab tab");
-                    draw(test);
-                    test.update(|w, _| assert!(old_chip.is_focused(w) && old_chip.is_rendered(w)));
-                    test.simulate_keystrokes("enter");
-                }
-            } else {
-                test.simulate_keystrokes("ctrl-j");
-            }
-            draw(test);
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_some()
-            );
-            if chip {
-                assert!(test.debug_bounds("designer-runtime-open").is_none());
-                let status = test.debug_bounds("designer-runtime-status").unwrap();
-                assert_eq!(
-                    status.size.width,
-                    px(if locale == Locale::En { 176. } else { 36. })
-                );
-                assert_eq!(
-                    test.debug_bounds("designer-runtime-caption").is_some(),
-                    locale == Locale::En
-                );
-                test.update(|w, _| {
-                    assert!(
-                        w.debug_a11y_tree_json()
-                            .unwrap()
-                            .contains(ExecutionStatus::Succeeded.label(locale))
-                    );
-                });
-                studio.read_with(test, |s, _| {
-                    let p = s.in_memory.as_ref().unwrap();
-                    assert!(!p.collapsed);
-                    assert_eq!(p.active.as_ref().unwrap().identity, old_report_identity);
-                    assert_eq!(p.controls.section, run_results::NativeTab::Summary);
-                });
-            }
-            test.simulate_resize(size(px(352.), px(260.)));
-            draw(test);
-            assert_eq!(
-                test.debug_bounds("runtime-v1-run-dock")
-                    .unwrap()
-                    .size
-                    .height,
-                px(44.)
-            );
-            assert!(test.debug_bounds("run-dock-expand").is_none());
-            assert!(test.debug_bounds("run-dock-back").is_some());
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
-            );
-            test.simulate_resize(size(px(640.), px(430.)));
-            draw(test);
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_some()
-            );
-            assert_eq!(studio.read_with(test, snapshot), before);
-            // R4 W1-3: the actual terminal report is now a lower native
-            // sibling of the authored Designer, not a centered result modal.
+            // Every size has the report in reach. A low window gives it all of
+            // its room, a high one a part.
             for (width, height) in [(1280., 720.), (640., 430.), (352., 320.)] {
                 test.simulate_resize(size(px(width), px(height)));
                 draw(test);
-                let designer = test
-                    .debug_bounds("runtime-v1-run-designer")
-                    .expect("real Designer above terminal Run dock");
-                let dock = test
-                    .debug_bounds("runtime-v1-run-dock")
-                    .expect("actual native Run dock");
-                let reading = test.debug_bounds("run-results-reading").unwrap();
-                let summary_layout = test.debug_bounds("run-summary-layout").unwrap();
-                let step_group = test.debug_bounds("run-summary-steps").unwrap();
-                let output_group = test.debug_bounds("run-results-native-outputs").unwrap();
-                let first_step = test.debug_bounds("run-summary-step-trim_order").unwrap();
-                let receipt = test.debug_bounds("run-results-success-receipt").unwrap();
-                assert!(test.debug_bounds("run-results-diagnostic").is_none());
-                assert!(summary_layout.bottom() <= receipt.top());
-                assert!(first_step.top() < receipt.top());
-                // The 220px compact VI/EN dock must expose an actual first
-                // authored step, not only the already-successful preflight.
-                if width == 640. {
-                    assert!(first_step.intersects(&reading));
+                let low = height < 640.;
+                assert_eq!(test.debug_bounds("results-sheet").is_none(), low);
+                if low {
+                    let tab = test.debug_bounds("designer-canvas-results").unwrap();
+                    assert!(tab.right() <= px(width));
+                    test.simulate_click(tab.center(), Modifiers::default());
+                    draw(test);
+                    let page = test.debug_bounds("results-page").expect("the view");
+                    assert!(page.right() <= px(width) && page.bottom() <= px(height));
                 }
+                let viewer = test.debug_bounds("result-viewer").unwrap();
+                assert!(viewer.right() <= px(width) && viewer.bottom() <= px(height));
+                assert!(viewer.size.height > px(0.) && viewer.size.width > px(0.));
                 assert!(
-                    summary_layout.left() >= reading.left()
-                        && summary_layout.right() <= reading.right()
-                );
-                if width > 1100. {
-                    assert!(step_group.right() <= output_group.left());
-                    assert_eq!(step_group.top(), output_group.top());
-                } else {
-                    assert!(step_group.bottom() <= output_group.top());
-                    assert_eq!(step_group.left(), output_group.left());
-                }
-                assert!(test.debug_bounds("run-results-native-history").is_none());
-                let tabs = test.debug_bounds("run-dock-tabs").unwrap();
-                let back = test.debug_bounds("run-results-back").unwrap();
-                let head = test.debug_bounds("run-dock-head").unwrap();
-                let primary = test.debug_bounds("run-dock-head-primary").unwrap();
-                let status = test.debug_bounds("run-results-status").unwrap();
-                let meta = test.debug_bounds("run-dock-head-meta").unwrap();
-                let collapse = test.debug_bounds("run-dock-collapse").unwrap();
-                assert!(head.top() >= dock.top() && head.bottom() <= tabs.top());
-                assert!(
-                    status.left() >= dock.left()
-                        && collapse.right() <= dock.right()
-                        && status.right() <= collapse.left()
-                );
-                if width < 620. {
-                    assert!(
-                        meta.top() >= primary.bottom() && meta.bottom() <= head.bottom(),
-                        "compact head must actually place metadata on second row"
-                    );
-                } else {
-                    assert!(
-                        meta.intersects(&primary)
-                            && status.right() <= meta.left()
-                            && meta.right() <= collapse.left()
-                    );
-                }
-                assert!(collapse.size.height >= px(24.) && back.size.height >= px(24.));
-                assert!(
-                    tabs.top() >= dock.top()
-                        && tabs.bottom() <= reading.top()
-                        && tabs.right() <= dock.right()
-                );
-                for selector in [
-                    "run-dock-summary",
-                    "run-dock-values",
-                    "run-dock-debugger",
-                    "run-dock-history",
-                ] {
-                    let tab = test.debug_bounds(selector).unwrap();
-                    assert!(
-                        tab.left() >= dock.left()
-                            && tab.right() <= dock.right()
-                            && tab.bottom() <= reading.top()
-                    );
-                }
-                let canvas = studio.read_with(test, |s, _| s.scroll.bounds());
-                assert!(designer.size.height > px(0.) && canvas.bottom() <= dock.top());
-                if dock.size.width == px(width) {
-                    assert!(designer.bottom() <= dock.top());
-                } else {
-                    assert_eq!(dock.left(), canvas.left());
-                    assert_eq!(dock.right(), canvas.right());
-                }
-                assert!(dock.bottom() <= px(height) && dock.right() <= px(width));
-                let expected = (height * 0.36_f32)
-                    .clamp(220., 340.)
-                    .min((height - 72.).max(0.));
-                assert!(
-                    (f32::from(dock.size.height) - expected).abs() <= 1.,
-                    "actual default dock uses R4 36% / 220–340px target"
-                );
-                assert!(
-                    reading.size.height > px(0.)
-                        && !reading.intersects(&back)
-                        && dock.contains(&back.center())
-                        && back.bottom() <= dock.bottom()
+                    test.debug_bounds("run-results-output-normalized_label")
+                        .is_some()
                 );
                 assert_eq!(studio.read_with(test, snapshot), before);
-                // Attempt an edit/undo through the locked upper view.
-                // Starting on actual rendered Collapse ensures this catches
-                // recovery even when the previous focus is valid in Tab order.
-                test.update(|w, c| {
-                    let s = studio.read(c);
-                    let collapse = s.in_memory.as_ref().unwrap().dock_toggle.clone();
-                    assert!(collapse.is_rendered(w));
-                    w.focus(&collapse, c);
-                });
-                test.simulate_click(designer.center(), Modifiers::default());
-                draw(test);
-                test.update(|w, c| {
-                    let panel = studio.read(c).in_memory.as_ref().unwrap();
-                    assert!(
-                        panel.controls.reading.is_rendered(w)
-                            && panel.controls.reading.is_focused(w)
-                            || panel.controls.back.is_rendered(w)
-                                && panel.controls.back.is_focused(w)
-                    );
-                });
-                test.simulate_keystrokes("ctrl-z a delete");
-                draw(test);
-                assert_eq!(studio.read_with(test, snapshot), before);
-                test.update(|w, c| {
-                    let s = studio.read(c);
-                    let panel = s.in_memory.as_ref().unwrap();
-                    assert!(
-                        panel.controls.reading.is_rendered(w)
-                            && panel.controls.reading.is_focused(w)
-                            || panel.controls.back.is_rendered(w)
-                                && panel.controls.back.is_focused(w)
-                    );
-                    assert!(s.picker.is_none() && s.property.is_none());
-                });
+                if low {
+                    test.simulate_keystrokes("escape");
+                    draw(test);
+                    assert!(test.debug_bounds("results-page").is_none());
+                }
             }
-            test.simulate_keystrokes("escape");
+            test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
-            );
-            assert!(
-                test.debug_bounds("run-results-output-trimmed_label")
-                    .is_none()
-            );
-            assert!(test.debug_bounds("run-results-reading").is_none());
-            assert_eq!(studio.read_with(test, snapshot), before);
+            // The steps of the run, and the same step in the workflow.
+            let open = test.debug_bounds("designer-canvas-results").unwrap();
+            test.simulate_click(open.center(), Modifiers::default());
+            draw(test);
+            let steps = test.debug_bounds("results-tab-steps").unwrap();
+            test.simulate_click(steps.center(), Modifiers::default());
+            draw(test);
+            let step = test.debug_bounds("run-summary-step-replace_order").unwrap();
+            test.simulate_click(step.center(), Modifiers::default());
+            draw(test);
+            let show = test.debug_bounds("run-step-show").unwrap();
+            test.simulate_click(show.center(), Modifiers::default());
+            draw(test);
+            studio.read_with(test, |s, _| {
+                let d = s.document.editable().unwrap();
+                assert_eq!(d.selected, Some(id("replace_order")));
+                assert_eq!(d.workflow_bytes(), before.0);
+                assert!(!s.results_open);
+            });
+            studio.update(test, |s, _| {
+                s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
+            });
+            // Run setup knows the run before, not what it gave.
             open_run_setup(&studio, test);
             draw(test);
             assert!(test.debug_bounds("run-session-history").is_some());
-            // TestApp debug selectors are &'static. Resolve only actual
-            // generations of this exact authored fixture (the optional
-            // held-Stop precursor is attempt 1), not a guessed selector.
-            assert_eq!(old_report_identity.run.get(), if shortcut { 2 } else { 1 });
-            let old_history_selector = if shortcut {
-                "run-history-attempt-2"
-            } else {
-                "run-history-attempt-1"
-            };
-            assert!(test.debug_bounds(old_history_selector).is_some());
+            // The run that was stopped above is the first.
+            let last = if shortcut { 2 } else { 1 };
+            assert_eq!(studio.read_with(test, |s, _| s.in_memory_generation), last);
+            let attempt =
+                |number: u64| -> &'static str { format!("run-history-attempt-{number}").leak() };
+            assert!(test.debug_bounds(attempt(last)).is_some());
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
                     .is_none()
@@ -4833,136 +3607,71 @@ mod tests {
             test.simulate_keystrokes("shift-tab pagedown");
             draw(test);
             test.update(|w, c| {
-                assert!(
-                    studio
-                        .read(c)
-                        .in_memory
-                        .as_ref()
-                        .unwrap()
-                        .setup_history_focus
-                        .is_focused(w)
-                )
+                let panel = studio.read(c).in_memory.as_ref().unwrap();
+                assert!(panel.setup_history_focus.is_focused(w));
             });
             test.simulate_keystrokes("tab");
             draw(test);
             studio.update_in(test, |s, w, c| {
                 s.invoke_in_memory_action(&old_launch, false, w, c);
-                s.invoke_in_memory_back(&old_back, false, w, c);
-                if chip {
-                    s.activate_run_status_chip(&old_chip, w, c);
-                    assert!(!s.in_memory.as_ref().unwrap().collapsed);
-                }
-                s.invoke_in_memory_tab(
-                    old_report_identity,
-                    run_results::NativeTab::History,
-                    &old_report_tab,
-                    w,
-                    c,
-                );
-                assert_eq!(
-                    s.in_memory.as_ref().unwrap().controls.section,
-                    run_results::NativeTab::Summary
-                );
-                assert!(
-                    s.in_memory
-                        .as_ref()
-                        .is_some_and(|panel| panel.active.is_none())
-                );
+                s.invoke_in_memory_back(&old_back, w, c);
+                assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
             });
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
-            for _ in 0..10 {
-                test.executor().advance_clock(Duration::from_millis(20));
-                draw(test);
-                if test.debug_bounds("run-results-reading").is_some() {
-                    break;
-                }
-            }
-            let fresh = studio.read_with(test, |s, _| {
-                s.in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .identity
-            });
-            assert!(fresh.run > old_report_identity.run);
-            let history = test.debug_bounds("run-dock-history").unwrap().center();
-            test.simulate_click(history, Modifiers::default());
+            finish_run(test);
+            let open = test.debug_bounds("results-open").unwrap();
+            test.simulate_click(open.center(), Modifiers::default());
             draw(test);
-            assert_eq!(fresh.run.get(), old_report_identity.run.get() + 1);
-            let fresh_history_selector = if shortcut {
-                "run-history-attempt-3"
-            } else {
-                "run-history-attempt-2"
-            };
-            let current = test.debug_bounds(fresh_history_selector).unwrap();
-            let previous = test.debug_bounds(old_history_selector).unwrap();
+            let earlier = test.debug_bounds("results-tab-earlier").unwrap();
+            test.simulate_click(earlier.center(), Modifiers::default());
+            draw(test);
+            let current = test.debug_bounds(attempt(last + 1)).unwrap();
+            let previous = test.debug_bounds(attempt(last)).unwrap();
             assert!(current.bottom() <= previous.top());
             assert!(current.size.height >= px(26.) && previous.size.height >= px(26.));
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
                     .is_none()
             );
-            // Run again retires this exact report and starts one new visit of
-            // the same draft. The retired control cannot start another.
-            let retired =
-                studio.read_with(test, |s, _| s.in_memory.as_ref().unwrap().run_again.clone());
-            let again = test.debug_bounds("run-dock-again").unwrap().center();
-            test.simulate_click(again, Modifiers::default());
-            for _ in 0..12 {
-                test.executor().advance_clock(Duration::from_millis(20));
-                draw(test);
-                if test.debug_bounds("run-results-reading").is_some() {
-                    break;
-                }
-            }
-            studio.update_in(test, |s, w, c| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                assert_eq!(active.identity.run.get(), fresh.run.get() + 1);
-                assert_eq!(
-                    active.report.as_ref().unwrap().terminal,
-                    runtime_v1::Terminal::Succeeded
-                );
-                s.invoke_run_again(fresh, &retired, w, c);
-                assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
-                assert!(s.in_memory.as_ref().unwrap().active.is_some());
-            });
-            // Run on the bar is still Run, and does the same. The bar needs
-            // more height than the last size above.
-            test.simulate_resize(size(px(640.), px(430.)));
-            draw(test);
-            let run = test.debug_bounds("runtime-v1-run").unwrap().center();
+            let generation = |test: &mut VisualTestContext| {
+                studio.read_with(test, |s, _| s.in_memory_generation)
+            };
             // Until now Stop was in this place: a late press starts nothing.
-            test.simulate_click(run, Modifiers::default());
-            test.simulate_click(run, Modifiers::default());
-            draw(test);
-            studio.read_with(test, |s, _| {
-                assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
-            });
-            test.executor().advance_clock(RUN_AFTER_STOP);
-            test.simulate_click(run, Modifiers::default());
-            for _ in 0..12 {
-                test.executor().advance_clock(Duration::from_millis(20));
+            for button in ["run-again", "runtime-v1-run"] {
+                let started = generation(test);
+                let at = test.debug_bounds(button).unwrap().center();
+                test.simulate_click(at, Modifiers::default());
+                test.simulate_click(at, Modifiers::default());
                 draw(test);
-                if test.debug_bounds("run-results-reading").is_some() {
-                    break;
-                }
+                assert_eq!(generation(test), started, "{button}");
+                test.executor().advance_clock(Duration::from_millis(700));
+                draw(test);
+                let at = test.debug_bounds(button).unwrap().center();
+                test.simulate_click(at, Modifiers::default());
+                finish_run(test);
+                assert_eq!(generation(test), started + 1, "{button}");
+                // The view Results was open, so it stays open.
+                assert!(test.debug_bounds("results-page").is_some());
+                let succeeded = Some(runtime_v1::Terminal::Succeeded);
+                let ended = |s: &Studio, _: &App| s.last_report().map(|r| r.terminal);
+                assert_eq!(studio.read_with(test, ended), succeeded);
             }
-            studio.read_with(test, |s, _| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                assert_eq!(active.identity.run.get(), fresh.run.get() + 2);
-                assert!(active.report.is_some());
-            });
             // A visit that lost its worker has no report: nobody knows what it
             // did, so one press on the bar does not run the draft again.
-            test.executor().advance_clock(RUN_AFTER_STOP);
+            open_run_setup(&studio, test);
+            draw(test);
+            let hold = studio.read_with(test, |s, _| {
+                s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
+            });
+            hold.set(true);
+            let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
+            test.simulate_click(submit, Modifiers::default());
+            draw(test);
+            let started = generation(test);
             studio.update_in(test, |s, _, c| {
                 let panel = s.in_memory.as_mut().unwrap();
-                let active = panel.active.as_mut().unwrap();
-                (active.report, active.ended, active.summary) = (None, None, None);
-                active.disconnected = true;
+                panel.active.as_mut().unwrap().disconnected = true;
                 c.notify();
             });
             draw(test);
@@ -4971,12 +3680,10 @@ mod tests {
             draw(test);
             studio.read_with(test, |s, _| {
                 assert!(!s.bar_run_ready());
-                assert_eq!(s.in_memory_generation, fresh.run.get() + 2);
+                assert_eq!(s.in_memory_generation, started);
                 let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
                 assert!(active.disconnected);
             });
-            test.simulate_resize(size(px(352.), px(320.)));
-            draw(test);
             test.simulate_keystrokes("escape");
             draw(test);
             assert_eq!(studio.read_with(test, snapshot), before);
@@ -4989,16 +3696,12 @@ mod tests {
                     panic!("exact saved wire");
                 };
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                assert!(s.in_memory_history.is_none());
+                assert!(s.in_memory_history.is_none() && s.last_report().is_none());
             });
             draw(test);
             open_run_setup(&studio, test);
             draw(test);
             assert!(test.debug_bounds("run-session-history").is_none());
-            assert!(
-                test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
-            );
             test.simulate_keystrokes("escape");
             draw(test);
         }
@@ -5008,6 +3711,7 @@ mod tests {
         app: &mut TestAppContext,
     ) {
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -5177,48 +3881,26 @@ mod tests {
                 }
             }
             assert!(test.debug_bounds("run-results-output-result").is_some());
-            // No new input display in Summary; Values shows only the actual
-            // coordinator submission, in declaration order, beside outputs.
+            assert!(
+                test.update(|w, _| { w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08") })
+            );
+            // What was entered has its own place, in the order of the fields,
+            // and names nothing that the run did not ask for.
             assert!(test.debug_bounds("run-results-sent-inputs").is_none());
-            assert!(test.debug_bounds("run-results-locals-disclosure").is_none());
-            let values = test.debug_bounds("run-dock-values").unwrap().center();
-            test.simulate_click(values, Modifiers::default());
+            let answers = test.debug_bounds("result-answers").unwrap().center();
+            test.simulate_click(answers, Modifiers::default());
             draw(test);
             assert!(test.debug_bounds("run-results-sent-inputs").is_some());
             let source = test.debug_bounds("run-results-input-source").unwrap();
             let replacement = test.debug_bounds("run-results-input-replacement").unwrap();
-            let outputs = test.debug_bounds("run-results-native-outputs").unwrap();
-            let locals = test.debug_bounds("run-results-locals-disclosure").unwrap();
             assert!(source.bottom() <= replacement.top());
-            assert!(replacement.bottom() <= outputs.top() && outputs.bottom() <= locals.top());
             assert!(test.debug_bounds("run-results-input-unused_flag").is_none());
             test.update(|w, c| {
-                let ax = w.debug_a11y_tree_json().unwrap();
-                assert!(ax.contains("Đơn/2026/08"));
-                assert!(ax.contains(locale.label(Msg::Source(
-                    "Local variables · not shown",
-                    "Biến cục bộ · không hiện"
-                ))));
-                assert!(ax.contains(locale.label(Msg::Source("Available", "Có sẵn"))));
-                assert!(ax.contains(locale.label(Msg::Source("Sent", "Đã gửi"))));
-                let report = studio
-                    .read(c)
-                    .in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap();
-                assert_eq!(report.sent_inputs.len(), 2);
-                assert_eq!(
-                    report.report.as_ref().unwrap().terminal,
-                    runtime_v1::Terminal::Succeeded
-                );
+                assert!(w.debug_a11y_tree_json().unwrap().contains("Đơn/2026/08"));
+                let report = studio.read(c).last_report().unwrap();
+                assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
             });
-            test.update(|w, c| {
-                assert!(w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"));
-                assert_eq!(snapshot(studio.read(c), c), before);
-            });
+            assert_eq!(studio.read_with(test, snapshot), before);
             test.simulate_keystrokes("escape");
             draw(test);
             assert!(test.debug_bounds("run-results-output-result").is_none());
@@ -5232,6 +3914,7 @@ mod tests {
         app: &mut TestAppContext,
     ) {
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -5320,22 +4003,9 @@ mod tests {
                 }
             }
             assert!(test.debug_bounds("run-results-output-result").is_some());
-            // The exact byte size belongs to the full-width Values tab.
-            let values = test.debug_bounds("run-dock-values").unwrap();
-            test.simulate_click(values.center(), Modifiers::default());
-            draw(test);
             test.update(|w, c| {
                 let s = studio.read(c);
-                let report = s
-                    .in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .report
-                    .as_ref()
-                    .unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
                 assert!(matches!(
                     report.outputs.as_slice(),
@@ -5343,28 +4013,16 @@ mod tests {
                 ));
                 let ax = w.debug_a11y_tree_json().unwrap();
                 let tree: serde_json::Value = serde_json::from_str(&ax).unwrap();
-                let preview = "\"··Đơn-2026[U+0009][U+000A][U+202E]x··\"";
+                let preview = format!("··{}··", run_results::readable(actual.trim()));
+                assert!(preview.contains("U+202E") && preview.contains("Đơn-2026"));
                 let safe = tree["nodes"]
                     .as_object()
                     .unwrap()
                     .values()
-                    .any(|node| node["aria"]["label"] == preview);
-                assert!(safe, "native Run output exposes the exact safe preview");
-                let byte_caption = format!(
-                    "{} {} (UTF-8)",
-                    locale.quantity(actual.len()),
-                    if locale == Locale::En {
-                        "bytes"
-                    } else {
-                        "byte"
-                    }
-                );
+                    .any(|node| node["aria"]["label"] == preview.as_str());
                 assert!(
-                    tree["nodes"]
-                        .as_object()
-                        .unwrap()
-                        .values()
-                        .any(|node| node["aria"]["label"] == byte_caption)
+                    safe,
+                    "the value is read with its signs spelled out: {preview}"
                 );
                 assert!(!ax.contains('\u{202e}'));
                 assert_eq!(snapshot(s, c), before);
@@ -5380,6 +4038,7 @@ mod tests {
         use lensweft_editor::workflow::{OpenedWorkflow, decode};
         use serde_json::json;
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -5527,16 +4186,7 @@ mod tests {
             }
             studio.read_with(test, |s, c| {
                 assert_eq!(s.in_memory_generation, generation + 1);
-                let report = s
-                    .in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .report
-                    .as_ref()
-                    .unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
                 assert!(
                     matches!(report.outputs.as_slice(), [(id, Value::Text(value))]
@@ -5565,6 +4215,7 @@ mod tests {
         use lensweft_editor::workflow::{OpenedWorkflow, decode};
         use serde_json::json;
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -5714,6 +4365,7 @@ mod tests {
         use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
         use serde_json::json;
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -5838,10 +4490,10 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            // The same button is Stop while this large value is still running.
+            // It runs, or it ran to its end already.
             studio.read_with(test, |s, _| {
-                let panel = s.in_memory.as_ref().unwrap();
-                assert!(panel.active.is_some(), "{:?}", panel.execution_status(s));
+                let running = s.in_memory.as_ref().is_some_and(|p| p.active.is_some());
+                assert!(running || s.last_report().is_some());
             });
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
@@ -5858,6 +4510,7 @@ mod tests {
         use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
         use serde_json::json;
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -5986,10 +4639,10 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            // The same button is Stop while this large value is still running.
+            // It runs, or it ran to its end already.
             studio.read_with(test, |s, _| {
-                let panel = s.in_memory.as_ref().unwrap();
-                assert!(panel.active.is_some(), "{:?}", panel.execution_status(s));
+                let running = s.in_memory.as_ref().is_some_and(|p| p.active.is_some());
+                assert!(running || s.last_report().is_some());
             });
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),

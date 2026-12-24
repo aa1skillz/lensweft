@@ -501,7 +501,7 @@ impl Studio {
                     || (keyboard_back.is_focused(w)
                         && matches!(key.key.as_str(), "enter" | "space"))
                 {
-                    s.invoke_in_memory_back(&keyboard_back, false, w, c);
+                    s.invoke_in_memory_back(&keyboard_back, w, c);
                 } else if key.key == "right"
                     || (keyboard_next.is_focused(w)
                         && matches!(key.key.as_str(), "enter" | "space"))
@@ -617,7 +617,7 @@ impl Studio {
                                     .track_focus(&back)
                                     .child(label("Back", "Quay lại"))
                                     .on_click(cx.listener(move |s, _, w, c| {
-                                        s.invoke_in_memory_back(&click_back, false, w, c)
+                                        s.invoke_in_memory_back(&click_back, w, c)
                                     })),
                             ),
                     ),

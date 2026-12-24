@@ -2,6 +2,7 @@
 fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppContext) {
     use lensweft_editor::IfV2Condition;
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -151,83 +152,45 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
         for _ in 0..16 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
-            if test.debug_bounds("run-results-reading").is_some() {
+            if test.debug_bounds("run-results-status").is_some() {
                 break;
             }
         }
-        test.update(|w, c| {
+        test.update(|_, c| {
             let s = studio.read(c);
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
-            let summary = active.summary.as_ref().unwrap();
+            let summary = s.results_summary().unwrap();
             assert_eq!(
                 summary.terminal_mark(&id(if flag { "no" } else { "yes" })),
                 Some(run_summary::TerminalMark::NotTaken)
             );
-            let ax = w.debug_a11y_tree_json().unwrap();
-            for fact in [
-                "Integer",
-                "42",
-                "Date",
-                "2024-02-29",
-                "JSON",
-                "900719925474099312345",
-                "List<Text>",
-                if flag { "yes" } else { "no" },
-            ] {
-                assert!(ax.contains(fact), "missing {fact}");
-            }
-            assert!(ax.contains(match (flag, locale) {
-                (true, Locale::En) => "Took Yes",
-                (false, Locale::En) => "Took No",
-                (true, Locale::Vi) => "Đã chọn nhánh Thì",
-                (false, Locale::Vi) => "Đã chọn nhánh Khác",
-            }));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
-        // The 49 parts are shortened in the row and complete in the reader.
-        let index = studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let outputs = &active.report.as_ref().unwrap().outputs;
-            outputs.iter().position(|(id, _)| id.as_str() == "parts")
-        });
-        let read: &'static str = format!("run-results-read-{}", index.unwrap()).leak();
-        for _ in 0..12 {
-            test.simulate_keystrokes("tab");
+        // Every result opens in the way of its type.
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        for (output, kind, fact) in [
+            ("total", say("Number", "Số"), "42"),
+            ("boundary", say("Date", "Ngày"), "2024-02-29"),
+            ("parsed", "JSON", "900719925474099312345"),
+            ("chosen", say("Text", "Văn bản"), if flag { "yes" } else { "no" }),
+        ] {
+            let row = format!("run-results-output-{output}").leak();
+            studio.update_in(test, |s, w, c| s.open_result_named(output, w, c));
             test.run_until_parked();
-            let read = test.debug_bounds(read).unwrap().center();
-            if test.update(|w, c| {
-                let panel = studio.read(c).in_memory.as_ref().unwrap();
-                let place = panel.controls.placed().into_iter();
-                place.map(|at| at.focus).any(|focus| focus.is_focused(w))
-                    && panel.controls.scroll.bounds().contains(&read)
-            }) {
-                break;
-            }
+            assert!(test.debug_bounds(row).is_some(), "{output} is in the list");
+            assert!(test.debug_bounds("result-value").is_some(), "{output}");
+            let ax = test.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(ax.contains(kind) && ax.contains(fact), "{output}: {kind} {fact}");
         }
-        let has_last = |test: &mut VisualTestContext| {
-            test.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("last_item"))
-        };
-        assert!(!has_last(test));
-        test.simulate_keystrokes("enter");
+        // The 49 parts are a list of rows.
+        studio.update_in(test, |s, w, c| s.open_result_named("parts", w, c));
         test.run_until_parked();
-        assert!(test.debug_bounds("run-reader-page").is_some());
-        test.simulate_keystrokes("right");
-        test.run_until_parked();
-        assert!(has_last(test));
-        test.simulate_keystrokes("escape");
-        test.run_until_parked();
-        assert!(test.debug_bounds("run-reader-page").is_none());
-        let panel_focus = studio.read_with(test, |s, _| {
-            s.in_memory.as_ref().unwrap().controls.reading.clone()
+        assert!(test.debug_bounds("result-rows").is_some());
+        studio.read_with(test, |s, c| {
+            let parts = s.open_rows_text(c);
+            assert_eq!((parts.len(), parts[48].as_str()), (49, "last_item"));
         });
-        test.update(|w, c| w.focus(&panel_focus, c));
-        test.simulate_keystrokes("end");
-        test.run_until_parked();
-        assert!(studio.read_with(test, |s, _| {
-            s.in_memory.as_ref().unwrap().controls.scroll.offset().y < px(0.)
-        }));
         test.simulate_keystrokes("escape");
         test.run_until_parked();
         assert!(test.debug_bounds("run-results-output-parts").is_none());

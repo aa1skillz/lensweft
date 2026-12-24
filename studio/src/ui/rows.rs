@@ -11,7 +11,10 @@ use gpui_component::{
     Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
 };
-use lensweft_runtime::csv::DataTable;
+use lensweft_runtime::{
+    csv::DataTable,
+    runtime_v1::{RunReport, Value},
+};
 use std::sync::Arc;
 
 const NUMBER: f32 = 56.;
@@ -22,8 +25,60 @@ const MEASURED: usize = 40;
 /// More of one cell does not fit on a line.
 const SHOWN_TEXT: usize = 200;
 
+/// Where the cells are. A large table is never copied for the screen.
+pub enum Cells {
+    Table(Arc<DataTable>),
+    /// The table at this place in the results of a run.
+    Result(Arc<RunReport>, usize),
+    /// A few short lines, such as the first rows of a step or a list.
+    Few {
+        names: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+}
+
+impl Cells {
+    fn table(&self) -> Option<&DataTable> {
+        match self {
+            Self::Table(table) => Some(table),
+            Self::Result(report, at) => match report.outputs.get(*at) {
+                Some((_, Value::Table(table))) => Some(table),
+                _ => None,
+            },
+            Self::Few { .. } => None,
+        }
+    }
+
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Self::Few { names, .. } => names.iter().map(String::as_str).collect(),
+            _ => match self.table() {
+                Some(table) => table.columns().map(|column| column.name).collect(),
+                None => Vec::new(),
+            },
+        }
+    }
+
+    fn count(&self) -> usize {
+        match self {
+            Self::Few { rows, .. } => rows.len(),
+            _ => self.table().map_or(0, |table| table.rows().len()),
+        }
+    }
+
+    fn row(&self, at: usize) -> &[String] {
+        let row = match self {
+            Self::Few { rows, .. } => rows.get(at).map(Vec::as_slice),
+            _ => self
+                .table()
+                .and_then(|table| Some(table.rows().get(at)?.cells())),
+        };
+        row.unwrap_or_default()
+    }
+}
+
 struct Grid {
-    table: Arc<DataTable>,
+    cells: Cells,
     /// Places in the table, or every row of it.
     rows: Option<Vec<usize>>,
     widths: Vec<f32>,
@@ -42,11 +97,12 @@ fn one_line(text: &str) -> String {
 }
 
 impl Grid {
-    fn new(table: Arc<DataTable>, rows: Option<Vec<usize>>, locale: Locale) -> Self {
-        let names: Vec<SharedString> = table.columns().map(|c| one_line(c.name).into()).collect();
+    fn new(cells: Cells, rows: Option<Vec<usize>>, locale: Locale) -> Self {
+        let names = cells.names().into_iter();
+        let names: Vec<SharedString> = names.map(|name| one_line(name).into()).collect();
         let mut longest: Vec<_> = names.iter().map(|name| name.chars().count()).collect();
-        for row in table.rows().iter().take(MEASURED) {
-            for (longest, cell) in longest.iter_mut().zip(row.cells()) {
+        for row in 0..cells.count().min(MEASURED) {
+            for (longest, cell) in longest.iter_mut().zip(cells.row(row)) {
                 *longest = (*longest).max(cell.chars().take(SHOWN_TEXT).count());
             }
         }
@@ -54,7 +110,7 @@ impl Grid {
         Self {
             widths: longest.into_iter().map(width).collect(),
             names,
-            table,
+            cells,
             rows,
             locale,
         }
@@ -75,9 +131,8 @@ impl Grid {
         let Some(column) = column.checked_sub(1) else {
             return self.locale.quantity(place + 1);
         };
-        let row = self.table.rows().get(place);
-        row.and_then(|row| row.cells().get(column))
-            .map_or_else(String::new, |cell| one_line(cell))
+        let cell = self.cells.row(place).get(column);
+        cell.map_or_else(String::new, |cell| one_line(cell))
     }
 }
 
@@ -87,8 +142,8 @@ impl TableDelegate for Grid {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        let every = self.table.rows().len();
-        self.rows.as_ref().map_or(every, Vec::len)
+        let every = || self.cells.count();
+        self.rows.as_ref().map_or_else(every, Vec::len)
     }
 
     fn column(&self, column: usize, _: &App) -> Column {
@@ -157,7 +212,17 @@ impl RowsView {
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
-        let grid = Grid::new(table, rows, locale);
+        Self::of(Cells::Table(table), rows, locale, window, cx)
+    }
+
+    pub fn of(
+        cells: Cells,
+        rows: Option<Vec<usize>>,
+        locale: Locale,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let grid = Grid::new(cells, rows, locale);
         Self(cx.new(|cx| {
             TableState::new(grid, window, cx)
                 .col_movable(false)
@@ -186,7 +251,7 @@ impl RowsView {
     #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(crate) fn all(&self, cx: &App) -> Vec<String> {
         let grid = self.0.read(cx).delegate();
-        let count = grid.rows.as_ref().map_or(grid.table.rows().len(), Vec::len);
+        let count = grid.rows.as_ref().map_or(grid.cells.count(), Vec::len);
         (0..count)
             .map(|row| self.cells(row, cx).join(","))
             .collect()

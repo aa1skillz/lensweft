@@ -28836,10 +28836,11 @@ fn native_picker_and_run_complete_exact_prior_text_authoring_and_execution(
         }
         assert!(cx.debug_bounds("run-results-output-trimmed").is_some());
         assert!(cx.debug_bounds("run-results-output-result").is_some());
-        cx.update(|w, _| {
-            let tree = w.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains("Đơn/2026/08") && tree.contains("Đơn-2026-08"));
-        });
+        for (output, text) in [("trimmed", "Đơn/2026/08"), ("result", "Đơn-2026-08")] {
+            studio.update_in(cx, |s, w, c| s.open_result_named(output, w, c));
+            frame(cx);
+            assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text)));
+        }
         assert_eq!(snapshot(&studio, cx), authored);
         cx.simulate_keystrokes("escape");
         frame(cx);
@@ -29306,48 +29307,26 @@ fn native_variables_and_picker_author_set_trim_replace_without_widening_source_s
         }
         assert!(cx.debug_bounds("run-results-output-not_written").is_none());
         assert!(cx.debug_bounds("run-results-output-wrong_record").is_none());
-        cx.update(|w, _| {
-            let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let nodes = tree["nodes"].as_object().unwrap();
-            // A type name is an identifier in both languages.
-            let text = "Text";
-            for (id, expected) in [
-                // The shared preview quotes Text and draws edge spaces as dots.
-                ("provided_set", "\"··Đơn 0007··\""),
-                ("provided_trim", "\"Đơn 0007\""),
-                ("provided_replace", "\"Đơn 0088\""),
-            ] {
-                // The outcome word follows the type in the same row name.
-                let name = format!("Order label · {id} · {text} · ");
-                let output = nodes
-                    .values()
-                    .find(|node| {
-                        node["aria"]["role"] == "ListItem"
-                            && node["aria"]["label"]
-                                .as_str()
-                                .is_some_and(|label| label.starts_with(&name))
-                    })
-                    .unwrap_or_else(|| {
-                        let rows = nodes
-                            .values()
-                            .filter(|node| node["aria"]["role"] == "ListItem")
-                            .map(|node| node["aria"]["label"].to_string())
-                            .collect::<Vec<_>>();
-                        panic!("no {name:?} row among {rows:?}")
-                    });
-                assert!(
-                    output["children"].as_array().unwrap().iter().any(|child| {
-                        let item = &nodes[child.as_str().unwrap()];
-                        item["aria"]["role"] == "Label" && item["aria"]["label"] == expected
-                    }),
-                    "{id}: expected exact native Text result"
-                );
-            }
-        });
+        for (output, text) in [
+            // Spaces at the ends show as dots.
+            ("provided_set", "··Đơn 0007··"),
+            ("provided_trim", "Đơn 0007"),
+            ("provided_replace", "Đơn 0088"),
+        ] {
+            studio.update_in(cx, |s, w, c| s.open_result_named(output, w, c));
+            frame(cx);
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            let tree: Value = serde_json::from_str(&tree).unwrap();
+            let mut nodes = tree["nodes"].as_object().unwrap().values();
+            assert!(
+                nodes.any(|node| node["aria"]["label"] == text),
+                "{output}: {text}"
+            );
+        }
         assert_eq!(studio.read_with(cx, state), before_run);
         cx.simulate_keystrokes("escape");
         frame(cx);
-        assert!(cx.debug_bounds("run-results-reading").is_none());
+        assert!(cx.debug_bounds("run-results-status").is_none());
         assert!(
             cx.debug_bounds("run-results-output-provided_replace")
                 .is_none()
@@ -31801,24 +31780,32 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(20));
             frame(cx);
-            if cx.debug_bounds("run-results-reading").is_some() {
+            if cx.debug_bounds("run-results-status").is_some() {
                 break;
             }
         }
         assert!(cx.debug_bounds("run-results-output-sum").is_some());
         assert!(cx.debug_bounds("run-results-output-equal").is_some());
-        cx.update(|w, _| {
-            let tree = w.debug_a11y_tree_json().unwrap();
-            for text in [
-                "Integer",
-                "42",
-                "Boolean",
-                locale.label(Msg::True),
-                locale.label(Msg::Source("Took Yes", "Đã chọn nhánh Thì")),
-            ] {
-                assert!(tree.contains(text), "no {text} at {width}");
-            }
-        });
+        for (output, kind, text) in [
+            ("sum", Msg::Source("Number", "Số"), "42"),
+            (
+                "equal",
+                Msg::Source("Yes or no", "Có hoặc không"),
+                locale.label(Msg::Source("Yes", "Có")),
+            ),
+        ] {
+            studio.update_in(cx, |s, w, c| s.open_result_named(output, w, c));
+            frame(cx);
+            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(
+                tree.contains(locale.label(kind)),
+                "no kind of {output} at {width}"
+            );
+            assert!(
+                tree.contains(&format!("\"{text}\"")),
+                "no {text} at {width}"
+            );
+        }
         cx.simulate_keystrokes("escape");
         frame(cx);
         assert_eq!(snapshot(&studio, cx), branched);

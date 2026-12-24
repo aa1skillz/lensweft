@@ -1,0 +1,422 @@
+//! The results of a run in a real window. The reports are synthetic.
+use super::*;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use lensweft_editor::{
+    Bindings, EditorSession, Input, Scalar, Scope, Variable, WorkflowDocument,
+    workflow::WorkflowDraft,
+};
+
+/// A button of the results, for tests that go there with Tab.
+pub(in crate::studio) type Button = fn(&Studio) -> &FocusHandle;
+
+pub(in crate::studio) fn copy_button(studio: &Studio) -> &FocusHandle {
+    &studio.results.as_ref().unwrap().focus.copy
+}
+
+pub(in crate::studio) fn save_button(studio: &Studio) -> &FocusHandle {
+    &studio.results.as_ref().unwrap().focus.save
+}
+
+fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+    }
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, Default::default());
+    settle(cx);
+}
+
+fn says(cx: &mut VisualTestContext, text: &str) -> bool {
+    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+}
+
+/// A workflow of one step that ran to its end.
+fn ran(app: &mut TestAppContext, extent: (f32, f32)) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let trim = Action::catalog(
+        "text.trim",
+        1,
+        Bindings {
+            inputs: [("text".into(), Input::Text(" done ".into()))].into(),
+            outputs: [("text".into(), id("first"))].into(),
+        },
+    );
+    let step = Node::Action {
+        id: id("trim"),
+        action: trim.unwrap(),
+    };
+    let variables = ["first", "second", "third"].map(|key| Variable {
+        id: id(key),
+        name: format!("The {key}"),
+        ty: Scalar::Text,
+        scope: Scope::Output,
+    });
+    let doc = WorkflowDocument::with_variables(id("flow"), 0, vec![step], variables.into());
+    let draft = Draft::new(WorkflowDraft::new("Flow", EditorSession::new(doc.unwrap())));
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(extent.0), px(extent.1)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        w.activate_window();
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-f5");
+    for _ in 0..40 {
+        settle(cx);
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            return (studio, cx);
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+    }
+    panic!("the run did not finish");
+}
+
+fn table(rows: usize, columns: usize) -> Value {
+    let line = |cell: &dyn Fn(usize) -> String| {
+        (0..columns).map(cell).collect::<Vec<_>>().join(",") + "\n"
+    };
+    let mut csv = line(&|column| format!("name {column}"));
+    for row in 0..rows {
+        csv += &line(&|column| format!("r{row}c{column}"));
+    }
+    Value::Table(result_export::tests::read_table(csv.as_bytes()))
+}
+
+fn give(studio: &Entity<Studio>, cx: &mut VisualTestContext, outputs: Vec<(&str, Value)>) {
+    studio.update_in(cx, |s, w, c| {
+        let old = s.last_report().unwrap();
+        let outputs = outputs.into_iter().map(|(key, value)| (id(key), value));
+        let report = RunReport {
+            workflow_id: old.workflow_id.clone(),
+            revision: old.revision,
+            generation: old.generation,
+            terminal: old.terminal,
+            rejected_node: None,
+            refused_file: None,
+            refused_column: None,
+            refused_variable: None,
+            log: Default::default(),
+            business_reason: None,
+            cells: Vec::new(),
+            tables: Vec::new(),
+            first_rows: Default::default(),
+            events: Vec::new(),
+            outputs: outputs.collect(),
+        };
+        s.replace_report(report, w, c);
+    });
+    settle(cx);
+}
+
+fn item(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<Item> {
+    studio.read_with(cx, |s, _| s.results.as_ref().unwrap().item)
+}
+
+#[gpui::test]
+fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(
+        &studio,
+        cx,
+        vec![
+            ("first", table(2, 2)),
+            ("second", table(3, 2)),
+            ("third", Value::Text("the end".into())),
+        ],
+    );
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 3));
+    assert!(says(cx, "3 rows, 2 columns") || cx.debug_bounds("result-size").is_some());
+    // The keyboard is on the open result.
+    cx.simulate_keystrokes("down");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(2)));
+    assert!(says(cx, "the end"));
+    cx.simulate_keystrokes("up up up");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+    studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 2));
+}
+
+#[gpui::test]
+fn a_large_table_draws_only_what_is_in_sight(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(100_000, 3))]);
+    click(cx, "results-open");
+    let started = Instant::now();
+    for _ in 0..10 {
+        settle(cx);
+    }
+    println!("30 frames of 100,000 x 41 in {:?}", started.elapsed());
+    assert!(cx.debug_bounds("rows-row-0").is_some());
+    assert!(cx.debug_bounds("rows-row-100").is_none());
+    assert!(says(cx, "r0c0") && !says(cx, "r500c0"));
+    // Copy takes the whole table or says why it does not.
+    click(cx, "run-export-copy");
+    assert!(says(cx, "Too large to copy. Save as CSV instead."));
+    assert!(cx.read_from_clipboard().is_none());
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    click(cx, "run-export-copy");
+    let text = cx.read_from_clipboard().unwrap().text().unwrap();
+    assert_eq!(text.lines().count(), 4);
+    assert!(says(cx, "Table copied."));
+}
+
+#[gpui::test]
+fn a_run_without_a_result_says_so_and_results_wait_for_a_run(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![]);
+    assert!(cx.debug_bounds("results-nothing").is_some());
+    // The keyboard is on something that is there.
+    cx.update(|w, c| {
+        let open = &studio.read(c).results.as_ref().unwrap().focus.open;
+        assert!(open.is_focused(w));
+    });
+    studio.update(cx, |s, c| {
+        s.results = None;
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "designer-canvas-results");
+    assert!(cx.debug_bounds("results-none").is_some());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("results-page").is_none());
+}
+
+/// The view Results keeps the commands of the workflow that make sense there.
+#[gpui::test]
+fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    click(cx, "designer-canvas-results");
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        s.execute(palette::Command::Duplicate, w, c);
+    });
+    settle(cx);
+    let steps = |s: &Studio| s.document.editable().unwrap().document().body().len();
+    studio.read_with(cx, |s, _| {
+        assert!(!s.results_open, "the flowchart shows what the command did");
+        assert_eq!(steps(s), 2);
+    });
+    click(cx, "designer-canvas-results");
+    assert!(cx.debug_bounds("run-results-old").is_some());
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.results_open);
+        assert_eq!(steps(s), 1);
+    });
+    // The keys that change steps have nothing to work on here.
+    cx.simulate_keystrokes("delete");
+    settle(cx);
+    studio.read_with(cx, |s, _| assert_eq!(steps(s), 1));
+    let before = studio.read_with(cx, |s, _| s.in_memory_generation);
+    cx.executor().advance_clock(RUN_AFTER_STOP);
+    cx.simulate_keystrokes("ctrl-f5");
+    for _ in 0..20 {
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.in_memory_generation, before + 1);
+        assert!(s.results_open && s.last_report().is_some());
+    });
+    assert!(cx.debug_bounds("run-results-old").is_none());
+}
+
+/// The keys that change the chosen step belong to the flowchart.
+#[gpui::test]
+fn a_key_on_a_result_never_changes_the_chosen_step(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update(cx, |s, _| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+    });
+    let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
+    let before = studio.read_with(cx, bytes);
+    for outputs in [
+        vec![("first", Value::Text("one".into()))],
+        vec![("first", table(3, 2))],
+        vec![("first", table(3, 2)), ("second", table(2, 2))],
+    ] {
+        give(&studio, cx, outputs);
+        for key in ["delete", "a", "ctrl-d", "alt-down", "space", "down"] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            studio.read_with(cx, |s, c| {
+                assert!(s.picker.is_none(), "{key}");
+                assert!(bytes(s, c) == before, "{key}");
+            });
+        }
+        // Escape lets go of a chosen row, then puts the sheet away and gives
+        // the keys back to the flowchart.
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        if cx.debug_bounds("results-sheet").is_some() {
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+        }
+        assert!(cx.debug_bounds("results-sheet").is_none());
+        cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
+    }
+    cx.simulate_keystrokes("delete");
+    settle(cx);
+    assert!(studio.read_with(cx, bytes) != before);
+}
+
+#[gpui::test]
+fn a_panel_over_the_flowchart_makes_room_for_the_results(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (900., 800.));
+    let open = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
+        studio.update(cx, |s, c| {
+            s.workbench.drawer = Some(Side::Right);
+            c.notify();
+        });
+        settle(cx);
+    };
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    open(&studio, cx);
+    assert!(
+        cx.debug_bounds("results-sheet").is_none(),
+        "control: one of the two"
+    );
+    studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
+    give(&studio, cx, vec![("first", table(2, 2))]);
+    assert!(cx.debug_bounds("results-sheet").is_some());
+    studio.update_in(cx, |s, w, c| assert!(s.results_have_keys(w, c)));
+}
+
+#[gpui::test]
+fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1000., 640.));
+    let names = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"];
+    let values = names.map(|name| (name, Value::Text(name.into())));
+    give(&studio, cx, values.into());
+    let seen = |cx: &mut VisualTestContext, name: &str| {
+        let row = format!("run-results-output-{name}").leak();
+        let (row, list) = (cx.debug_bounds(row), cx.debug_bounds("results-list"));
+        let (row, list) = (row.unwrap(), list.unwrap());
+        list.top() <= row.top() && row.bottom() <= list.bottom()
+    };
+    assert!(seen(cx, "r9") && !seen(cx, "r0"));
+    for name in names.iter().rev().skip(1) {
+        cx.simulate_keystrokes("up");
+        settle(cx);
+        assert!(seen(cx, name), "{name}");
+    }
+}
+
+#[gpui::test]
+fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
+    use lensweft_runtime::runtime_v1::StepTable;
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let old = s.last_report().unwrap();
+        let report = RunReport {
+            workflow_id: old.workflow_id.clone(),
+            revision: old.revision,
+            generation: old.generation,
+            terminal: Terminal::Stopped,
+            rejected_node: None,
+            refused_file: None,
+            refused_column: None,
+            refused_variable: None,
+            log: Default::default(),
+            business_reason: None,
+            cells: Vec::new(),
+            tables: vec![StepTable {
+                node: id("trim"),
+                output: id("first"),
+                rows: 1_234,
+                columns: 2,
+                source_rows: vec![],
+                right_alone: None,
+            }],
+            first_rows: Default::default(),
+            events: Vec::new(),
+            outputs: vec![(id("first"), table(3, 2))],
+        };
+        s.replace_report(report, w, c);
+        s.open_results(w, c);
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("results-nothing").is_some());
+    click(cx, "results-tab-steps");
+    assert!(cx.debug_bounds("run-summary-step-trim").is_some());
+    assert!(!says(cx, "1,234"));
+}
+
+/// Undo keeps the keyboard in the list, and a new step shows in the flowchart.
+#[gpui::test]
+fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    // Turning the flowchart changes no step, so the results are not old.
+    cx.simulate_keystrokes("escape alt-2");
+    settle(cx);
+    click(cx, "designer-canvas-results");
+    assert!(cx.debug_bounds("run-results-status").is_some());
+    assert!(cx.debug_bounds("run-results-old").is_none());
+    cx.simulate_keystrokes("escape alt-1");
+    settle(cx);
+
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        s.execute(palette::Command::Duplicate, w, c);
+    });
+    let texts = ["first", "second"].map(|name| (name, Value::Text(name.into())));
+    give(&studio, cx, texts.into());
+    click(cx, "designer-canvas-results");
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(1)));
+    cx.simulate_keystrokes("up");
+    settle(cx);
+    assert_eq!(item(&studio, cx), Some(Item::Output(0)));
+
+    cx.simulate_keystrokes("ctrl-k");
+    cx.simulate_input("add");
+    settle(cx);
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.picker.is_some(), "the place to look for an action");
+        assert!(!s.results_open);
+    });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+}
+
+/// The check from the view Results leads to the step it names.
+#[gpui::test]
+fn the_step_that_a_check_names_is_shown_in_the_workflow(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    click(cx, "designer-canvas-results");
+    cx.simulate_keystrokes("f5");
+    settle(cx);
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.test_panel.is_some());
+        s.reveal_test_step_in_designer(id("trim"), w, c);
+    });
+    settle(cx);
+    studio.read_with(cx, |s, _| assert!(!s.results_open));
+    assert!(cx.debug_bounds("results-page").is_none());
+}

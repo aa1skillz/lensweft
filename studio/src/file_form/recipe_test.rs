@@ -200,10 +200,7 @@ fn todays_date_is_the_day_of_the_run(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-f5");
     cx.run_until_parked();
     for _ in 0..500 {
-        if studio.read_with(cx, |s, _| {
-            let run = s.in_memory.as_ref();
-            run.is_some_and(|run| run.report().is_some())
-        }) {
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -212,7 +209,7 @@ fn todays_date_is_the_day_of_the_run(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     let given: Option<Date> = studio.read_with(cx, |s, _| {
-        let report = s.in_memory.as_ref()?.report()?;
+        let report = s.last_report()?;
         assert_eq!(report.terminal, Terminal::Succeeded);
         match report.outputs.as_slice() {
             [(_, Value::Date(date))] => Some(*date),
