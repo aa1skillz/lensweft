@@ -320,6 +320,12 @@ impl Files {
             .flat_map(|(index, row)| row.controls().map(move |focus| (index, focus.clone())))
     }
 
+    /// The buttons for another file, where every row has one.
+    pub(in crate::studio) fn others(&self) -> impl Iterator<Item = FocusHandle> {
+        let rows = self.rows.iter().filter(|row| row.browses());
+        rows.map(|row| row.browse.clone())
+    }
+
     /// The first row without a file, marked for the user.
     pub(in crate::studio) fn missing(&mut self) -> Option<(usize, FocusHandle)> {
         let index = self
@@ -584,6 +590,71 @@ impl Studio {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// One quiet line for each file that is read, with a way to change it.
+    pub(in crate::studio) fn other_file_rows(
+        &self,
+        files: &Files,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let l = self.locale;
+        let rows = files.rows.iter().enumerate().filter(|(_, r)| r.browses());
+        let rows = rows.map(|(index, row)| {
+            let file = |path: &str| {
+                let name = std::path::Path::new(path).file_name();
+                run_results::readable(name.and_then(|name| name.to_str()).unwrap_or(path))
+            };
+            let own = row.literal().map(file);
+            let chosen = match &row.choice {
+                Choice::Ready(chosen) => Some(file(&chosen.path)),
+                _ => None,
+            };
+            let own = own.unwrap_or_else(|| row.caption.clone());
+            let words = match chosen {
+                Some(chosen) if chosen != own => format!("{own}: {chosen}"),
+                _ => own,
+            };
+            let other = l.label(if row.want.folder {
+                Msg::Source("Choose another folder…", "Chọn thư mục khác…")
+            } else {
+                Msg::Source("Choose another file…", "Chọn tệp khác…")
+            });
+            let (click, key) = (row.browse.clone(), row.browse.clone());
+            let another = button_base(theme, (ElementId::from(&row.browse), "run-file-other"))
+                .debug_selector(move || format!("run-file-other-{index}"))
+                .track_focus(&row.browse)
+                .key_context("ActivateChoice")
+                .aria_label(format!("{other} · {words}"))
+                .flex_none()
+                .px_2()
+                .border_color(gpui::transparent_black())
+                .hover(move |button| button.bg(rgb(theme.hover)))
+                .child(other)
+                .on_action(
+                    c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_file(&key, w, c)),
+                )
+                .on_click(c.listener(move |s, _, w, c| s.choose_run_file(&click, w, c)));
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(Icon::File.glyph(theme.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.muted))
+                        .child(words),
+                )
+                .child(another)
+                .into_any_element()
+        });
+        rows.collect()
     }
 
     fn run_file_row(

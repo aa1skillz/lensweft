@@ -64,6 +64,11 @@ pub(super) const SAME_NAME: Msg = Msg::Source(
     "Hai bảng có cột trùng tên. Hãy chọn các cột cần thêm.",
 );
 
+const LOST: Msg = Msg::Source(
+    "The second table no longer has a column that is to be added. Take away its tick:",
+    "Bảng thứ hai không còn cột cần thêm. Hãy bỏ dấu chọn của cột:",
+);
+
 /// The controls of a pair that open a list.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::studio) enum PairPart {
@@ -95,6 +100,8 @@ pub(super) struct Added {
     reference: ColumnRef,
     caption: String,
     pub(super) on: bool,
+    /// Saved with the step, and not in the table any more.
+    pub(super) lost: bool,
     focus: FocusHandle,
 }
 
@@ -365,6 +372,13 @@ impl Join {
         self.chooses = left_out;
     }
 
+    /// Another pair was chosen. A column that is in no pair any more can have the
+    /// name of one in the first table. Then "All" would only be refused, so the
+    /// form shows which columns it leaves out.
+    fn pairs_changed(&mut self) {
+        self.chooses |= !self.names_twice().is_empty();
+    }
+
     fn is_key(&self, column: &ColumnRef) -> bool {
         let mut keys = self
             .pairs
@@ -381,11 +395,20 @@ impl Join {
     }
 
     /// The names that the result would have twice.
-    fn names_twice(&self) -> Vec<&str> {
+    pub(super) fn names_twice(&self) -> Vec<&str> {
         let first = &self.sides[0].columns;
         let added = self.offered().filter(|(_, one)| !self.chooses || one.on);
         let twice = added.filter(|(_, one)| first.iter().any(|c| c.caption == one.caption));
         twice.map(|(_, one)| one.caption.as_str()).collect()
+    }
+
+    /// The chosen columns that the second table does not have any more.
+    pub(super) fn names_lost(&self) -> Vec<&str> {
+        let added = self.offered().filter(|(_, one)| self.chooses && one.on);
+        let lost = added.filter(|(_, one)| one.lost);
+        // The name alone, where the box says that the column is not found.
+        lost.map(|(_, one)| one.reference.saved_name().unwrap_or(&one.caption))
+            .collect()
     }
 
     pub(super) fn config(&self, locale: Locale) -> Result<TypedJoin, Problem> {
@@ -412,6 +435,12 @@ impl Join {
             let on = self.offered().filter(|(_, one)| one.on);
             on.map(|(_, one)| one.reference.clone()).collect()
         });
+        if !self.names_lost().is_empty() {
+            return Err(Problem {
+                at: Spot::Columns,
+                words: locale.label(LOST),
+            });
+        }
         if !self.names_twice().is_empty() {
             return Err(Problem {
                 at: Spot::Columns,
@@ -713,6 +742,7 @@ impl Studio {
                     caption: column_label(&[], &ambiguous, &column, locale),
                     reference: column,
                     on: true,
+                    lost: true,
                     focus: new_stop(cx),
                 },
             };
@@ -959,12 +989,14 @@ impl Studio {
                 items: columns.iter().map(|c| c.label.clone().into()).collect(),
             };
             let pick: Pick = Rc::new(move |form, at, _, _| {
-                let Some(Join { sides, pairs, .. }) = form.join_mut() else {
+                let Some(join) = form.join_mut() else {
                     return;
                 };
+                let Join { sides, pairs, .. } = join;
                 let pair = pairs.iter_mut().find(|pair| pair.key == key);
                 if let Some((pair, column)) = pair.zip(sides[side].columns.get(at)) {
                     pair.choose(side, column, sides);
+                    join.pairs_changed();
                 }
             });
             let list = self.choice(form, choices, &pair.focus[side], parts, pick, cx);
@@ -1029,6 +1061,7 @@ impl Studio {
                     return;
                 };
                 join.pairs.remove(at);
+                join.pairs_changed();
                 // To the pair that took its place, or the one before.
                 let next = join.pairs.get(at).or(join.pairs.last());
                 let next = next.map_or(&join.add_focus, |pair| &pair.focus[5]);
@@ -1102,8 +1135,12 @@ impl Studio {
             theme,
         );
         let problem = form.problem.as_ref().filter(|p| p.at == Spot::Columns);
-        let twice = join.names_twice().join(", ");
-        let words = problem.map(|problem| match twice.as_str() {
+        let mut names = join.names_lost();
+        if names.is_empty() {
+            names = join.names_twice();
+        }
+        let names = names.join(", ");
+        let words = problem.map(|problem| match names.as_str() {
             "" => problem.words.to_owned(),
             names => format!("{} {names}", problem.words),
         });
@@ -1147,6 +1184,7 @@ fn columns_to_add(columns: Vec<(ColumnRef, String)>, cx: &mut Context<Studio>) -
         reference,
         caption,
         on: true,
+        lost: false,
         focus: new_stop(cx),
     });
     columns.collect()

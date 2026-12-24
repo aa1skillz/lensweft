@@ -184,3 +184,26 @@ fn every_control_is_reached_with_tab(app: &mut TestAppContext) {
         }
     }
 }
+
+/// An empty text is before every other one. A number that is not there is last
+/// both ways. The form says which of the two it is.
+#[gpui::test]
+fn it_says_where_the_rows_with_an_empty_cell_go(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let orders = "Order,Region\nA-1,South\nA-2,\nA-3,North\n";
+    let (studio, cx) = join_tests::two_files(app, dir.path(), [orders, "Order\nB\n"]);
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(Id::new("read_orders").unwrap());
+        c.notify();
+    });
+    settle(cx);
+    open_sort(cx);
+    choose(&studio, cx, part(0, Part::Column), 1);
+    let (rows, _, notes) = shown(&studio, cx);
+    assert_eq!(rows, ["A-2", "A-3", "A-1"]);
+    assert_eq!(notes, ["Rows with nothing in Region come first: 1."]);
+    click(cx, "sort-0-down");
+    let (rows, _, notes) = shown(&studio, cx);
+    assert_eq!(rows, ["A-1", "A-3", "A-2"]);
+    assert_eq!(notes, ["Rows with nothing in Region come last: 1."]);
+}

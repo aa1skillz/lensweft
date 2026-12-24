@@ -27,6 +27,12 @@ pub(super) const GIVES: [Gives; 1] = [Gives {
     name: Msg::Source("Grouped rows", "Hàng đã nhóm"),
 }];
 /// `Failure::UnfitCell`, with the setting that answers it.
+/// Numbers fit every calculation that reads a column, so only days are not for
+/// all of them.
+pub(super) const READ_AS_DAYS: Msg = Msg::Source(
+    "Another calculation reads this column as days, and a step reads a column in one way. Choose another column here.",
+    "Phép tính khác đang đọc cột này dạng ngày, và một bước chỉ đọc một cột theo một cách. Hãy chọn cột khác ở đây.",
+);
 pub(super) const UNFIT: Msg = Msg::Source(
     "A calculation has a cell that it cannot read, and the step would stop there. Change how the column is read, or choose \"Pass over\" under \"Cells it cannot read\".",
     "Một phép tính có ô không đọc được, và bước sẽ dừng ở đó. Hãy đổi cách đọc cột, hoặc chọn \"Bỏ qua\" ở mục \"Ô không đọc được\".",
@@ -56,7 +62,7 @@ pub(super) struct WorkRow {
     key: usize,
     work: Option<Work>,
     pub(super) chosen: Chosen,
-    compare: CellCompare,
+    pub(super) compare: CellCompare,
     pub(super) name: ValueField,
     /// The name as the form made it. Another one is that of the user and stays.
     made: String,
@@ -70,7 +76,7 @@ pub(super) struct Group {
     pub(super) table: OneTable,
     pub(super) keys: Vec<KeyRow>,
     pub(super) works: Vec<WorkRow>,
-    empty: EmptyKeys,
+    pub(super) empty: EmptyKeys,
     unfit: UnfitCells,
     next_key: usize,
     /// One more key, share, leave out, one more calculation, stop, pass over.
@@ -169,7 +175,7 @@ impl WorkRow {
     fn usual_name(&self, table: &OneTable, locale: Locale) -> String {
         let words = match self.work {
             None => return locale.label(Msg::Source("Count", "Số hàng")).to_owned(),
-            Some(Work::CountFilled) => locale.label(Msg::Source("Filled", "Số ô")),
+            Some(Work::CountFilled) => locale.label(Msg::Source("Filled", "Số ô có dữ liệu")),
             work => work_words(work, locale),
         };
         let column = Column::find(&table.columns, self.chosen.column.as_ref());
@@ -290,8 +296,9 @@ impl Group {
         if let Some(row) = self.keys.get(at) {
             return Some(row.focus[0].clone());
         }
-        let row = self.works.get(at - self.keys.len())?;
-        if row.work.is_some() && row.chosen.live(&self.table).is_none() {
+        let at = at - self.keys.len();
+        let row = self.works.get(at)?;
+        if row.work.is_some() && (row.chosen.live(&self.table).is_none() || self.clashes(at)) {
             return Some(row.focus[1].clone());
         }
         Some(row.name.input.focus_handle(cx))
@@ -318,8 +325,15 @@ impl Group {
                 None => Calculation::CountRows,
                 Some(work) => {
                     let column = row.chosen.live(&self.table);
+                    let column = column.ok_or_else(wrong(self.keys.len() + at))?;
+                    if self.clashes(at) {
+                        return Err(Problem {
+                            at: Spot::Item(self.keys.len() + at),
+                            words: locale.label(READ_AS_DAYS),
+                        });
+                    }
                     Calculation::Of {
-                        column: column.ok_or_else(wrong(self.keys.len() + at))?,
+                        column,
                         work,
                         compare: row.compare,
                     }
@@ -397,12 +411,46 @@ impl Group {
         }
     }
 
-    /// One column is read in one way in a step.
-    fn read(&mut self, column: &ColumnRef, way: CellCompare) {
-        for row in &mut self.works {
-            let mut same = row.chosen.column.iter();
+    /// The other calculations that read the column of this one.
+    fn beside(&self, at: usize) -> impl Iterator<Item = &WorkRow> {
+        let column = self.works[at].chosen.column.as_ref();
+        let others = self.works.iter().enumerate();
+        others.filter_map(move |(other, row)| {
+            let same = row.chosen.column.as_ref().zip(column);
+            let same = same.is_some_and(|(one, column)| one.same_column(column));
             let reads = row.work.is_some_and(|work| work != Work::CountFilled);
-            if reads && same.any(|other| other.same_column(column)) {
+            (other != at && reads && same).then_some(row)
+        })
+    }
+
+    fn kind(&self, row: &WorkRow) -> Scalar {
+        let found = Column::find(&self.table.columns, row.chosen.column.as_ref());
+        found.map_or(Scalar::Text, |at| self.table.columns[at].kind)
+    }
+
+    /// Whether another calculation reads the column in a way that this one
+    /// cannot, like the first day and a total. A step reads a column in one way.
+    fn clashes(&self, at: usize) -> bool {
+        let row = &self.works[at];
+        let ways = work_readings(row.work, self.kind(row));
+        !ways.is_empty() && self.beside(at).any(|other| !ways.contains(&other.compare))
+    }
+
+    /// The user reads the column in this way. The other calculations follow,
+    /// but not one with a way that this one does not have: its choice stays.
+    fn read(&mut self, at: usize, way: CellCompare) {
+        let row = &self.works[at];
+        let mine = work_readings(row.work, self.kind(row));
+        let Some(column) = row.chosen.column.clone() else {
+            self.works[at].compare = way;
+            return;
+        };
+        let kind = self.kind(row);
+        for (other, row) in self.works.iter_mut().enumerate() {
+            let mut same = row.chosen.column.iter();
+            let same = same.any(|one| one.same_column(&column));
+            let can = work_readings(row.work, kind).contains(&way);
+            if other == at || same && can && mine.contains(&row.compare) {
                 row.compare = way;
             }
         }
@@ -412,7 +460,7 @@ impl Group {
     fn settle(&mut self, at: usize) {
         let row = &mut self.works[at];
         let found = Column::find(&self.table.columns, row.chosen.column.as_ref());
-        let Some((column, found)) = row.chosen.column.clone().zip(found) else {
+        let Some(found) = found else {
             // The field shows a reading that its list has.
             let ways = work_readings(row.work, Scalar::Text);
             if !ways.contains(&row.compare) {
@@ -427,18 +475,11 @@ impl Group {
             return;
         }
         let ways = work_readings(row.work, kind);
-        if ways.is_empty() {
-            self.works[at].compare = EXACT;
-            return;
-        }
-        // As another calculation reads this column, if that fits.
-        let others = self.works.iter().enumerate().filter(|(other, row)| {
-            let mut chosen = row.chosen.column.iter();
-            *other != at && chosen.any(|other| other.same_column(&column))
-        });
-        let mut wanted = others.map(|(_, row)| row.compare).chain([row.compare]);
-        let way = wanted.find(|way| ways.contains(way)).unwrap_or(ways[0]);
-        self.read(&column, way);
+        // As another calculation reads this column, if that fits. The other one
+        // stays as it is also when it does not.
+        let wanted = self.beside(at).map(|row| row.compare).chain([row.compare]);
+        let way = { wanted }.find(|way| ways.contains(way));
+        self.works[at].compare = way.or(ways.first().copied()).unwrap_or(EXACT);
     }
 }
 
@@ -683,6 +724,14 @@ impl Studio {
                 ],
                 theme,
             );
+            let empty = div()
+                .debug_selector(|| "group-empty-cells".into())
+                .text_color(rgb(theme.muted))
+                .child(say(
+                    "Empty cells are always passed over.",
+                    "Ô trống luôn được bỏ qua.",
+                ));
+            let unfit = div().flex().flex_col().gap_1().child(unfit).child(empty);
             blocks.push(unfit.into_any_element());
         }
         blocks
@@ -815,6 +864,9 @@ impl Studio {
         let name = format!("{} {}", say("Calculation", "Phép tính"), at + 1);
         let place = Spot::Item(group.keys.len() + at);
         let problem = form.problem.as_ref().filter(|p| p.at == place);
+        let problem = problem.map(|problem| problem.words);
+        let clash = || group.clashes(at).then(|| locale.label(READ_AS_DAYS));
+        let problem = problem.or_else(clash);
         let [
             work_focus,
             column_focus,
@@ -887,16 +939,12 @@ impl Studio {
                 cx,
             )
         });
-        let kind = Column::find(&group.table.columns, row.chosen.column.as_ref());
-        let kind = kind.map_or(Scalar::Text, |at| group.table.columns[at].kind);
+        let kind = group.kind(row);
         let mut ways = work_readings(work, kind);
-        // One reading is for every calculation of the column.
-        for other in &group.works {
-            let mut same = other.chosen.column.iter().zip(&row.chosen.column);
-            if same.any(|(one, column)| one.same_column(column)) && other.work.is_some() {
-                let theirs = work_readings(other.work, kind);
-                ways.retain(|way| theirs.is_empty() || theirs.contains(way));
-            }
+        // One reading is for every calculation of the column that agrees.
+        for other in group.beside(at) {
+            let theirs = work_readings(other.work, kind);
+            ways.retain(|way| other.compare != row.compare || theirs.contains(way));
         }
         let reading = (!ways.is_empty()).then(|| {
             self.reading_field(
@@ -913,11 +961,9 @@ impl Studio {
                     let Some(group) = form.group_mut() else {
                         return;
                     };
-                    let row = group.works.iter_mut().find(|row| row.key == key);
-                    let Some(row) = row else { return };
-                    row.compare = way;
-                    if let Some(column) = row.chosen.column.clone() {
-                        group.read(&column, way);
+                    let mut works = group.works.iter();
+                    if let Some(at) = works.position(|row| row.key == key) {
+                        group.read(at, way);
                     }
                 },
                 cx,
@@ -1006,7 +1052,8 @@ impl Studio {
         .when(reading.is_some() || decimals.is_some(), |card| {
             card.child(
                 line()
-                    .children(reading)
+                    // The whole example, like 12/31/2026.
+                    .children(reading.map(|field| field.w(px(214.))))
                     .children(decimals.map(|list| div().flex_1().min_w_0().child(list))),
             )
         })
@@ -1015,6 +1062,6 @@ impl Studio {
                 .child(div().flex_none().text_color(rgb(theme.muted)).child(label))
                 .child(field),
         )
-        .children(problem.map(|problem| problem_line("work-problem", problem.words, theme)))
+        .children(problem.map(|problem| problem_line("work-problem", problem, theme)))
     }
 }

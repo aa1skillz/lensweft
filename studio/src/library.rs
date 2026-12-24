@@ -691,6 +691,32 @@ impl Studio {
         false
     }
 
+    /// Rows that can only be looked at take no focus, so a page of the list is
+    /// the way to them without the pointer.
+    fn page_library(
+        &self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let down = match event.keystroke.key.as_str() {
+            "pageup" => false,
+            "pagedown" => true,
+            _ => return false,
+        };
+        if event.keystroke.modifiers.modified() || !self.library_key_navigation_current(window, cx)
+        {
+            return false;
+        }
+        let scroll = &self.library_scroll;
+        let page = (scroll.bounds().size.height - px(metrics::ROW_COMFORTABLE)).max(px(1.));
+        let now = scroll.offset();
+        let y = if down { now.y - page } else { now.y + page };
+        scroll.set_offset(point(now.x, y.clamp(-scroll.max_offset().y, px(0.))));
+        cx.notify();
+        true
+    }
+
     fn move_library_family(
         &self,
         event: &KeyDownEvent,

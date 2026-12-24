@@ -274,6 +274,19 @@ fn the_place_is_forgotten_with_the_plus_that_showed_it(app: &mut TestAppContext)
     cx.simulate_keystrokes("home");
     settle(cx);
     assert!(!goes(cx));
+    // Another screen comes in front, and nothing tells the plus.
+    aim(cx);
+    cx.simulate_keystrokes("f5");
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert!(s.test_panel.is_some());
+        assert!(s.library_aim.is_none() && s.library_goes.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.test_panel.is_none()));
+    hover(cx, point(px(700.), px(80.)));
+    assert!(!goes(cx));
     // The list moves away under the pointer.
     let plus = aim(cx);
     cx.simulate_event(gpui::ScrollEvent {
@@ -354,4 +367,71 @@ fn a_match_in_another_family_that_cannot_run_is_found_in_two_steps(app: &mut Tes
         let found = s.library_results(c);
         assert!(matches!(found.as_slice(), [entry] if entry.id == "browser.navigate"));
     });
+}
+
+/// Delete and the key that adds a step belong to the canvas.
+#[gpui::test]
+fn no_key_of_the_canvas_works_on_the_filter(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    let step = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        draft.document().body()[0].id().as_str().to_owned()
+    });
+    select(&studio, cx, &step);
+    let before = written(&studio, cx);
+    let quiet = |cx: &mut VisualTestContext, place: &str| {
+        for key in ["delete", "a", "backspace"] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            assert_eq!(written(&studio, cx), before, "{key} on {place}");
+            studio.read_with(cx, |s, _| assert!(s.picker.is_none(), "{key} on {place}"));
+        }
+    };
+    cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+    settle(cx);
+    cx.simulate_keystrokes("tab");
+    settle(cx);
+    let filter = studio.read_with(cx, |s, _| s.library_families.filter.clone());
+    cx.update(|w, _| assert!(filter.is_focused(w)));
+    quiet(cx, "the button");
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.library_families.menu_open));
+    quiet(cx, "the menu");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+}
+
+/// Rows that cannot be added take no focus. The keyboard still gets there.
+#[gpui::test]
+fn a_page_of_the_list_reaches_what_cannot_be_added(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    studio.update(cx, |s, c| {
+        s.library_show_all = true;
+        c.notify();
+    });
+    settle(cx);
+    cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
+    cx.simulate_keystrokes("tab tab");
+    settle(cx);
+    let place = |cx: &mut VisualTestContext| {
+        studio.read_with(cx, |s, _| {
+            let scroll = &s.library_scroll;
+            (scroll.offset().y, -scroll.max_offset().y)
+        })
+    };
+    let mut last = place(cx).0;
+    loop {
+        cx.simulate_keystrokes("pagedown");
+        settle(cx);
+        let (now, end) = place(cx);
+        if now == end {
+            break;
+        }
+        assert!(now < last, "each page goes on");
+        last = now;
+    }
+    cx.simulate_keystrokes("pageup");
+    settle(cx);
+    assert!(place(cx).0 > place(cx).1);
 }

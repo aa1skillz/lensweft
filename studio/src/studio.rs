@@ -5107,6 +5107,17 @@ impl Render for Studio {
 }
 
 impl Studio {
+    /// Another screen lies in front of the workbench.
+    fn is_covered(&self) -> bool {
+        self.home.is_some()
+            || self.smart_layout_preview.is_some()
+            || self.binding_lens.is_some()
+            || self.variables.is_some()
+            || self.live_presentation.is_some()
+            || self.test_panel.is_some()
+            || self.debugger.is_some()
+    }
+
     /// Which screen is open has to be settled before the room for it is.
     fn retire_stale_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.track_notice(cx);

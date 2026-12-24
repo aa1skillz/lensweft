@@ -104,6 +104,12 @@ impl Filter {
             if Column::find(&self.table.columns, Some(&rule.column)).is_none() {
                 return Err(wrong());
             }
+            if let Some(words) = row.point_problem(cx) {
+                return Err(Problem {
+                    at: Spot::Item(at),
+                    words: locale.label(words),
+                });
+            }
             rules.push(rule);
         }
         Ok(TypedTableConfig::Filter(TypedCondition {

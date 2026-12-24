@@ -233,7 +233,12 @@ impl Studio {
         if self.home.is_none() && self.can_leave_results() {
             self.leave_results(window, cx);
         }
-        if self.home.is_some() || !self.leave_inline(window, cx) || self.blocked(cx) {
+        // Data keeps what was typed there, so it is closed on its own first.
+        if self.home.is_some()
+            || self.variables.is_some()
+            || !self.leave_inline(window, cx)
+            || self.blocked(cx)
+        {
             return;
         }
         self.cancel_navigation();
@@ -387,9 +392,10 @@ impl Studio {
         if self.blocked(cx) {
             return;
         }
+        self.forget_home_problem();
         self.before_replacing(window, cx, move |studio, window, cx| {
-            studio.load_from_home(path, None, window, cx);
-            if run && studio.home.is_none() {
+            // Home may be left by now, with the old workflow still in front.
+            if studio.load_from_home(path, None, window, cx) && run {
                 studio.run_in_memory(None, window, cx);
             }
         });
@@ -401,9 +407,9 @@ impl Studio {
         moved_from: Option<&Path>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if self.load_recent_or_file(path, moved_from, window, cx) {
-            return;
+            return true;
         }
         // Home tells it in its own place, once.
         let problem = self.status_text();
@@ -414,6 +420,15 @@ impl Studio {
         }
         self.look_at_recents(window, cx);
         cx.notify();
+        false
+    }
+
+    /// What went wrong the last time says nothing about the next try.
+    fn forget_home_problem(&mut self) {
+        if let Some(home) = &mut self.home {
+            home.problem = None;
+            home.told = self.notice_epoch;
+        }
     }
 
     fn open_file_from_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -431,6 +446,7 @@ impl Studio {
         if self.blocked(cx) {
             return;
         }
+        self.forget_home_problem();
         self.choose_workflow_file(window, cx, move |studio, chosen, window, cx| match chosen {
             Ok(Some(path)) => studio.before_replacing(window, cx, move |studio, window, cx| {
                 studio.load_from_home(path, moved_from.as_deref(), window, cx);

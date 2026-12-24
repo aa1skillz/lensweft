@@ -228,6 +228,13 @@ fn a_file_that_is_gone_says_so_and_can_be_found_or_forgotten(app: &mut TestAppCo
     click(cx, "home-row-open-1");
     assert!(cx.debug_bounds("home-problem").is_some());
     assert!(at_home(&studio, cx));
+    // The words of the last try do not stand beside the next one.
+    click(cx, "home-row-find-1");
+    assert!(cx.debug_bounds("home-problem").is_none());
+    cx.simulate_path_prompt_response(|_| None);
+    settle(cx);
+    click(cx, "home-row-open-1");
+    assert!(cx.debug_bounds("home-problem").is_some());
     click(cx, "home-problem-close");
     assert!(cx.debug_bounds("home-problem").is_none());
     // The button does its own work and not that of the row under it.
@@ -645,4 +652,40 @@ fn closing_waits_for_the_file_and_an_empty_search_does_not_stop_it(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1, "no file, so the window stays");
     assert!(studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
+}
+
+/// Run means the workflow of the row, never the one that was open before.
+#[gpui::test]
+fn a_run_from_home_needs_the_workflow_that_was_asked_for(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = dir.path().join("Gone.lwflow");
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| s.execute(palette::Command::Duplicate, w, c));
+    know(&studio, cx, &gone);
+    click(cx, "designer-home");
+    studio.update_in(cx, |s, w, c| s.open_from_home(gone.clone(), true, w, c));
+    settle(cx);
+    assert!(cx.has_pending_prompt());
+    // The question is still there when Home is left.
+    studio.update_in(cx, |s, w, c| s.leave_home(w, c));
+    settle(cx);
+    cx.simulate_prompt_answer("Don't save");
+    settle(cx);
+    studio.read_with(cx, |s, _| assert!(s.in_memory.is_none()));
+}
+
+/// Data can hold words that are not applied yet.
+#[gpui::test]
+fn home_waits_until_data_is_closed(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| s.open_variables(w, c));
+    settle(cx);
+    studio.update_in(cx, |s, w, c| s.open_home(w, c));
+    settle(cx);
+    assert!(!at_home(&studio, cx));
+    studio.read_with(cx, |s, _| assert!(s.variables.is_some()));
+    keys(cx, "alt-i");
+    studio.update_in(cx, |s, w, c| s.open_home(w, c));
+    settle(cx);
+    assert!(at_home(&studio, cx));
 }

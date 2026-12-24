@@ -66,7 +66,9 @@ fn a_count_and_a_total_for_each_region(app: &mut TestAppContext) {
         ["North,3", "South,1", ",1"]
     );
     click(cx, "group-leave-out");
-    assert_eq!(sort_tests::rows(&studio, cx).0, ["North,3", "South,1"]);
+    let (rows, _, notes) = sort_tests::rows(&studio, cx);
+    assert_eq!(rows, ["North,3", "South,1"]);
+    assert_eq!(notes, ["Rows with nothing in Region are left out: 1."]);
     click(cx, "group-share");
 
     // A total. Its name says what it is, and follows the column.
@@ -83,6 +85,7 @@ fn a_count_and_a_total_for_each_region(app: &mut TestAppContext) {
         _ => String::new(),
     });
     assert_eq!(said, Locale::En.label(group::UNFIT));
+    assert!(cx.debug_bounds("group-empty-cells").is_some());
     presses::press(cx, "group-pass-over");
     let (rows, _, notes) = sort_tests::rows(&studio, cx);
     assert_eq!(
@@ -201,4 +204,56 @@ fn every_control_of_group_is_reached_with_tab(app: &mut TestAppContext) {
             settle(cx);
         }
     }
+}
+
+/// A total cannot read days. The first day that is there already stays as it
+/// is, and the new calculation says why it cannot have this column.
+#[gpui::test]
+fn a_new_calculation_does_not_change_the_one_that_is_there(cx: &mut TestAppContext) {
+    let compares = |studio: &Entity<Studio>, cx: &mut VisualTestContext| {
+        form(studio, cx, |form, _| {
+            let Kind::Group(group) = &form.kind else {
+                panic!("a Group is open")
+            };
+            let works = group.works.iter();
+            works.map(|row| row.compare).collect::<Vec<_>>()
+        })
+    };
+    let (studio, cx) = fixture(cx, Locale::En);
+    define(cx);
+    exit(cx);
+    open_group(cx);
+    presses::press(cx, "group-0-remove");
+    // The smallest of the second column, as a day.
+    choose(&studio, cx, part(1, Part::Operator), 4);
+    choose(&studio, cx, part(1, Part::Column), 1);
+    choose(&studio, cx, part(1, Part::Reading), 4);
+    let day = compares(&studio, cx)[0];
+    assert!(matches!(day, CellCompare::Date(_)), "{day:?}");
+
+    presses::press(cx, "group-add-work");
+    choose(&studio, cx, part(2, Part::Operator), 2);
+    choose(&studio, cx, part(2, Part::Column), 1);
+    assert_eq!(compares(&studio, cx)[0], day, "the day stays");
+    let why = Locale::En.label(group::READ_AS_DAYS);
+    assert!(
+        cx.debug_bounds("work-problem").is_some(),
+        "it says so at once"
+    );
+    click(cx, APPLY);
+    assert_eq!(problem(&studio, cx), Some((Some(1), why)));
+    let column = form(&studio, cx, |form, _| {
+        form.field_focus(part(2, Part::Column))
+    });
+    assert!(cx.update(|w, _| column.unwrap().is_focused(w)));
+    // Another way to read numbers is for the new one alone.
+    choose(&studio, cx, part(2, Part::Reading), 1);
+    assert_eq!(compares(&studio, cx)[0], day);
+    // Numbers for the first one are numbers for both.
+    choose(&studio, cx, part(1, Part::Reading), 2);
+    let both = compares(&studio, cx);
+    assert_eq!(both[0], both[1]);
+    assert!(matches!(both[0], CellCompare::Number(_)));
+    assert!(cx.debug_bounds("work-problem").is_none());
+    assert_eq!(presses::apply(&studio, cx), None);
 }

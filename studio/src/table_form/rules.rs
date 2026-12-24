@@ -76,6 +76,18 @@ fn number_example(format: NumberFormat) -> String {
     )
 }
 
+/// A point where the column writes a comma. "1.234" is how many people write
+/// 1234, so it is asked about and never read as 1.234.
+fn stray_point(compare: CellCompare, typed: &str) -> bool {
+    let CellCompare::Number(format) = compare else {
+        return false;
+    };
+    let typed = typed.trim();
+    format.decimal() == Separator::Comma
+        && typed.contains('.')
+        && ExactNumber::parse(format, typed).is_none()
+}
+
 /// What the user typed, in the plain form that a rule is saved with. A number or
 /// a day can be typed as the column writes it.
 fn plain_value(compare: CellCompare, text: String) -> String {
@@ -400,7 +412,9 @@ impl RuleRow {
         if same {
             // The same value, with the signs of the new reading.
             for value in &mut values {
-                if let RuleValue::Literal(text) = value {
+                if let RuleValue::Literal(text) = value
+                    && !stray_point(self.compare, text)
+                {
                     let plain = plain_value(self.compare, std::mem::take(text));
                     *value = shown_value(compare, RuleValue::Literal(plain));
                 }
@@ -460,6 +474,7 @@ impl RuleRow {
     pub(super) fn wrong_value(&self, cx: &App) -> Option<FocusHandle> {
         let wrong = |value: &&ValueField| match self.typed(value, cx) {
             RuleValue::Variable(_) => false,
+            RuleValue::Literal(text) if stray_point(self.compare, &text) => true,
             RuleValue::Literal(text) => match self.compare {
                 CellCompare::Text { .. } => text.is_empty(),
                 CellCompare::Number(_) => ExactNumber::parse(NumberFormat::PLAIN, &text).is_none(),
@@ -468,6 +483,27 @@ impl RuleRow {
         };
         let found = self.values.iter().find(wrong).or(self.values.first());
         found?.stops(cx).next()
+    }
+
+    /// How to write a number with a point in the wrong place.
+    pub(super) fn point_problem(&self, cx: &App) -> Option<Msg> {
+        let mut values = self.values.iter().map(|value| value.value(cx));
+        let CellCompare::Number(format) = self.compare else {
+            return None;
+        };
+        let stray = values.any(
+            |value| matches!(value, RuleValue::Literal(text) if stray_point(self.compare, &text)),
+        );
+        stray.then(|| match format.group() {
+            None => Msg::Source(
+                "This column writes numbers like 1234,5. Write the value like that, without a point.",
+                "Cột này viết số dạng 1234,5. Hãy viết giá trị như vậy, không dùng dấu chấm.",
+            ),
+            Some(_) => Msg::Source(
+                "This column writes numbers like 1.234,5. Write the value like that.",
+                "Cột này viết số dạng 1.234,5. Hãy viết giá trị như vậy.",
+            ),
+        })
     }
 
     fn typed(&self, value: &ValueField, cx: &App) -> RuleValue {
@@ -514,6 +550,27 @@ mod typed_tests {
     }
 
     #[test]
+    fn a_point_is_asked_about_where_the_column_writes_a_comma() {
+        let number =
+            |decimal, group| CellCompare::Number(NumberFormat::new(decimal, group).unwrap());
+        let (dot, comma) = (Separator::Dot, Separator::Comma);
+        for (compare, typed, stray) in [
+            (number(comma, None), "1.234", true),
+            (number(comma, None), " 1234.5 ", true),
+            (number(comma, None), "1234,5", false),
+            (number(comma, None), "1234", false),
+            (number(comma, Some(dot)), "1.234", false),
+            (number(comma, Some(dot)), "1.234,5", false),
+            (number(comma, Some(dot)), "1234.5", true),
+            (number(comma, Some(dot)), "1.23", true),
+            (number(dot, None), "1.234", false),
+            (CellCompare::Text { ignore_case: false }, "1.234", false),
+        ] {
+            assert_eq!(stray_point(compare, typed), stray, "{compare:?} {typed}");
+        }
+    }
+
+    #[test]
     fn a_value_can_be_typed_as_the_column_writes_it() {
         let number =
             |decimal, group| CellCompare::Number(NumberFormat::new(decimal, group).unwrap());
@@ -524,8 +581,6 @@ mod typed_tests {
             (number(dot, Some(comma)), "1,000,000", "1000000"),
             (number(dot, Some(comma)), " -1,234.5 ", "-1234.5"),
             (number(comma, Some(dot)), "1.234,5", "1234.5"),
-            // Plain, whatever the column looks like.
-            (number(comma, Some(dot)), "1234.5", "1234.5"),
             (number(comma, None), "2,5", "2.5"),
             // No number stays as it is, for the program to refuse.
             (number(dot, Some(comma)), "1,00", "1,00"),

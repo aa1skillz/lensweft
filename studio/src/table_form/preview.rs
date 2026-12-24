@@ -10,8 +10,9 @@ use lensweft_editor::{
     Scope,
     workflow::{
         OpenedWorkflow,
-        column_identity::{authoring_provider::StagedWire, saved::decode_for_run},
+        column_identity::{SortDirection, authoring_provider::StagedWire, saved::decode_for_run},
         typed_table::CellCompare,
+        typed_table::EmptyKeys,
     },
 };
 use lensweft_runtime::{
@@ -85,6 +86,21 @@ pub(super) struct Pile {
     pub(super) count: usize,
     pub(super) rows: RowsView,
     pub(super) note: Option<&'static str>,
+    /// Cells are counted, where the other piles count rows.
+    pub(super) cells: bool,
+}
+
+impl Pile {
+    /// "Stay 4", "Could not read 8 cells".
+    pub(super) fn words(&self, locale: Locale) -> String {
+        let words = format!("{} {}", self.name, locale.quantity(self.count));
+        match (self.cells, locale, self.count) {
+            (false, ..) => words,
+            (true, Locale::En, 1) => format!("{words} cell"),
+            (true, Locale::En, _) => format!("{words} cells"),
+            (true, Locale::Vi, _) => format!("{words} ô"),
+        }
+    }
 }
 
 pub(super) struct Preview {
@@ -271,10 +287,15 @@ impl Preview {
     }
 
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let files = self.files.iter().filter(|files| !files.all_chosen());
-        let files = files.flat_map(|files| files.controls().map(|(_, focus)| focus));
-        let mut stops: Vec<_> = self.piles.iter().cloned().chain(files).collect();
+        let mut stops = self.piles.to_vec();
         stops.extend(self.rows().map(|rows| rows.focus_handle(cx)));
+        if let Some(files) = &self.files {
+            if matches!(self.state, State::Files) {
+                stops.extend(files.controls().map(|(_, focus)| focus));
+            } else {
+                stops.extend(files.others());
+            }
+        }
         stops
     }
 }
@@ -309,7 +330,7 @@ impl Kind {
             Self::Group(group) => one(&group.table, group.config(locale, cx)),
             Self::Join(join) => match join.config(locale) {
                 Ok(now) => Ok(vec![Config::Join(now)]),
-                Err(problem) if problem.at == Spot::Columns => Err(say(join::SAME_NAME)),
+                Err(problem) if problem.at == Spot::Columns => Err(problem.words),
                 Err(_) => Err(say(join::CHOOSE_PAIR)),
             },
         }
@@ -335,8 +356,8 @@ impl Kind {
     fn shown(&self, made: Made, set: bool, locale: Locale, view: View<'_>) -> Shown {
         match self {
             Self::Filter(_) => filter_rows(made, locale, view),
-            Self::Sort(_) => sorted_rows(set, made, locale, view),
-            Self::Group(_) => grouped_rows(set, made, locale, view),
+            Self::Sort(sort) => sorted_rows(sort, set, made, locale, view),
+            Self::Group(group) => grouped_rows(group, set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
         }
     }
@@ -360,6 +381,7 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
             count: tables[0].rows().len(),
             rows: view(&tables[0], None),
             note: None,
+            cells: false,
         });
     }
     let sorted = !piles.is_empty();
@@ -370,6 +392,7 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
             name: say("Could not read", "Không đọc được"),
             count: cells,
             rows: view(every, Some(rows)),
+            cells: true,
             note: Some(say(
                 "A rule is not true for a cell that it cannot read. These are the first rows with one.",
                 "Quy tắc không đúng với ô mà nó không đọc được. Đây là những hàng đầu tiên có ô như vậy.",
@@ -390,38 +413,50 @@ fn filter_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
 }
 
 /// Every row in its new place, or as it comes in while there is no order yet.
-fn sorted_rows(sorted: bool, made: Made, locale: Locale, view: View<'_>) -> Shown {
+fn sorted_rows(
+    sort: &sort::Sort,
+    sorted: bool,
+    made: Made,
+    locale: Locale,
+    view: View<'_>,
+) -> Shown {
     let table = &made.tables[0][0];
     let one = table.rows().len() == 1;
     let total = locale.quantity(table.rows().len());
     let mut notes = Vec::new();
     let keys = made.cells.iter().flat_map(|step| &step.keys);
-    for (at, one) in keys.enumerate() {
+    for ((at, one), key) in keys.enumerate().zip(&sort.keys) {
         let count = one.unfit + one.empty;
-        // Every cell is a text, also one with nothing in it.
-        let is_text = matches!(one.compare, CellCompare::Text { .. });
-        if !sorted || is_text || count == 0 {
+        if !sorted || count == 0 {
             continue;
         }
+        // Every cell is a text, and one with nothing in it is before all others.
+        let is_text = matches!(one.compare, CellCompare::Text { .. });
+        let first = is_text && key.direction == SortDirection::Asc;
         let count = locale.quantity(count as usize);
         let name = run_results::readable(&one.column);
         let how = rules::reading_words(one.compare, locale);
         // A later column only gives the order of rows that agree before it.
-        let last = locale.label(match at {
-            0 => Msg::Source("come last", "đứng cuối"),
-            _ => Msg::Source(
+        let place = locale.label(match (at, first) {
+            (0, true) => Msg::Source("come first", "đứng đầu"),
+            (0, false) => Msg::Source("come last", "đứng cuối"),
+            (_, true) => Msg::Source(
+                "come first among those that agree in the columns before",
+                "đứng đầu trong số các hàng giống nhau ở những cột trước",
+            ),
+            (_, false) => Msg::Source(
                 "come last among those that agree in the columns before",
                 "đứng cuối trong số các hàng giống nhau ở những cột trước",
             ),
         });
         notes.push(match (locale, one.unfit) {
-            (Locale::En, 0) => format!("Rows with nothing in {name} {last}: {count}."),
+            (Locale::En, 0) => format!("Rows with nothing in {name} {place}: {count}."),
             (Locale::En, _) => {
-                format!("Rows whose {name} cannot be read {how} {last}: {count}.")
+                format!("Rows whose {name} cannot be read {how} {place}: {count}.")
             }
-            (Locale::Vi, 0) => format!("Hàng không có gì ở {name} {last}: {count}."),
+            (Locale::Vi, 0) => format!("Hàng không có gì ở {name} {place}: {count}."),
             (Locale::Vi, _) => {
-                format!("Hàng có {name} không đọc được {how} {last}: {count}.")
+                format!("Hàng có {name} không đọc được {how} {place}: {count}.")
             }
         });
     }
@@ -440,7 +475,13 @@ fn sorted_rows(sorted: bool, made: Made, locale: Locale, view: View<'_>) -> Show
 
 /// One row for each group, or the rows that come in while the settings are not
 /// finished.
-fn grouped_rows(grouped: bool, made: Made, locale: Locale, view: View<'_>) -> Shown {
+fn grouped_rows(
+    group: &group::Group,
+    grouped: bool,
+    made: Made,
+    locale: Locale,
+    view: View<'_>,
+) -> Shown {
     let table = &made.tables[0][0];
     let count = table.rows().len();
     let total = locale.quantity(count);
@@ -448,7 +489,18 @@ fn grouped_rows(grouped: bool, made: Made, locale: Locale, view: View<'_>) -> Sh
     let from = locale.quantity(from);
     let mut notes = Vec::new();
     let mut told = Vec::new();
-    for one in made.cells.iter().flat_map(|step| &step.keys) {
+    let leaves_out = group.empty == EmptyKeys::LeaveOut;
+    let cells = made.cells.iter().flat_map(|step| &step.keys);
+    let keys = cells.clone().take(group.keys.len());
+    for one in keys.filter(|one| grouped && leaves_out && one.empty > 0) {
+        let count = locale.quantity(one.empty as usize);
+        let name = run_results::readable(&one.column);
+        notes.push(SharedString::from(match locale {
+            Locale::En => format!("Rows with nothing in {name} are left out: {count}."),
+            Locale::Vi => format!("Hàng không có gì ở {name} được bỏ ra: {count}."),
+        }));
+    }
+    for one in cells {
         // Two calculations can read one column, and its cells count once.
         let cells = (&one.column, one.compare);
         if !grouped || one.unfit == 0 || told.contains(&cells) {
@@ -508,6 +560,7 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
             count: table.rows().len(),
             rows: view(table, None),
             note: None,
+            cells: false,
         });
     let piles = piles.collect();
     let rows = made.source_rows.first().copied().unwrap_or_default();
@@ -571,6 +624,11 @@ impl Studio {
             return;
         };
         let preview = &mut form.preview;
+        // What is there belongs to the settings before.
+        if matches!(preview.state, State::Shown) {
+            preview.state = State::Working;
+            cx.notify();
+        }
         let visit = Rc::new(());
         preview.visit = visit.clone();
         preview.stop.stop();
@@ -606,10 +664,17 @@ impl Studio {
                 return;
             }
         };
-        let Ok(OpenedWorkflow::Editable(staged)) = decode_for_run(&wires[0].bytes) else {
-            return;
+        let cut = match decode_for_run(&wires[0].bytes) {
+            Ok(OpenedWorkflow::Editable(staged)) => staged.editor().document().up_to(&step),
+            _ => None,
         };
-        let Some(cut) = staged.editor().document().up_to(&step) else {
+        let Some(cut) = cut else {
+            let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
+            if let Some(form) = form {
+                form.preview.state = State::None(locale.label(NO_ROWS).into());
+                form.preview.shown = None;
+                cx.notify();
+            }
             return;
         };
         let draft = self.document.editable().expect("the form has a draft");

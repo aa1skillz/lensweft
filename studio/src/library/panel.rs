@@ -46,9 +46,10 @@ impl Studio {
     /// action under the pointer or the keyboard would go. The canvas shows
     /// that place. Nothing changes until the action is added.
     pub(in crate::studio) fn settle_library(&mut self, window: &Window, cx: &App) {
-        let shown = self.picker.is_none()
-            && self.in_memory.is_none()
-            && self.show_panel(Panel::Actions, window);
+        // Where an add would be refused, or another screen lies in front, the
+        // rows do not show their plus and a place on the canvas would be a lie.
+        let shown =
+            !self.blocked(cx) && !self.is_covered() && self.show_panel(Panel::Actions, window);
         self.library_held = self
             .library_rows
             .iter()
@@ -258,9 +259,14 @@ impl Studio {
             .child(plus)
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| add(this, w, cx)))
             // Without this GPUI turns the press of a screen reader into one
-            // click of the pointer, which only chooses the row.
+            // click of the pointer, which only chooses the row. A press of the
+            // pointer saves an open field first, so this one does too.
             .on_a11y_action(gpui::accesskit::Action::Click, move |_, w, c| {
-                let _ = pressed.update(c, |this, cx| add(this, w, cx));
+                let _ = pressed.update(c, |this, cx| {
+                    if this.leave_inline(w, cx) {
+                        add(this, w, cx);
+                    }
+                });
             })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
                 // One press or tap chooses, two add.
@@ -680,6 +686,8 @@ impl Studio {
         let pinned = headings.len() > 1;
         let hint = insertable && !single && entries.iter().any(|entry| entry.can_insert());
         div()
+            // No key of the canvas works in here: Delete would take a step away.
+            .key_context("PanelHeader")
             .flex()
             .flex_col()
             .flex_1()
@@ -721,6 +729,7 @@ impl Studio {
                     return;
                 }
                 if studio.move_library_edge(event, w, c)
+                    || studio.page_library(event, w, c)
                     || studio.fold_library_from_key(event, w, c)
                 {
                     w.prevent_default();

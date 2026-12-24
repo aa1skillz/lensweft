@@ -263,6 +263,10 @@ impl Studio {
                 note(say("Reading the rows…", "Đang đọc các hàng…").into()).into_any_element()
             }
         };
+        // A wrong file can be changed as long as the form is open.
+        let files = preview.files.as_ref();
+        let files = files.filter(|_| !matches!(preview.state, preview::State::Files));
+        let files = files.map(|files| self.other_file_rows(files, theme, cx));
         div()
             .id("table-form-side")
             .debug_selector(|| "table-form-side".into())
@@ -281,7 +285,9 @@ impl Studio {
                     .border_color(rgb(theme.border))
                     .bg(rgb(theme.canvas))
             })
+            .gap_3()
             .child(body)
+            .children(files.into_iter().flatten())
     }
 
     fn shown_rows(
@@ -300,7 +306,7 @@ impl Studio {
         let piles = shown.piles.iter().zip(&preview.piles);
         let segments = piles.map(|(pile, focus)| {
             let id = pile.id;
-            let words = format!("{} {}", pile.name, locale.quantity(pile.count));
+            let words = pile.words(locale);
             compact
                 .segment(id, words, open.is_some_and(|open| open.id == id))
                 .flex_auto()

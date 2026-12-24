@@ -202,10 +202,28 @@ fn apply_says_what_is_missing_and_goes_there(cx: &mut TestAppContext) {
     cx.update(|w, _| assert!(input.is_focused(w), "the keyboard is where the number goes"));
     assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
 
-    write(&studio, cx, 0, 0, "1000");
+    // Many people write 1234 like this, so it is not taken for 1.234.
+    choose(&studio, cx, part(0, Part::Reading), 4);
+    write(&studio, cx, 0, 0, "1.234");
+    click(cx, APPLY);
+    let (rule, words) = problem(&studio, cx).unwrap();
+    assert!(
+        rule == Some(0) && words.contains("without a point"),
+        "{words}"
+    );
+    let input = form(&studio, cx, |form, c| {
+        let rule = &form.filter().unwrap().rules[0];
+        assert_eq!(rule.values[0].input.read(c).value(), "1.234", "as typed");
+        rule.values[0].input.focus_handle(c)
+    });
+    cx.update(|w, _| assert!(input.is_focused(w)));
+    assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
+
+    write(&studio, cx, 0, 0, "1234,5");
     assert_eq!(problem(&studio, cx), None);
     click(cx, APPLY);
-    assert_eq!(saved_filter(&studio, cx).1.rules.len(), 1);
+    let rules = saved_filter(&studio, cx).1.rules;
+    assert_eq!(rules[0].values, [RuleValue::Literal("1234.5".into())]);
 }
 
 #[gpui::test]
@@ -629,6 +647,14 @@ fn the_rows_beside_the_form_follow_the_rules_and_the_file(cx: &mut TestAppContex
     click(cx, "table-form-unread");
     settle(cx);
     assert_eq!(first_row(&studio, cx), ["A-3", "none"]);
+    let words = form(&studio, cx, |form, _| {
+        let piles = &form.preview.shown.as_ref().unwrap().piles;
+        piles
+            .iter()
+            .map(|p| p.words(Locale::En))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(words, ["Stay 2", "Go 2", "Could not read 1 cell"]);
     click(cx, "filter-remove");
     wait(cx);
     assert_eq!(count(&studio, cx), [Some(4), Some(2), Some(2), Some(1)]);
@@ -641,20 +667,38 @@ fn the_rows_beside_the_form_follow_the_rules_and_the_file(cx: &mut TestAppContex
         "only a look"
     );
 
-    // Another file under the same path counts once it is chosen again.
-    std::fs::write(&path, "Order,Amount\nB-1,7\n").unwrap();
-    let again = form(&studio, cx, |form, _| {
-        form.preview
-            .files
-            .as_ref()
-            .unwrap()
-            .controls()
-            .next()
-            .unwrap()
-            .1
+    // The button for another file is there as long as the form is open, for the
+    // pointer and for the keyboard.
+    let other = dir.path().join("other.csv");
+    let wrong = dir.path().join("wrong.csv");
+    std::fs::write(&other, "Order,Amount\nB-1,7\n").unwrap();
+    std::fs::write(&wrong, "Town\nHue\n").unwrap();
+    let choose_other = |cx: &mut VisualTestContext, file: &std::path::Path| {
+        let stops = form(&studio, cx, |form, c| form.stops(c));
+        let button = form(&studio, cx, |form, _| {
+            form.preview
+                .files
+                .as_ref()
+                .unwrap()
+                .others()
+                .next()
+                .unwrap()
+        });
+        assert!(stops.contains(&button));
+        cx.update(|w, _| assert!(button.is_rendered(w)));
+        click(cx, "run-file-other-0");
+        assert!(cx.did_prompt_for_paths());
+        let file = file.to_owned();
+        cx.simulate_path_prompt_response(move |_| Some(vec![file]));
+        wait(cx);
+        wait(cx);
+    };
+    choose_other(cx, &wrong);
+    form(&studio, cx, |form, _| {
+        assert!(form.preview.shown.is_none(), "these columns are not there");
+        assert_eq!(form.filter().unwrap().rules.len(), 1, "nothing is lost");
     });
-    studio.update_in(cx, |s, w, c| s.open_run_file(&again, w, c));
-    wait(cx);
+    choose_other(cx, &other);
     assert_eq!(count(&studio, cx), [Some(1), Some(1), Some(0), None]);
     assert_eq!(first_row(&studio, cx), ["B-1", "7"]);
 

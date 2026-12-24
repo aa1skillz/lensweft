@@ -286,6 +286,58 @@ fn a_saved_join_opens_with_its_settings(app: &mut TestAppContext) {
     assert_eq!(now.columns, first.columns);
 }
 
+/// The file has another shape by now. The form names the column that is gone,
+/// and without it the step is fine again.
+#[gpui::test]
+fn a_chosen_column_that_is_gone_is_named(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
+    cx.simulate_accessibility_activation();
+    open_join(cx);
+    click(cx, APPLY);
+    let join = studio.read_with(cx, |s, _| {
+        s.document.editable().unwrap().selected.clone().unwrap()
+    });
+    let path = dir.path().join("payments.csv");
+    std::fs::write(&path, "Order,Amount,Sum\nA-1,1500,1\n").unwrap();
+    studio.update(cx, |s, c| {
+        let step = Id::new("read_payments").unwrap();
+        s.document.editable_mut().unwrap().selected = Some(step.clone());
+        s.learn_file_columns(&step, Some(path.to_str().unwrap().to_owned()), c);
+    });
+    settle(cx);
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(join);
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "saved-table-edit");
+    wait(cx);
+    let lost = form(&studio, cx, |form, _| {
+        let preview::State::None(words) = &form.preview.state else {
+            panic!("the reason stands there")
+        };
+        assert!(words.contains("no longer has a column"), "{words}");
+        let join = form.join().unwrap();
+        assert_eq!(join.names_lost().len(), 1);
+        join.added.iter().position(|one| one.lost).unwrap()
+    });
+    click(cx, APPLY);
+    let at = form(&studio, cx, |form, _| form.problem.as_ref().unwrap().at);
+    assert_eq!(at, Spot::Columns);
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Take away its tick: Paid on"), "{tree}");
+    assert_eq!(lost, 0, "what was chosen comes first");
+    presses::press(cx, "join-column-0");
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        assert!(form.join().unwrap().names_lost().is_empty());
+        assert!(form.problem.is_none());
+    });
+    click(cx, APPLY);
+    assert_eq!(saved(&studio, cx).columns, Some(Vec::new()));
+}
+
 /// Each result needs a table of its own.
 #[gpui::test]
 fn two_results_cannot_share_one_name(app: &mut TestAppContext) {
@@ -369,4 +421,31 @@ fn the_keyboard_reaches_everything_in_join(app: &mut TestAppContext) {
     let seen = settings.contains(&last);
     // The last box has had the keyboard, so the settings stand at their end.
     assert!(seen, "{last:?} in {settings:?}");
+}
+
+/// Both files have a Date, so that is the first guess. The user takes the order
+/// number for the pair. The second Date is left out, and Apply works.
+#[gpui::test]
+fn another_pair_leaves_out_the_column_with_a_name_that_is_taken(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let orders = "Order,Date\nA-1,2026-12-01\nA-2,2026-12-02\n";
+    let payments = "For order,Date\nA-1,2026-12-05\n";
+    let (studio, cx) = two_files(app, dir.path(), [orders, payments]);
+    open_join(cx);
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        assert!(!form.join().unwrap().chooses, "Date is only in the pair");
+    });
+    choose(&studio, cx, pair(0, PairPart::Column(0)), 0);
+    choose(&studio, cx, pair(0, PairPart::Column(1)), 0);
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        let join = form.join().unwrap();
+        assert!(join.chooses);
+        assert!(join.names_twice().is_empty());
+    });
+    assert_eq!(piles(&studio, cx), [("Result", 2), ("No match", 1)]);
+    assert_eq!(first_row(&studio, cx), ["A-1", "2026-12-01"]);
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(saved(&studio, cx).pairs.len(), 1);
 }

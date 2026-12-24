@@ -620,9 +620,23 @@ fn loop_item_can_be_chosen_and_changed_as_the_file_to_read(app: &mut TestAppCont
         let step = selected(&studio, cx);
         tab_to_canvas(&studio, cx, &format!("node-{step}"));
         keys(cx, "enter");
-        tab_to(&studio, cx, &format!("Edit all at {extent:?}"), |s, _| {
-            Some(s.edit_all_focus.clone())
+        tab_to(
+            &studio,
+            cx,
+            &format!("the step menu at {extent:?}"),
+            |s, _| Some(s.properties_menu.clone()),
+        );
+        keys(cx, "enter");
+        let all = studio.read_with(cx, |s, _| {
+            let entries = s.menu_entries(Menu::Step);
+            let all = entries
+                .iter()
+                .position(|cmd| *cmd == palette::Command::AllFields);
+            s.menu_items[all.expect("the step offers all its fields")].clone()
         });
+        while !cx.update(|w, _| all.is_focused(w)) {
+            keys(cx, "down");
+        }
         keys(cx, "enter");
         let opened = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
             Phase::Bindings(form) => form.test_choice(0),
