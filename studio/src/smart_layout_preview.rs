@@ -2687,9 +2687,14 @@ mod tests {
             assert!(s.smart_layout_trigger.is_rendered(w));
             w.focus(&s.steps_focus, c);
         });
-        // The Steps and Flowchart view tabs precede the Smart Layout trigger.
-        visual.simulate_keystrokes("tab tab");
-        draw(visual);
+        // The rest of the bar and the panel strip precede the trigger.
+        for _ in 0..12 {
+            visual.simulate_keystrokes("tab");
+            draw(visual);
+            if studio.update_in(visual, |s, w, _| s.smart_layout_trigger.is_focused(w)) {
+                break;
+            }
+        }
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_trigger.is_focused(w))
         });

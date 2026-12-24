@@ -341,7 +341,7 @@ mod tests {
         test.simulate_resize(size(px(352.), px(320.)));
         draw(test);
         check_bounds(test);
-        test.simulate_resize(size(px(352.), px(264.)));
+        test.simulate_resize(size(px(352.), px(236.)));
         draw(test);
         let viewport = studio.read_with(test, |s, _| {
             let scroll = &s.library_scroll;

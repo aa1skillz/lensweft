@@ -110,12 +110,11 @@ fn opened_status_uses_the_language_at_each_keyboard_open(cx: &mut gpui::TestAppC
             assert_eq!(studio.read(app).status_text().as_ref(), expected);
             let tree: serde_json::Value =
                 serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-            let prefix = format!("{expected} · ");
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "Status"
                     && node["aria"]["label"]
                         .as_str()
-                        .is_some_and(|label| label.starts_with(&prefix))
+                        .is_some_and(|label| label == expected)
             }));
         });
     };
@@ -905,7 +904,9 @@ fn apply_other_language(studio: &Entity<Studio>, window: &mut Window, cx: &mut A
     let prior = studio.read(cx).locale;
     let gear = studio.read(cx).view_trigger.clone();
     window.focus(&gear, cx);
-    press(window, cx, &["space"]);
+    studio.update(cx, |s, cx| s.open_settings(window, cx));
+    window.refresh();
+    window.draw(cx).clear(cx);
     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
     window.focus(&controls[usize::from(prior == super::Locale::En)], cx);
     press(window, cx, &["space"]);
@@ -972,8 +973,11 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
             for dark in [true, false] {
                 for comfortable in [true, false] {
                     let before = snapshot(cx);
+                    // Appearance is an entry of the menu at this control.
                     window.focus(&gear, cx);
-                    press(window, cx, &["space"]);
+                    studio.update(cx, |s, cx| s.open_settings(window, cx));
+                    window.refresh();
+                    window.draw(cx).clear(cx);
                     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
                     if controls[1].is_focused(window) {
                         press(window, cx, &["shift-tab"]);

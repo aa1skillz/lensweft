@@ -96,7 +96,8 @@ fn palette_fits_short_windows_and_tracks_selection(cx: &mut TestAppContext) {
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.palette.is_none());
-            assert!(s.search_trigger.is_focused(w));
+            // The bar has no room for Search here, so keys go to the workspace.
+            assert!(!s.search_trigger.is_rendered(w) && s.focus.is_focused(w));
         });
     }
 }
