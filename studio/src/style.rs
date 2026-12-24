@@ -815,6 +815,8 @@ mod adoption {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).unwrap();
+                // Test data is not a screen; a seed may look like a colour.
+                let screen = !path.to_string_lossy().ends_with("_test.rs");
                 for (index, line) in source.lines().enumerate() {
                     let code = line.split("//").next().unwrap().replace(' ', "");
                     for suffix in code.split("0x").skip(1) {
@@ -824,7 +826,8 @@ mod adoption {
                             .filter(|c| *c != '_')
                             .count();
                         // Filesystem identifiers are not colours.
-                        if matches!(hex, 6 | 8)
+                        if screen
+                            && matches!(hex, 6 | 8)
                             && !(path.ends_with("csv_receipt.rs") && code.contains("fstatfs("))
                         {
                             panic!(

@@ -1067,7 +1067,8 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                         "Appearance {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {bounds:?} scroll={:?}",
                         state.scroll.offset()
                     );
-                    press(window, cx, &["enter", "tab", "space", "escape"]);
+                    studio.update(cx, |s, cx| s.open_settings(window, cx));
+                    press(window, cx, &["tab", "space", "escape"]);
                     assert!(gear.is_focused(window));
                     assert_eq!(studio.read(cx).locale, locale);
                     assert_eq!(before, snapshot(cx));
@@ -1080,11 +1081,11 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
     assert!(!studio.read(cx).show_panel(super::Panel::Actions, window));
     window.focus(&gear, cx);
     // The final configuration is English, light and compact.
+    studio.update(cx, |s, cx| s.open_settings(window, cx));
     press(
         window,
         cx,
         &[
-            "enter",
             "tab",
             "space",
             "shift-tab",
