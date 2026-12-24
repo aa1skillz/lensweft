@@ -244,11 +244,18 @@ fn review10_stop_and_close_still_asks_about_an_unsaved_workflow(app: &mut TestAp
     let path = r.dir.path().join("kept.csv");
     review10_close_while_writing(&mut r, &path);
     let windows = r.test.windows().len();
-    r.studio.update_in(r.test, |s, w, c| {
-        let doc = s.document.editable().unwrap().document().clone();
-        let draft = Draft::new(WorkflowDraft::new("Unsaved", EditorSession::new(doc)));
+    r.studio.update_in(r.test, |s, _, c| {
+        let draft = s.document.editable_mut().unwrap();
+        for turned in [
+            lensweft_editor::Orientation::Horizontal,
+            lensweft_editor::Orientation::Vertical,
+        ] {
+            if !draft.is_dirty() {
+                draft.orient(turned);
+            }
+        }
         assert!(draft.is_dirty());
-        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+        c.notify();
     });
     r.test.simulate_prompt_answer("Stop and close");
     r.settle();
