@@ -98,7 +98,9 @@ fn if_editing_keyboard_copy_move_delete_undo_redo_save_and_run(app: &mut TestApp
         );
 
         select(&studio, cx, "gate");
-        keys(cx, "ctrl-d");
+        keys(cx, "alt-o shift-f10");
+        assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
+        keys(cx, "end enter");
         let copied = bytes(&studio, cx);
         let nodes = body(&studio, cx);
         let copy = &nodes[3];
@@ -143,7 +145,11 @@ fn if_editing_keyboard_copy_move_delete_undo_redo_save_and_run(app: &mut TestApp
             saved
         );
         run(cx);
-        assert!(cx.debug_bounds("run-results-reading").is_some());
+        let copied_id = Id::new(copy["id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            studio.read_with(cx, |s, _| s.run_terminal_mark(&copied_id)),
+            Some(run_summary::TerminalMark::Completed),
+        );
     }
 }
 

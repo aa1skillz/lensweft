@@ -2227,8 +2227,38 @@ impl Draft {
     }
 
     pub(super) fn step_edit_message(&self, error: DraftEditError, locale: Locale) -> String {
-        let DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) = error else {
-            return edit_message(error.into()).to_owned();
+        let (node, variable) = match error {
+            DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
+                (node, variable)
+            }
+            DraftEditError::WireTooLarge => {
+                return locale
+                    .label(Msg::Source(
+                        "The edit exceeds the saved workflow size limit.",
+                        "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
+                    ))
+                    .to_owned();
+            }
+            DraftEditError::Edit(
+                EditError::StaleRevision { .. }
+                | EditError::InvalidScope
+                | EditError::InvalidAnchors,
+            ) => {
+                return locale
+                    .label(Msg::Source(
+                        "The insertion point changed. Choose a new + and try again.",
+                        "Vị trí chèn đã thay đổi. Hãy chọn dấu + mới rồi thử lại.",
+                    ))
+                    .to_owned();
+            }
+            _ => {
+                return locale
+                    .label(Msg::Source(
+                        "This step could not be edited. Draft unchanged.",
+                        "Không thể chỉnh sửa bước này. Bản nháp không thay đổi.",
+                    ))
+                    .to_owned();
+            }
         };
         let variable = self.variable_name(&variable).unwrap_or(variable.as_str());
         let consumer = find_node(self.document().body(), &node)
@@ -2365,8 +2395,8 @@ impl Draft {
         self.workflow.dispatch_step_edit(command)
     }
 
-    /// Copy one authored step after itself in the same scope. Reuse typed
-    /// bindings and declarations, not a new variable, action kind or runtime.
+    /// Copy one authored step after itself in the same scope. Containers
+    /// supply new IDs for their descendants and private declarations.
     pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), DraftEditError> {
         self.check_action(target)?;
         let container_copy = self.container_copy(target);

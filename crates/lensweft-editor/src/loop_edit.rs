@@ -44,9 +44,14 @@ impl EditorSession {
         let state = self.last_issued.next()?;
         // Each declaration is checked against those already added, and each
         // node ID against live nodes, declarations and the rest of the copy.
-        for (_, item) in &locals {
-            self.validate_new_local(item)?;
-            self.push_local(item.clone());
+        for (_, local) in &locals {
+            if is_if {
+                // Scope and type were matched to the original declaration above.
+                self.validate_declaration(&local.id, &local.name)?;
+            } else {
+                self.validate_new_local(local)?;
+            }
+            self.push_local(local.clone());
         }
         let mut seen = HashSet::new();
         for node in all_nodes(std::slice::from_ref(&copy)) {
@@ -267,10 +272,8 @@ fn rename_copy(
             else_body,
         } => {
             *id = fresh(id)?;
-            if rebind_private {
-                if let IfV2Condition::Variable(id) = condition {
-                    remap(id);
-                }
+            if let (true, IfV2Condition::Variable(id)) = (rebind_private, condition) {
+                remap(id);
             }
             for child in then_body.iter_mut().chain(else_body) {
                 rename_copy(child, ids, locals, rebind_private)?;

@@ -2676,8 +2676,7 @@ impl DestinationFilter {
     }
 
     fn supports_r4_browse(&self) -> bool {
-        // These exact saved Text source providers admit only Workflow Inputs.
-        // Earlier-produced Text is available in the separate Insert route.
+        // Only saved Text source pickers with the explicit Browse affordance.
         matches!(
             self.target,
             SavedFilterTarget::TrimSource
