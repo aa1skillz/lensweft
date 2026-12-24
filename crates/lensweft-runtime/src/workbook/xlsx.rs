@@ -23,7 +23,7 @@ use quick_xml::{
 };
 use std::{
     borrow::Cow,
-    io::{self, BufRead, BufReader, Cursor, Read, Seek, Write},
+    io::{self, BufReader, Cursor, Read, Seek, Write},
 };
 use zip::{
     read::{ZipFile, ZipReadOptions},
@@ -387,47 +387,46 @@ enum Letters {
 
 /// Ends the reading inside a tag that is too long, before all of it is in memory.
 struct Tags<R> {
-    part: BufReader<R>,
-    /// Of the present event: how it begins, and its bytes so far.
+    part: R,
+    /// How the present event begins, as far as it is known.
     begin: [u8; 2],
+    known: usize,
+    /// What was read since then.
     used: usize,
     too_long: bool,
 }
 
+impl<R> Tags<R> {
+    fn begins(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            if self.known == 2 {
+                break;
+            }
+            // The mark at the start of a file is not part of the first tag.
+            if !b"\xEF\xBB\xBF".contains(byte) {
+                self.begin[self.known] = *byte;
+                self.known += 1;
+            }
+        }
+    }
+}
+
 impl<R: Read> Read for Tags<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.fill_buf()?.read(buffer)?;
-        self.consume(read);
+        // Comments, CDATA and instructions are as long as a text can be.
+        if self.used > MAX_TAG && self.begin[0] == b'<' && !matches!(self.begin[1], b'!' | b'?') {
+            self.too_long = true;
+            return Err(io::Error::other("a tag is too long"));
+        }
+        let read = self.part.read(buffer)?;
+        self.begins(&buffer[..read]);
+        self.used += read;
         Ok(read)
     }
 }
 
-impl<R: Read> BufRead for Tags<R> {
-    fn fill_buf(&mut self) -> io::Result<&[u8]> {
-        // Comments, CDATA and instructions are as long as a text can be.
-        let tag = self.begin[0] == b'<' && !matches!(self.begin[1], b'!' | b'?');
-        if tag && self.used > MAX_TAG {
-            self.too_long = true;
-            return Err(io::Error::other("a tag is too long"));
-        }
-        self.part.fill_buf()
-    }
-
-    fn consume(&mut self, count: usize) {
-        let bytes = &self.part.buffer()[..count];
-        // A mark before the first event is not part of it.
-        if bytes != b"\xEF\xBB\xBF" {
-            for (at, byte) in (self.used..2).zip(bytes) {
-                self.begin[at] = *byte;
-            }
-            self.used += count;
-        }
-        self.part.consume(count);
-    }
-}
-
 struct Xml<'a, R> {
-    reader: Reader<Tags<R>>,
+    reader: Reader<BufReader<Tags<R>>>,
     buffer: Vec<u8>,
     check: &'a Check<'a>,
     events: u8,
@@ -436,12 +435,13 @@ struct Xml<'a, R> {
 
 impl<'a, R: Read> Xml<'a, R> {
     fn new(part: R, check: &'a Check<'a>) -> Self {
-        let mut reader = Reader::from_reader(Tags {
-            part: BufReader::new(part),
+        let mut reader = Reader::from_reader(BufReader::new(Tags {
+            part,
             begin: [0; 2],
+            known: 0,
             used: 0,
             too_long: false,
-        });
+        }));
         reader.config_mut().check_comments = false;
         Self {
             reader,
@@ -456,32 +456,48 @@ impl<'a, R: Read> Xml<'a, R> {
     fn event(&mut self) -> Result<Event<'_>, ReadError> {
         self.buffer.clear();
         // What one long text needed is not needed for the next.
-        self.buffer.shrink_to(LARGE);
+        if self.buffer.capacity() > LARGE {
+            self.buffer.shrink_to(LARGE);
+        }
         self.events = self.events.wrapping_add(1);
         if self.events == 0 {
             (self.check)()?;
         }
-        let tags = self.reader.get_mut();
-        (tags.begin, tags.used) = ([0; 2], 0);
+        let part = self.reader.get_mut();
+        let begin = match part.buffer() {
+            [first, second, ..] => Some([*first, *second]),
+            _ => None,
+        };
+        let one = part.buffer().first().copied();
+        let tags = part.get_mut();
+        tags.used = 0;
+        if let Some(begin) = begin {
+            (tags.begin, tags.known) = (begin, 2);
+        } else {
+            (tags.begin, tags.known) = ([0; 2], 0);
+            tags.begins(one.as_slice());
+        }
         let Ok(event) = self.reader.read_event_into(&mut self.buffer) else {
-            let too_long = self.reader.get_ref().too_long;
+            let too_long = self.reader.get_ref().get_ref().too_long;
             return Err(if too_long { STRANGE } else { BROKEN });
         };
-        match &event {
-            Event::Start(_) => self.depth += 1,
-            Event::End(_) => self.depth = self.depth.saturating_sub(1),
-            _ => {}
-        }
-        if self.depth > MAX_DEPTH {
-            return Err(STRANGE);
-        }
-        if let Event::Start(start) | Event::Empty(start) = &event {
-            // The shortest attribute has four signs.
-            if start.len() > 4 * MAX_ATTRIBUTES
-                && start.attributes().with_checks(false).count() > MAX_ATTRIBUTES
-            {
-                return Err(STRANGE);
+        let start = match &event {
+            Event::Start(start) => {
+                self.depth += 1;
+                start
             }
+            Event::Empty(start) => start,
+            Event::End(_) => {
+                self.depth = self.depth.saturating_sub(1);
+                return Ok(event);
+            }
+            _ => return Ok(event),
+        };
+        // The shortest attribute has four signs.
+        let many = start.len() > 4 * MAX_ATTRIBUTES
+            && start.attributes().with_checks(false).count() > MAX_ATTRIBUTES;
+        if many || self.depth > MAX_DEPTH {
+            return Err(STRANGE);
         }
         Ok(event)
     }
