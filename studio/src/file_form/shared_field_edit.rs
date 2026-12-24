@@ -43,7 +43,10 @@ fn shared_entry(nodes: &[(usize, &Node)]) -> Option<&'static Entry> {
     if entry.id.starts_with("excel.")
         || entry.id.starts_with("word.")
         || entry.id == "data.sort"
-        || matches!((entry.id, entry.version), ("data.filter" | "data.join", 2))
+        || matches!(
+            (entry.id, entry.version),
+            ("data.filter" | "data.group" | "data.join", 2)
+        )
         || (entry.version == 1
             && matches!(
                 entry.id,

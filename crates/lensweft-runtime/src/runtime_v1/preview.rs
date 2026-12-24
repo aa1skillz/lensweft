@@ -1,0 +1,260 @@
+//! The result of one step while its form is open. What the steps before it gave
+//! is kept, so a changed form runs only that step again.
+use super::{
+    execute, rounds, Branch, Budget, Columns, Failure, FileHost, Id, Node, Operation, Scalar, Step,
+    Trace, Value, WorkflowDocument,
+};
+use lensweft_editor::workflow::column_identity::ColumnRef;
+use std::{collections::HashMap, time::Duration};
+
+/// Everything the steps before one step gave, in memory only: whole tables of the
+/// user, intentionally without Debug. The host drops it when the form or the
+/// workflow is closed, and must not log or store it.
+#[derive(Default)]
+pub struct StepPreview {
+    kept: Option<Kept>,
+    /// The loops around the step, when the last call ran on kept tables and so
+    /// has no event of them.
+    pub(super) reused: Vec<(Id, usize)>,
+}
+
+impl StepPreview {
+    /// Whether the next preview may need to read the files again.
+    pub fn is_empty(&self) -> bool {
+        self.kept.is_none()
+    }
+
+    /// Forget everything, to read the files again.
+    pub fn clear(&mut self) {
+        self.kept = None;
+    }
+
+    /// Run the last step of `plan`, which was cut after it, on what the steps
+    /// before it gave: kept from the last time, or made now. The values that are
+    /// returned are only those of the step, and none when it was not reached.
+    pub(super) fn execute(
+        &mut self,
+        mut plan: Vec<Step<'_>>,
+        made_from: MadeFrom,
+        inputs: &HashMap<Id, Value>,
+        files: &dyn FileHost,
+        trace: &mut Trace<'_>,
+        budget: &mut Budget<'_>,
+    ) -> Result<HashMap<Id, Value>, Failure> {
+        let Some((last, way)) = take_last(&mut plan, &made_from.step) else {
+            // An If or a loop: its form shows no table of its own.
+            return Err(Failure::UnsupportedAction);
+        };
+        let place = way.map(|(id, branch)| (id.clone(), branch));
+        // Taken out, so that nothing half done stays after a panic. The old
+        // tables are freed before new ones are made: both could be too much.
+        let kept = self
+            .kept
+            .take()
+            .filter(|kept| kept.place == place && kept.made_from.still_holds(&made_from));
+        let mut kept = if let Some(kept) = kept {
+            self.reused.clone_from(&kept.rounds);
+            let spent = budget
+                .charge(kept.bytes)
+                .and_then(|()| budget.charge_data(kept.data));
+            if let Err(error) = spent {
+                self.kept = Some(kept);
+                return Err(error);
+            }
+            kept
+        } else {
+            skip_waits(&mut plan);
+            let (bytes, data) = (budget.bytes, budget.data);
+            let mut values = HashMap::new();
+            execute(&plan, inputs, files, &mut values, trace, budget, None)?;
+            if !way.is_none_or(|(id, branch)| trace.took(id, branch)) {
+                return Ok(HashMap::new());
+            }
+            Kept {
+                made_from,
+                place,
+                values,
+                bytes: budget.bytes - bytes,
+                data: budget.data - data,
+                rounds: rounds(trace.events, trace.around),
+            }
+        };
+        let Step::Action { operation, .. } = &last else {
+            unreachable!("only an action is taken")
+        };
+        let outputs: Vec<_> = operation.outputs().into_iter().map(|(id, _)| id).collect();
+        // The step can give a new value to a variable that a step before it set.
+        let covered: Vec<_> = outputs
+            .iter()
+            .filter_map(|id| kept.values.remove_entry(*id))
+            .collect();
+        let mut last = [last];
+        skip_waits(&mut last);
+        let values = &mut kept.values;
+        let result = execute(&last, inputs, files, values, trace, budget, None);
+        let given = outputs
+            .iter()
+            .filter_map(|id| kept.values.remove_entry(*id))
+            .collect();
+        kept.values.extend(covered);
+        self.kept = Some(kept);
+        result.map(|()| given)
+    }
+}
+
+/// The innermost container around a step, and the arm that has the step.
+type Way<'a> = Option<(&'a Id, Branch)>;
+
+/// Take the step out of a plan that was cut after it. None for an If or a loop.
+fn take_last<'a>(plan: &mut Vec<Step<'a>>, step: &Id) -> Option<(Step<'a>, Way<'a>)> {
+    match plan.last_mut()? {
+        Step::Action { id, .. } if *id == step => plan.pop().map(|step| (step, None)),
+        Step::ForEach { id, body, .. } if *id != step => {
+            let id = *id;
+            take_last(body, step).map(|(step, way)| (step, way.or(Some((id, Branch::Body)))))
+        }
+        Step::If {
+            id,
+            then_steps,
+            else_steps,
+            ..
+        } if *id != step => {
+            let id = *id;
+            let (branch, steps) = if then_steps.is_empty() {
+                (Branch::Else, else_steps)
+            } else {
+                (Branch::Then, then_steps)
+            };
+            take_last(steps, step).map(|(step, way)| (step, way.or(Some((id, branch)))))
+        }
+        _ => None,
+    }
+}
+
+/// A pause changes no value, and nobody waits for one while a form is open.
+fn skip_waits(steps: &mut [Step<'_>]) {
+    for step in steps {
+        match step {
+            Step::Action {
+                operation: Operation::Wait(pause),
+                ..
+            } => *pause = Duration::ZERO,
+            Step::Action { .. } => {}
+            Step::ForEach { body, .. } => skip_waits(body),
+            Step::If {
+                then_steps,
+                else_steps,
+                ..
+            } => {
+                skip_waits(then_steps);
+                skip_waits(else_steps);
+            }
+        }
+    }
+}
+
+struct Kept {
+    made_from: MadeFrom,
+    /// The innermost If or loop around the step, and the arm with the step. The
+    /// steps before it alone do not tell where it stands.
+    place: Option<(Id, Branch)>,
+    values: HashMap<Id, Value>,
+    /// What the values cost of the limits of a run.
+    bytes: usize,
+    data: usize,
+    rounds: Vec<(Id, usize)>,
+}
+
+/// Values made from the same are the same, but for files whose content changed
+/// since. The types of the variables follow from the steps.
+pub(super) struct MadeFrom {
+    step: Id,
+    selection: u64,
+    before: Vec<Node>,
+    inputs: HashMap<Id, (Scalar, String)>,
+    columns: Vec<(ColumnRef, String)>,
+}
+
+impl MadeFrom {
+    /// `cut` ends after `step`, and `inputs` are exactly those it uses.
+    pub(super) fn new(
+        cut: &WorkflowDocument,
+        step: &Id,
+        selection: u64,
+        inputs: &HashMap<Id, Value>,
+        columns: &Columns,
+    ) -> Self {
+        let mut before = cut.body().to_vec();
+        remove_last(&mut before, step);
+        let inputs = inputs.iter();
+        Self {
+            step: step.clone(),
+            selection,
+            before,
+            inputs: inputs
+                .map(|(id, value)| (id.clone(), (value.kind(), spelled(value))))
+                .collect(),
+            columns: columns.to_vec(),
+        }
+    }
+
+    /// The changed step may use other answers and columns than before. The whole
+    /// document was admitted, so all that the steps before it need is there: only
+    /// a new meaning of something known matters.
+    fn still_holds(&self, now: &Self) -> bool {
+        self.step == now.step
+            && self.selection == now.selection
+            && self.before == now.before
+            && self
+                .inputs
+                .iter()
+                .all(|(id, value)| now.inputs.get(id).is_none_or(|now| now == value))
+            && self.columns.iter().all(|(column, name)| {
+                let mut now = now.columns.iter().filter(|(c, _)| c.same_identity(column));
+                now.all(|(_, now)| now == name)
+            })
+    }
+}
+
+/// The host gives only these kinds, and the kind is compared beside the text.
+fn spelled(value: &Value) -> String {
+    match value {
+        Value::Text(text) | Value::FilePath(text) | Value::FolderPath(text) => text.clone(),
+        Value::Boolean(value) => value.to_string(),
+        Value::Integer(value) => value.to_string(),
+        Value::Date(value) => value.to_string(),
+        Value::Json(_) | Value::ListText(_) | Value::Table(_) | Value::Record(_) => {
+            unreachable!("refused before")
+        }
+    }
+}
+
+fn remove_last(nodes: &mut Vec<Node>, step: &Id) {
+    if nodes.last().is_some_and(|node| node.id() == step) {
+        nodes.pop();
+        return;
+    }
+    match nodes.last_mut() {
+        Some(Node::ForEach { body, .. }) => remove_last(body, step),
+        Some(
+            Node::If {
+                then_body,
+                else_body,
+                ..
+            }
+            | Node::IfV2 {
+                then_body,
+                else_body,
+                ..
+            },
+        ) => remove_last(
+            if then_body.is_empty() {
+                else_body
+            } else {
+                then_body
+            },
+            step,
+        ),
+        Some(Node::Action { .. }) | None => {}
+    }
+}

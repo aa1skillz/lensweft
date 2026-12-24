@@ -32,7 +32,10 @@ fn catalog_is_unique_sorted_and_versioned() {
                                 Some(DATA_EXTRACT_JSON_POINTER_VERSION)
                             )
                             | (SET_VARIABLE_ID, Some(SET_VARIABLE_SCALAR_VERSION))
-                            | (DATA_SORT_ID | DATA_FILTER_ID, Some(TYPED_TABLE_VERSION))
+                            | (
+                                DATA_SORT_ID | DATA_FILTER_ID | DATA_GROUP_ID,
+                                Some(TYPED_TABLE_VERSION)
+                            )
                             | (DATA_JOIN_ID, Some(TYPED_JOIN_VERSION))
                             | (EXCEL_READ_CELL_ID, Some(EXCEL_READ_CELL_TYPED_VERSION))
                             | (EXCEL_WRITE_CELL_ID, Some(EXCEL_WRITE_CELL_TYPED_VERSION))

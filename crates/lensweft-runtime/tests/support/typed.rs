@@ -112,3 +112,42 @@ pub fn typed_join(
         json!({"table":to,"unmatched":unmatched}),
     ))
 }
+
+/// A calculation of a group: "count_rows", or another one with its column.
+pub fn work(table: &str, name: &str, work: &str, of: Option<(&str, &Json)>) -> Json {
+    // An average is "average 2" here, with its decimal places.
+    let (work, decimals) = work.split_once(' ').unwrap_or((work, ""));
+    let mut value = json!({"name":name,"work":work});
+    if let Some((column, compare)) = of {
+        value["column"] = plain(table, column);
+        value["compare"] = compare.clone();
+    }
+    if !decimals.is_empty() {
+        value["decimals"] = json!(decimals);
+    }
+    value
+}
+
+/// `keys` are a name, whether to ignore case and whether to ignore spaces.
+pub fn typed_group(
+    node: &str,
+    table: &str,
+    keys: &[(&str, bool, bool)],
+    [empty, unfit]: [&str; 2],
+    calculations: &[Json],
+    to: &str,
+) -> Json {
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|(name, case, spaces)| {
+            json!({"column":plain(table, name),"ignore_case":case,"ignore_spaces":spaces})
+        })
+        .collect();
+    let options = json!({"keys":keys,"empty":empty,"unfit":unfit,"calculations":calculations});
+    version_2(step(
+        node,
+        "data.group",
+        json!({"table":from(table),"options":literal("JSON", options)}),
+        json!({"table":to}),
+    ))
+}

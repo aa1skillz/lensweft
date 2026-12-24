@@ -473,7 +473,8 @@ pub fn verify_text_columns(
 }
 
 /// The same for typed comparisons. `accepts` tells whether the column at this
-/// place may have this kind; the caller checks repeated columns.
+/// place may have this kind; the caller checks how many columns there are and
+/// whether one is repeated.
 pub(super) fn verify_typed_columns<'a>(
     document: &WorkflowDocument,
     table: &Id,
@@ -481,7 +482,14 @@ pub(super) fn verify_typed_columns<'a>(
     columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
     accepts: impl Fn(usize, Scalar) -> bool,
 ) -> Result<(), ColumnIdentityError> {
-    verify_columns(document, table, Some(current), columns, false, accepts)
+    find_columns(
+        document,
+        table,
+        Some(current),
+        columns,
+        false,
+        |index, column| accepts(index, column.kind) && !column.nullable,
+    )
 }
 
 /// Columns that a step only passes on: any kind, also one with empty cells.

@@ -1,6 +1,6 @@
-//! Sort and Filter version 2: the step itself says how it compares.
+//! Sort, Filter and Group version 2: the step itself says how it compares.
 //!
-//! A sort key or a filter rule stores its comparison: Text, Number with its
+//! A sort key, a filter rule or a calculation stores its comparison: Text, Number with its
 //! separators, or Date with its pattern. Nothing is taken from the region of a
 //! computer and nothing is guessed when the step runs. This module holds the
 //! saved form and its checks; it reads no table and grants no authority.
@@ -17,6 +17,7 @@ use super::{
         encode_with_names, readable_table, verify_typed_columns, writable_table,
         AuthenticatedSchema, ColumnIdentityError, ColumnRef, SortDirection,
     },
+    group_join::group::ID as GROUP_ID,
     predicate::FILTER_ID,
     sort_binding::SORT_ID,
     JsonLiteral,
@@ -25,8 +26,13 @@ use crate::{
     Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, WorkflowDocument,
 };
 
+mod group;
+pub use group::{
+    Calculation, EmptyKeys, GroupKey, NamedCalculation, TypedGroup, UnfitCells, Work,
+    MAX_AVERAGE_DECIMALS,
+};
 pub use lensweft_catalog::TYPED_TABLE_VERSION;
-/// Sort keys or filter rules of one step.
+/// Sort keys, filter rules, group keys or calculations of one step.
 pub const MAX_TYPED_RULES: usize = 32;
 /// Values of one "is one of" rule.
 pub const MAX_RULE_VALUES: usize = 1000;
@@ -172,6 +178,21 @@ impl<'a> ExactNumber<'a> {
                 digits(self).cmp(digits(other))
             })
             .then_with(|| self.fraction.cmp(other.fraction))
+    }
+
+    pub fn is_negative(&self) -> bool {
+        self.negative
+    }
+
+    /// The digits before the decimal sign, the last one first. None for zero.
+    pub fn whole_digits_from_the_right(&self) -> impl Iterator<Item = u8> + '_ {
+        let bytes = self.integer.iter().rev().copied();
+        bytes.filter(u8::is_ascii_digit)
+    }
+
+    /// The digits after the decimal sign, without zeros at the end.
+    pub fn fraction(&self) -> &'a [u8] {
+        self.fraction
     }
 
     /// A rough rank below 2^63 for quick sorting: a smaller number never has
@@ -423,24 +444,25 @@ pub struct TypedCondition {
     pub rules: Vec<TypedRule>,
 }
 
-/// What a sort or a filter of version 2 is configured with.
+/// What a sort, a filter or a group of version 2 is configured with.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedTableConfig {
     Sort(Vec<TypedSortKey>),
     Filter(TypedCondition),
+    Group(TypedGroup),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypedTableIssue {
     Shape,
     TooLarge,
-    /// No key or rule, or too many.
+    /// No key, rule, column or calculation, or too many.
     Count,
     Column(ColumnIdentityError),
     /// The keys of one step name different states of the table.
     MixedSnapshot,
     DuplicateKey,
-    /// The operator does not go with this comparison.
+    /// The operator or the calculation does not go with this comparison.
     Operator,
     ValueCount,
     /// A typed value that is not a number or a date in the plain form, or an
@@ -450,11 +472,18 @@ pub enum TypedTableIssue {
     Range,
     /// A variable that does not exist or has another type.
     Variable,
+    /// The name of a new column is empty or too long, or has a line break.
+    Name,
+    /// The result would have two columns with this name.
+    SameName,
+    /// An earlier calculation reads this column in another way.
+    OtherReading,
     Table,
     Destination,
 }
 
-/// What is wrong, and with which key or rule, counted from 0.
+/// What is wrong, and with which key or rule, counted from 0. In a group the
+/// calculations follow the keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypedTableError {
     pub issue: TypedTableIssue,
@@ -616,10 +645,12 @@ impl TypedTableConfig {
         match self {
             Self::Sort(_) => SORT_ID,
             Self::Filter(_) => FILTER_ID,
+            Self::Group(_) => GROUP_ID,
         }
     }
 
-    /// The column and the comparison of each key or rule.
+    /// The column and the comparison of each key or rule, then of each
+    /// calculation that has a column.
     pub fn columns(&self) -> Vec<(&ColumnRef, CellCompare)> {
         match self {
             Self::Sort(keys) => keys.iter().map(|key| (&key.column, key.compare)).collect(),
@@ -627,6 +658,7 @@ impl TypedTableConfig {
                 let rules = condition.rules.iter();
                 rules.map(|rule| (&rule.column, rule.compare)).collect()
             }
+            Self::Group(group) => group.columns(),
         }
     }
 
@@ -646,18 +678,35 @@ impl TypedTableConfig {
             .collect()
     }
 
+    /// The key, rule or calculation of this place in `columns`.
+    fn place(&self, column: usize) -> usize {
+        let Self::Group(group) = self else {
+            return column;
+        };
+        let calculations = group.calculations.iter().enumerate();
+        let with_column = calculations.filter(|(_, one)| one.column().is_some());
+        let mut places = with_column.map(|(at, _)| group.keys.len() + at);
+        match column.checked_sub(group.keys.len()) {
+            Some(calculation) => places.nth(calculation).unwrap_or(column),
+            None => column,
+        }
+    }
+
     /// Everything that can be told without a workflow or a table.
     fn check(&self) -> Checked<()> {
         use TypedTableIssue as E;
 
         let columns = self.columns();
-        if !(1..=MAX_TYPED_RULES).contains(&columns.len()) {
-            return Err(E::Count.into());
+        match self {
+            // Counting all rows needs no column.
+            Self::Group(group) => group.check()?,
+            _ if !(1..=MAX_TYPED_RULES).contains(&columns.len()) => return Err(E::Count.into()),
+            _ => {}
         }
         for (index, (column, _)) in columns.iter().enumerate() {
             let at = |issue| TypedTableError {
                 issue,
-                at: Some(index),
+                at: Some(self.place(index)),
             };
             if !column.same_snapshot(columns[0].0) {
                 return Err(at(E::MixedSnapshot));
@@ -710,6 +759,7 @@ impl TypedTableConfig {
                     "rules": rules.map(|(rule, column)| rule.to_json(column)).collect::<Vec<_>>(),
                 })
             }
+            Self::Group(group) => group.to_json(columns),
         };
         let literal = JsonLiteral::from_projected(value).map_err(|_| TypedTableIssue::Shape)?;
         if literal.compact_wire_bytes() > MAX_CONFIG_BYTES {
@@ -759,6 +809,7 @@ impl TypedTableConfig {
         let config = match id {
             SORT_ID => sort(literal.as_value()),
             FILTER_ID => filter(literal.as_value()),
+            GROUP_ID => TypedGroup::from_json(literal.as_value()).map(Self::Group),
             _ => None,
         }
         .ok_or(E::Shape)?;
@@ -791,6 +842,10 @@ impl TypedTableConfig {
             |index, kind| columns[index].1.reads(kind),
         )
         .map_err(E::Column)?;
+        if let Self::Group(group) = self {
+            let keys = group.keys.iter();
+            group.check_names(keys.filter_map(|key| proof.column_caption(&key.column)))?;
+        }
         if !writable_table(document, destination) || destination == source {
             return Err(E::Destination.into());
         }
@@ -813,6 +868,10 @@ impl TypedTableConfig {
                 let condition = Input::Json(literal);
                 bindings.inputs.insert("condition".into(), condition);
             }
+            Self::Group(_) => {
+                let options = Input::Json(literal);
+                bindings.inputs.insert("options".into(), options);
+            }
         }
         Ok(Action::Catalog(Box::new(CatalogAction {
             id: self.action_id(),
@@ -825,7 +884,7 @@ impl TypedTableConfig {
 
 /// Whether this exact profile stores its comparison.
 pub fn is_typed_table(id: &str, version: u32) -> bool {
-    version == TYPED_TABLE_VERSION && matches!(id, SORT_ID | FILTER_ID)
+    version == TYPED_TABLE_VERSION && matches!(id, SORT_ID | FILTER_ID | GROUP_ID)
 }
 
 /// Read back what a saved step of version 2 is configured with. A fresh proof
@@ -834,10 +893,14 @@ pub fn saved_typed_table(node: &CatalogAction) -> Option<TypedTableConfig> {
     if !is_typed_table(node.id, node.version) {
         return None;
     }
-    let literal = match node.bindings.inputs.get("condition") {
-        Some(Input::Json(condition)) if node.id == FILTER_ID => condition,
-        None => node.sort_columns.as_ref()?,
-        _ => return None,
+    let input = |key: &str| match node.bindings.inputs.get(key)? {
+        Input::Json(literal) => Some(literal),
+        _ => None,
+    };
+    let literal = match node.id {
+        FILTER_ID => input("condition")?,
+        GROUP_ID => input("options")?,
+        _ => node.sort_columns.as_ref()?,
     };
     TypedTableConfig::decode(node.id, literal).ok()
 }

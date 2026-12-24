@@ -23,7 +23,7 @@ use crate::workflow::{
     group_join::{group, join},
     predicate, sort_binding,
     typed_join::{is_typed_join, saved_typed_join, RowsAlone},
-    typed_table::is_typed_table,
+    typed_table::{is_typed_table, saved_typed_table, Calculation, TypedTableConfig, Work},
 };
 use crate::{Action, CatalogAction, Id, Input, Node, Scalar, WorkflowDocument};
 
@@ -479,6 +479,29 @@ impl<'a> Results<'a> {
         }
         let columns = |key| Some(&self.known.get(variable(node, key)?)?.columns);
         match node.id {
+            group::ID if is_typed_table(node.id, node.version) => {
+                let TypedTableConfig::Group(group) = saved_typed_table(node)? else {
+                    return None;
+                };
+                let source = columns("table")?;
+                let keys: Vec<_> = group.keys.into_iter().map(|key| key.column).collect();
+                let keys = self.keys(variable(node, "table")?, &keys)?.into_iter();
+                let mut found: Vec<_> = keys.map(|place| source[place].clone()).collect();
+                found.extend(group.calculations.iter().map(|one| {
+                    let kind = match one.calculation {
+                        Calculation::CountRows
+                        | Calculation::Of {
+                            work: Work::CountFilled,
+                            ..
+                        } => Scalar::Integer,
+                        // Of any length, with decimals, or empty.
+                        Calculation::Of { .. } => Scalar::Text,
+                    };
+                    let name = one.name.as_str();
+                    own(name, ColumnSpec { kind, ..text(name) })
+                }));
+                Some(found)
+            }
             group::ID => {
                 let (keys, alias) = grouping_options(node)?;
                 let source = columns("table")?;

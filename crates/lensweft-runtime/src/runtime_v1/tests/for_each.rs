@@ -174,7 +174,7 @@ fn stop_on_second_iteration_is_fenced_before_its_first_action() {
                 stop.stop()
             }
         }),
-        false,
+        &mut Extent::Whole { waits: false },
     );
     assert_eq!(report.terminal, Terminal::Stopped);
     assert!(report.outputs.is_empty());
@@ -274,6 +274,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             executed: 0,
             last_loop: None,
             size_loop: None,
+            around: &[],
             failed_step: None,
             refused_file: None,
             refused_column: None,

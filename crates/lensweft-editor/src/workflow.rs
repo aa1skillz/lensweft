@@ -51,8 +51,10 @@ pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) ->
         (
             "data.filter" | "data.validate" | "data.group" | "data.join" | "data.deduplicate",
             1
-        ) | ("data.filter", typed_table::TYPED_TABLE_VERSION)
-            | ("data.join", typed_join::TYPED_JOIN_VERSION)
+        ) | (
+            "data.filter" | "data.group",
+            typed_table::TYPED_TABLE_VERSION
+        ) | ("data.join", typed_join::TYPED_JOIN_VERSION)
     )
 }
 

@@ -23,6 +23,7 @@ mod group;
 mod join;
 mod sort;
 mod typed;
+mod typed_group;
 mod typed_join;
 
 use filter::{passes, split, Rule};
@@ -245,9 +246,7 @@ impl<'a> TableOperation<'a> {
         let tables = match &self.kind {
             Kind::Typed(step) => {
                 let given = |id: &Id| values.get(id).or_else(|| host.get(id));
-                let (table, counts) = step.evaluate(source, given, &check)?;
-                notes.cells = counts;
-                vec![table]
+                vec![step.evaluate(source, given, &mut notes.cells, &check)?]
             }
             Kind::TypedJoin(step) => {
                 let joined = step.evaluate(source, table(1)?, &check)?;
@@ -275,6 +274,7 @@ impl<'a> TableOperation<'a> {
         let bytes = match (&self.kind, &tables[..]) {
             (Kind::TypedJoin(_), [table, unmatched]) => held_bytes(table) + passed_bytes(unmatched),
             (Kind::Group { .. } | Kind::Join { .. }, _) => tables.iter().map(held_bytes).sum(),
+            (Kind::Typed(step), _) if step.makes_rows() => tables.iter().map(held_bytes).sum(),
             _ => tables.iter().map(passed_bytes).sum(),
         };
         Ok((tables.into_iter().map(Value::Table).collect(), bytes))

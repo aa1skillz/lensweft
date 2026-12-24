@@ -463,3 +463,231 @@ fn a_file_of_an_earlier_version_opens_unchanged_and_one_edit_makes_it_typed() {
     form.draft.dispatch(Command::Undo).unwrap();
     assert_eq!(graph(&form.bytes()), graph(OLD_FILE));
 }
+
+fn worked_out(
+    name: &str,
+    work: Work,
+    column: &ColumnRef,
+    compare: CellCompare,
+) -> NamedCalculation {
+    NamedCalculation {
+        name: name.into(),
+        calculation: Calculation::Of {
+            column: column.clone(),
+            work,
+            compare,
+        },
+    }
+}
+
+fn count_rows(name: &str) -> NamedCalculation {
+    NamedCalculation {
+        name: name.into(),
+        calculation: Calculation::CountRows,
+    }
+}
+
+fn by_key(column: &ColumnRef, calculations: Vec<NamedCalculation>) -> TypedGroup {
+    TypedGroup {
+        keys: vec![GroupKey {
+            column: column.clone(),
+            ignore_case: true,
+            ignore_spaces: true,
+        }],
+        empty: EmptyKeys::Share,
+        unfit: UnfitCells::Refuse,
+        calculations,
+    }
+}
+
+#[test]
+fn a_group_is_one_edit_and_its_new_columns_can_be_used() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let config = TypedTableConfig::Group(by_key(
+        due,
+        vec![
+            count_rows("Orders"),
+            worked_out("Total", Work::Total, amount, plain()),
+            worked_out("Mean", Work::Average { decimals: 2 }, amount, plain()),
+        ],
+    ));
+    form.put("rows", form.end(), "sorted", config.clone())
+        .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    assert_eq!(saved_typed_table(form.step(0)), Some(config));
+    assert_eq!(keeps_names(form.step(0)), Some(true));
+    let one = form.bytes();
+    let wire: Value = serde_json::from_slice(&one).unwrap();
+    let options = &wire["body"][0]["inputs"]["options"]["value"]["value"];
+    assert_eq!(
+        options["calculations"][0],
+        json!({"name":"Orders","work":"count_rows"})
+    );
+    assert_eq!(options["calculations"][2]["decimals"], "2");
+
+    // The key and the three new columns, each a number for the next step.
+    let columns = form.choices("sorted");
+    assert_eq!(columns.len(), 4);
+    for (at, column) in columns.iter().enumerate().skip(1) {
+        let to = if at == 3 { "kept" } else { "counted" };
+        let end = form.end();
+        form.put("sorted", end, to, by(column, plain())).unwrap();
+    }
+    let all = form.bytes();
+    let OpenedWorkflow::Editable(open) = decode_for_run(&all).unwrap() else {
+        panic!("a typed group reopens")
+    };
+    assert_eq!(open.to_bytes().unwrap(), all);
+    for _ in 0..3 {
+        form.draft.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(graph(&form.bytes()), graph(&one));
+}
+
+/// A saved count of version 1 becomes a group of version 2 in its place.
+#[test]
+fn a_saved_group_is_changed_in_its_place() {
+    let mut form = Form::new();
+    form.group();
+    let before = form.bytes();
+    assert_eq!(graph(&before)["body"][0]["version"], 1);
+    let amount = form.choices("rows")[0].clone();
+    let config = TypedTableConfig::Group(by_key(&amount, vec![count_rows("Count")]));
+    let target = form.saved("step0");
+    form.put("rows", target, "counted", config.clone()).unwrap();
+    assert_eq!(graph(&form.bytes())["body"][0]["version"], 2);
+    assert_eq!(saved_typed_table(form.step(0)), Some(config.clone()));
+    // Another kind of step does not take its place.
+    let target = form.saved("step0");
+    assert_eq!(
+        form.put("rows", target, "counted", by(&amount, plain())),
+        Err(TypedTableApplyIssue::TargetChanged)
+    );
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&before));
+}
+
+#[test]
+fn a_refused_group_names_the_place_and_changes_nothing() {
+    use TypedTableIssue as E;
+
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let before = form.bytes();
+    let exact = CellCompare::Text { ignore_case: false };
+    let comma = NumberFormat::new(Separator::Comma, None).unwrap();
+    let date = CellCompare::Date(DatePattern::new("yyyy-MM-dd").unwrap());
+    let total = |name| worked_out(name, Work::Total, amount, plain());
+    let mut twice = by_key(due, vec![total("Total")]);
+    twice.keys.push(twice.keys[0].clone());
+    let cases = [
+        (by_key(due, vec![]), E::Count, None),
+        (by_key(due, vec![total("x"); 33]), E::Count, None),
+        (twice, E::DuplicateKey, Some(1)),
+        (by_key(due, vec![total(" ")]), E::Name, Some(1)),
+        (by_key(due, vec![total("a\nb")]), E::Name, Some(1)),
+        (
+            by_key(due, vec![count_rows("Total"), total("Total")]),
+            E::SameName,
+            Some(2),
+        ),
+        // The name of the key.
+        (
+            by_key(due, vec![count_rows("Orders"), total("Due")]),
+            E::SameName,
+            Some(2),
+        ),
+        (
+            by_key(due, vec![worked_out("x", Work::Total, amount, date)]),
+            E::Operator,
+            Some(1),
+        ),
+        (
+            by_key(due, vec![worked_out("x", Work::Largest, amount, exact)]),
+            E::Operator,
+            Some(1),
+        ),
+        (
+            by_key(
+                due,
+                vec![worked_out(
+                    "x",
+                    Work::Average { decimals: 11 },
+                    amount,
+                    plain(),
+                )],
+            ),
+            E::Operator,
+            Some(1),
+        ),
+        // One column has one meaning in a step.
+        (
+            by_key(
+                due,
+                vec![
+                    total("Total"),
+                    worked_out("Filled", Work::CountFilled, amount, exact),
+                    worked_out("Most", Work::Largest, amount, CellCompare::Number(comma)),
+                ],
+            ),
+            E::OtherReading,
+            Some(3),
+        ),
+    ];
+    for (group, issue, at) in cases {
+        let end = form.end();
+        let refused = form.put("rows", end, "sorted", TypedTableConfig::Group(group));
+        let error = TypedTableError { issue, at };
+        assert_eq!(refused, Err(TypedTableApplyIssue::Config(error)));
+    }
+    assert_eq!(form.bytes(), before);
+    // Without a key all rows are one group.
+    let mut all = by_key(due, vec![count_rows("Orders"), total("Total")]);
+    all.keys.clear();
+    let end = form.end();
+    form.put("rows", end, "sorted", TypedTableConfig::Group(all))
+        .unwrap();
+    assert_eq!(form.choices("sorted").len(), 2);
+    // Counting them needs no column at all.
+    let mut count = by_key(due, vec![count_rows("Orders")]);
+    count.keys.clear();
+    let end = form.end();
+    form.put("sorted", end, "counted", TypedTableConfig::Group(count))
+        .unwrap();
+    assert_eq!(form.choices("counted").len(), 1);
+    // Every place for a calculation can be used beside a key.
+    let total = |n| worked_out(&format!("Total {n}"), Work::Total, amount, plain());
+    let full = by_key(due, (0..32).map(total).collect());
+    let end = form.end();
+    form.put("rows", end, "kept", TypedTableConfig::Group(full))
+        .unwrap();
+    assert_eq!(form.choices("kept").len(), 33);
+    assert_eq!(keeps_names(form.step(1)), Some(true));
+
+    // Nothing is guessed from a file with an unknown or a half setting.
+    let wire: Value = serde_json::from_slice(&form.bytes()).unwrap();
+    let understood = |change: &dyn Fn(&mut Value)| {
+        let mut wire = wire.clone();
+        change(&mut wire["body"][0]["inputs"]["options"]["value"]["value"]);
+        let opened = decode_for_run(&serde_json::to_vec(&wire).unwrap());
+        matches!(opened, Ok(OpenedWorkflow::Editable(_)))
+    };
+    assert!(understood(&|_| {}));
+    assert!(understood(&|options| options["unfit"] = json!("pass_over")));
+    let changes: [&dyn Fn(&mut Value); 8] = [
+        &|options| options["unfit"] = json!("ignore"),
+        &|options| options["empty"] = json!(false),
+        &|options| options["more"] = json!(1),
+        &|options| options["keys"] = json!([1]),
+        &|options| options["calculations"] = json!([]),
+        &|options| options["calculations"][0]["column"] = json!(null),
+        &|options| options["calculations"][1]["work"] = json!("median"),
+        &|options| options["calculations"][1]["work"] = json!("average"),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        assert!(!understood(change), "{at}");
+    }
+}

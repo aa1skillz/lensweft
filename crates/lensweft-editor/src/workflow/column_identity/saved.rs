@@ -191,6 +191,10 @@ pub(in crate::workflow) fn project(
             predicate::VALIDATE_ID,
             predicate::validate_authoring_fields()?.to_vec(),
         ),
+        group::ID if typed_table::is_typed_table(id, version) => (
+            group::ID,
+            lensweft_catalog::TYPED_GROUP_FIELDS.iter().collect(),
+        ),
         group::ID => (group::ID, group::group_v1_fields()?.to_vec()),
         dedup::ID => (dedup::ID, dedup::deduplicate_v1_fields()?.to_vec()),
         join::ID if typed_join::is_typed_join(id, version) => (
@@ -200,7 +204,6 @@ pub(in crate::workflow) fn project(
         join::ID => (join::ID, join::join_v1_fields()?.to_vec()),
         _ => return None,
     };
-    // Version 2 has the same fields as version 1 and other literals in them.
     if version != 1
         && !typed_table::is_typed_table(id, version)
         && !typed_join::is_typed_join(id, version)

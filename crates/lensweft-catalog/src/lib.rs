@@ -199,28 +199,35 @@ fn typed_table(id: &str) -> Entry {
 }
 
 pub const DATA_JOIN_ID: &str = "data.join";
+pub const DATA_GROUP_ID: &str = "data.group";
+/// V2 has one setting for the keys and the calculations.
+pub static TYPED_GROUP_FIELDS: [Field; 3] = [
+    typed_field("table", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+];
+
+const fn typed_field(key: &'static str, role: Role, ty: FieldType) -> Field {
+    Field {
+        key,
+        role,
+        ty,
+        required: true,
+        choices: Choices::Unspecified,
+    }
+}
+
 /// V2 keeps its two tables and results. One setting says which rows belong
 /// together, what happens to the others and which columns are added.
 pub const TYPED_JOIN_VERSION: u32 = 2;
 
-pub static TYPED_JOIN_FIELDS: [Field; 5] = {
-    const fn field(key: &'static str, role: Role, ty: FieldType) -> Field {
-        Field {
-            key,
-            role,
-            ty,
-            required: true,
-            choices: Choices::Unspecified,
-        }
-    }
-    [
-        field("left", Role::Input, FieldType::DataTable),
-        field("right", Role::Input, FieldType::DataTable),
-        field("options", Role::Input, FieldType::JSON),
-        field("table", Role::Output, FieldType::DataTable),
-        field("unmatched", Role::Output, FieldType::DataTable),
-    ]
-};
+pub static TYPED_JOIN_FIELDS: [Field; 5] = [
+    typed_field("left", Role::Input, FieldType::DataTable),
+    typed_field("right", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+    typed_field("unmatched", Role::Output, FieldType::DataTable),
+];
 
 /// A later version of a table step: only its number and its fields differ.
 fn typed_profile(id: &str, version: u32, fields: impl Fn(&Action) -> &'static [Field]) -> Entry {
@@ -253,6 +260,8 @@ fn typed_profile(id: &str, version: u32, fields: impl Fn(&Action) -> &'static [F
 
 static DATA_SORT_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_SORT_ID));
 static DATA_FILTER_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_FILTER_ID));
+static DATA_GROUP_V2: LazyLock<Entry> =
+    LazyLock::new(|| typed_profile(DATA_GROUP_ID, TYPED_TABLE_VERSION, |_| &TYPED_GROUP_FIELDS));
 static DATA_JOIN_V2: LazyLock<Entry> =
     LazyLock::new(|| typed_profile(DATA_JOIN_ID, TYPED_JOIN_VERSION, |_| &TYPED_JOIN_FIELDS));
 
@@ -645,6 +654,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == DATA_FILTER_ID && version == Some(TYPED_TABLE_VERSION) {
         return Ok(&DATA_FILTER_V2);
+    }
+    if id == DATA_GROUP_ID && version == Some(TYPED_TABLE_VERSION) {
+        return Ok(&DATA_GROUP_V2);
     }
     if id == DATA_JOIN_ID && version == Some(TYPED_JOIN_VERSION) {
         return Ok(&DATA_JOIN_V2);

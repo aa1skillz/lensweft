@@ -1,4 +1,4 @@
-//! What a saved Sort, Filter or Join of version 2 does, in words. It is shown and not
+//! What a saved Sort, Filter, Group or Join of version 2 does, in words. It is shown and not
 //! changed here: the forms for version 2 do not exist yet.
 use super::saved;
 use crate::studio::*;
@@ -7,8 +7,8 @@ use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
     typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_typed_join},
     typed_table::{
-        CellCompare, MatchingRows, RuleMatch, RuleOperator, RuleValue, Separator, TypedTableConfig,
-        saved_typed_table,
+        Calculation, CellCompare, EmptyKeys, MatchingRows, RuleMatch, RuleOperator, RuleValue,
+        Separator, TypedGroup, TypedTableConfig, UnfitCells, Work, saved_typed_table,
     },
 };
 
@@ -25,6 +25,7 @@ const WRONG_CELLS_FILTER: Msg = Msg::Source(
     "Quy tắc không đúng với ô không khớp kiểu so sánh.",
 );
 
+const EXTRA_SPACES: Msg = Msg::Source(", ignoring extra spaces", ", bỏ qua khoảng trắng thừa");
 const WRONG_CELLS_JOIN: Msg = Msg::Source(
     "A cell that is empty or does not fit its comparison has no partner.",
     "Ô trống hoặc không khớp kiểu so sánh thì không có dòng tương ứng.",
@@ -90,6 +91,86 @@ fn column_name(column: &ColumnRef, locale: Locale) -> String {
     }
 }
 
+fn group_lines(group: &TypedGroup, locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let mut lines = Vec::new();
+    if group.keys.is_empty() {
+        lines.push(say("One row for all rows", "Một dòng cho mọi dòng").to_owned());
+    } else {
+        lines.push(say("One row for each", "Mỗi dòng ứng với một").to_owned());
+    }
+    for (n, key) in group.keys.iter().enumerate() {
+        let ignore_case = key.ignore_case;
+        let mut compare = compare_label(CellCompare::Text { ignore_case }, locale);
+        if key.ignore_spaces {
+            compare += locale.label(EXTRA_SPACES);
+        }
+        lines.push(format!(
+            "{}. {} ({compare})",
+            n + 1,
+            column_name(&key.column, locale)
+        ));
+    }
+    if !group.keys.is_empty() {
+        lines.push(
+            match group.empty {
+                EmptyKeys::Share => say(
+                    "Rows with an empty cell there share one row.",
+                    "Các dòng có ô trống ở đó dùng chung một dòng.",
+                ),
+                EmptyKeys::LeaveOut => say(
+                    "Rows with an empty cell there are left out.",
+                    "Bỏ các dòng có ô trống ở đó.",
+                ),
+            }
+            .into(),
+        );
+    }
+    lines.push(say("Work out", "Tính").to_owned());
+    for one in &group.calculations {
+        let line = match &one.calculation {
+            Calculation::CountRows => say("number of rows", "số dòng").to_owned(),
+            Calculation::Of {
+                column,
+                work,
+                compare,
+            } => {
+                let label = match work {
+                    Work::CountFilled => say("filled cells of", "số ô có dữ liệu của"),
+                    Work::Total => say("total of", "tổng của"),
+                    Work::Average { .. } => say("average of", "trung bình của"),
+                    Work::Smallest => say("smallest of", "nhỏ nhất của"),
+                    Work::Largest => say("largest of", "lớn nhất của"),
+                };
+                let mut line = format!("{label} {}", column_name(column, locale));
+                if let Work::Average { decimals } = work {
+                    let places = say("decimal places:", "số chữ số thập phân:");
+                    line += &format!(", {places} {decimals}");
+                }
+                if *work != Work::CountFilled {
+                    line += &format!(" ({})", compare_label(*compare, locale));
+                }
+                line
+            }
+        };
+        lines.push(format!("{}: {line}", one.name));
+    }
+    lines.push(
+        match group.unfit {
+            UnfitCells::Refuse => say(
+                "A cell that does not fit stops the run. Empty cells are passed over.",
+                "Ô không khớp kiểu làm lần chạy dừng. Ô trống được bỏ qua.",
+            ),
+            UnfitCells::PassOver => say(
+                "Empty cells and cells that do not fit are passed over.",
+                "Ô trống và ô không khớp kiểu được bỏ qua.",
+            ),
+        }
+        .into(),
+    );
+    lines
+}
+
 fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     let say = |en, vi| locale.label(Msg::Source(en, vi));
     let mut lines = vec![say("Rows belong together when", "Hai dòng khớp nhau khi").to_owned()];
@@ -105,7 +186,7 @@ fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
             ..
         } = pair.compare
         {
-            compare += say(", ignoring extra spaces", ", bỏ qua khoảng trắng thừa");
+            compare += locale.label(EXTRA_SPACES);
         }
         lines.push(format!(
             "{}. {} {} {} ({compare})",
@@ -179,6 +260,7 @@ fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> V
         }
     };
     match config {
+        TypedTableConfig::Group(group) => group_lines(group, locale),
         TypedTableConfig::Sort(keys) => {
             let mut lines: Vec<_> = keys
                 .iter()
@@ -277,7 +359,8 @@ mod tests {
     use super::*;
     use lensweft_editor::workflow::typed_join::JoinPair;
     use lensweft_editor::workflow::typed_table::{
-        DatePattern, NumberFormat, TypedCondition, TypedRule, TypedSortKey,
+        DatePattern, GroupKey, NamedCalculation, NumberFormat, TypedCondition, TypedRule,
+        TypedSortKey,
     };
     use lensweft_editor::{Scalar, Scope};
 
@@ -285,6 +368,48 @@ mod tests {
         let token = format!("column_p_0000000000000007:{name}");
         let table = Id::new("rows").unwrap();
         ColumnRef::new(table, "p".into(), "s".into(), "r".into(), token).unwrap()
+    }
+
+    #[test]
+    fn a_typed_group_is_told_in_words() {
+        let one = |name: &str, work| NamedCalculation {
+            name: name.into(),
+            calculation: Calculation::Of {
+                column: column("Amount"),
+                work,
+                compare: CellCompare::Number(NumberFormat::PLAIN),
+            },
+        };
+        let group = TypedTableConfig::Group(TypedGroup {
+            keys: vec![GroupKey {
+                column: column("Region"),
+                ignore_case: false,
+                ignore_spaces: true,
+            }],
+            empty: EmptyKeys::Share,
+            unfit: UnfitCells::Refuse,
+            calculations: vec![
+                NamedCalculation {
+                    name: "Orders".into(),
+                    calculation: Calculation::CountRows,
+                },
+                one("Sum", Work::Total),
+                one("Mean", Work::Average { decimals: 2 }),
+            ],
+        });
+        assert_eq!(
+            lines(&group, &[], Locale::En),
+            [
+                "One row for each",
+                "1. Region (text, ignoring extra spaces)",
+                "Rows with an empty cell there share one row.",
+                "Work out",
+                "Orders: number of rows",
+                "Sum: total of Amount (number, decimal sign \".\")",
+                "Mean: average of Amount, decimal places: 2 (number, decimal sign \".\")",
+                "A cell that does not fit stops the run. Empty cells are passed over.",
+            ]
+        );
     }
 
     #[test]

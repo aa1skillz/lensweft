@@ -75,6 +75,21 @@ fn plain_spaces(cell: &str) -> Cow<'_, str> {
     Cow::Owned(text)
 }
 
+/// A cell as a key: equal ones belong together. It is empty when the cell has
+/// no text that counts.
+pub(super) fn text_part(cell: &str, ignore_case: bool, ignore_spaces: bool) -> Cow<'_, str> {
+    let text = if ignore_spaces {
+        plain_spaces(cell)
+    } else {
+        Cow::Borrowed(cell)
+    };
+    if ignore_case {
+        Cow::Owned(folded(&text))
+    } else {
+        text
+    }
+}
+
 impl Read {
     fn sides(compare: JoinCompare) -> Result<[Self; 2], Failure> {
         let day = |pattern: &str| Pattern::token(pattern).map(Self::Day);
@@ -101,20 +116,12 @@ impl Read {
                 ignore_case,
                 ignore_spaces,
             } => {
-                let text = if ignore_spaces {
-                    plain_spaces(cell)
-                } else {
-                    Cow::Borrowed(cell)
-                };
+                let text = text_part(cell, ignore_case, ignore_spaces);
                 if text.is_empty() {
                     count.empty += 1;
                     return None;
                 }
-                Some(Part::Text(if ignore_case {
-                    Cow::Owned(folded(&text))
-                } else {
-                    text
-                }))
+                Some(Part::Text(text))
             }
             Self::Number(format) => ExactNumber::parse(format, cell).map(Part::Number),
             Self::Day(pattern) => Reader::day(pattern, cell).map(Part::Day),

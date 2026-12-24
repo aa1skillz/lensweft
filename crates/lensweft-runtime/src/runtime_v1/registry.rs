@@ -85,6 +85,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("data.sort", 1, Table),
     ("data.sort", 2, Table),
     ("data.group", 1, Table),
+    ("data.group", 2, Table),
     ("data.deduplicate", 1, Table),
     ("data.join", 1, Table),
     ("data.join", 2, Table),

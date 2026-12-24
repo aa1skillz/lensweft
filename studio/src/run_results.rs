@@ -1383,6 +1383,11 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "The table has no text column with exactly the name this step uses. Choose the right file, correct its header, or change the column in the step.",
             "Bảng không có cột văn bản mang đúng tên mà bước này dùng. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
         ),
+        Failure::UnfitCell => label(
+            locale,
+            "A column of a calculation has a cell that is not such a number or date. Correct the cell, change how the step reads the column, or let the step pass over such cells.",
+            "Một cột dùng để tính có ô không phải số hoặc ngày theo kiểu đã chọn. Hãy sửa ô đó, đổi cách đọc cột, hoặc cho bước bỏ qua các ô như vậy.",
+        ),
         Failure::ColumnCollision => label(
             locale,
             "The result would have two columns with one name. Rename one of them.",
