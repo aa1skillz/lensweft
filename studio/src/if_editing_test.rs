@@ -311,3 +311,6 @@ fn if_editing_single_saved_trim_and_replace_offer_the_lexical_item(app: &mut Tes
         assert_contents(&bytes(&studio, cx), &original);
     }
 }
+
+#[path = "if_editing_review_test.rs"]
+mod review;
