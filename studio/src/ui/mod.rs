@@ -104,6 +104,19 @@ pub(crate) fn init_studio_kit(cx: &mut App) {
     if cx.has_global::<StudioKitStartup>() {
         return;
     }
+    // Register once per App, before any window can measure text.
+    let fonts: [&'static [u8]; 3] = [
+        include_bytes!("../../assets/fonts/Regular.ttf"),
+        include_bytes!("../../assets/fonts/Medium.ttf"),
+        include_bytes!("../../assets/fonts/SemiBold.ttf"),
+    ];
+    if cx
+        .text_system()
+        .add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect())
+        .is_err()
+    {
+        eprintln!("Studio could not register the bundled fonts. Using the system fallback.");
+    }
     if cx.has_global::<KitTheme>() {
         // A foreign initializer owns that registry and keymap. Do not redo it
         // or make an unverified Kit installation reachable from Studio.

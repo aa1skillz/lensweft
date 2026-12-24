@@ -5,14 +5,17 @@ use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, p
 // Studio design tokens. Rules of use: docs/architecture/STUDIO_UI.md, Design rules.
 // Logical dimensions. Text scaling and OS display scaling remain independent.
 pub mod metrics {
+    pub const BAR: f32 = 52.;
+    pub const TILE: f32 = 26.;
+    pub const FIELD: f32 = 36.;
     pub const RAIL: f32 = 78.;
     pub const COMPACT_RAIL: f32 = 48.;
     pub const BUTTON: f32 = 32.;
-    pub const CONTROL_RADIUS: f32 = 6.;
+    pub const CONTROL_RADIUS: f32 = 8.;
     pub const GLYPH: f32 = 16.;
     pub const RAIL_GLYPH: f32 = 20.;
-    pub const CARD_RADIUS: f32 = 8.;
-    pub const DIALOG_RADIUS: f32 = 10.;
+    pub const CARD_RADIUS: f32 = 10.;
+    pub const DIALOG_RADIUS: f32 = 12.;
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
     pub const FOCUS: f32 = 2.;
@@ -28,6 +31,10 @@ pub mod metrics {
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub ground: u32,
+    pub run: u32,
+    pub run_hover: u32,
+    pub on_run: u32,
     pub workspace: u32,
     pub panel: u32,
     pub titlebar: u32,
@@ -52,55 +59,104 @@ pub struct Theme {
 
 impl Theme {
     pub const DARK: Self = Self {
-        workspace: 0x1c1f25,
-        panel: 0x181b20,
-        titlebar: 0x14171b,
-        canvas: 0x131519,
-        border: 0x2d323b,
-        ink: 0xe6e9ef,
-        muted: 0xa3abb8,
-        accent: 0x78a4ff,
-        selection: 0x253852,
-        danger: 0xf08080,
-        node: 0x23272e,
-        edge: 0x778390,
-        hover: 0x2a2f38,
-        focus: 0xb4ceff,
-        accent_on: 0x101114,
-        success: 0x70bf91,
-        warning: 0xe2b36b,
-        grid: 0x343943,
-        control_outline: 0x778390,
-        meaningful_edge: 0x778390,
+        ground: 0x0f1112,
+        run: 0xff6a4d,
+        run_hover: 0xff8066,
+        on_run: 0x1a0a06,
+        workspace: 0x1d2123,
+        panel: 0x252a2c,
+        titlebar: 0x0f1112,
+        canvas: 0x151819,
+        border: 0x353b3c,
+        ink: 0xeef0ec,
+        muted: 0xabb4af,
+        accent: 0xeef0ec,
+        selection: 0x343b3d,
+        danger: 0xff899e,
+        node: 0x1d2123,
+        edge: 0x838d89,
+        hover: 0x2c3234,
+        focus: 0xff795e,
+        accent_on: 0x151719,
+        success: 0x76d6a0,
+        warning: 0xf3b967,
+        grid: 0x252a2c,
+        control_outline: 0x828e89,
+        meaningful_edge: 0x828e89,
+    };
+    pub const LIGHT: Self = Self {
+        ground: 0xe9ebe7,
+        run: 0xc82c14,
+        run_hover: 0xae240e,
+        on_run: 0xffffff,
+        workspace: 0xffffff,
+        panel: 0xf4f5f2,
+        titlebar: 0xe9ebe7,
+        canvas: 0xf1f2ef,
+        border: 0xdcdfd9,
+        ink: 0x151719,
+        muted: 0x535a57,
+        accent: 0x151719,
+        selection: 0xe4e8e3,
+        danger: 0xaa143d,
+        node: 0xffffff,
+        edge: 0x737b77,
+        hover: 0xedefeb,
+        focus: 0xc82c14,
+        accent_on: 0xffffff,
+        success: 0x106437,
+        warning: 0x7a4b0b,
+        grid: 0xdcdfd9,
+        control_outline: 0x737b77,
+        meaningful_edge: 0x737b77,
     };
 
-    pub const LIGHT: Self = Self {
-        workspace: 0xffffff,
-        panel: 0xf7f8fa,
-        titlebar: 0xf2f4f7,
-        canvas: 0xf4f6f9,
-        border: 0xe2e6ec,
-        ink: 0x1f2530,
-        muted: 0x596373,
-        accent: 0x2563d9,
-        selection: 0xe8f0ff,
-        danger: 0xb92f37,
-        node: 0xffffff,
-        edge: 0x8994a4,
-        hover: 0xecf0f5,
-        focus: 0x1543a3,
-        accent_on: 0xFFFFFF,
-        success: 0x1d793f,
-        warning: 0x8c5c20,
-        grid: 0xd2d8e0,
-        control_outline: 0x7a8594,
-        meaningful_edge: 0x7a8594,
-    };
+    pub fn tone(self, family: Family) -> Tone {
+        let (ink, fill) = match (self.ink == Self::DARK.ink, family) {
+            (false, Family::Table) => (0x07665f, 0xdcf0ec),
+            (false, Family::Text) => (0x3847ab, 0xe6e8fa),
+            (false, Family::Logic) => (0x803689, 0xf5e5f6),
+            (false, Family::File) => (0x804d00, 0xfaeed7),
+            (false, Family::Number) => (0x366018, 0xe7f1dd),
+            (true, Family::Table) => (0x5fd0c4, 0x143532),
+            (true, Family::Text) => (0xa5afff, 0x262b52),
+            (true, Family::Logic) => (0xe29bea, 0x3b2140),
+            (true, Family::File) => (0xeab35c, 0x3a2b10),
+            (true, Family::Number) => (0xa3d07c, 0x24331a),
+            (_, Family::Neutral) => (self.muted, self.panel),
+        };
+        Tone { ink, fill }
+    }
 }
 
-pub const PRIMARY: u32 = 0x2563d9;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Table,
+    Text,
+    Logic,
+    File,
+    Number,
+    Neutral,
+}
+
+#[derive(Clone, Copy)]
+pub struct Tone {
+    pub ink: u32,
+    pub fill: u32,
+}
+
+pub const FAMILY: &str = "Be Vietnam Pro";
+
+pub fn interface_font() -> gpui::Font {
+    gpui::Font {
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec!["Segoe UI".into()])),
+        ..gpui::font(FAMILY)
+    }
+}
+
+pub const PRIMARY: u32 = 0x151719;
 pub const PRIMARY_TEXT: u32 = 0xffffff;
-pub const PRIMARY_HOVER: u32 = 0x1f54b8;
+pub const PRIMARY_HOVER: u32 = 0x323638;
 
 impl Theme {
     // GPUI paints the existing border over inset shadows. Match its color
@@ -114,8 +170,7 @@ impl Theme {
         ])
     }
 
-    // On a light surface, the dark focus token and blue primary fill alone
-    // are only 1.64:1 apart. Paint a 1 DIP keyline underneath the existing
+    // On a light surface, paint a 1 DIP keyline underneath the existing
     // 2 DIP ring. Both layers stay inside the control, independent of layout.
     pub fn primary_focus_ring(self, style: StyleRefinement) -> StyleRefinement {
         let mut focused = self.focus_ring(style);
@@ -489,6 +544,22 @@ mod tests {
                 ("hover", t.hover),
                 ("selection", t.selection),
             ];
+            for family in [
+                Family::Table,
+                Family::Text,
+                Family::Logic,
+                Family::File,
+                Family::Number,
+                Family::Neutral,
+            ] {
+                let tone = t.tone(family);
+                assert!(contrast(tone.ink, tone.fill) >= 4.5, "{family:?} tile");
+                assert!(contrast(tone.ink, t.canvas) >= 3., "{family:?} connector");
+            }
+            for fill in [t.run, t.run_hover] {
+                assert!(contrast(t.on_run, fill) >= 4.5);
+                assert!(contrast(t.canvas, fill) >= 3.);
+            }
             for (on, surface) in surfaces {
                 for (role, text) in [
                     ("ink", t.ink),

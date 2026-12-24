@@ -5213,7 +5213,7 @@ impl Render for Studio {
             .flex()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .font_family(adaptive::FAMILY)
+            .font(crate::style::interface_font())
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)

@@ -497,11 +497,7 @@ impl Studio {
     }
 }
 
-pub(super) const FAMILY: &str = if cfg!(windows) {
-    "Segoe UI"
-} else {
-    "DejaVu Sans"
-};
+pub(super) const FAMILY: &str = crate::style::FAMILY;
 
 pub(super) const TITLE_MENU_ICON_WIDTH: f32 = 36.;
 
