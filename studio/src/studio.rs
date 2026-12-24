@@ -3878,11 +3878,15 @@ impl Studio {
             steps_place::results(id.as_str(), &named.results, columns, self.locale, theme)
         });
         // The whole text of a card that shortens it, and the word for its mark.
-        let tooltip_label = [title.as_str(), &output_detail]
-            .into_iter()
-            .chain(mark.map(|mark| mark.label))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let tooltip_label = flowchart_card::tip(
+            &title,
+            &output_detail,
+            output
+                .as_ref()
+                .map(|_| library::RunSupport::of_node(draft.document(), node)),
+            mark.map(|mark| mark.label),
+            self.locale,
+        );
         let visual_title = div()
             .font_weight(FontWeight::SEMIBOLD)
             .when(quiet, |title| title.text_color(rgb(theme.muted)))

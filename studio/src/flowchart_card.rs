@@ -132,6 +132,25 @@ fn ended(step: &str, tone: u32, zoom: f32) -> Div {
         .border_color(rgb(tone))
 }
 
+/// The whole text of a card that shortens it, and the word for its mark. The
+/// name of a result takes the place of the word on whether the step runs, so
+/// here that word comes back when it does not.
+pub(super) fn tip(
+    title: &str,
+    detail: &str,
+    named: Option<library::RunSupport>,
+    mark: Option<&'static str>,
+    locale: Locale,
+) -> String {
+    let refused = named.filter(|support| !support.runs());
+    [title, detail]
+        .into_iter()
+        .chain(refused.map(|support| locale.label(support.short())))
+        .chain(mark)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A condition the way people say it.
 pub(super) fn condition_words(
     draft: &Draft,

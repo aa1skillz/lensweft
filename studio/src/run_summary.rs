@@ -77,7 +77,8 @@ impl State {
             Self::Raised => TerminalMark::Raised.glyph(theme),
             Self::Rejected => TerminalMark::Rejected.glyph(theme),
             Self::NotTaken => TerminalMark::NotTaken.glyph(theme),
-            Self::Started => (Icon::Warning, theme.warning),
+            // It began and nothing says how it ended.
+            Self::Started => (Icon::Clock, theme.warning),
             Self::SelectedOnly => (Icon::Branch, theme.muted),
             Self::NoEvent => (Icon::Info, theme.muted),
         }
@@ -117,7 +118,7 @@ impl TerminalMark {
             Self::Completed => (Icon::Check, theme.success),
             Self::Failed => (Icon::Close, theme.danger),
             Self::Raised => (Icon::Warning, theme.warning),
-            Self::Rejected => (Icon::Warning, theme.danger),
+            Self::Rejected => (Icon::CannotRun, theme.danger),
             Self::NotTaken => (Icon::Stop, theme.muted),
         }
     }

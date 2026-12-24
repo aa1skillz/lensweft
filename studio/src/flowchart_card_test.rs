@@ -118,10 +118,10 @@ impl Render for Gallery {
 fn every_state_of_a_card_is_readable_beside_the_selection(cx: &mut TestAppContext) {
     set_up(cx);
     for theme in [Theme::LIGHT, Theme::DARK] {
-        // Two marks that look the same would say the same.
+        // Two marks with the same sign would differ by colour only.
         let looks: std::collections::HashSet<_> = marks(theme)
             .iter()
-            .filter_map(|(_, mark)| mark.map(|mark| (mark.glyph.0.asset(), mark.glyph.1)))
+            .filter_map(|(_, mark)| mark.map(|mark| mark.glyph.0.asset()))
             .collect();
         assert_eq!(looks.len(), marks(theme).len() - 1);
         for zoom in [0.4, 0.75, 1., 2.] {
@@ -370,4 +370,65 @@ fn a_condition_reads_as_a_sentence() {
     assert_eq!(of(variable("twin"))[0], "Same · twin is true");
     assert_eq!(of(literal(true)), ["Always true", "Luôn đúng"]);
     assert_eq!(of(literal(false)), ["Always false", "Luôn sai"]);
+}
+
+#[test]
+fn the_tip_says_when_a_step_with_a_result_does_not_run() {
+    use library::RunSupport::{EditOnly, Runs, ValueRefused};
+    let of = |named, mark| tip("Send mail", "Reply", named, mark, Locale::En);
+    assert_eq!(of(Some(Runs), None), "Send mail\nReply");
+    assert_eq!(of(Some(EditOnly), None), "Send mail\nReply\nEdit only");
+    assert_eq!(
+        of(Some(ValueRefused), Some("Refused")),
+        "Send mail\nReply\nCannot run as set\nRefused"
+    );
+    // Without a result the second line is that word already.
+    assert_eq!(
+        tip("Send mail", "Edit only", None, None, Locale::En),
+        "Send mail\nEdit only"
+    );
+}
+
+/// The card itself hands the word on.
+#[gpui::test]
+fn a_card_with_a_result_that_does_not_run_says_so_in_its_tip(cx: &mut TestAppContext) {
+    set_up(cx);
+    let flow = serde_json::json!({
+        "schema_version":1,"workflow_id":"check","name":"Check","revision":0,
+        "variables":[{"id":"sum","name":"Check sum","type":"Text","scope":"local"}],
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "body":[{"kind":"action","id":"check-sum","action":"file.checksum","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"/synthetic/orders.csv"}}},
+            "outputs":{"sha256":"sum"}}]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+    else {
+        panic!("the fixture can be edited")
+    };
+    let draft = Draft::new(flow);
+    let support = library::RunSupport::of_node(draft.document(), &draft.document().body()[0]);
+    assert!(!support.runs());
+    let (_, cx) = open(cx, (1080., 620.), draft);
+    let card = cx.debug_bounds("flowchart-title-check-sum").unwrap();
+    cx.simulate_mouse_move(card.center(), None, Default::default());
+    draw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    draw(cx);
+    cx.update(|w, _| {
+        let tree: serde_json::Value =
+            serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+        let tips: Vec<_> = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|node| node["aria"]["role"] == "Tooltip")
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .collect();
+        assert!(
+            tips.iter()
+                .any(|tip| tip.contains("Check sum") && tip.ends_with("Edit only")),
+            "{tips:?}"
+        );
+    });
 }
