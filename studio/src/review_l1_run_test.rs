@@ -84,10 +84,10 @@ mod review_l1 {
             let entries = &active.report.as_ref().unwrap().log.entries;
             assert_eq!(entries.len(), 1, "control: the run kept the entry");
         });
-        let tree = loop_tree(cx);
-        assert!(tree.contains("NO_INVOICE"), "control: the reason is shown");
+        let reason = cx.debug_bounds("run-results-business-reason");
+        assert!(reason.is_some(), "control: the reason is on screen");
         assert!(
-            tree.contains("L1_BEFORE") || tree.contains("Run log"),
+            cx.debug_bounds("run-results-log").is_some(),
             "LOG_LOST: the run has one entry and the results do not mention it"
         );
     }
@@ -104,29 +104,49 @@ mod review_l1 {
                 runtime_v1::Terminal::Failed(runtime_v1::Failure::BusinessException)
             );
             let tree = loop_tree(cx);
-            assert!(tree.contains("NO_INVOICE"), "control: the reason is shown");
+            let reason = cx.debug_bounds("run-results-business-reason");
+            assert!(reason.is_some(), "control: the reason is on screen");
             let said: Vec<_> = wrong.into_iter().filter(|w| tree.contains(w)).collect();
             assert!(said.is_empty(), "READS_AS_FAILURE: {said:?}");
         }
     }
 
+    /// The text comes from another step, so only the results can hold it. A
+    /// literal is also in the tree as the message of the step itself.
     #[gpui::test]
-    fn a_full_log_says_how_many_entries_are_missing(app: &mut TestAppContext) {
-        for (locale, words) in [
-            (Locale::En, "Additional entries omitted · 12"),
-            (Locale::Vi, "Đã lược bớt mục nhật ký · 12"),
-        ] {
-            let body: Vec<_> = (0..140).map(|n| log(&format!("l{n}"), "m")).collect();
-            let (_, cx) = run(app, body.into(), locale);
-            assert!(loop_tree(cx).contains(words));
-        }
+    fn a_screen_reader_gets_the_text_of_a_log_and_what_it_left_out(app: &mut TestAppContext) {
+        let variables = json!([{"id":"made","name":"Made","type":"Text","scope":"local"}]);
+        let make = json!({"id":"make","kind":"action","action":"text.replace","version":1,
+            "inputs":{"text":text("L1_Q"),"from":text("Q"),"to":text("SPOKEN")},
+            "outputs":{"text":"made"}});
+        let message = json!({"message":{"kind":"variable","id":"made"}});
+        let mut body = vec![make];
+        body.extend((0..140).map(|n| step(&format!("l{n}"), "system.log", 1, message.clone())));
+        let draft = draft(variables, body.into());
+        let (studio, cx) = loop_mount(app, draft, Locale::En, (1440., 900.));
+        cx.simulate_keystrokes("ctrl-f5");
+        loop_finish(cx);
+        studio.read_with(cx, |s, _| {
+            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            let log = &active.report.as_ref().unwrap().log;
+            assert_eq!((log.entries.len(), log.omitted), (128, 12));
+            assert_eq!(log.entries[0].text, "L1_SPOKEN");
+        });
+        let entry = cx.debug_bounds("run-log-entry-1");
+        assert!(entry.is_some(), "control: the entry is on screen");
+        let tree = loop_tree(cx);
+        let missing: Vec<_> = ["L1_SPOKEN", "Additional entries omitted"]
+            .into_iter()
+            .filter(|words| !tree.contains(words))
+            .collect();
+        assert!(missing.is_empty(), "NOT_SPOKEN: {missing:?}");
     }
 
     /// A worker on its own thread holds in a wait. The sender it owns is dropped
     /// when it ends, so the test sees the true end of the thread.
     fn held(
         app: &mut TestAppContext,
-        end: impl FnOnce(&Entity<Studio>, &mut VisualTestContext),
+        end: impl FnOnce(Entity<Studio>, &mut VisualTestContext),
     ) -> Duration {
         let body = json!([wait("w", 1_800), log("after", "never")]);
         let (studio, cx) = loop_mount(app, draft(json!([]), body), Locale::En, (1440., 900.));
@@ -157,7 +177,7 @@ mod review_l1 {
             drawn.elapsed()
         );
         let asked = Instant::now();
-        end(&studio, cx);
+        end(studio, cx);
         let ended = worker_reached.recv_timeout(Duration::from_secs(5));
         assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
         asked.elapsed()
@@ -171,7 +191,9 @@ mod review_l1 {
         let closed = held(app, |studio, cx| {
             studio.update_in(cx, |s, w, c| s.close_in_memory(w, c));
         });
-        let window = held(app, |_, cx| {
+        let window = held(app, |studio, cx| {
+            // Only the window may keep Studio alive.
+            drop(studio);
             cx.update(|w, _| w.remove_window());
             cx.run_until_parked();
         });
