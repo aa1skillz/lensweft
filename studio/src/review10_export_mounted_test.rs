@@ -197,3 +197,68 @@ fn review10_another_workflow_opened_during_the_dialog_keeps_the_old_table(
         assert!(s.status_text().contains(path.to_str().unwrap()));
     });
 }
+
+/// Bring a save to its writing state, then ask to close the window.
+fn review10_close_while_writing(r: &mut Review10<'_>, path: &std::path::Path) {
+    r.show_table("kept");
+    r.click("run-export-save");
+    r.test
+        .simulate_new_path_selection(|_| Some(path.to_owned()));
+    while !r.studio.read_with(r.test, |s, _| {
+        s.result_export.active.is_some() && !s.file_busy
+    }) {
+        assert!(r.test.executor().tick(), "the save must reach writing");
+    }
+    assert!(!r.studio.update_in(r.test, |s, w, c| s.should_close(w, c)));
+    assert!(r.test.has_pending_prompt());
+}
+
+#[gpui::test]
+fn review10_a_save_that_ends_under_the_close_question_is_kept(app: &mut TestAppContext) {
+    for stop in [false, true] {
+        let mut r = review10(app, (1024., 768.));
+        let path = r.dir.path().join("kept.csv");
+        review10_close_while_writing(&mut r, &path);
+        let windows = r.test.windows().len();
+        r.settle();
+        let saved = std::fs::read(&path).unwrap();
+        assert!(r.test.has_pending_prompt());
+        assert!(r.studio.read_with(r.test, |s, _| s.file_busy));
+        r.test.simulate_prompt_answer(if stop {
+            "Stop and close"
+        } else {
+            "Keep saving"
+        });
+        r.test.run_until_parked();
+        assert_eq!(r.test.windows().len(), windows - usize::from(stop));
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        if !stop {
+            r.studio.read_with(r.test, |s, _| assert!(!s.file_busy));
+        }
+    }
+}
+
+#[gpui::test]
+fn review10_stop_and_close_still_asks_about_an_unsaved_workflow(app: &mut TestAppContext) {
+    let mut r = review10(app, (1024., 768.));
+    let path = r.dir.path().join("kept.csv");
+    review10_close_while_writing(&mut r, &path);
+    let windows = r.test.windows().len();
+    r.studio.update_in(r.test, |s, w, c| {
+        let doc = s.document.editable().unwrap().document().clone();
+        let draft = Draft::new(WorkflowDraft::new("Unsaved", EditorSession::new(doc)));
+        assert!(draft.is_dirty());
+        s.replace_document(Document::Editable(Box::new(draft)), "", w, c);
+    });
+    r.test.simulate_prompt_answer("Stop and close");
+    r.settle();
+    r.test.run_until_parked();
+    assert_eq!(r.test.windows().len(), windows, "closed over unsaved work");
+    assert!(r.test.has_pending_prompt());
+    r.test.simulate_prompt_answer(Locale::En.label(Msg::Cancel));
+    r.test.run_until_parked();
+    r.studio.read_with(r.test, |s, _| {
+        assert!(!s.file_busy);
+        assert!(s.document.editable().unwrap().is_dirty());
+    });
+}
