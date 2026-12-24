@@ -4,7 +4,7 @@ Download **lensweft-studio-dev-windows-x64** from the Windows Studio development
 
 ## Repair a Text draft locally
 
-1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. The inactive Else branch contains two missing inputs on `clean_label`. The same step also reports that simulation is unavailable.
+1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. The inactive No branch contains two missing inputs on `clean_label`. The same step also reports that simulation is unavailable.
 2. Select the **Find** problem with **↓** and **Enter**. Type a hyphen and press **Enter**. F5 now lists one missing input and the simulation restriction. **Esc** cancels without an edit.
 3. Open **Properties → Edit all fields…**. Enter `A-07` as Source text, leave Replace with empty and choose **Clean label** as the destination. **Apply** commits all fields together. **Ctrl+Z** outside the form undoes this edit while keeping the earlier Find repair.
 
@@ -107,16 +107,16 @@ The workflow name in the top bar opens the one menu with document commands, pane
 
 ## Edit a draft
 
-- Click **+** at a gap in Main, Then, or Else. In **Steps**, use the corresponding **Insert** row. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
+- Click **+** at a gap in the main way or in a Yes or No branch. In **Steps**, point between two rows, or use **Add a step** at the end of a branch. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
 - Use **All groups →** to cycle through System, Desktop, Browser, Files & folders, Excel & CSV and Text & date/time. **EN → VI** switches action and group labels without clearing the query. Search **Wait for element** to compare the desktop and web actions. Search `browser/navigation` or `Tự động hóa trình duyệt / Navigation` for Navigate, Back, Forward and Reload. Wait and navigation results are view-only.
 - Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. The authoring form does not run the action, and F5 reports all three as unsupported. For a one-action draft with literal inputs, the separate [portable Text test](#test-one-portable-text-draft) runs the transform with the result hidden and never changes a filename.
 - Choose **Calculate file checksum** or **Read text file** from the library or picker. Enter a literal path. If the workflow declares compatible inputs, activate **Value** to cycle through them. Leave the optional encoding blank to omit it. Choose a local or output Text variable for the result. The synthetic sample declares **Result**. Workflows without a writable Text variable cannot add these actions.
 - Under **Excel & CSV**, choose **Read CSV** (**Đọc CSV**). Type a path, choose a compatible workflow input, or use **Browse**. Choose a delimiter and encoding. The defaults are comma and UTF-8. Select a writable table variable for the rows and column names.
 - **Browse** checks the selected file and **Check file** checks an entered path. Review the first rows and the suggested format before applying. **Apply** saves the file and format settings in one edit. **Esc** discards the form and **Ctrl+Z** reverses the edit. Run setup asks you to confirm the file separately.
-- Select a node and choose **Insert**, press **A** or activate **Log message** in the Action library to open the picker after the selection. Drag **Log message**, **Calculate file checksum**, **Read text file** or **Read CSV** from the library to a **+** or **Insert** target. Only submitting the form inserts the action.
+- Select a node and choose **Insert**, press **A** or activate **Log message** in the Action library to open the picker after the selection. Drag **Log message**, **Calculate file checksum**, **Read text file** or **Read CSV** from the library to a **+** in Flowchart or to a place between two rows in **Steps**. Only submitting the form inserts the action.
 - **Alt+O** opens the workflow Outline. **↑ / ↓**, **Home** and **End** move through steps without editing. **Enter** reveals the focused step in the current view; **A** opens the picker after it in the same sequence. **Esc** leaves Outline.
 - Drag an existing action to a highlighted gap in the same sequence to reorder it in Flowchart or Steps. Adjacent gaps leave the order unchanged.
-- With a step focused, **Home / End** jumps across the whole workflow. **Ctrl+Home / Ctrl+End** selects the first or last step in the current sequence (Main, Then or Else), without entering child branches. **Alt+Home / Alt+End** moves the selected action to that edge in one edit. **Ctrl+Z** undoes the move. An If can be selected but cannot be moved.
+- With a step focused, **Home / End** jumps across the whole workflow. **Ctrl+Home / Ctrl+End** selects the first or last step in the current sequence (the main way, Yes or No), without entering child branches. **Alt+Home / Alt+End** moves the selected action to that edge in one edit. **Ctrl+Z** undoes the move. An If can be selected but cannot be moved.
 - **Tab / Shift+Tab** moves focus and **Enter / Space** activates focused controls. From the search field, **Enter** selects a matching insertable action. From the message field, **Enter** confirms the insertion. **Esc** cancels the picker or drag.
 - Select a Log step and choose **Edit message** in **Properties**. **Shift+Enter** inserts a line break. **Enter** or **Apply** commits the draft. **Esc** or **Cancel** discards it. Apply or cancel before saving, changing steps or switching views. A message must contain a non-whitespace character. Surrounding whitespace and line breaks are preserved.
 - In Flowchart, hold **Space** and drag with the left button while the canvas has focus, or drag with the middle button. Panning stops at the content edges. **Esc** or window deactivation cancels a pan. Hold a dragged action near a canvas edge to scroll.
@@ -126,7 +126,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 - **Ctrl+Z** reverses one insertion, move, deletion or property edit. **Alt+1**, **Alt+2** and **Alt+3** switch to vertical Flowchart, horizontal Flowchart and Steps. All three share one draft. The saved workflow includes the Flowchart orientation. Insertions, changed bindings and undo advance the revision.
 - The workflow menu offers **Actions**, **Properties** and **Focus** at every width. On narrow windows either side panel opens over the canvas. In horizontal Flowchart, use the trackpad or Shift+wheel to scroll sideways.
 
-Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in Main, Then and Else. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
+Studio starts with the synthetic Intake review sample. The editor supports inserting `system.log` v1 with a literal message in the main way and in both branches of a condition. It includes selection, Outline, Properties with literal Text editing and Light/Dark switching.
 
 ## Workspace preferences
 
@@ -181,4 +181,4 @@ GPUI and its platform crate are pinned to crates.io 0.3.0, corresponding to upst
 
 The UI glyphs and `system.log` definition are from the R3 kit identified in the engineering checkpoint. The shipped glyphs use the original Lensweft Line vectors and the UI uses R3 visual tokens with theme-specific focus rings. No OS font files are redistributed.
 
-The [Lensweft 3.1 A2 Optical desktop preview](BRAND.md) supplies the application icon and outlined brand artwork.
+[BRAND.md](BRAND.md) describes the logo and the program icon.

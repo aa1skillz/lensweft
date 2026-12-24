@@ -98,7 +98,7 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 | Path | Class | Role and notes |
 |---|---|---|
 | [`studio/README.md`](../../studio/README.md) | CURRENT | Studio build, preview procedures and samples. Lags the newest merges (typed destinations); not edited here because open PRs touch it. |
-| [`studio/BRAND.md`](../../studio/BRAND.md) | CURRENT | A2 Optical brand and icon provenance. |
+| [`studio/BRAND.md`](../../studio/BRAND.md) | CURRENT | Logo, program icon and where the drawings come from. |
 | [`studio/hero/README.md`](../../studio/hero/README.md) | CURRENT | HeroGPUI pin, preparation and bounded Windows check. |
 | [`studio/kit/README.md`](../../studio/kit/README.md) | CURRENT | GPUI Kit pin, preparation and inspection/authoring fixtures. |
 | [`studio/kit/license.patch`](../../studio/kit/license.patch) | CURRENT | Kit license patch (legal/provenance data). |

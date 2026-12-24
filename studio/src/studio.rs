@@ -43,6 +43,7 @@ mod keyboard_test;
 
 #[path = "tab_place.rs"]
 mod tab_place;
+use steps_place::GapPlace;
 use tab_place::TabPlace;
 #[path = "adaptive.rs"]
 mod adaptive;
@@ -195,6 +196,8 @@ mod steps_branch_heading;
 mod steps_context_menu;
 #[path = "steps_indent.rs"]
 mod steps_indent;
+#[path = "steps_place.rs"]
+mod steps_place;
 #[path = "steps_projection.rs"]
 mod steps_projection;
 #[path = "tabular_authoring.rs"]
@@ -590,8 +593,19 @@ enum Panel {
 }
 
 enum NodePresentation {
-    Step { index: usize, depth: usize },
-    Flow { scale: f32, ordinal: usize },
+    Step {
+        index: usize,
+        depth: usize,
+        columns: steps_place::Columns,
+        /// In a branch that the last run did not take.
+        quiet: bool,
+        /// How many digits the number of the last step has.
+        digits: usize,
+    },
+    Flow {
+        scale: f32,
+        ordinal: usize,
+    },
 }
 
 struct JsonTextEditPin {
@@ -3666,18 +3680,23 @@ impl Studio {
     fn slot(
         &self,
         target: Target,
-        // The ink of the line this gap lies on, and the zoom. None in Steps.
-        on_line: Option<(u32, f32)>,
+        place: GapPlace,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let key = target.key();
         // A run keeps the workflow still, so nothing asks for a step then.
-        let last = target.ends_workflow() && self.in_memory.is_none();
-        let pill = last && on_line.is_some_and(|(_, zoom)| flowchart_paint::show_detail(zoom));
+        let still = self.in_memory.is_none();
+        let (last, words) = match place {
+            GapPlace::Line(_, zoom) => {
+                let last = target.ends_workflow() && still;
+                (last, last && flowchart_paint::show_detail(zoom))
+            }
+            GapPlace::Row { last, .. } => (last && still, last && still),
+        };
         // The mark on a line answers the pointer itself. The empty style asks
         // for a new frame when the pointer comes or goes.
-        let element = if on_line.is_some() && !pill {
+        let element = if !words {
             button_base(theme, key.clone()).hover(|style| style)
         } else {
             button(theme, key.clone())
@@ -3685,45 +3704,74 @@ impl Studio {
         let (element, control) = self.canvas_control_on(element, key, None, cx);
         // Both typed drop handlers share the rendered hitbox, including pan,
         // zoom and clipping. Only the matching payload can consume a release.
-        let element = self.reorder_gap(element, &target, theme, cx);
+        let lands =
+            (!words && matches!(place, GapPlace::Row { .. })).then(steps_place::Lands::default);
+        let element = self.reorder_gap(element, &target, lands.clone(), theme, cx);
         let description = target.description(self.locale);
         let click_target = target.clone();
         let palette_target = target.clone();
         let focus = control.focus.clone();
         let add = Msg::Source("Add a step", "Thêm bước");
-        let element = self.library_gap(element, target, theme, cx);
+        let slot = target.slot.clone();
+        let element = self.library_gap(element, target, lands.clone(), theme, cx);
         element
             .aria_label(format!(
                 "{}. {description}",
-                self.locale.label(if last && on_line.is_some() {
-                    add
-                } else {
-                    Msg::AddAction
-                })
+                self.locale.label(if last { add } else { Msg::AddAction })
             ))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
                 this.open_palette(Some(palette_target.clone()), window, cx)
             }))
             .h(px(32.))
-            .when_some(on_line, |slot, (ink, zoom)| {
-                let slot = slot.justify_center().rounded_full();
-                if !pill {
-                    return slot.child(flowchart_paint::gap(focus, ink, zoom, last, theme));
-                }
-                slot.gap(px(4. * zoom))
+            .map(|element| match (place, lands) {
+                (GapPlace::Line(ink, zoom), _) if !words => element
+                    .justify_center()
+                    .rounded_full()
+                    .child(flowchart_paint::gap(focus, ink, zoom, last, theme)),
+                (GapPlace::Line(_, zoom), _) => element
+                    .justify_center()
+                    .rounded_full()
+                    .gap(px(4. * zoom))
                     .bg(rgb(theme.node))
                     .border_color(rgb(theme.control_outline))
                     .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
                     .whitespace_nowrap()
                     .child(Icon::Plus.glyph(theme.ink).size(px(14. * zoom.max(0.85))))
-                    .child(self.locale.label(add))
-            })
-            .when(on_line.is_none(), |slot| {
-                slot.px_2()
-                    .text_size(px(metrics::CAPTION))
-                    .text_color(rgb(theme.muted))
-                    .child(Icon::Plus.glyph(theme.accent).size(px(14.)))
-                    .child(self.locale.label(Msg::Insert))
+                    .child(self.locale.label(add)),
+                (
+                    GapPlace::Row {
+                        level,
+                        below_branch,
+                        ..
+                    },
+                    Some(lands),
+                ) => self.thin_gap(
+                    element,
+                    &slot,
+                    focus,
+                    lands,
+                    (level, below_branch),
+                    (theme, cx),
+                ),
+                (GapPlace::Row { level, .. }, None) => {
+                    // The end of the workflow is the one place that always
+                    // asks for a step. The ends of branches stay quiet.
+                    let end = level.depth() == 0;
+                    element
+                        .rounded(px(metrics::CONTROL_RADIUS))
+                        .pl(px(10.))
+                        .pr_3()
+                        .gap(px(6.))
+                        .text_size(px(metrics::CAPTION))
+                        .when(end, |place| {
+                            place
+                                .border_dashed()
+                                .border_color(rgb(theme.control_outline))
+                        })
+                        .when(!end, |place| place.text_color(rgb(theme.muted)))
+                        .child(Icon::Plus.glyph(theme.ink).size(px(14.)))
+                        .child(self.locale.label(add))
+                }
             })
             .on_click(
                 cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -3750,16 +3798,21 @@ impl Studio {
     ) -> Stateful<Div> {
         let id = node.id().clone();
         let (row, zoom, flow_ordinal) = match presentation {
-            NodePresentation::Step { index, depth } => (Some((index, depth)), 1., None),
+            NodePresentation::Step { index, depth, .. } => (Some((index, depth)), 1., None),
             NodePresentation::Flow { scale, ordinal } => (None, scale, Some(ordinal)),
+        };
+        let (columns, quiet, digits) = match presentation {
+            NodePresentation::Step {
+                columns,
+                quiet,
+                digits,
+                ..
+            } => (columns, quiet, digits),
+            NodePresentation::Flow { .. } => (steps_place::Columns::Step, false, 0),
         };
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
-        let step_height = if wrap_step_title {
-            metrics::ROW_COMFORTABLE
-        } else {
-            28.
-        };
+        let step_height = self.step_row_height();
         let words;
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => self
@@ -3780,7 +3833,8 @@ impl Studio {
             }
             _ => node_detail(node),
         };
-        let output = flowchart_node_output::caption(draft, node, self.locale);
+        let named = flowchart_node_output::named(draft, node, self.locale);
+        let output = named.as_ref().map(flowchart_node_output::Named::caption);
         let detailed_flow = row.is_none() && flowchart_paint::show_detail(zoom);
         let selected = draft.step_selected(&id);
         let (element, control) =
@@ -3824,26 +3878,37 @@ impl Studio {
             accessible_label.push_str(output);
         }
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
+        // A wide row names the result in a column of its own.
+        let named = named.filter(|_| columns > steps_place::Columns::Step);
+        let row_detail = match &named {
+            Some(named) => named.sources.clone().unwrap_or_default(),
+            None => output_detail.clone(),
+        };
+        let results = named.and_then(|named| {
+            steps_place::results(id.as_str(), &named.results, columns, self.locale, theme)
+        });
         // The whole text of a card that shortens it, and the word for its mark.
-        let tooltip_label = [title.as_str(), &output_detail]
-            .into_iter()
-            .chain(mark.map(|mark| mark.label))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let tooltip_label = flowchart_card::tip(
+            &title,
+            &output_detail,
+            output
+                .as_ref()
+                .map(|_| library::RunSupport::of_node(draft.document(), node)),
+            mark.map(|mark| mark.label),
+            self.locale,
+        );
         let visual_title = div()
-            .font_weight(if row.is_some() {
-                FontWeight::MEDIUM
-            } else {
-                FontWeight::SEMIBOLD
-            })
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(quiet, |title| title.text_color(rgb(theme.muted)))
             .child(title);
         let visual_title = if row.is_some() {
             let selector = format!("steps-title-{}", id.as_str());
             visual_title
                 .id(selector.clone())
                 .debug_selector(move || selector)
-                .flex_1()
-                .min_w_0()
+                // What the step does follows its name.
+                .flex_none()
+                .max_w(gpui::relative(0.6))
                 // Keep two lines in the same comfortable row to preserve
                 // indentation, scroll anchoring and drag slot geometry.
                 .when(wrap_step_title, |title| {
@@ -3890,7 +3955,7 @@ impl Studio {
             .when(row.is_some(), |step| step.h(px(step_height)))
             .w_full()
             .px(px(10. * zoom))
-            .when(row.is_some(), |step| step.pr(px(26.)).gap(px(6.)))
+            .when(row.is_some(), |step| step.pr(px(30.)).gap(px(8.)))
             .when(row.is_none(), |card| {
                 card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
                     .gap(px(10. * zoom))
@@ -3904,11 +3969,21 @@ impl Studio {
                 if row.is_none() {
                     return flowchart_card::base(element, zoom, theme);
                 }
-                element
-                    .bg(rgb(if selected { theme.selection } else { theme.workspace }))
-                    .when(selected, |step| step.border_color(rgb(theme.accent)))
+                element.when(selected, |step| step.bg(rgb(theme.selection)))
             })
-            .when_some(row, |element, (_, depth)| element.aria_level(depth + 1))
+            .when_some(row, |element, (index, depth)| {
+                let selector = format!("steps-number-{}", id.as_str());
+                element.aria_level(depth + 1).child(
+                    div()
+                        .debug_selector(move || selector)
+                        .flex_none()
+                        .min_w(px((digits as f32 * 9.).max(18.)))
+                        .text_right()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(index.to_string()),
+                )
+            })
             .child({
                 let icon=node_icon(node);
                 let size=px(16.*zoom.max(0.75));
@@ -3918,13 +3993,16 @@ impl Studio {
                 let glyph = div().id(selector.clone()).debug_selector(move || selector)
                     .flex_none().size(size)
                     .child(icon.glyph(tint).size(size));
-                if row.is_some() {
-                    glyph.into_any_element()
-                } else {
+                {
                     // The tile gives each step a face that is found at a glance.
+                    let (side, radius) = match row {
+                        Some(_) => (26., metrics::CONTROL_RADIUS),
+                        None => (34. * zoom.max(0.6), metrics::CARD_RADIUS * zoom),
+                    };
                     div().flex_none().flex().items_center().justify_center()
-                        .size(px(34. * zoom.max(0.6)))
-                        .rounded(px(metrics::CARD_RADIUS * zoom))
+                        .size(px(side))
+                        .rounded(px(radius))
+                        .when(quiet, |tile| tile.opacity(0.6))
                         .bg(rgb(tone.fill))
                         .child(glyph)
                         .into_any_element()
@@ -3935,7 +4013,7 @@ impl Studio {
                     .flex()
                     .when(row.is_none(), |label| label.flex_col())
                     .when(row.is_some(), |label| {
-                        label.items_center().gap_2().h(px(step_height))
+                        label.items_center().gap_3().h(px(step_height))
                     })
                     .min_w_0()
                     .flex_1()
@@ -3943,9 +4021,9 @@ impl Studio {
                     .when(row.is_some(), |label| {
                         let selector = format!("steps-detail-{}", id.as_str());
                         label.child(div().id(selector.clone()).debug_selector(move || selector)
-                            .min_w_0().flex_none().w(gpui::relative(0.45))
+                            .min_w_0().flex_1()
                             .text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted))
-                            .truncate().child(output_detail.clone()))
+                            .truncate().child(row_detail))
                     })
                     .when(detailed_flow, |label| {
                         let prefix = if output.is_some() { "flowchart-node-output" } else { "flowchart-detail" };
@@ -3956,6 +4034,7 @@ impl Studio {
                             .truncate().child(output_detail))
                     }),
             )
+            .children(results)
             .when_some(flow_ordinal.filter(|_| flowchart_paint::show_detail(zoom)), |card, ordinal| {
                 let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
                 // The number names the step in Steps, Properties and run reports.
@@ -4121,7 +4200,12 @@ impl Studio {
                     .into_any_element()
                 }
                 Kind::Slot(target) => self
-                    .slot(target, Some((flows.ink(item.source, theme), z)), theme, cx)
+                    .slot(
+                        target,
+                        GapPlace::Line(flows.ink(item.source, theme), z),
+                        theme,
+                        cx,
+                    )
                     .w_full()
                     .h_full()
                     .into_any_element(),
@@ -4284,70 +4368,119 @@ impl Studio {
         &self,
         draft: &Draft,
         projected: Vec<steps_projection::Row<'_>>,
-        indexed: bool,
+        (indexed, columns): (bool, steps_place::Columns),
         theme: Theme,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
+        use steps_place::Beside;
         use steps_projection::Row;
-        let gutter = px(steps_indent::Indent::NUMBER_GUTTER);
+        let flows = flowchart_node_output::Flows::new(
+            draft,
+            projected.iter().filter_map(|row| match row {
+                Row::Node { node, .. } => Some(*node),
+                _ => None,
+            }),
+        );
+        let steps = projected
+            .iter()
+            .filter(|row| matches!(row, Row::Node { .. }))
+            .count();
+        let digits = steps.to_string().len();
+        // For each level around the present row: the last run passed it by.
+        let mut passed = vec![false];
         projected
             .into_iter()
             .map(|row| {
                 let key = row.key();
-                match row {
-                    Row::Slot { target, level } => div()
-                        .debug_selector(move || key)
-                        .when(indexed, |row| row.flex_none().w_full())
-                        .pl(gutter + px(level.offset()) + px(28.))
-                        .child(self.slot(target, None, theme, cx))
-                        .into_any_element(),
-                    Row::Heading { sequence, level } => div()
-                        .debug_selector(move || key)
-                        .when(indexed, |row| row.flex_none().w_full())
-                        .pl(gutter + px(level.offset()) + px(26.))
-                        .child(self.steps_branch_heading(draft, &sequence, theme, cx))
-                        .into_any_element(),
+                let (rails, start, content) = match row {
+                    Row::Slot {
+                        target,
+                        level,
+                        last,
+                        below_branch,
+                        rails,
+                    } => {
+                        let quiet = passed[level.depth()];
+                        let rails = steps_place::rails(
+                            level,
+                            rails,
+                            Beside::Place,
+                            (quiet, false),
+                            &flows,
+                            theme,
+                        );
+                        let place = GapPlace::Row {
+                            level,
+                            last,
+                            below_branch,
+                        };
+                        let slot = self.slot(target, place, theme, cx);
+                        let content = if last && self.in_memory.is_none() {
+                            // The end of the workflow stands a little apart.
+                            div().flex().when(level.depth() == 0, |place| place.pt_2())
+                        } else {
+                            // The words go while a run holds the workflow still.
+                            // Their room stays, so that no row moves.
+                            let height = match (last, level.depth()) {
+                                (false, _) => steps_place::THIN,
+                                (true, 0) => 40.,
+                                (true, _) => 32.,
+                            };
+                            div().relative().h(px(height))
+                        };
+                        let thin = !last || self.in_memory.is_some();
+                        let content = content.w_full().child(slot);
+                        let start = if thin { 0. } else { level.start() };
+                        (rails.into_any_element(), start, content.into_any_element())
+                    }
+                    Row::Heading {
+                        sequence,
+                        level,
+                        rails,
+                    } => {
+                        let depth = level.depth();
+                        let skipped = passed[depth] || self.run_passed_by(&sequence);
+                        passed.truncate(depth + 1);
+                        passed.push(skipped);
+                        let rails = steps_place::rails(
+                            level,
+                            rails,
+                            Beside::Branch,
+                            (passed[depth], skipped),
+                            &flows,
+                            theme,
+                        );
+                        let content =
+                            self.steps_branch_heading(draft, &sequence, skipped, theme, cx);
+                        (
+                            rails.into_any_element(),
+                            level.child().start(),
+                            content.into_any_element(),
+                        )
+                    }
                     Row::Node {
                         node,
                         scope,
                         level,
                         ordinal,
+                        rails,
                         ..
                     } => {
-                        let number = format!("steps-number-{}", node.id().as_str());
-                        div()
-                            .debug_selector(move || key)
-                            .when(indexed, |row| row.flex_none().w_full())
+                        let quiet = passed[level.depth()];
+                        let selected = draft.step_selected(node.id());
+                        let rails = steps_place::rails(
+                            level,
+                            rails,
+                            Beside::Step { node, selected },
+                            (quiet, false),
+                            &flows,
+                            theme,
+                        );
+                        let content = div()
                             .flex()
-                            .items_stretch()
+                            .items_center()
+                            .w_full()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .id(number.clone())
-                                    .debug_selector(move || number)
-                                    .flex()
-                                    .flex_none()
-                                    .items_center()
-                                    .w(gutter)
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(format!("{ordinal:02}")),
-                            )
-                            .when(level.offset() > 0., |row| {
-                                row.child(
-                                    div().relative().flex_none().w(px(level.offset())).children(
-                                        level.guides().map(|x| {
-                                            div()
-                                                .absolute()
-                                                .top_0()
-                                                .bottom_0()
-                                                .left(px(x))
-                                                .w(px(1.))
-                                                .bg(rgb(theme.border))
-                                        }),
-                                    ),
-                                )
-                            })
                             .child(div().flex_1().min_w_0().child(self.node_button(
                                 draft,
                                 node,
@@ -4355,14 +4488,31 @@ impl Studio {
                                 NodePresentation::Step {
                                     index: ordinal,
                                     depth: level.depth(),
+                                    columns,
+                                    quiet,
+                                    digits,
                                 },
                                 theme,
                                 cx,
                             )))
-                            .child(self.selected_step_menu(draft, node, theme, cx))
-                            .into_any_element()
+                            .child(self.selected_step_menu(draft, node, theme, cx));
+                        (
+                            rails.into_any_element(),
+                            level.start(),
+                            content.into_any_element(),
+                        )
                     }
-                }
+                };
+                div()
+                    .debug_selector(move || key)
+                    .when(indexed, |row| row.flex_none().w_full())
+                    .relative()
+                    .flex()
+                    .min_w_0()
+                    .pl(px(start))
+                    .child(rails)
+                    .child(content)
+                    .into_any_element()
             })
             .collect()
     }
@@ -4427,10 +4577,10 @@ impl Studio {
                 )
             }
             View::Steps => {
-                let projected = steps_projection::rows(
-                    draft.root(),
-                    steps_indent::Indent::root(shell.layout.canvas.w),
-                );
+                let pane = shell.layout.canvas.w;
+                let projected =
+                    steps_projection::rows(draft.root(), steps_indent::Indent::root(pane));
+                let columns = steps_place::Columns::fit(pane, &projected);
                 if projected.len() > 80 {
                     let index = steps_projection::ScrollRows::new(
                         DraftPin::for_draft(&self.document_session, draft),
@@ -4438,8 +4588,10 @@ impl Studio {
                     );
                     let receipt = index.paint_receipt();
                     self.steps_scroll_rows.replace(Some(index));
-                    indexed_rows =
-                        Some((self.steps_rows(draft, projected, true, theme, cx), receipt));
+                    indexed_rows = Some((
+                        self.steps_rows(draft, projected, (true, columns), theme, cx),
+                        receipt,
+                    ));
                     None
                 } else {
                     Some(
@@ -4449,7 +4601,13 @@ impl Studio {
                             .flex()
                             .flex_col()
                             .w_full()
-                            .children(self.steps_rows(draft, projected, false, theme, cx))
+                            .children(self.steps_rows(
+                                draft,
+                                projected,
+                                (false, columns),
+                                theme,
+                                cx,
+                            ))
                             .into_any_element(),
                     )
                 }
@@ -4538,7 +4696,11 @@ impl Studio {
             .min_w_0()
             .min_h_0()
             .max_h(px(pane_height))
-            .bg(rgb(theme.canvas))
+            .bg(rgb(if draft.view == View::Steps {
+                theme.workspace
+            } else {
+                theme.canvas
+            }))
             .when(!shell.layout.focus, |sheet| {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })

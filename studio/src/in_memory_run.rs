@@ -442,14 +442,12 @@ impl NodeObservationMark {
             Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
                 ("Loop iteration", "Lượt lặp")
             }
-            Phase::Selected(lensweft_editor::Branch::Then) => (
-                "Latest: took the Then branch",
-                "Mới nhất: đã chọn nhánh Thì",
-            ),
-            Phase::Selected(lensweft_editor::Branch::Else) => (
-                "Latest: took the Else branch",
-                "Mới nhất: đã chọn nhánh Khác",
-            ),
+            Phase::Selected(lensweft_editor::Branch::Then) => {
+                ("Latest: took the Yes branch", "Mới nhất: đã chọn nhánh Thì")
+            }
+            Phase::Selected(lensweft_editor::Branch::Else) => {
+                ("Latest: took the No branch", "Mới nhất: đã chọn nhánh Khác")
+            }
         };
         locale.label(Msg::Source(en, vi))
     }
@@ -886,13 +884,22 @@ impl Studio {
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
+        self.ended_run()?.terminal_mark(node)
+    }
+
+    /// The branch that a condition took in the run that is over.
+    pub(super) fn run_taken_branch(&self, node: &Id) -> Option<lensweft_editor::Branch> {
+        self.ended_run()?.taken(node)
+    }
+
+    fn ended_run(&self) -> Option<&run_summary::Summary> {
         let panel = self.in_memory.as_ref()?;
         if !panel.current(self) {
             return None;
         }
         let active = panel.active.as_ref()?;
         active.report.as_ref()?;
-        active.summary.as_ref()?.terminal_mark(node)
+        active.summary.as_ref()
     }
 
     pub(super) fn run_observation_mark(&self, node: &Id) -> Option<NodeObservationMark> {

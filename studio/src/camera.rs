@@ -2126,7 +2126,7 @@ impl Studio {
         let footer = footer::Footer::measure(canvas_width, shell.percent);
         let overview = self.overview_hud(
             scale.is_some(),
-            canvas_width,
+            shell.graph_viewport(),
             height,
             footer.cell,
             theme,
@@ -2212,7 +2212,15 @@ impl Studio {
                         })
                         .when_some(overview, |bar, (button, inset)| {
                             bar.child(button)
-                                .when_some(inset, |bar, inset| bar.child(gpui::deferred(inset)))
+                                // Under an open menu the map lies under its
+                                // backdrop, so that a press on it closes the menu.
+                                .when_some(inset, |bar, inset| {
+                                    bar.child(if self.menu.is_some() {
+                                        inset.into_any_element()
+                                    } else {
+                                        gpui::deferred(inset).into_any_element()
+                                    })
+                                })
                         })
                         .child(
                             button(theme, "canvas-layout")

@@ -8594,13 +8594,13 @@ mod search_tests {
                 let expected = match (compact, condition) {
                     (false, false) => [
                         "Condition in the draft: False",
-                        "Then branch · Direct steps: 2",
-                        "Else branch · Direct steps: 1 · Matches the condition",
+                        "Yes branch · Direct steps: 2",
+                        "No branch · Direct steps: 1 · Matches the condition",
                     ],
                     (false, true) => [
                         "Condition in the draft: True",
-                        "Then branch · Direct steps: 0 · Matches the condition",
-                        "Else branch · Direct steps: 1",
+                        "Yes branch · Direct steps: 0 · Matches the condition",
+                        "No branch · Direct steps: 1",
                     ],
                     (true, false) => [
                         "Điều kiện trong bản nháp: Sai",
@@ -9026,7 +9026,7 @@ mod search_tests {
             } else {
                 "Previous result"
             };
-            let branch = if compact { "Nhánh sai" } else { "Else branch" };
+            let branch = if compact { "Nhánh sai" } else { "No branch" };
             assert!(
                 nodes
                     .values()

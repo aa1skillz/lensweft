@@ -11,7 +11,7 @@ Studio is a native Rust/GPUI application, not a web shell. Pins live in `studio/
 | `gpui`, `gpui_platform` | `=0.3.0` (crates.io; upstream commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`) | Registry. The Linux build adds X11 for local engineering checks. |
 | GPUI Kit (`gpui-component`) | `=0.13.0` from upstream gpui-kit commit `e4017e99e9bf629be9122f70dd29906b9c702b71` | Path override into `.gpui-kit/` prepared by `kit/prepare.py` (verifies the pinned tree and applies the three-file `kit/license.patch`). Features: `gpui-pre`, `tree-sitter-javascript`, `tree-sitter-python`. See [kit/README.md](../../studio/kit/README.md). |
 | HeroGPUI (`herogpui-components`, `herogpui-theme`) | `=0.16.0` | The theme uses the registry. The components use a path override into `studio/hero/herogpui-components-0.16.0/` prepared by `hero/prepare.py` from the official crates.io archive plus the tracked `hero/input.patch` (an optional accessibility ID and a read-only composition flag on the text input). See [hero/README.md](../../studio/hero/README.md). |
-| Lensweft tokens and brand | `studio/src/style.rs`, `studio/assets/`, [BRAND.md](../../studio/BRAND.md) | Studio visual tokens ([design rules](#design-rules)), theme-specific focus rings, A2 Optical icon and artwork. |
+| Lensweft tokens and brand | `studio/src/style.rs`, `studio/assets/`, [BRAND.md](../../studio/BRAND.md) | Studio visual tokens ([design rules](#design-rules)), theme-specific focus rings, program icon and artwork. |
 
 Run both preparation scripts before Cargo reads the workspace. Distribution notices come from `cargo-about` 0.9.3 (`about.toml`, `about.hbs`).
 
@@ -56,7 +56,7 @@ Text on the canvas follows zoom but never falls below 11.
 | `ink`, `muted` | What to read first; what supports it. |
 | `ink`, `selection` | Choice, keyboard focus and insertion point. |
 | `run`, `on_run` | Emerald Run button and its white label, the same in both themes. Reserve green for Run and success. Stop is a secondary button. |
-| `LOGO` | Vermilion brand mark only. |
+| `wing` | The wing of the bird in the logo, and nothing else. It is the one green that does not mean Run or success. The body has `ink`. |
 | `success`, `warning`, `danger` | Outcome. Always with an icon or a word, never colour alone. |
 | `border` | A hairline between regions. |
 | `control_outline` | The edge of a field or secondary button; at least 3:1. |
@@ -74,6 +74,8 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 **State of a card.** Two channels that never borrow from each other (`flowchart_card.rs`). Outline and ground belong to the user: selected is a 2 DIP `accent` line with a soft edge, the pointer changes the ground, the keyboard adds the focus outline. What a run did is one small mark with its word in the tooltip. Only the card where the run ended has a frame, inside the card, so it never hides the selection. The gallery in `flowchart_card_test.rs` holds selected or not with every mark, in both themes; add a new mark there first.
 
 **Canvas.** A line has the colour of the kind of value that the step it leaves puts out, from `Theme::wire`. After a condition or a loop it has the logic colour. Before the first step, and after a step that puts out nothing, it stays neutral. The colour is a hint for the eye and never the only place that says something: the card names the values, and Data names their kind. A place for a new step is a small ring on the line in the same colour. It grows to a plus under the pointer, with the keyboard and while something is dragged. The last place always says "Add a step". Below 75% the rings go and only the last plus stays; the others still answer the pointer and the keyboard beside the line, so that a card stays easy to select. The dots belong to the canvas: they move and spread with it, get fewer on the way out, and are gone below 45%.
+
+**Steps.** One rail for the main way and one inset rail for each branch, with "Yes" and "No" as small words on them (`steps_place.rs`; `Rails` in `steps_projection.rs` says where a rail goes on). A dot has the colour of the line on the canvas, and a filled dot is the selected step. A rail that only passes a branch is quiet. After a run, a branch it did not take is dashed and says "Not run"; its words keep their contrast. What a step puts out stands in one column at the right, first the name and in a wide list the kind. Counts appear only when a run really has them. A place between two rows is empty at rest; with the pointer, the keyboard or a drop there it is a line across the list with a plus on the rail. Every branch ends with "Add a step".
 
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
 

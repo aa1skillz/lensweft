@@ -211,7 +211,9 @@ mod review7 {
             );
             let caption = studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
-                flowchart_node_output::caption(draft, &draft.document().body()[0], locale).unwrap()
+                flowchart_node_output::named(draft, &draft.document().body()[0], locale)
+                    .unwrap()
+                    .caption()
             });
             assert!(!caption.contains("orders.csv"), "the path stays private");
             assert!(
@@ -235,7 +237,8 @@ mod review7 {
         let (studio, cx) = mount(app, flow, Locale::En, (1024., 768.));
         let caption = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
-            flowchart_node_output::caption(draft, &draft.document().body()[0], Locale::En)
+            flowchart_node_output::named(draft, &draft.document().body()[0], Locale::En)
+                .map(|named| named.caption())
         });
         assert_eq!(caption.as_deref(), Some("Final"));
     }

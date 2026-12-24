@@ -1185,10 +1185,10 @@ pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
             label(locale, "Loop iteration", "Lượt lặp")
         }
         Phase::Selected(lensweft_editor::Branch::Then) => {
-            label(locale, "Then selected", "Đã chọn nhánh Thì")
+            label(locale, "Took Yes", "Đã chọn nhánh Thì")
         }
         Phase::Selected(lensweft_editor::Branch::Else) => {
-            label(locale, "Else selected", "Đã chọn nhánh Khác")
+            label(locale, "Took No", "Đã chọn nhánh Khác")
         }
     }
     .into()

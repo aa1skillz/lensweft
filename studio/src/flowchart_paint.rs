@@ -6,7 +6,7 @@ pub(super) type Line = ((f32, f32), (f32, f32));
 /// The tip and the two corners behind it.
 pub(super) type ArrowHead = [(f32, f32); 3];
 
-const WIRE_DIPS: f32 = 2.;
+pub(super) const WIRE_DIPS: f32 = 2.;
 const MIN_JOIN_DIPS: f32 = 6.;
 pub(super) const CARD_RADIUS: f32 = super::metrics::CARD_RADIUS;
 

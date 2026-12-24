@@ -124,6 +124,36 @@ fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn library_drop_on_the_end_of_a_branch_stays_in_the_branch(cx: &mut TestAppContext) {
+    let (studio, cx) = setup(cx);
+    cx.simulate_keystrokes("alt-3");
+    let bounds = |cx: &VisualTestContext, key: &str| {
+        studio.read_with(cx, |s, _| s.canvas_controls.borrow()[key].bounds.get())
+    };
+    // Bring a step behind the condition, so that a place follows its branch.
+    cx.simulate_click(bounds(cx, "node-intake").center(), Default::default());
+    cx.simulate_keystrokes("alt-end");
+    cx.run_until_parked();
+    let (end, after) = ("insert/intake_valid/else/review", "insert/intake_valid");
+    drag(&studio, cx, "csv.read", end);
+    let (pill, place) = (bounds(cx, end), bounds(cx, after));
+    assert!(pill.bottom() <= place.top(), "{pill:?} {place:?}");
+    for (aim, key) in [
+        (point(pill.center().x, pill.bottom() - px(1.)), end),
+        (place.center(), after),
+    ] {
+        drag(&studio, cx, "csv.read", key);
+        cx.simulate_mouse_move(aim, MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(aim, MouseButton::Left, Default::default());
+        studio.read_with(cx, |s, _| {
+            assert_eq!(s.picker.as_ref().unwrap().target.key(), key);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
 fn library_drag_cancels_without_configuration(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     let row = reveal_row(&studio, cx, "csv.read");

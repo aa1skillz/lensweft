@@ -6,13 +6,13 @@ use super::*;
 // Count only the authored direct children in this exact arm, including
 // nested controlling Ifs as one step. This is not an execution prediction
 // or a recursively aggregated workflow count.
-fn branch_summary(locale: Locale, count: usize) -> (String, String) {
+fn branch_summary(locale: Locale, count: usize) -> String {
     match (locale, count) {
-        (Locale::En, 0) => ("Empty".into(), "Empty branch".into()),
-        (Locale::Vi, 0) => ("Trống".into(), "Nhánh trống".into()),
-        (Locale::En, 1) => ("1 step".into(), "1 direct step".into()),
-        (Locale::En, n) => (format!("{n} steps"), format!("{n} direct steps")),
-        (Locale::Vi, n) => (format!("{n} bước"), format!("{n} bước trực tiếp")),
+        (Locale::En, 0) => "Empty branch".into(),
+        (Locale::Vi, 0) => "Nhánh trống".into(),
+        (Locale::En, 1) => "1 direct step".into(),
+        (Locale::En, n) => format!("{n} direct steps"),
+        (Locale::Vi, n) => format!("{n} bước trực tiếp"),
     }
 }
 
@@ -21,6 +21,7 @@ impl Studio {
         &self,
         draft: &Draft,
         sequence: &Sequence<'_>,
+        skipped: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -30,11 +31,23 @@ impl Studio {
         let (button, source) = self.canvas_control(heading_id.clone(), None, theme, cx);
         let pin = std::rc::Rc::new(DraftPin::for_draft(&self.document_session, draft));
         let label = self.locale.label(sequence.name());
-        let (summary, summary_detail) = branch_summary(self.locale, sequence.nodes.len());
-        let a11y = format!("{label} · {summary_detail}");
+        // On the rail a word is enough; the full name is for a screen reader.
+        let word = self
+            .locale
+            .label(match sequence.scope.last().map(|step| step.branch) {
+                Some(Branch::Then) => Msg::FlowThen,
+                Some(Branch::Else) => Msg::FlowElse,
+                _ => Msg::Source("Each item", "Từng mục"),
+            });
+        let summary = branch_summary(self.locale, sequence.nodes.len());
+        let not_run = self.locale.label(Msg::Source("Not run", "Không chạy"));
+        let a11y = if skipped {
+            format!("{label} · {summary} · {not_run}")
+        } else {
+            format!("{label} · {summary}")
+        };
         let caption_id = format!("{heading_id}-caption");
         let summary_id = format!("{heading_id}-summary");
-        let guide_id = format!("{heading_id}-guide");
         let mut sibling = gap.clone();
         let sibling = sibling
             .slot
@@ -52,7 +65,7 @@ impl Studio {
                         "down",
                         "Enter Space Control+ArrowDown",
                         Msg::Source(
-                            "Focus the first insertion position. Ctrl+Down: Else.",
+                            "Focus the first insertion position. Ctrl+Down: No.",
                             "Chuyển tiêu điểm tới vị trí chèn đầu tiên. Ctrl+Xuống: nhánh sai.",
                         ),
                     )
@@ -61,7 +74,7 @@ impl Studio {
                         "up",
                         "Enter Space Control+ArrowUp",
                         Msg::Source(
-                            "Focus the first insertion position. Ctrl+Up: Then.",
+                            "Focus the first insertion position. Ctrl+Up: Yes.",
                             "Chuyển tiêu điểm tới vị trí chèn đầu tiên. Ctrl+Lên: nhánh đúng.",
                         ),
                     )
@@ -99,41 +112,29 @@ impl Studio {
             .aria_keyshortcuts(shortcuts)
             .tooltip(commands::tip(theme, &tooltip))
             .h(px(self.row_height()))
-            .px_1()
-            .gap_1()
+            .px(px(10.))
+            .gap(px(8.))
             .min_w_0()
-            .text_size(px(11.))
-            .text_color(rgb(theme.muted))
-            .child(
-                div()
-                    .id(guide_id.clone())
-                    .debug_selector(move || guide_id)
-                    .flex_none()
-                    .w(px(10.))
-                    .h(px(1.))
-                    .bg(rgb(theme.edge)),
-            )
+            .text_size(px(metrics::CAPTION))
             .child(
                 div()
                     .id(caption_id.clone())
                     .debug_selector(move || caption_id)
                     .min_w_0()
-                    .flex_none()
-                    .max_w(gpui::relative(0.60))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.tone(crate::style::Family::Logic).ink))
                     .truncate()
-                    .child(label),
+                    .child(word),
             )
-            .child(
-                div()
-                    .id(summary_id.clone())
-                    .debug_selector(move || summary_id)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(summary),
-            )
-            .child(Icon::Right.glyph(theme.accent).size(px(12.)))
+            .when(skipped, |heading| {
+                heading.child(
+                    div()
+                        .debug_selector(move || summary_id)
+                        .flex_none()
+                        .text_color(rgb(theme.muted))
+                        .child(not_run),
+                )
+            })
             .on_action(cx.listener(move |studio, _: &ActivateChoice, w, cx| {
                 key_transfer(studio, w, cx);
             }))
@@ -265,17 +266,15 @@ mod tests {
             });
             test.run_until_parked();
             test.update(|w, c| w.draw(c).clear(c));
-            let guide = test
-                .debug_bounds("steps-heading-insert/outer/then/inner/else/~-guide")
-                .unwrap();
             let caption = test
                 .debug_bounds("steps-heading-insert/outer/then/inner/else/~-caption")
                 .unwrap();
-            let summary = test
-                .debug_bounds("steps-heading-insert/outer/then/inner/else/~-summary")
-                .unwrap();
-            assert_eq!((guide.size.width, guide.size.height), (px(10.), px(1.)));
-            assert!(guide.right() <= caption.left() && caption.right() <= summary.left());
+            assert!(caption.size.width > px(0.));
+            // Nothing ran, so nothing says that this branch did not.
+            assert!(
+                test.debug_bounds("steps-heading-insert/outer/then/inner/else/~-summary")
+                    .is_none()
+            );
             let before = studio.update_in(test, |s, w, c| {
                 let d = s.document.editable().unwrap();
                 let controls = s.canvas_controls.borrow();
@@ -297,12 +296,12 @@ mod tests {
                 let inner_empty = format!(
                     "{} · {}",
                     locale.label(Msg::ElseBranch),
-                    branch_summary(locale, 0).1
+                    branch_summary(locale, 0)
                 );
                 let direct = format!(
                     "{} · {}",
                     locale.label(Msg::ThenBranch),
-                    branch_summary(locale, 1).1
+                    branch_summary(locale, 1)
                 );
                 for name in [inner_empty, direct] {
                     assert!(

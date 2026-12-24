@@ -343,9 +343,9 @@ fn r4_designer_icons_match_exact_catalog_and_authored_numbering_in_nested_flow(
         test.update(|w, c| w.draw(c).clear(c));
         assert!(test.debug_bounds("steps-number-trim").is_some());
         let detail = test.debug_bounds("steps-detail-replace").unwrap();
-        let peer = test.debug_bounds("steps-detail-review").unwrap();
-        assert_eq!(detail.left(), peer.left());
-        assert!(test.debug_bounds("steps-title-replace").unwrap().right() <= detail.left());
+        let title = test.debug_bounds("steps-title-replace").unwrap();
+        // What a step does follows its name.
+        assert!(title.right() <= detail.left() && detail.left() - title.right() <= px(16.));
         assert!(test.debug_bounds("designer-glyph-trim-trim.svg").is_some());
         assert!(test.debug_bounds("flowchart-number-trim-3").is_none());
         studio.read_with(test, |s, _| {

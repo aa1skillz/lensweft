@@ -1327,7 +1327,7 @@ impl Studio {
                             .aria_label("Lensweft")
                             .flex_none()
                             .max_w_full()
-                            .w(px(218.))
+                            .w(px(202.))
                             .h(px(40.))
                             .child(gpui::img(lockup).size_full()),
                     )
@@ -2026,7 +2026,7 @@ mod tests {
             {
                 let logo = cx.debug_bounds("about-lockup").unwrap();
                 let button = cx.debug_bounds("about-close").unwrap();
-                assert_eq!(logo.size, size(px(218.), px(40.)));
+                assert_eq!(logo.size, size(px(202.), px(40.)));
                 assert!(
                     logo.top() >= px(0.)
                         && logo.bottom() < button.top()

@@ -179,8 +179,8 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
                 assert!(ax.contains(fact), "missing {fact}");
             }
             assert!(ax.contains(match (flag, locale) {
-                (true, Locale::En) => "Then selected",
-                (false, Locale::En) => "Else selected",
+                (true, Locale::En) => "Took Yes",
+                (false, Locale::En) => "Took No",
                 (true, Locale::Vi) => "Đã chọn nhánh Thì",
                 (false, Locale::Vi) => "Đã chọn nhánh Khác",
             }));
