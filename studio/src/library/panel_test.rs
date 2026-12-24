@@ -276,7 +276,7 @@ fn the_place_is_forgotten_with_the_plus_that_showed_it(app: &mut TestAppContext)
     assert!(!goes(cx));
     // Another screen comes in front, and nothing tells the plus.
     aim(cx);
-    cx.simulate_keystrokes("f5");
+    cx.simulate_keystrokes("ctrl-alt-f5");
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert!(s.test_panel.is_some());

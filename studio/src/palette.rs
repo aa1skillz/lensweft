@@ -292,8 +292,8 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (
         Test,
         "draft.test",
-        Msg::TestDraft,
-        "validate check simulation kiểm tra mô phỏng f5",
+        super::check::TITLE,
+        "validate problems errors test kiểm tra lỗi f5",
     ),
     (
         ExecutionSettings,
@@ -846,7 +846,7 @@ impl Studio {
                         cx.notify();
                     }
                 } else {
-                    self.check_draft(window, cx);
+                    self.open_check(window, cx);
                 }
             }
             TestPortableText => {
@@ -1238,15 +1238,11 @@ mod tests {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../crates/lensweft-editor/tests/fixtures");
         for (file, locale, message) in [
-            (
-                "future.lwflow",
-                Locale::En,
-                "Test draft · Read-only workflow",
-            ),
+            ("future.lwflow", Locale::En, "Check · Read-only workflow"),
             (
                 "advanced-v1.lwflow",
                 Locale::Vi,
-                "Thử bản nháp · Quy trình chỉ đọc",
+                "Kiểm tra · Quy trình chỉ đọc",
             ),
         ] {
             let path = fixtures.join(file);
@@ -1283,7 +1279,7 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("f5");
         studio.read_with(cx, |s, _| {
-            assert!(s.document.editable().is_some() && s.test_panel.is_some());
+            assert!(s.document.editable().is_some() && s.check_open());
         });
     }
 
@@ -1308,8 +1304,8 @@ mod tests {
 
         // Never press F5 again. Cancel must preserve the current notice;
         // applying Appearance must update both visible and accessible text.
-        let en = "Test draft · Read-only workflow";
-        let vi = "Thử bản nháp · Quy trình chỉ đọc";
+        let en = "Check · Read-only workflow";
+        let vi = "Kiểm tra · Quy trình chỉ đọc";
         for (keys, locale, expected) in [
             ("tab space escape", Locale::En, en),
             ("tab space shift-tab shift-tab enter", Locale::Vi, vi),

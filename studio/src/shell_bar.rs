@@ -518,9 +518,14 @@ impl Studio {
         let label = cmd.label(self.locale);
         let reason = self.bar_reason(cmd);
         let text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
-        // Save stands in the place of the state of the file, so it tells both.
-        let state =
-            (cmd == Cmd::Save).then(|| format!("{} · {}", text.trim_end(), self.document_status()));
+        // Save stands in the place of the state of the file, so it tells both,
+        // and Check says how much there is to fix.
+        let state = match cmd {
+            Cmd::Save => Some(self.document_status().to_string()),
+            Cmd::Test => self.check_words(),
+            _ => None,
+        };
+        let state = state.map(|state| format!("{} · {state}", text.trim_end()));
         let ink = if reason.is_some() {
             theme.muted
         } else {
@@ -933,7 +938,9 @@ impl Studio {
                     theme,
                     cx,
                 )
-                .track_focus(&self.test_trigger),
+                .track_focus(&self.test_trigger)
+                .relative()
+                .children(self.check_badge(theme)),
             )
             .when(running, |tools| {
                 tools.child(cover("runtime-v1-toolbar-authoring-scrim"))

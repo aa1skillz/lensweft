@@ -42,13 +42,8 @@ impl Studio {
     }
 
     pub(super) fn blocked(&self, cx: &App) -> bool {
-        self.in_memory.is_some() || self.blocked_except_in_memory(cx)
-    }
-
-    // Only exact current Run-check navigation may use this projection.
-    // All ordinary Designer commands retain the complete Run lock.
-    pub(super) fn blocked_except_in_memory(&self, cx: &App) -> bool {
-        self.property.is_some()
+        self.in_memory.is_some()
+            || self.property.is_some()
             || self.typed_json_edit.is_some()
             || self.library_search.is_composing(cx)
             || self.menu.is_some()
@@ -85,6 +80,7 @@ impl Studio {
     pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
             _ if self.variables_tab_open() => self.variables_tab_focus(),
+            _ if self.check_open() => self.check_focus(),
             Some(Node::Action {
                 action: Action::Log { .. },
                 ..

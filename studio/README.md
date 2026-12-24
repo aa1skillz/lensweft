@@ -14,21 +14,21 @@ Studio starts on **Home**. **Recent** lists the workflows you opened last, with 
 
 ## Repair a Text draft locally
 
-1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. The inactive No branch contains two missing inputs on `clean_label`. The same step also reports that simulation is unavailable.
-2. Select the **Find** problem with **↓** and **Enter**. Type a hyphen and press **Enter**. F5 now lists one missing input and the simulation restriction. **Esc** cancels without an edit.
+1. Open [repair-text.lwflow](samples/repair-text.lwflow) with **Ctrl+O**. Press **F5**. **Check** opens at the right with two entries for `clean_label`, a step in the No branch: the text to find is empty, which stops a run, and the source text is empty, which is worth a look.
+2. Choose **Open the step** at the first entry. The keyboard is at **Find**. Press **Enter**, type a hyphen and press **Enter**. The entry goes away by itself. **Esc** cancels without an edit.
 3. Open **Properties → Edit all fields…**. Enter `A-07` as Source text, leave Replace with empty and choose **Clean label** as the destination. **Apply** commits all fields together. **Ctrl+Z** outside the form undoes this edit while keeping the earlier Find repair.
 
-Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. F5 never runs a Text action, reads a file or displays a transformed value.
+Studio requires a non-whitespace source literal or a compatible Text input. Find must contain at least one character. A space is a literal search pattern. Empty Replace with is stored explicitly. These checks apply to authoring. Existing drafts can still open for repair. **Check** never runs an action, reads a file or changes the workflow.
 
 ### Give a new Text action its own destination
 
 When inserting Trim, Replace or Sanitize filename, choose **Create local Text variable** in the output field and enter a unique name. You can still choose an existing writable Text variable instead. **Add action** adds the step and the new variable together; **Esc** adds neither. **Ctrl+Z** removes both with one undo. Save and reopen to keep the same typed destination. This does not run the action.
 
-## Preview 9 · Inspect problems and results
+## Check a workflow before a run
 
-**F5** lists blocking steps in document order, including the inactive branch. Checking stops at the first size limit. Select a problem with **↑** or **↓** and press **Enter** to reveal it in the current view. **Home** and **End** select the first and last rows. You can also click a row. After simulation completes or stops, the same controls reveal completed steps. **Esc** returns without changing the selection. During simulation, **Esc** stops first.
+**F5** or **Check** opens one list in the right panel. What stops a run comes first, in the order of the steps, also from a branch that would not be taken. Below it is what is only worth a look, such as an If without steps. **Open the step** selects the step and puts the keyboard at the input that has to change. The list follows the workflow by itself, the steps it names are marked, and the number on **Check** says how much there is to fix. **Run** opens the same list while a text to find is empty or a text is too long. **Esc** closes it.
 
-**F5** liệt kê các bước chặn mô phỏng, kể cả trong nhánh không được chọn. Việc kiểm tra dừng ngay khi vượt giới hạn kích thước. Dùng **↑ ↓** rồi **Enter** hoặc bấm vào một dòng để xem bước tương ứng. Dùng **Home** hoặc **End** để chọn dòng đầu hoặc cuối. Khi đang mô phỏng, nhấn **Esc** để dừng. Sau khi dừng hoặc chạy xong, bạn có thể xem lại từng bước đã hoàn tất. Nhấn **Esc** để quay lại và giữ nguyên lựa chọn.
+**F5** hoặc **Kiểm tra** mở một danh sách ở khung bên phải. Những chỗ khiến quy trình không chạy được đứng trước, theo thứ tự các bước, kể cả trong nhánh không được chọn. Bên dưới là những chỗ nên xem lại, như một If chưa có bước nào. **Mở bước** chọn bước đó và đưa con trỏ tới đúng ô cần sửa. Danh sách tự cập nhật theo quy trình. Nhấn **Esc** để đóng.
 
 ## Declare a typed workflow input
 
@@ -36,18 +36,15 @@ Open **Variables** from the workflow menu or **Ctrl+K**, choose **Workflow input
 
 Save and reopen to keep the same declaration and binding. In **Properties**, use **Data Lens** on the bound field to see the declaration and where it is used. Canceling the Variables dialog adds nothing. Undo the binding or step before undoing the declaration. Declaring an input does not ask for a value or a path, grant file access, or run the action.
 
-## Preview 8 · Test the sample
+## Try the sample
 
-1. On **Home**, choose the template **Check for an attachment**. Press **F5** or choose **Test draft**. Studio checks both branches without changing the workflow. Choose **Simulate** to see the steps of the way it takes. Press **Esc** during the test to stop. Only completed steps remain visible. Use ↑ and ↓ to scroll and **Esc** to return.
-2. Select the If step and change True to False in **Properties**. Test again. The last message should now come from the other branch. Choose **Done**, then switch to **Steps** with **Alt+3** and press **Ctrl+Z** once to undo the condition change.
-3. Open **View → Variables…** or search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel. Enter a synthetic path and choose your variable as the output. Text and DataTable locals are available for text and CSV outputs. Declarations made in the Variables dialog are separate edits.
-4. Press **F5** again. The check refuses file operations even in an inactive branch. **Show step** selects the blocking node. No path is opened.
-
-Simulation accepts only literal Log messages and Boolean If conditions. The limits are 64 nodes, 8192 UTF-8 message bytes across all branches and 30 seconds. Only the three public sample messages appear in the trace. Inspect other literal text in Properties. Results are local to the test screen and discarded on return. No external Log, file access, live Run or production Stop is enabled. The separate invoice demo below keeps its own F5 shortcut.
+1. On **Home**, choose the template **Check for an attachment** and press **F5**. Nothing has to be fixed. Press **Ctrl+F5** to run it, and see which way it took in **Results**.
+2. Select the If step and change True to False in **Properties**. Run again. The last message now comes from the other branch. Press **Ctrl+Z** once to undo the change.
+3. Search for **Variables** with **Ctrl+K**. Name a local variable, choose **Boolean** and select **Add variable**. Add **Check if file exists** from the Actions panel, enter a made-up path and choose your variable as the output. Declarations made in the Variables dialog are separate edits.
 
 ### Thử nhanh bằng tiếng Việt
 
-Mở Studio, chọn mẫu **Kiểm tra tệp đính kèm** ở Trang chủ, nhấn **F5** rồi chọn **Mô phỏng**. Nhấn **Esc** để dừng, nhấn lần nữa để về bản nháp. Đổi If sang False trong **Thuộc tính** rồi thử lại để xem nhánh còn lại. **Xem → Biến…** cho phép tạo biến cục bộ. Bước kiểm tra tệp tồn tại (file.exists) chỉ hỗ trợ soạn thảo. Chọn **Xem bước** để tìm bước đang chặn mô phỏng.
+Mở Studio, chọn mẫu **Kiểm tra tệp đính kèm** ở Trang chủ rồi nhấn **F5**: không có gì cần sửa. Nhấn **Ctrl+F5** để chạy. Đổi If sang False trong **Thuộc tính** rồi chạy lại để xem nhánh còn lại.
 
 ## Preview 7 · Invoice demo and authoring
 
@@ -120,7 +117,7 @@ The workflow name in the top bar opens the one menu with document commands, pane
 - Click **+** at a gap in the main way or in a Yes or No branch. In **Steps**, point between two rows, or use **Add a step** at the end of a branch. Search for **Log message** by name, alias or ID, select the result, enter a message and choose **Add action**.
 - The popup opens beside the place and says where the step goes, as in **After step 1, Log intake**. The canvas keeps the outline of the step. **↓** and **↑** walk the list, **Enter** takes the marked action, and **Esc** or a press outside closes it. The filter button beside the search field chooses one family. It also shows the actions that can't run yet, for example **Wait for element** or `browser/navigation`.
 - A workflow without steps asks **What comes first?** and offers **Read CSV**, **Read Excel file** and **All actions**.
-- Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. The authoring form does not run the action, and F5 reports all three as unsupported. For a one-action draft with literal inputs, the separate [portable Text test](#test-one-portable-text-draft) runs the transform with the result hidden and never changes a filename.
+- Under **Text & date/time**, choose **Replace text**, **Sanitize filename** or **Trim text**. Enter source text or choose a Text workflow input. **Shift+Enter** inserts a line break. For Replace, fill **Find** and **Replace with**. Leaving **Replace with** blank stores an empty string. Choose a writable Text destination such as **Result** in the sample. Use **Properties** to edit one binding, **Esc** to cancel and **Ctrl+Z** to undo. The authoring form does not run the action. For a one-action draft with literal inputs, the separate [portable Text test](#test-one-portable-text-draft) runs the transform with the result hidden and never changes a filename.
 - Choose **Calculate file checksum** or **Read text file** from the library or picker. Enter a literal path. If the workflow declares compatible inputs, activate **Value** to cycle through them. Leave the optional encoding blank to omit it. Choose a local or output Text variable for the result. The synthetic sample declares **Result**. Workflows without a writable Text variable cannot add these actions.
 - Under **Excel & CSV**, choose **Read CSV** (**Đọc CSV**). Type a path, choose a compatible workflow input, or use **Browse**. Choose a delimiter and encoding. The defaults are comma and UTF-8. Select a writable table variable for the rows and column names.
 - **Browse** checks the selected file and **Check file** checks an entered path. Review the first rows and the suggested format before applying. **Apply** saves the file and format settings in one edit. **Esc** discards the form and **Ctrl+Z** reverses the edit. Run setup asks you to confirm the file separately.

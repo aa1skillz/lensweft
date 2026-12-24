@@ -2978,7 +2978,7 @@ mod tests {
         let original =
             studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
         for stop in [true, false] {
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             press(cx, "f1");
             assert!(studio.read_with(cx, |s, _| matches!(
                 s.test_panel.as_ref().unwrap().state,
@@ -3037,7 +3037,7 @@ mod tests {
             s.document.editable_mut().unwrap().selected = None;
         });
         cx.simulate_resize(size(px(352.), px(320.)));
-        cx.simulate_keystrokes("f5");
+        cx.simulate_keystrokes("ctrl-alt-f5");
         press(cx, "enter");
         cx.run_until_parked();
         cx.executor().advance_clock(Duration::from_millis(310));
@@ -3125,7 +3125,7 @@ mod tests {
             });
             cx.simulate_resize(size(px(width), px(height)));
             cx.simulate_accessibility_activation();
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "pageup");
             studio.read_with(cx, |s, _| {
@@ -3265,7 +3265,7 @@ mod tests {
             });
             cx.simulate_resize(size(px(width), px(height)));
             cx.simulate_accessibility_activation();
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "pageup");
             studio.read_with(cx, |s, _| {
@@ -3443,7 +3443,7 @@ mod tests {
                 )
             });
             cx.simulate_resize(size(px(width), px(height)));
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             assert!(cx.debug_bounds("test-observed-inspect").is_none());
             press(cx, "enter");
@@ -3505,7 +3505,7 @@ mod tests {
             assert!(back.bottom() <= px(height) && back.right() <= px(width));
             assert!(cx.debug_bounds("test-results").is_none());
             assert!(cx.debug_bounds("test-action").is_none());
-            for key in ["f5", "down"] {
+            for key in ["ctrl-alt-f5", "down"] {
                 press(cx, key);
                 draw(cx);
                 assert!(cx.debug_bounds("test-observed-outcome").is_some());
@@ -3664,7 +3664,7 @@ mod tests {
                 });
             };
             draw(cx);
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "enter");
             draw(cx);
@@ -3869,7 +3869,7 @@ mod tests {
                 });
             };
             draw(cx);
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "enter");
             draw(cx);
@@ -4043,9 +4043,7 @@ mod tests {
                 s.document.editable().unwrap().portable_test_wire().unwrap()
             });
             cx.simulate_resize(viewport);
-            cx.simulate_keystrokes("ctrl-k");
-            cx.simulate_input("draft.test");
-            press(cx, "enter");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             cx.run_until_parked();
 
             let last = cx.update(|w, c| {
@@ -4178,7 +4176,7 @@ mod tests {
                 c.notify();
                 s.document.editable().unwrap().portable_test_wire().unwrap()
             });
-            cx.simulate_keystrokes("f5");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             cx.run_until_parked();
             cx.update(|w, c| {
                 let panel = studio.read(c).test_panel.as_ref().unwrap();
@@ -4234,7 +4232,7 @@ mod tests {
             s.document.editable_mut().unwrap().selected = None;
             s.locale = Locale::Vi;
         });
-        cx.simulate_keystrokes("ctrl-k v a l i d a t e enter");
+        cx.simulate_keystrokes("ctrl-alt-f5");
         assert!(studio.read_with(cx, |s, _| matches!(
             &s.test_panel.as_ref().unwrap().state,
             State::Blocked(problems) if matches!(problems.as_slice(), [Diagnostic { problem: Problem::Unsupported(_, "csv.read"), location: Location::Main }])
@@ -4300,7 +4298,7 @@ mod tests {
             });
             let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
 
-            press(cx, "f5");
+            press(cx, "ctrl-alt-f5");
             draw(cx);
             studio.update(cx, |s, c| {
                 let panel = s.test_panel.as_mut().unwrap();
@@ -4430,11 +4428,11 @@ mod tests {
             w.focus(&s.focus, c);
             c.notify();
         });
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         cx.update(|w, c| w.draw(c).clear(c));
         let prior = studio.read_with(cx, |s, _| s.test_panel.as_ref().unwrap().primary.clone());
         press(cx, "escape");
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         cx.update(|w, c| w.draw(c).clear(c));
         studio.update_in(cx, |s, w, c| {
             let panel = s.test_panel.as_ref().unwrap();
@@ -4505,7 +4503,7 @@ mod tests {
             });
             let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
 
-            press(cx, "f5");
+            press(cx, "ctrl-alt-f5");
             for (index, expected) in [source, find].into_iter().enumerate() {
                 press(cx, "f1");
                 draw(cx);
@@ -4621,7 +4619,7 @@ mod tests {
                 draw(cx);
             }
 
-            for key in ["f5", "down", "f1"] {
+            for key in ["ctrl-alt-f5", "down", "f1"] {
                 press(cx, key);
             }
             draw(cx);
@@ -4694,7 +4692,7 @@ mod tests {
 
             // An already non-repair diagnostic must not gain a second
             // Show step control. The existing Primary remains its route.
-            for key in ["f5", "end", "f1"] {
+            for key in ["ctrl-alt-f5", "end", "f1"] {
                 press(cx, key);
             }
             draw(cx);
@@ -4706,7 +4704,7 @@ mod tests {
 
             // The ordinary Primary still opens the same typed repair on a
             // separate deliberate request; Show step did not change its role.
-            for key in ["f5", "down", "enter"] {
+            for key in ["ctrl-alt-f5", "down", "enter"] {
                 press(cx, key);
             }
             draw(cx);
@@ -4747,7 +4745,7 @@ mod tests {
         });
         let draw = |cx: &mut VisualTestContext| cx.update(|w, c| w.draw(c).clear(c));
         draw(cx);
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         press(cx, "f1");
         draw(cx);
         let (painted, prior) = studio.read_with(cx, |s, _| {
@@ -4814,7 +4812,7 @@ mod tests {
             s.document.editable().unwrap().portable_test_wire().unwrap()
         });
         cx.update(|w, c| w.draw(c).clear(c));
-        for key in ["f5", "down", "f1"] {
+        for key in ["ctrl-alt-f5", "down", "f1"] {
             press(cx, key);
         }
         cx.update(|w, c| w.draw(c).clear(c));
@@ -5040,10 +5038,7 @@ mod tests {
                     Problem::BlankInput(id, TextField::Find) if id.as_str() == "guide_target"));
             };
             draw(cx);
-            cx.simulate_keystrokes("ctrl-k");
-            draw(cx);
-            cx.simulate_input("draft.test");
-            press(cx, "enter");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "end");
             draw(cx);
@@ -5535,7 +5530,7 @@ mod tests {
                 c.notify();
             });
             repaint(cx);
-            press(cx, "f5");
+            press(cx, "ctrl-alt-f5");
             repaint(cx);
             assert!(cx.debug_bounds("test-action").is_some());
             let baseline = studio.update_in(cx, |s, w, c| {
@@ -5583,7 +5578,7 @@ mod tests {
             press(cx, "escape");
             repaint(cx);
             assert!(studio.read_with(cx, |s, _| s.test_panel.is_none()));
-            press(cx, "f5");
+            press(cx, "ctrl-alt-f5");
             repaint(cx);
             let live = cx
                 .debug_bounds("test-action")
@@ -5670,11 +5665,7 @@ mod tests {
                 });
             };
             repaint(cx);
-            press(cx, "ctrl-k");
-            repaint(cx);
-            cx.simulate_input("draft.test");
-            repaint(cx);
-            press(cx, "enter");
+            press(cx, "ctrl-alt-f5");
             repaint(cx);
 
             let footer = cx.debug_bounds("test-action").unwrap();
@@ -5817,11 +5808,7 @@ mod tests {
             };
             let open_find = |cx: &mut VisualTestContext| {
                 draw(cx);
-                cx.simulate_keystrokes("ctrl-k");
-                draw(cx);
-                cx.simulate_input("draft.test");
-                draw(cx);
-                press(cx, "enter");
+                cx.simulate_keystrokes("ctrl-alt-f5");
                 draw(cx);
                 press(cx, "down");
                 draw(cx);
@@ -6021,11 +6008,7 @@ mod tests {
                 draw(cx);
             };
             draw(cx);
-            cx.simulate_keystrokes("ctrl-k");
-            draw(cx);
-            cx.simulate_input("draft.test");
-            draw(cx);
-            press(cx, "enter");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "end");
             draw(cx);
@@ -6495,7 +6478,7 @@ mod tests {
                 repaint(cx);
             };
             repaint(cx);
-            press(cx, "f5");
+            press(cx, "ctrl-alt-f5");
             repaint(cx);
             if compact {
                 press(cx, "shift-tab");
@@ -6630,7 +6613,7 @@ mod tests {
                 repaint(cx);
             };
             repaint(cx);
-            press(cx, "f5");
+            press(cx, "ctrl-alt-f5");
             repaint(cx);
             let held = studio.read_with(cx, |s, _| {
                 let p = s.test_panel.as_ref().unwrap();
@@ -6841,11 +6824,7 @@ mod tests {
                 });
             };
             draw(test);
-            test.simulate_keystrokes("ctrl-k");
-            draw(test);
-            test.simulate_input("draft.test");
-            draw(test);
-            press(test, "enter");
+            test.simulate_keystrokes("ctrl-alt-f5");
             draw(test);
             let setup = test
                 .debug_bounds("test-group-1")
@@ -6976,11 +6955,7 @@ mod tests {
                 });
             };
             draw(test);
-            test.simulate_keystrokes("ctrl-k");
-            draw(test);
-            test.simulate_input("draft.test");
-            draw(test);
-            press(test, "enter");
+            test.simulate_keystrokes("ctrl-alt-f5");
             draw(test);
             press(test, "down");
             draw(test);
@@ -7095,11 +7070,7 @@ mod tests {
                 });
             };
             draw(cx);
-            cx.simulate_keystrokes("ctrl-k");
-            draw(cx);
-            cx.simulate_input("draft.test");
-            draw(cx);
-            press(cx, "enter");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "down");
             draw(cx);
@@ -7267,11 +7238,7 @@ mod tests {
                 });
             };
             draw(cx);
-            cx.simulate_keystrokes("ctrl-k");
-            draw(cx);
-            cx.simulate_input("draft.test");
-            draw(cx);
-            press(cx, "enter");
+            cx.simulate_keystrokes("ctrl-alt-f5");
             draw(cx);
             press(cx, "down");
             draw(cx);
@@ -7451,11 +7418,7 @@ mod tests {
             };
             let edit_second = |cx: &mut VisualTestContext| {
                 draw(cx);
-                cx.simulate_keystrokes("ctrl-k");
-                draw(cx);
-                cx.simulate_input("draft.test");
-                draw(cx);
-                press(cx, "enter");
+                cx.simulate_keystrokes("ctrl-alt-f5");
                 draw(cx);
                 press(cx, "down");
                 draw(cx);

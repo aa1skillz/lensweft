@@ -405,18 +405,13 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     settle(cx);
 }
 
-/// The check from the view Results leads to the step it names.
+/// The check from the view Results shows its list beside the workflow.
 #[gpui::test]
-fn the_step_that_a_check_names_is_shown_in_the_workflow(app: &mut TestAppContext) {
+fn a_check_from_the_results_goes_back_to_the_workflow(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     click(cx, "designer-canvas-results");
     cx.simulate_keystrokes("f5");
     settle(cx);
-    studio.update_in(cx, |s, w, c| {
-        assert!(s.test_panel.is_some());
-        s.reveal_test_step_in_designer(id("trim"), w, c);
-    });
-    settle(cx);
-    studio.read_with(cx, |s, _| assert!(!s.results_open));
+    studio.read_with(cx, |s, _| assert!(s.check_open() && !s.results_open));
     assert!(cx.debug_bounds("results-page").is_none());
 }

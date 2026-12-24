@@ -53,6 +53,8 @@ mod binding_lens;
 mod binding_lens_query;
 #[path = "camera.rs"]
 mod camera;
+#[path = "check.rs"]
+mod check;
 #[path = "commands.rs"]
 mod commands;
 #[path = "date_parse_properties.rs"]
@@ -239,6 +241,7 @@ actions!(
         PreviousCommand,
         RunCommand,
         CheckDraft,
+        SimulateDraft,
         RunInMemory,
         Fit,
         ResetZoom,
@@ -313,6 +316,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", ReturnBranchCaller, canvas_keys),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
+        // The older check with its simulation opens only from the review of a
+        // draft. Its own tests come in directly.
+        #[cfg(test)]
+        KeyBinding::new("ctrl-alt-f5", SimulateDraft, context),
         KeyBinding::new("ctrl-f5", RunInMemory, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
@@ -340,6 +347,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Results")),
         KeyBinding::new("f5", CheckDraft, Some("Results")),
+        #[cfg(test)]
+        KeyBinding::new("ctrl-alt-f5", SimulateDraft, Some("Results")),
         KeyBinding::new("ctrl-f5", RunInMemory, Some("Results")),
         KeyBinding::new("ctrl-z", Undo, Some("Results")),
         KeyBinding::new("ctrl-shift-z", RedoIfEdit, Some("Results")),
@@ -532,7 +541,7 @@ pub struct Studio {
     retired_lab_stop: bool,
     test_panel: Option<draft_test::Panel>,
     log_recheck: Option<draft_test::LogRecheck>,
-    run_recheck: Option<in_memory_run::RecheckNotice>,
+    check: check::Check,
     variables: Option<variables::Variables>,
     right_tabs: variables_tab::RightTabs,
     flow_summary_focus: FocusHandle,
@@ -749,7 +758,6 @@ struct Picker {
     show_every: FocusHandle,
     widen_search: FocusHandle,
     standalone_repair: Option<draft_test::StandaloneRepairReturn>,
-    run_repair: Option<in_memory_run::RepairOrigin>,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
@@ -964,7 +972,7 @@ impl Studio {
             retired_lab_stop: false,
             test_panel: None,
             log_recheck: None,
-            run_recheck: None,
+            check: check::Check::new(cx),
             variables: None,
             right_tabs: variables_tab::RightTabs::new(cx),
             flow_summary_focus: cx.focus_handle().tab_stop(true),
@@ -1742,7 +1750,6 @@ impl Studio {
             show_every: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
             standalone_repair: None,
-            run_repair: None,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -1979,7 +1986,6 @@ impl Studio {
                 .as_ref()?
                 .standalone_typed_recheck(self)
         });
-        let run_recheck = self.run_recheck_origin();
         let edit_point = self.picker.as_ref().and_then(|picker| match &picker.phase {
             Phase::Configure(..) => self.capture_insert_edit_point(&picker.target, window),
             Phase::Bindings(form) if !form.editing() => {
@@ -2025,9 +2031,6 @@ impl Studio {
                     }
                     if changed && let Some(recheck) = recheck {
                         self.offer_log_recheck(recheck, cx);
-                    }
-                    if changed && let Some(repaired) = run_recheck {
-                        self.offer_run_recheck(repaired, cx);
                     }
                 }
                 Err(error) => {
@@ -3252,6 +3255,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if self.check_open() {
+            return self.check_panel(draft, theme, cx);
+        }
         if self.variables_tab_open() {
             return div()
                 // Canvas keys such as Delete never reach the hidden step.
@@ -3866,6 +3872,10 @@ impl Studio {
                     glyph: mark.glyph(theme),
                     ended: mark.ended(),
                 })
+            })
+            .or_else(|| {
+                let folded = row.is_some() && self.folded_words(draft, node).is_some();
+                self.check_mark(node, folded)
             });
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
@@ -5252,7 +5262,7 @@ impl Studio {
         self.reconcile_properties_scope(window, cx);
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
-        self.prune_run_recheck();
+        self.refresh_check(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
@@ -5301,8 +5311,7 @@ impl Studio {
             .try_global::<StudioHeaderTestScale>()
             .map_or(scale, |s| s.0);
         let log_recheck = self.log_recheck_view(theme, cx);
-        let run_recheck = self.run_recheck_view(theme, cx);
-        let notices = [&log_recheck, &run_recheck].into_iter().flatten().count();
+        let notices = usize::from(log_recheck.is_some());
         self.recheck_height
             .set(notices as f32 * draft_test::RECHECK_HEIGHT);
         let shell = if let Some(aperture) = self.contextual_lens_workbench_aperture(window) {
@@ -5317,6 +5326,15 @@ impl Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
+            .map(|root| {
+                #[cfg(test)]
+                let root = root.on_action(cx.listener(|this, _: &SimulateDraft, w, c| {
+                    if !this.blocked(c) {
+                        this.check_draft(w, c)
+                    }
+                }));
+                root
+            })
             .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
                 if this.leave_inline(w, c) {
                     this.run_in_memory(None, w, c)
@@ -5494,6 +5512,9 @@ impl Studio {
                         return;
                     }
                 }
+                if this.close_check(window, cx) {
+                    return;
+                }
                 if let Some(draft) = this.document.editable_mut()
                     && !draft.additional_steps.is_empty()
                 {
@@ -5558,8 +5579,7 @@ impl Studio {
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
                             .child(self.workbench_body(shell.clone(), window, theme, cx))
-                            .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar)))
-                            .children(run_recheck.map(|bar| TabPlace::Below.wrap(bar))),
+                            .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
             .when(self.menu.is_some(), |root| {

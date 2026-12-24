@@ -449,7 +449,7 @@ impl Studio {
             // The rows beside an open form come from the same files.
             return self.preview_files();
         };
-        if panel.active.is_some() || panel.authored_check.is_some() || !panel.current(self) {
+        if panel.active.is_some() || !panel.current(self) {
             return None;
         }
         Some(&mut self.in_memory.as_mut()?.files)
@@ -765,7 +765,7 @@ impl Studio {
                 .px_2()
                 .border_color(rgb(theme.control_outline))
                 .child(text);
-            questions::pressed(button, c, move |s, w, c| s.choose_run_file(&painted, w, c))
+            pressed(button, c, move |s, w, c| s.choose_run_file(&painted, w, c))
         };
         div()
             .id(("run-file", index))

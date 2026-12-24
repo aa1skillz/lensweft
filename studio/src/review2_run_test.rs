@@ -290,12 +290,13 @@ fn review2_run_setup_checks_fields_inside_a_loop(app: &mut TestAppContext) {
         ],
         ("text", "clean"),
     );
-    let (_studio, test) = review2_setup(app, review2_loop(vec![replace]));
-    assert!(
-        test.debug_bounds("runtime-v1-authored-check-detail")
-            .is_some(),
-        "the empty Find value is found before the run"
-    );
+    let (studio, test) = review2_setup(app, review2_loop(vec![replace]));
+    studio.read_with(test, |s, _| {
+        assert!(
+            s.check_open() && s.in_memory.is_none(),
+            "the empty Find value is found before the run"
+        );
+    });
 }
 
 #[gpui::test]

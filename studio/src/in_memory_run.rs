@@ -30,13 +30,10 @@ mod progress;
 #[path = "run_questions.rs"]
 mod questions;
 use questions::RunInput;
+pub(super) use questions::pressed;
 
 #[path = "in_memory_run_entry.rs"]
 mod entry;
-
-#[path = "in_memory_run_field_check.rs"]
-mod field_check;
-pub(super) use field_check::{RecheckNotice, RepairOrigin};
 
 impl RunInput {
     fn kind(&self) -> &'static str {
@@ -92,7 +89,6 @@ pub(super) struct Panel {
     files: files::Files,
     validate_inputs: bool,
     unsupported_inputs: bool,
-    authored_check: Option<field_check::Finding>,
     #[cfg(test)]
     hold_terminal_delivery: Rc<std::cell::Cell<bool>>,
     #[cfg(test)]
@@ -108,7 +104,6 @@ pub(super) struct Panel {
 pub(super) enum ExecutionStatus {
     Setup,
     UnsupportedInputs,
-    FieldRepair,
     Checking,
     Running,
     Waiting,
@@ -144,7 +139,6 @@ impl ExecutionStatus {
         let (en, vi) = match self {
             Self::Setup => ("Run setup", "Thiết lập lượt chạy"),
             Self::UnsupportedInputs => ("Check input declarations", "Kiểm tra khai báo đầu vào"),
-            Self::FieldRepair => ("Can’t run yet", "Chưa thể chạy"),
             Self::Checking => ("Checking…", "Đang kiểm tra…"),
             Self::Running => ("Running", "Đang chạy"),
             Self::Waiting => ("Waiting", "Đang chờ"),
@@ -168,7 +162,6 @@ impl ExecutionStatus {
             Self::Succeeded => theme.success,
             Self::Failed | Self::Rejected | Self::TimedOut => theme.danger,
             Self::UnsupportedInputs
-            | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
             | Self::BusinessException => theme.warning,
@@ -181,7 +174,6 @@ impl ExecutionStatus {
             Self::Succeeded => Icon::Check,
             Self::Failed | Self::Rejected | Self::TimedOut => Icon::Close,
             Self::UnsupportedInputs
-            | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
             | Self::BusinessException => Icon::Warning,
@@ -223,9 +215,7 @@ impl Panel {
             return None;
         }
         let Some(active) = &self.active else {
-            return Some(if self.authored_check.is_some() {
-                FieldRepair
-            } else if self.unsupported_inputs {
+            return Some(if self.unsupported_inputs {
                 UnsupportedInputs
             } else {
                 Setup
@@ -507,12 +497,14 @@ impl Studio {
         {
             return;
         }
-        self.run_recheck = None;
+        // What stops it is shown where it can be fixed.
+        if self.check_holds_run(w, c) {
+            return;
+        }
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
         let draft = self.document.editable().expect("checked editable draft");
-        let authored_check = field_check::Finding::new(draft, c);
         // Discover the actual referenced declarations, not every declared input.
         // This is a presentation hint only: the coordinator still exclusively
         // admits the operation, its bindings, limits and both syntactic arms.
@@ -588,10 +580,9 @@ impl Studio {
         };
         let launch = c.focus_handle().tab_stop(true);
         let back = c.focus_handle().tab_stop(true);
-        let focused = authored_check
-            .as_ref()
-            .map(|finding| finding.focus.clone())
-            .or_else(|| inputs.first().map(|input| input.first_focus(c)))
+        let focused = inputs
+            .first()
+            .map(|input| input.first_focus(c))
             .or_else(|| files.first_focus())
             .unwrap_or_else(|| {
                 if unsupported_inputs {
@@ -612,7 +603,6 @@ impl Studio {
             files,
             validate_inputs: false,
             unsupported_inputs,
-            authored_check,
             #[cfg(test)]
             hold_terminal_delivery: Rc::new(std::cell::Cell::new(false)),
             #[cfg(test)]
@@ -682,7 +672,6 @@ impl Studio {
                 panel.current(self)
                     && &panel.launch == painted
                     && panel.active.is_none()
-                    && panel.authored_check.is_none()
                     && !panel.unsupported_inputs
             });
         if valid {
@@ -727,7 +716,6 @@ impl Studio {
             return;
         };
         if panel.active.is_some()
-            || panel.authored_check.is_some()
             || panel.unsupported_inputs
             || !panel.pin.matches(self)
             || !w.is_window_active()
@@ -2564,624 +2552,6 @@ mod tests {
             draw(test);
             assert!(test.debug_bounds("run-results-output-result").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
-        }
-    }
-    #[gpui::test]
-    fn r4_studio_authored_find_check_goes_to_exact_value_then_fresh_run(app: &mut TestAppContext) {
-        use lensweft_editor::workflow::{OpenedWorkflow, decode};
-        use serde_json::json;
-        app.update(|c| {
-            crate::ui::init_studio_kit(c);
-            bind_keys(c);
-            crate::input::bind_keys(c);
-        });
-        let wire = json!({"schema_version":1,"workflow_id":"r4_find_check","name":"Synthetic field repair",
-            "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
-            "variables":[{"id":"result","name":"Result","type":"Text","scope":"output"}],
-            "body":[{"kind":"action","id":"replace","action":"text.replace","version":1,
-                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"x/y"}},
-                "from":{"kind":"literal","value":{"type":"Text","value":""}},
-                "to":{"kind":"literal","value":{"type":"Text","value":"-"}}},
-                "outputs":{"text":"result"}}]
-        });
-        for locale in [Locale::En, Locale::Vi] {
-            let OpenedWorkflow::Editable(workflow) =
-                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
-            else {
-                panic!("loaded authored empty Find is repairable")
-            };
-            let (studio, test) =
-                app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
-            test.simulate_resize(if locale == Locale::En {
-                size(px(1440.), px(900.))
-            } else {
-                size(px(640.), px(720.))
-            });
-            test.simulate_accessibility_activation();
-            studio.update_in(test, |s, w, c| {
-                s.locale = locale;
-                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                w.activate_window();
-                w.focus(&s.focus, c);
-                c.notify();
-            });
-            let draw = |test: &mut VisualTestContext| {
-                test.run_until_parked();
-                test.update(|w, c| {
-                    w.refresh();
-                    w.draw(c).clear(c);
-                });
-            };
-            let snapshot = |s: &Studio, _: &App| {
-                let d = s.document.editable().unwrap();
-                (d.workflow_bytes(), d.editor().undo_depth())
-            };
-            draw(test);
-            let before = studio.read_with(test, snapshot);
-            let generation = studio.read_with(test, |s, _| s.in_memory_generation);
-            for attempt in 0..2 {
-                test.simulate_keystrokes("ctrl-f5");
-                draw(test);
-                assert!(test.debug_bounds("runtime-v1-go-to-field").is_some());
-                assert!(test.debug_bounds("runtime-v1-submit").is_none());
-                studio.read_with(test, |s, _| {
-                    let panel = s.in_memory.as_ref().unwrap();
-                    assert_eq!(
-                        panel.execution_status(s),
-                        Some(ExecutionStatus::FieldRepair)
-                    );
-                    assert!(panel.active.is_none());
-                    assert_eq!(s.in_memory_generation, generation);
-                });
-                if locale == Locale::En {
-                    let go = test.debug_bounds("runtime-v1-go-to-field").unwrap();
-                    test.simulate_click(go.center(), Modifiers::default());
-                } else {
-                    test.simulate_keystrokes("enter");
-                }
-                draw(test);
-                studio.update_in(test, |s, w, c| {
-                    assert!(s.in_memory.is_none());
-                    let picker = s.picker.as_ref().expect("native Single configuration");
-                    assert!(matches!(&picker.phase,crate::studio::Phase::Bindings(form) if form.editing()));
-                    assert!(
-                        picker.phase.focus_handle(c).is_focused(w),
-                        "Go to field focuses actual Value editor"
-                    );
-                    assert_eq!(
-                        s.document
-                            .editable()
-                            .unwrap()
-                            .selected
-                            .as_ref()
-                            .unwrap()
-                            .as_str(),
-                        "replace"
-                    );
-                    assert_eq!(snapshot(s, c), before);
-                    assert_eq!(s.in_memory_generation, generation);
-                });
-                test.simulate_input("/");
-                draw(test);
-                assert_eq!(studio.read_with(test, snapshot), before);
-                let control = test
-                    .debug_bounds(if attempt == 0 {
-                        "cancel-insert"
-                    } else {
-                        "commit-insert"
-                    })
-                    .unwrap();
-                test.simulate_click(control.center(), Modifiers::default());
-                draw(test);
-                if attempt == 0 {
-                    assert_eq!(studio.read_with(test, snapshot), before);
-                }
-            }
-            let repaired = studio.read_with(test, snapshot);
-            let mut expected: serde_json::Value = serde_json::from_slice(&before.0).unwrap();
-            expected["revision"] = json!(2);
-            expected["body"][0]["inputs"]["from"]["value"]["value"] = json!("/");
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&repaired.0).unwrap(),
-                expected
-            );
-            assert_eq!(repaired.1, before.1 + 1);
-            let recheck = test
-                .debug_bounds("runtime-v1-check-again")
-                .expect("successful exact native repair offers explicit Run check");
-            assert_eq!(
-                studio.read_with(test, |s, _| s.in_memory_generation),
-                generation
-            );
-            if locale == Locale::En {
-                open_run_setup(&studio, test);
-            } else {
-                test.simulate_click(recheck.center(), Modifiers::default());
-            }
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert_eq!(
-                studio.read_with(test, |s, _| s.in_memory_generation),
-                generation
-            );
-            studio.read_with(test, |s, _| {
-                assert!(s.run_recheck.is_none());
-                assert!(s.in_memory.as_ref().unwrap().active.is_none());
-            });
-            let submit = test.debug_bounds("runtime-v1-submit").unwrap();
-            test.simulate_click(submit.center(), Modifiers::default());
-            for _ in 0..10 {
-                test.executor().advance_clock(Duration::from_millis(20));
-                draw(test);
-                if test.debug_bounds("run-results-output-result").is_some() {
-                    break;
-                }
-            }
-            studio.read_with(test, |s, c| {
-                assert_eq!(s.in_memory_generation, generation + 1);
-                let report = s.last_report().unwrap();
-                assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
-                assert!(
-                    matches!(report.outputs.as_slice(), [(id, Value::Text(value))]
-                    if id.as_str() == "result" && value == "x-y")
-                );
-                assert_eq!(snapshot(s, c), repaired);
-            });
-            test.simulate_keystrokes("escape");
-            draw(test);
-            test.simulate_keystrokes("ctrl-z");
-            draw(test);
-            let undone = studio.read_with(test, snapshot);
-            expected["revision"] = json!(3);
-            expected["body"][0]["inputs"]["from"]["value"]["value"] = json!("");
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&undone.0).unwrap(),
-                expected
-            );
-            assert_eq!(undone.1, before.1);
-        }
-    }
-    #[gpui::test]
-    fn r4_run_check_again_discovers_next_authored_find_and_rejects_stale_repair_notice(
-        app: &mut TestAppContext,
-    ) {
-        use lensweft_editor::workflow::{OpenedWorkflow, decode};
-        use serde_json::json;
-        app.update(|c| {
-            crate::ui::init_studio_kit(c);
-            bind_keys(c);
-            crate::input::bind_keys(c);
-        });
-        let wire = json!({"schema_version":1,"workflow_id":"r4_two_find_checks","name":"Synthetic two repairs",
-            "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
-            "variables":[{"id":"result","name":"Result","type":"Text","scope":"output"}],
-            "body":[{"kind":"action","id":"first_replace","action":"text.replace","version":1,
-                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"x/y"}},
-                "from":{"kind":"literal","value":{"type":"Text","value":""}},
-                "to":{"kind":"literal","value":{"type":"Text","value":"-"}}},"outputs":{"text":"result"}},
-                {"kind":"action","id":"second_replace","action":"text.replace","version":1,
-                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a/b"}},
-                "from":{"kind":"literal","value":{"type":"Text","value":""}},
-                "to":{"kind":"literal","value":{"type":"Text","value":"-"}}},"outputs":{"text":"result"}}]});
-        let OpenedWorkflow::Editable(workflow) =
-            decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
-        else {
-            panic!("loaded two authored repairs")
-        };
-        let (studio, test) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
-        test.simulate_resize(size(px(1024.), px(768.)));
-        test.simulate_accessibility_activation();
-        studio.update_in(test, |s, w, c| {
-            s.locale = Locale::Vi;
-            s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-            w.activate_window();
-            w.focus(&s.focus, c);
-            c.notify();
-        });
-        let draw = |t: &mut VisualTestContext| {
-            t.run_until_parked();
-            t.update(|w, c| {
-                w.refresh();
-                w.draw(c).clear(c);
-            });
-        };
-        let click = |t: &mut VisualTestContext, selector: &'static str| {
-            let p = t.debug_bounds(selector).unwrap();
-            t.simulate_click(p.center(), Modifiers::default());
-        };
-        let snapshot = |s: &Studio, _: &App| {
-            let d = s.document.editable().unwrap();
-            (
-                d.workflow_bytes(),
-                d.editor().undo_depth(),
-                s.in_memory_generation,
-            )
-        };
-        draw(test);
-        let before = studio.read_with(test, snapshot);
-        test.simulate_keystrokes("ctrl-f5");
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-check-previous").is_none());
-        click(test, "runtime-v1-check-next");
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-check-next").is_none());
-        test.simulate_keystrokes("left");
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-check-previous").is_none());
-        test.simulate_keystrokes("right");
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-check-next").is_none());
-        assert_eq!(studio.read_with(test, snapshot), before);
-        click(test, "runtime-v1-go-to-field");
-        draw(test);
-        studio.read_with(test, |s, _| {
-            assert_eq!(
-                s.document
-                    .editable()
-                    .unwrap()
-                    .selected
-                    .as_ref()
-                    .unwrap()
-                    .as_str(),
-                "second_replace"
-            )
-        });
-        test.simulate_input("/");
-        draw(test);
-        click(test, "commit-insert");
-        draw(test);
-        let first = studio.read_with(test, snapshot);
-        assert_eq!(first.1, before.1 + 1);
-        assert_eq!(first.2, before.2);
-        click(test, "runtime-v1-check-again");
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-submit").is_none());
-        click(test, "runtime-v1-go-to-field");
-        draw(test);
-        studio.read_with(test, |s, _| {
-            assert_eq!(
-                s.document
-                    .editable()
-                    .unwrap()
-                    .selected
-                    .as_ref()
-                    .unwrap()
-                    .as_str(),
-                "first_replace"
-            )
-        });
-        test.simulate_input("/");
-        draw(test);
-        click(test, "cancel-insert");
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-check-again").is_none());
-        assert_eq!(studio.read_with(test, snapshot), first);
-        test.simulate_keystrokes("ctrl-f5");
-        draw(test);
-        click(test, "runtime-v1-go-to-field");
-        draw(test);
-        test.simulate_input("/");
-        draw(test);
-        click(test, "commit-insert");
-        draw(test);
-        let both = studio.read_with(test, snapshot);
-        assert_eq!(both.1, before.1 + 2);
-        assert_eq!(both.2, before.2);
-        let old_button = test.debug_bounds("runtime-v1-check-again").unwrap();
-        // A semantic-identical replacement must retire the physical Check again visit.
-        studio.update_in(test, |s, w, c| {
-            let OpenedWorkflow::Editable(replacement) = decode(&both.0).unwrap() else {
-                panic!("reopen")
-            };
-            s.replace_document(
-                Document::Editable(Box::new(Draft::new(replacement))),
-                "",
-                w,
-                c,
-            );
-            c.notify();
-        });
-        draw(test);
-        assert!(test.debug_bounds("runtime-v1-check-again").is_none());
-        test.simulate_click(old_button.center(), Modifiers::default());
-        draw(test);
-        studio.read_with(test, |s, _| {
-            assert!(s.in_memory.is_none());
-            assert_eq!(s.in_memory_generation, before.2);
-        });
-    }
-    #[gpui::test]
-    fn r4_authored_utf8_bound_check_reports_exact_field_and_repairs_without_a_run(
-        app: &mut TestAppContext,
-    ) {
-        use lensweft_editor::workflow::{OpenedWorkflow, decode};
-        use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
-        use serde_json::json;
-        app.update(|c| {
-            crate::ui::init_studio_kit(c);
-            bind_keys(c);
-            crate::input::bind_keys(c);
-        });
-        let oversized = "é".repeat(MAX_TEXT_BYTES / 2 + 1);
-        let wire = json!({"schema_version":1,"workflow_id":"r4_literal_check","name":"Synthetic UTF8 repair",
-            "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
-            "variables":[{"id":"result","name":"Result","type":"Text","scope":"output"}],
-            "body":[{"kind":"action","id":"replace","action":"text.replace","version":1,
-                "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"x/y"}},
-                "from":{"kind":"literal","value":{"type":"Text","value":"/"}},
-                "to":{"kind":"literal","value":{"type":"Text","value":oversized}}},
-                "outputs":{"text":"result"}}]});
-        for locale in [Locale::En, Locale::Vi] {
-            let OpenedWorkflow::Editable(workflow) =
-                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
-            else {
-                panic!("oversized authored literal remains repairable")
-            };
-            let (studio, test) =
-                app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
-            test.simulate_resize(if locale == Locale::En {
-                size(px(1440.), px(900.))
-            } else {
-                size(px(640.), px(720.))
-            });
-            test.simulate_accessibility_activation();
-            studio.update_in(test, |s, w, c| {
-                s.locale = locale;
-                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                w.activate_window();
-                w.focus(&s.focus, c);
-                c.notify();
-            });
-            let draw = |t: &mut VisualTestContext| {
-                t.run_until_parked();
-                t.update(|w, c| {
-                    w.refresh();
-                    w.draw(c).clear(c);
-                });
-            };
-            let click = |t: &mut VisualTestContext, selector: &'static str| {
-                let p = t.debug_bounds(selector).unwrap();
-                t.simulate_click(p.center(), Modifiers::default());
-            };
-            let snapshot = |s: &Studio, _: &App| {
-                let d = s.document.editable().unwrap();
-                (
-                    d.workflow_bytes(),
-                    d.editor().undo_depth(),
-                    s.in_memory_generation,
-                )
-            };
-            draw(test);
-            let before = studio.read_with(test, snapshot);
-            test.simulate_keystrokes("ctrl-f5");
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-submit").is_none());
-            test.update(|w, _| {
-                let ax = w.debug_a11y_tree_json().unwrap();
-                let expected = format!("{} {} / {} {}. {}",
-                    locale.label(Msg::Source("Authored value:", "Giá trị đã soạn:")),
-                    locale.quantity(MAX_TEXT_BYTES + 2), locale.quantity(MAX_TEXT_BYTES),
-                    locale.label(Msg::Source("UTF-8 bytes", "byte UTF-8")),
-                    locale.label(Msg::Source("Reduce the value, apply, then Check Run again.", "Rút ngắn giá trị, áp dụng rồi kiểm tra lại.")));
-                let tree:serde_json::Value=serde_json::from_str(&ax).unwrap();
-                assert!(tree["nodes"].as_object().unwrap().values().any(|node|node["aria"]["label"]==expected),
-                    "actual accessibility node must disclose exact localized byte count, limit and repair instruction");
-                assert!(!ax.contains(&"é".repeat(128)));
-            });
-            click(test, "runtime-v1-go-to-field");
-            draw(test);
-            studio.update_in(test, |s, w, c| {
-                assert!(
-                    s.picker
-                        .as_ref()
-                        .unwrap()
-                        .phase
-                        .focus_handle(c)
-                        .is_focused(w)
-                );
-                assert!(s.in_memory.is_none());
-                assert_eq!(snapshot(s, c), before);
-            });
-            test.simulate_keystrokes("ctrl-a");
-            test.simulate_input("-");
-            draw(test);
-            assert_eq!(studio.read_with(test, snapshot), before);
-            click(test, "commit-insert");
-            draw(test);
-            let repaired = studio.read_with(test, snapshot);
-            let mut expected = wire.clone();
-            expected["revision"] = json!(2);
-            expected["body"][0]["inputs"]["to"]["value"]["value"] = json!("-");
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&repaired.0).unwrap(),
-                expected
-            );
-            assert_eq!(repaired.1, before.1 + 1);
-            assert_eq!(repaired.2, before.2);
-            click(test, "runtime-v1-check-again");
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
-            assert_eq!(studio.read_with(test, snapshot), repaired);
-            test.simulate_keystrokes("escape");
-            draw(test);
-            // Exact UTF-8 boundary must not become a false field refusal.
-            let mut exact = wire.clone();
-            exact["body"][0]["inputs"]["to"]["value"]["value"] =
-                json!("é".repeat(MAX_TEXT_BYTES / 2));
-            let OpenedWorkflow::Editable(workflow) =
-                decode(&serde_json::to_vec(&exact).unwrap()).unwrap()
-            else {
-                panic!("exact authored bound")
-            };
-            studio.update_in(test, |s, w, c| {
-                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                w.focus(&s.focus, c);
-                c.notify();
-            });
-            draw(test);
-            test.simulate_keystrokes("ctrl-f5");
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            // It runs, or it ran to its end already.
-            studio.read_with(test, |s, _| {
-                let running = s.in_memory.as_ref().is_some_and(|p| p.active.is_some());
-                assert!(running || s.last_report().is_some());
-            });
-            assert_eq!(
-                studio.read_with(test, |s, _| s.in_memory_generation),
-                before.2 + 1,
-                "nothing to ask, so Run starts"
-            );
-        }
-    }
-    #[gpui::test]
-    fn r4_set_v1_oversized_literal_checks_exact_input_not_same_key_output(
-        app: &mut TestAppContext,
-    ) {
-        use lensweft_editor::workflow::{OpenedWorkflow, decode};
-        use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
-        use serde_json::json;
-        app.update(|c| {
-            crate::ui::init_studio_kit(c);
-            bind_keys(c);
-            crate::input::bind_keys(c);
-        });
-        let oversized = "é".repeat(MAX_TEXT_BYTES / 2 + 1);
-        let wire = json!({"schema_version":1,"workflow_id":"r4_set_literal_check","name":"Synthetic Set UTF8 repair",
-            "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
-            "variables":[{"id":"result","name":"Result","type":"Text","scope":"output"}],
-            "body":[{"kind":"action","id":"set","action":"var.set","version":1,
-                "inputs":{"value":{"kind":"literal","value":{"type":"Text","value":oversized}}},
-                "outputs":{"value":"result"}}]});
-        for locale in [Locale::En, Locale::Vi] {
-            let OpenedWorkflow::Editable(workflow) =
-                decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
-            else {
-                panic!("oversized authored literal remains repairable")
-            };
-            let (studio, test) =
-                app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
-            test.simulate_resize(if locale == Locale::En {
-                size(px(1440.), px(900.))
-            } else {
-                size(px(640.), px(720.))
-            });
-            test.simulate_accessibility_activation();
-            studio.update_in(test, |s, w, c| {
-                s.locale = locale;
-                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                w.activate_window();
-                w.focus(&s.focus, c);
-                c.notify();
-            });
-            let draw = |t: &mut VisualTestContext| {
-                t.run_until_parked();
-                t.update(|w, c| {
-                    w.refresh();
-                    w.draw(c).clear(c);
-                });
-            };
-            let click = |t: &mut VisualTestContext, selector: &'static str| {
-                let p = t.debug_bounds(selector).unwrap();
-                t.simulate_click(p.center(), Modifiers::default());
-            };
-            let snapshot = |s: &Studio, _: &App| {
-                let d = s.document.editable().unwrap();
-                (
-                    d.workflow_bytes(),
-                    d.editor().undo_depth(),
-                    s.in_memory_generation,
-                )
-            };
-            draw(test);
-            let before = studio.read_with(test, snapshot);
-            test.simulate_keystrokes("ctrl-f5");
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-submit").is_none());
-            test.update(|w, _| {
-                let ax = w.debug_a11y_tree_json().unwrap();
-                let expected = format!("{} {} / {} {}. {}",
-                    locale.label(Msg::Source("Authored value:", "Giá trị đã soạn:")),
-                    locale.quantity(MAX_TEXT_BYTES + 2), locale.quantity(MAX_TEXT_BYTES),
-                    locale.label(Msg::Source("UTF-8 bytes", "byte UTF-8")),
-                    locale.label(Msg::Source("Reduce the value, apply, then Check Run again.", "Rút ngắn giá trị, áp dụng rồi kiểm tra lại.")));
-                let tree:serde_json::Value=serde_json::from_str(&ax).unwrap();
-                assert!(tree["nodes"].as_object().unwrap().values().any(|node|node["aria"]["label"]==expected),
-                    "actual accessibility node must disclose exact localized byte count, limit and repair instruction");
-                assert!(!ax.contains(&"é".repeat(128)));
-            });
-            click(test, "runtime-v1-go-to-field");
-            draw(test);
-            studio.update_in(test, |s, w, c| {
-                assert!(
-                    s.picker
-                        .as_ref()
-                        .unwrap()
-                        .phase
-                        .focus_handle(c)
-                        .is_focused(w)
-                );
-                assert!(s.in_memory.is_none());
-                let d=s.document.editable().unwrap();
-                let Node::Action{action,..}=d.selected_node().unwrap() else{panic!("exact saved Set")};
-                let (entry,field,_)=file_form::saved_set_text_literal_check(action,d.document().variables()).unwrap();
-                assert!(matches!(&s.picker.as_ref().unwrap().phase,crate::studio::Phase::Bindings(form) if form.editing()));
-                assert_eq!(entry.id,"var.set");
-                assert_eq!(field.role,lensweft_catalog::Role::Input);
-                assert_eq!(snapshot(s, c), before);
-            });
-            test.simulate_keystrokes("ctrl-a");
-            test.simulate_input("-");
-            draw(test);
-            assert_eq!(studio.read_with(test, snapshot), before);
-            click(test, "commit-insert");
-            draw(test);
-            let repaired = studio.read_with(test, snapshot);
-            let mut expected = wire.clone();
-            expected["revision"] = json!(2);
-            expected["body"][0]["inputs"]["value"]["value"]["value"] = json!("-");
-            assert_eq!(
-                serde_json::from_slice::<serde_json::Value>(&repaired.0).unwrap(),
-                expected
-            );
-            assert_eq!(repaired.1, before.1 + 1);
-            assert_eq!(repaired.2, before.2);
-            click(test, "runtime-v1-check-again");
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_some());
-            assert_eq!(studio.read_with(test, snapshot), repaired);
-            test.simulate_keystrokes("escape");
-            draw(test);
-            // Exact UTF-8 boundary must not become a false field refusal.
-            let mut exact = wire.clone();
-            exact["body"][0]["inputs"]["value"]["value"]["value"] =
-                json!("é".repeat(MAX_TEXT_BYTES / 2));
-            let OpenedWorkflow::Editable(workflow) =
-                decode(&serde_json::to_vec(&exact).unwrap()).unwrap()
-            else {
-                panic!("exact authored bound")
-            };
-            studio.update_in(test, |s, w, c| {
-                s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
-                w.focus(&s.focus, c);
-                c.notify();
-            });
-            draw(test);
-            test.simulate_keystrokes("ctrl-f5");
-            draw(test);
-            assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            // It runs, or it ran to its end already.
-            studio.read_with(test, |s, _| {
-                let running = s.in_memory.as_ref().is_some_and(|p| p.active.is_some());
-                assert!(running || s.last_report().is_some());
-            });
-            assert_eq!(
-                studio.read_with(test, |s, _| s.in_memory_generation),
-                before.2 + 1,
-                "nothing to ask, so Run starts"
-            );
         }
     }
 }

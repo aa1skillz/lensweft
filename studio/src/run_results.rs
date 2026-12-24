@@ -272,7 +272,16 @@ pub(super) fn problem(report: &RunReport, locale: Locale) -> Option<&'static str
 
 /// What to do about it, where that is known.
 pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
-    if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
+    advice(report.terminal, locale)
+}
+
+/// What to do about a step that the run would refuse.
+pub(super) fn refused_advice(failure: Failure, locale: Locale) -> Option<String> {
+    advice(NativeTerminal::Rejected(failure), locale)
+}
+
+fn advice(terminal: NativeTerminal, locale: Locale) -> Option<String> {
+    if terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
         let words = label(
             locale,
             "Studio can save this step, but this version cannot run it. Remove it to run the rest of the workflow.",
@@ -280,7 +289,7 @@ pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
         );
         return Some(words.to_owned());
     }
-    let words = match report.terminal {
+    let words = match terminal {
         NativeTerminal::Rejected(Failure::InvalidBinding | Failure::MissingValue) => Some(label(
             locale,
             "Check typed inputs and make sure each source is available before this step.",
@@ -331,7 +340,7 @@ pub(super) fn next_step(report: &RunReport, locale: Locale) -> Option<String> {
         }
         _ => None,
     };
-    match (words, report.terminal) {
+    match (words, terminal) {
         (Some(words), _) => Some(words.to_owned()),
         (None, NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure)) => {
             data_message(failure, locale)

@@ -424,8 +424,8 @@ fn a_card_with_a_result_that_does_not_run_says_so_in_its_tip(cx: &mut TestAppCon
             .filter_map(|node| node["aria"]["label"].as_str())
             .collect();
         assert!(
-            tips.iter()
-                .any(|tip| tip.contains("Check sum") && tip.ends_with("Edit only")),
+            tips.iter().any(|tip| tip.contains("Check sum")
+                && tip.ends_with("Edit only\nTo fix before it can run")),
             "{tips:?}"
         );
     });

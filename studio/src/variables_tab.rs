@@ -21,8 +21,15 @@ pub(super) struct VariablesTab {
     additional: HashSet<Id>,
 }
 
+/// What the right panel shows in the place of Properties.
+#[derive(Clone, Copy, PartialEq)]
+enum Instead {
+    Variables,
+    Check,
+}
+
 pub(super) struct RightTabs {
-    open: Option<VariablesTab>,
+    open: Option<(Instead, VariablesTab)>,
     tabs: [FocusHandle; 2],
 }
 
@@ -120,8 +127,23 @@ impl Studio {
     /// Properties returns as soon as its content is needed: another selection,
     /// an open field or a Data Lens beside its field.
     pub(super) fn variables_tab_open(&self) -> bool {
-        self.right_tabs.open.is_some()
-            && self.right_tabs.open == self.variables_tab_target()
+        self.stands_instead(Instead::Variables)
+    }
+
+    /// The list of Check lies here under the same rule.
+    pub(super) fn check_open(&self) -> bool {
+        self.stands_instead(Instead::Check)
+    }
+
+    pub(super) fn choose_check_tab(&mut self) {
+        let tab = self.variables_tab_target();
+        self.right_tabs.open = tab.map(|tab| (Instead::Check, tab));
+    }
+
+    fn stands_instead(&self, what: Instead) -> bool {
+        let open = self.right_tabs.open.as_ref();
+        open.is_some_and(|(kind, _)| *kind == what)
+            && open.map(|(_, tab)| tab) == self.variables_tab_target().as_ref()
             && self.property.is_none()
             && self.binding_lens.is_none()
     }
@@ -139,7 +161,8 @@ impl Studio {
             ]
             .into_iter()
             .any(|field| field.is_focused(window));
-        if wanted || !self.variables_tab_open() {
+        let kept = self.variables_tab_open() || self.check_open();
+        if wanted || !kept || self.check_lost_its_panel(window) {
             self.right_tabs.open = None;
         }
     }
@@ -152,10 +175,11 @@ impl Studio {
     /// The state left by opening the tab beside `step` before a dialog.
     #[cfg(all(test, debug_assertions, target_os = "linux"))]
     pub(super) fn leave_variables_tab_on(&mut self, step: &Id) {
-        self.right_tabs.open = self.variables_tab_target().map(|tab| VariablesTab {
+        let tab = self.variables_tab_target().map(|tab| VariablesTab {
             selected: Some(step.clone()),
             ..tab
         });
+        self.right_tabs.open = tab.map(|tab| (Instead::Variables, tab));
     }
 
     pub(super) fn variables_tab_focus(&self) -> &FocusHandle {
@@ -171,11 +195,8 @@ impl Studio {
         if self.blocked(cx) || !self.show_panel(Panel::Properties, window) {
             return;
         }
-        self.right_tabs.open = if variables {
-            self.variables_tab_target()
-        } else {
-            None
-        };
+        let tab = self.variables_tab_target().filter(|_| variables);
+        self.right_tabs.open = tab.map(|tab| (Instead::Variables, tab));
         window.focus(&self.right_tabs.tabs[usize::from(variables)], cx);
         cx.notify();
     }

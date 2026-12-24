@@ -9,8 +9,6 @@ const WIDTH: f32 = 640.;
 /// Around the dialog. A low window has no room to spare for it.
 const MARGIN: f32 = 32.;
 const LOW: f32 = 520.;
-/// A dialog that only says why the workflow cannot run.
-const NO_QUESTIONS: f32 = 260.;
 const CELL: f32 = 32.;
 
 /// A value that the run asks for.
@@ -45,7 +43,7 @@ fn as_day(date: Date) -> Option<Day> {
 /// held from the control before it must not answer, allow a file or run.
 /// The key is taken on its way in: later the button would count it as a click
 /// of its own, which it gives when the key goes up.
-pub(super) fn pressed(
+pub(in crate::studio) fn pressed(
     button: Stateful<Div>,
     c: &Context<Studio>,
     act: impl Fn(&mut Studio, &mut Window, &mut Context<Studio>) + Clone + 'static,
@@ -310,14 +308,7 @@ impl Studio {
             Locale::En => format!("Run {name}"),
             Locale::Vi => format!("Chạy {name}"),
         };
-        let (body, stops) = if let Some(finding) = &panel.authored_check {
-            let (body, stops) = self.run_authored_field_check(panel, finding, c);
-            let stops = stops.into_iter().chain([panel.close.clone()]);
-            (body, stops.map(|stop| (stop, None)).collect())
-        } else {
-            (self.questions(panel, theme, c), panel.stops(c))
-        };
-        let asks = panel.authored_check.is_none();
+        let (body, stops) = (self.questions(panel, theme, c), panel.stops(c));
         let close = say("Close", "Đóng");
         let button = |id: &'static str, kind, words: &'static str, icon, focus: &FocusHandle| {
             parts
@@ -360,7 +351,6 @@ impl Studio {
             .occlude()
             .w(px((wide - 2. * margin).clamp(0., WIDTH)))
             .max_h(px(room))
-            .when(!asks, |dialog| dialog.h(px(NO_QUESTIONS.min(room))))
             .overflow_hidden()
             .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
                 if e.keystroke.modifiers == Modifiers::default() && e.keystroke.key == "escape" {
@@ -380,22 +370,20 @@ impl Studio {
                     .child(parts.dialog_header(title, shut)),
             )
             .child(body)
-            .when(asks, |dialog| {
-                dialog.child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap_2()
-                        .px_6()
-                        .py(px(if low { 8. } else { 14. }))
-                        .border_t_1()
-                        .border_color(rgb(theme.border))
-                        .child(div().flex_1())
-                        .child(cancel)
-                        .when(!panel.unsupported_inputs, |foot| foot.child(run)),
-                )
-            });
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_6()
+                    .py(px(if low { 8. } else { 14. }))
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+                    .child(div().flex_1())
+                    .child(cancel)
+                    .when(!panel.unsupported_inputs, |foot| foot.child(run)),
+            );
         let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
             w.prevent_default();
             c.stop_propagation();

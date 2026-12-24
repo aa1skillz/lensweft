@@ -1250,7 +1250,7 @@ fn inactive_text_repair_and_group_edit_keep_the_node_and_one_undo(cx: &mut TestA
     cx.run_until_parked();
     studio.update(cx, |s, _| s.locale = Locale::Vi);
     let open_find = |cx: &mut VisualTestContext| {
-        cx.simulate_keystrokes("f5 down");
+        cx.simulate_keystrokes("ctrl-alt-f5 down");
         // GPUI activates the focused test button on key up.
         let keystroke = gpui::Keystroke::parse("enter").unwrap();
         cx.simulate_event(KeyDownEvent {

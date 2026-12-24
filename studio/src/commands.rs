@@ -122,6 +122,30 @@ impl Studio {
             .collect()
     }
 
+    /// Bring the chosen step into sight and leave the keyboard where it is. The
+    /// step may have to be drawn first.
+    pub(super) fn show_chosen_step(&self, w: &mut Window, c: &mut Context<Self>) {
+        c.on_next_frame(w, |_, w, c| {
+            c.on_next_frame(w, |s, w, c| {
+                let step = s.document.editable().and_then(|d| d.selected.clone());
+                let Some(step) = step else {
+                    return;
+                };
+                let controls = s.canvas_controls.borrow();
+                let control = controls.get(&format!("node-{}", step.as_str()));
+                let bounds = control.map(|control| control.bounds.get());
+                drop(controls);
+                if !s.reveal_indexed_steps_row(&step, w)
+                    && let Some(bounds) = bounds
+                {
+                    s.reveal(bounds, w);
+                }
+                c.notify();
+            });
+            c.notify();
+        });
+    }
+
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
         if self.focus_open_result(w, c) {
             return;

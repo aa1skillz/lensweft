@@ -50,6 +50,7 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `library_key_stops` | `library.rs` | every Library key route | rows plus folded or focused headings, with their scroll slots |
 | `right_panel_tabs`, `variables_tab` | `variables_tab.rs` | right panel | rows open the Variables manager; any other selection returns to Properties |
 | `run_questions.rs` | `in_memory_run.rs` | before a run | one dialog, one question for each value and each file; the answers of the last run stay in memory only |
+| `check.rs` | `check.rs` | Check panel, Run, marks on steps | what has to change before a run; the only list of problems, built from the run itself plus the checks that need no run |
 | `editor_body_above` | `studio.rs` | run view, questions, Results sheet | reserves room below the Canvas |
 
 GPUI Kit is mounted through `ui/mod.rs` (`init_studio_kit`), HeroGPUI supplies `Chip` and search input.
