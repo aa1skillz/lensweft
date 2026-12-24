@@ -3873,7 +3873,7 @@ mod tests {
                     (p.active.as_ref().unwrap().identity, p.stop.clone())
                 });
                 if toolbar_stop {
-                    let toolbar = test.debug_bounds("designer-toolbar").unwrap();
+                    let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
                     let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
                     assert!(
                         toolbar.contains(&stop.center())
@@ -4029,9 +4029,9 @@ mod tests {
                 let actual_body = test
                     .debug_bounds("runtime-terminal-shared-workbench")
                     .expect("normal editor_body actually hosted above terminal dock");
-                let rail = test
-                    .debug_bounds("r4-rail-item-workflows")
-                    .expect("incumbent workbench navigation");
+                let bar = test
+                    .debug_bounds("studio-document-titlebar")
+                    .expect("the one bar above the workbench");
                 let properties = test
                     .debug_bounds("toggle-properties")
                     .expect("incumbent Properties panel or edge");
@@ -4041,8 +4041,8 @@ mod tests {
                 let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
                 assert!(
                     upper.contains(&actual_body.center())
-                        && upper.contains(&rail.center())
-                        && rail.right() <= actual_body.left()
+                        && upper.contains(&bar.center())
+                        && bar.bottom() <= actual_body.top()
                 );
                 assert!(
                     actual_body.contains(&properties.center())
@@ -4310,7 +4310,7 @@ mod tests {
                     .debug_bounds("designer-runtime-open")
                     .expect("actual collapsed Run status chip");
                 assert!(
-                    test.debug_bounds("designer-toolbar")
+                    test.debug_bounds("studio-document-titlebar")
                         .unwrap()
                         .contains(&hit.center())
                 );

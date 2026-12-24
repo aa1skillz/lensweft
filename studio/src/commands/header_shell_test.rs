@@ -65,16 +65,20 @@ fn large_text_keeps_compact_document_title_and_menu_routes(cx: &mut TestAppConte
         assert!(tab.right() <= px(352.) && title.right() <= dirty.left());
         let file = test.debug_bounds("file-trigger").unwrap();
         let view = test.debug_bounds("view-trigger").unwrap();
-        assert_eq!(file.size.width, px(36.));
-        assert_eq!(view.size.width, px(36.));
-        assert!(file.right() <= view.left() && view.right() < tab.left());
+        assert_eq!(file.size.width, px(34.));
+        assert_eq!(view.size.width, px(34.));
+        assert!(tab.right() <= file.left() && file.right() < view.left());
         test.update(|w, c| {
             let s = studio.read(c);
             assert!(s.file_trigger.is_focused(w) && w.is_window_active());
             let ax: serde_json::Value =
                 serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             let nodes = ax["nodes"].as_object().unwrap();
-            for name in [s.locale.label(Msg::File), s.locale.label(Msg::View)] {
+            for name in [
+                s.locale.label(Msg::File),
+                s.locale
+                    .label(Msg::Source("Panels and settings", "Bảng và cài đặt")),
+            ] {
                 assert!(
                     nodes
                         .values()
@@ -83,10 +87,8 @@ fn large_text_keeps_compact_document_title_and_menu_routes(cx: &mut TestAppConte
                     "{locale:?}: icon mode must keep the real accessible menu name"
                 );
             }
-            assert!(
-                nodes.values().any(|node| node["aria"]["role"] == "Tab"
-                    && node["aria"]["label"] == ax_title.as_str())
-            );
+            assert!(nodes.values().any(|node| node["aria"]["role"] == "Label"
+                && node["aria"]["label"] == ax_title.as_str()));
         });
 
         test.simulate_click(file.center(), Default::default());
@@ -110,8 +112,7 @@ fn large_text_keeps_compact_document_title_and_menu_routes(cx: &mut TestAppConte
 
         test.simulate_resize(size(px(1280.), px(720.)));
         draw(test);
-        assert!(test.debug_bounds("file-trigger").unwrap().size.width > px(36.));
-        assert!(test.debug_bounds("view-trigger").unwrap().size.width > px(36.));
+        assert!(test.debug_bounds("search-commands").is_some());
         test.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();

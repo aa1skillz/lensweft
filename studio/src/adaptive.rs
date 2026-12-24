@@ -504,6 +504,8 @@ pub(super) const FAMILY: &str = crate::style::FAMILY;
 pub(super) struct Shell {
     pub layout: Layout,
     pub detail: shell_bar::Detail,
+    /// Room for the run status in words beside every named command.
+    pub wide_status: bool,
     pub font: f32,
     pub line: f32,
     pub caption: f32,
@@ -637,6 +639,7 @@ impl Studio {
         Shell {
             layout,
             detail: widths.detail(w as f32),
+            wide_status: w as f32 >= widths.full + 180.,
             font,
             line,
             caption,

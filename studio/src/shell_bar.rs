@@ -515,12 +515,16 @@ impl Studio {
             .bg(rgb(theme.run))
             .text_color(rgb(theme.on_run))
             .font_weight(FontWeight::SEMIBOLD)
-            .w(px(in_memory_run::EXECUTION_SLOT_WIDTH))
+            .w(px(if shell.detail == Detail::Tiny {
+                40.
+            } else {
+                in_memory_run::EXECUTION_SLOT_WIDTH
+            }))
             .flex_none()
             .justify_center()
             .gap(px(6.))
             .child(Icon::Start.glyph(theme.on_run))
-            .child(caption);
+            .when(shell.detail > Detail::Tiny, |run| run.child(caption));
         let run = self.follow_inline_press(
             run,
             |s, w, c| {
@@ -617,6 +621,7 @@ impl Studio {
                 })
         };
         let document = div()
+            .debug_selector(|| "designer-toolbar-document".into())
             .relative()
             .flex()
             .items_center()
@@ -657,6 +662,7 @@ impl Studio {
             });
         let full = detail == Detail::Full;
         let tools = div()
+            .debug_selector(|| "designer-toolbar-tools".into())
             .relative()
             .flex()
             .flex_none()
@@ -710,7 +716,7 @@ impl Studio {
             .when(running, |tools| {
                 tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
             });
-        let chip = self.toolbar_runtime_chip(full, shell.control(), theme, cx);
+        let chip = self.toolbar_runtime_chip(shell.wide_status, shell.control(), theme, cx);
         let stop = self.toolbar_stop_control(shell.control(), theme, cx);
         div()
             .id("studio-document-titlebar")

@@ -188,8 +188,8 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert!(!draft(studio, cx).editor().can_undo());
         window.refresh();
         window.draw(cx).clear(cx);
-        // Only Workflows and Settings enter the rail Tab order.
-        let workflows = studio.read(cx).workflow_focus.clone();
+        // Views, Search, Data, then the panels menu, in the order they read.
+        let steps = studio.read(cx).steps_focus.clone();
         let original_size = window.viewport_size();
         for viewport in [
             size(px(911.), px(512.)),
@@ -199,18 +199,25 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window.resize(viewport);
             window.bounds_changed(cx);
             assert_eq!(window.viewport_size(), viewport);
+            press(window, cx, &["shift-tab", "shift-tab"]);
+            assert!(studio.read(cx).search_trigger.is_focused(window));
             press(window, cx, &["shift-tab"]);
-            assert!(studio.read(cx).file_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
-            assert!(studio.read(cx).view_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
-            assert!(workflows.is_focused(window));
+            assert!(steps.is_focused(window));
             press(window, cx, &["tab", "tab", "tab"]);
             assert!(trigger.is_focused(window));
             press(
                 window,
                 cx,
-                &["tab", "enter", "tab", "shift-tab", "x", "x", "enter"],
+                &[
+                    "shift-tab",
+                    "shift-tab",
+                    "enter",
+                    "tab",
+                    "shift-tab",
+                    "x",
+                    "x",
+                    "enter",
+                ],
             );
             assert!(studio.read(cx).palette.is_some());
             assert!(studio.read(cx).picker.is_none());
@@ -221,7 +228,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(studio.read(cx).picker.is_some());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
+            press(window, cx, &["tab", "tab"]);
             assert!(trigger.is_focused(window));
         }
         press(
@@ -591,7 +598,6 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     input.update(cx, |input, cx| {
         input.replace_text_in_range(None, prefix, window, cx)
     });
-    let workflows = studio.read(cx).workflow_focus.clone();
     let original_size = window.viewport_size();
     window.resize(size(px(911.), px(512.)));
     window.bounds_changed(cx);
@@ -599,8 +605,8 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert!(studio.read(cx).palette.is_none());
     assert!(input.focus_handle(cx).is_focused(window));
     assert_eq!(input.read(cx).value(), prefix);
-    window.focus(&workflows, cx);
-    press(window, cx, &["enter"]);
+    window.focus(&studio.read(cx).focus.clone(), cx);
+    studio.update(cx, |s, cx| s.focus_workflow(window, cx));
     window.resize(original_size);
     window.bounds_changed(cx);
     assert!(input.focus_handle(cx).is_focused(window));

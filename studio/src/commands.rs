@@ -834,7 +834,10 @@ mod tests {
                 w.refresh();
                 w.draw(c).clear(c);
                 let s = studio.read(c);
-                assert_eq!(s.measure_shell(w, 1., "").compact_files, compact);
+                assert_eq!(
+                    s.measure_shell(w, 1., "").detail == shell_bar::Detail::Tiny,
+                    compact
+                );
                 assert!(s.file_trigger.is_focused(w));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(s.document.title(), title);
@@ -849,15 +852,16 @@ mod tests {
                 "DV21-A2 {locale:?} dark={dark} {width}x{height} compact={compact}: tab={tab:?} title={title:?} dirty={dirty:?}"
             );
             assert!(tab.left() >= px(0.) && tab.right() <= px(width));
-            assert!(tab.size.width <= px(260.));
-            assert_eq!(dirty.size, size(px(8.), px(8.)));
+            assert!(tab.size.width <= px(280.));
+            assert_eq!(dirty.size, size(px(6.), px(6.)));
             assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
             if compact {
                 compact_geometry = Some((tab, title, dirty));
             } else {
-                assert!(
-                    title.left() - tab.left() >= px(32.),
-                    "ordinary tab retains icon and spacing"
+                assert_eq!(
+                    title.left() - tab.left(),
+                    px(8.),
+                    "the name starts at the same inset at every width"
                 );
             }
         }
@@ -892,34 +896,25 @@ mod tests {
                 c.notify();
             });
             test.run_until_parked();
-            let toolbar = test.debug_bounds("designer-toolbar").unwrap();
+            let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
             let groups = [
                 "designer-toolbar-document",
-                "designer-toolbar-authoring",
-                "designer-toolbar-draft-checks",
+                "designer-canvas-view-tabs",
+                "designer-toolbar-tools",
             ]
-            .map(|id| {
-                test.debug_bounds(id)
-                    .expect("R4 toolbar group remains functional")
-            });
+            .map(|id| test.debug_bounds(id).expect("one bar, three groups"));
             assert!(groups.iter().all(|g| toolbar.contains(&g.center())));
             assert!(groups.windows(2).all(|g| g[0].right() < g[1].left()));
+            // With room to spare the views sit in the middle of the window.
+            assert!((groups[1].center().x - toolbar.center().x).abs() <= px(2.));
             for (cmd, index) in [
                 (Cmd::Save, 0),
                 (Cmd::Undo, 0),
-                (Cmd::Insert, 1),
+                (Cmd::Variables, 2),
                 (Cmd::Test, 2),
             ] {
                 assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
             }
-            assert!(
-                groups[2].contains(
-                    &test
-                        .debug_bounds("designer-toolbar-draft-review")
-                        .unwrap()
-                        .center()
-                )
-            );
             // R4's actual primary is the admitted in-memory Run entry;
             // Check Draft remains a distinct secondary F5 command. The old
             // R3 primary-check wrapper is intentionally absent, not hidden.
@@ -961,6 +956,10 @@ mod tests {
             for removed in [
                 "designer-toolbar-view",
                 "designer-toolbar-inspection",
+                "designer-toolbar",
+                "designer-toolbar-draft-review",
+                Cmd::Insert.id(),
+                Cmd::Focus.id(),
                 Cmd::Actions.id(),
                 Cmd::Inspector.id(),
             ] {
@@ -969,28 +968,29 @@ mod tests {
                     "R4 duplicate control: {removed}"
                 );
             }
-            let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
-            let focus = test.debug_bounds(Cmd::Focus.id()).unwrap();
-            assert!(titlebar.contains(&focus.center()) && !toolbar.contains(&focus.center()));
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            assert!(test.debug_bounds("designer-toolbar-authoring").is_none());
-            assert!(
-                test.debug_bounds("designer-toolbar-primary-check")
-                    .is_none()
-            );
-            assert!(test.debug_bounds(Cmd::Test.id()).is_some());
+            for gone in [Cmd::Save.id(), Cmd::Undo.id(), "search-commands"] {
+                assert!(test.debug_bounds(gone).is_none(), "{gone}");
+            }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
             assert!(test.debug_bounds("toggle-actions").is_some());
             let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
-            let focus = test.debug_bounds(Cmd::Focus.id()).unwrap();
-            assert!(titlebar.contains(&focus.center()) && focus.right() <= titlebar.right());
+            for kept in [
+                Cmd::Test.id(),
+                "file-trigger",
+                "view-trigger",
+                "runtime-v1-run",
+            ] {
+                let kept = test.debug_bounds(kept).expect(kept);
+                assert!(titlebar.contains(&kept.center()) && kept.right() <= titlebar.right());
+            }
         }
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn wide_draft_toolbar_opens_review_and_restores_exact_focus_without_checking(
+    fn draft_review_opens_from_commands_and_restores_focus_without_checking(
         cx: &mut TestAppContext,
     ) {
         cx.update(|app| {
@@ -1015,14 +1015,10 @@ mod tests {
                     d.selected.clone(),
                 )
             });
-            let group = cx
-                .debug_bounds("designer-toolbar-draft-checks")
-                .expect("R3 wide Draft Review and Check Draft command group is missing");
-            let review = cx.debug_bounds("designer-toolbar-draft-review").unwrap();
-            let check = cx.debug_bounds(Cmd::Test.id()).unwrap();
-            assert!(group.contains(&review.center()) && group.contains(&check.center()));
-            assert!(review.right() < check.left());
-            cx.simulate_click(review.center(), gpui::Modifiers::default());
+            assert!(cx.debug_bounds("designer-toolbar-draft-review").is_none());
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input(Cmd::Debugger.id());
+            cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             studio.read_with(cx, |s, _| {
                 assert!(s.debugger.is_some() && s.test_panel.is_none())
@@ -1034,16 +1030,8 @@ mod tests {
                 assert!(s.debugger.is_none() && s.test_panel.is_none());
                 assert!(w.focused(c).is_some_and(|focus| focus.is_rendered(w)));
             });
-            cx.simulate_keystrokes("space");
-            cx.run_until_parked();
-            studio.read_with(cx, |s, _| {
-                assert!(s.debugger.is_some() && s.test_panel.is_none())
-            });
-            cx.simulate_keystrokes("escape");
-            cx.run_until_parked();
             cx.simulate_resize(size(px(352.), px(320.)));
             cx.run_until_parked();
-            assert!(cx.debug_bounds("designer-toolbar-draft-review").is_none());
             assert!(cx.debug_bounds(Cmd::Test.id()).is_some());
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
@@ -1086,9 +1074,9 @@ mod tests {
                 .debug_bounds("designer-toolbar-document")
                 .expect("wide document group");
             let tab = test.debug_bounds("active-document").unwrap();
-            let focus = test.debug_bounds("view.focus").unwrap();
-            assert!((px(112.)..=px(260.)).contains(&tab.size.width));
-            assert!(focus.left() - tab.right() > px(100.));
+            let views = test.debug_bounds("designer-canvas-view-tabs").unwrap();
+            assert!((px(112.)..=px(280.)).contains(&tab.size.width));
+            assert!(views.left() - tab.right() > px(100.));
             let save = test.debug_bounds(Cmd::Save.id()).expect("wide Save");
             let undo = test.debug_bounds(Cmd::Undo.id()).expect("wide Undo");
             assert!(group.contains(&save.center()) && group.contains(&undo.center()));
@@ -1108,9 +1096,8 @@ mod tests {
             assert_eq!(saved.editable().unwrap().document(), &edited);
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            assert!(test.debug_bounds("designer-toolbar-document").is_none());
             assert!(test.debug_bounds(Cmd::Save.id()).is_none());
-            assert!(test.debug_bounds(Cmd::Undo.id()).is_some());
+            assert!(test.debug_bounds(Cmd::Undo.id()).is_none());
             assert!(test.debug_bounds(Cmd::Test.id()).is_some());
         }
     }
@@ -1133,26 +1120,37 @@ mod tests {
             for width in (352..=1440).step_by(16) {
                 test.simulate_resize(size(px(width as f32), px(430.)));
                 test.run_until_parked();
-                let mode =
-                    test.update(|w, c| studio.read(c).measure_shell(w, 1., "").layout.toolbar);
-                modes.insert(mode);
-                let toolbar = test.debug_bounds("designer-toolbar").unwrap();
-                let save = test.debug_bounds(Cmd::Save.id());
-                assert_eq!(save.is_some(), mode != "icons", "{locale:?} {width} {mode}");
-                let row: Vec<_> = save
-                    .into_iter()
-                    .chain(
-                        [
-                            Cmd::Undo.id(),
-                            Cmd::Insert.id(),
-                            Cmd::Test.id(),
-                            "runtime-v1-run",
-                        ]
-                        .map(|id| test.debug_bounds(id).expect(id)),
+                let (mode, tiny) = test.update(|w, c| {
+                    let shell = studio.read(c).measure_shell(w, 1., "");
+                    (
+                        shell.layout.toolbar,
+                        shell.detail == shell_bar::Detail::Tiny,
                     )
-                    .collect();
+                });
+                modes.insert(mode);
+                let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
+                let save = test.debug_bounds(Cmd::Save.id());
+                assert_eq!(save.is_some(), !tiny, "{locale:?} {width} {mode}");
+                let title = test.debug_bounds("active-document-title").unwrap();
+                assert!(title.size.width >= px(44.), "{locale:?} {width}: {title:?}");
+                let row: Vec<_> = [
+                    "active-document",
+                    "file-trigger",
+                    Cmd::Save.id(),
+                    Cmd::Undo.id(),
+                    "designer-canvas-view-tabs",
+                    "search-commands",
+                    Cmd::Variables.id(),
+                    "view-trigger",
+                    Cmd::Test.id(),
+                    "runtime-v1-run",
+                ]
+                .into_iter()
+                .filter_map(|id| test.debug_bounds(id))
+                .collect();
+                assert_eq!(row.len(), if tiny { 6 } else { 10 });
                 assert!(
-                    row.windows(2).all(|pair| pair[0].right() < pair[1].left())
+                    row.windows(2).all(|pair| pair[0].right() <= pair[1].left())
                         && row[0].left() >= toolbar.left()
                         && row[row.len() - 1].right() <= toolbar.right(),
                     "{locale:?} {width} {mode}: {row:?}"
@@ -1220,22 +1218,24 @@ mod tests {
             };
             let before = studio.read_with(test, snapshot);
             for (anchor, keyboard, expected) in [
-                ("designer-canvas-flowchart", "shift-tab enter", View::Steps),
-                ("designer-canvas-steps", "tab space", View::Flowchart),
+                ("designer-canvas-flowchart", "tab enter", View::Steps),
+                ("designer-canvas-steps", "shift-tab space", View::Flowchart),
             ] {
                 let bounds = test.debug_bounds(anchor).expect("mounted keyboard anchor");
                 test.simulate_click(bounds.center(), gpui::Modifiers::default());
                 settle(test);
                 test.simulate_keystrokes(keyboard);
                 settle(test);
-                let header = test.debug_bounds("designer-canvas-header").unwrap();
                 test.update(|w, app| {
                     let s = studio.read(app);
                     assert!(
                         s.document.editable().unwrap().view == expected,
                         "CANVAS_VIEW_TAB_KEY_NOT_ACTIVATED: {keyboard}"
                     );
-                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert_eq!(
+                        s.scroll.bounds().top(),
+                        px(s.measure_shell(w, 1., "").layout.canvas.y as f32)
+                    );
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
                 });
@@ -1276,7 +1276,7 @@ mod tests {
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     let nodes = tree["nodes"].as_object().unwrap();
-                    let label = locale.label(Msg::Source("Canvas view", "Chế độ khung vẽ"));
+                    let label = locale.label(Msg::Source("Workflow view", "Chế độ xem quy trình"));
                     let list = nodes
                         .values()
                         .find(|node| {
@@ -1284,7 +1284,8 @@ mod tests {
                         })
                         .expect("R3 active canvas has one named native tab list");
                     let children = list["children"].as_array().unwrap();
-                    assert_eq!(children.len(), 2);
+                    // Results joins the two views once there is room to name it.
+                    assert_eq!(children.len(), if width < 600. { 2 } else { 3 });
                     for cmd in [Cmd::Flowchart, Cmd::Steps] {
                         let tab = children
                             .iter()
@@ -1349,8 +1350,7 @@ mod tests {
                 )
             };
             settle(test);
-            let focus = test.debug_bounds("view.focus").unwrap();
-            test.simulate_click(focus.center(), Default::default());
+            test.simulate_keystrokes("ctrl-alt-f");
             settle(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -1377,8 +1377,8 @@ mod tests {
                     .expect("CANVAS_AUTHORED_BRANCH_SCOPE_MISSING");
                 let header = test.debug_bounds("designer-canvas-header").unwrap();
                 assert!(header.contains(&caption.center()) && caption.size.width > px(0.));
-                let step = test.debug_bounds("designer-canvas-steps").unwrap();
-                assert!(caption.left() >= step.right());
+                let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+                assert!(caption.top() >= bar.bottom());
                 let expected = studio.read_with(test, |s, c| {
                     let d = s.document.editable().unwrap();
                     assert_eq!(d.selected.as_ref().unwrap().as_str(), id);
@@ -1429,7 +1429,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn canvas_view_header_switches_views_and_reserves_only_its_own_band(cx: &mut TestAppContext) {
+    fn view_tabs_switch_views_and_the_canvas_starts_below_the_one_bar(cx: &mut TestAppContext) {
         cx.update(|app| {
             bind_keys(app);
             crate::input::bind_keys(app);
@@ -1451,33 +1451,18 @@ mod tests {
                 });
             };
             settle(test);
-            let header = test
-                .debug_bounds("designer-canvas-header")
-                .expect("R3 Shell B canvas top line must be mounted");
-            assert_eq!(header.size.height, px(37.));
+            let header = test.debug_bounds("studio-document-titlebar").unwrap();
+            assert_eq!(header.size.height, px(metrics::BAR));
             test.update(|w, c| {
-                let mut large = studio.read(c).measure_shell(w, 2.25, "");
-                if width >= 1440. {
-                    let measured_min = (large.designer_view_label_width.ceil() as i32).max(470);
-                    large.layout.canvas.w = measured_min - 1;
-                    assert!(!large.designer_view_labels());
-                    large.layout.canvas.w = measured_min;
-                    assert!(large.designer_view_labels());
-                }
-                assert!(large.designer_header() > f32::from(header.size.height));
-                assert!(large.designer_header_control() >= large.line + 4.);
-                assert!(large.designer_header() - large.designer_header_control() >= 5.);
+                let large = studio.read(c).measure_shell(w, 2.25, "");
+                assert!(large.layout.chrome.tabs as f32 > f32::from(header.size.height));
+                assert!(large.control() >= large.line + 4.);
                 let (_, viewport_height) = large.graph_viewport();
                 assert_eq!(
                     viewport_height,
-                    (large.layout.canvas.h as f32 - large.designer_header() - large.canvas_bar())
-                        .max(0.)
+                    (large.layout.canvas.h as f32 - large.canvas_bar()).max(0.)
                 );
             });
-            assert_eq!(
-                test.debug_bounds("designer-step-count").is_some(),
-                width >= 470.
-            );
             assert!(
                 test.debug_bounds(Cmd::Steps.id()).is_none(),
                 "R3_DUPLICATE_STEPS_COMMAND"
@@ -1510,7 +1495,10 @@ mod tests {
                 test.update(|w, app| {
                     let s = studio.read(app);
                     assert!(s.document.editable().unwrap().view == view);
-                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert_eq!(
+                        s.scroll.bounds().top(),
+                        px(s.measure_shell(w, 1., "").layout.canvas.y as f32)
+                    );
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
                 });
@@ -1566,10 +1554,7 @@ mod tests {
                     node["aria"]["role"] == "Button" && node["aria"]["label"] == label
                 }));
             });
-            let toolbar = cx.debug_bounds("designer-toolbar").unwrap();
-            let controls = [Cmd::Undo, Cmd::Insert, Cmd::Test]
-                .map(|cmd| cx.debug_bounds(cmd.id()).expect("retained toolbar control"));
-            let test = controls[2];
+            let toolbar = cx.debug_bounds("studio-document-titlebar").unwrap();
             // R4: each side panel owns its toggle, in its header or edge strip.
             for id in ["toggle-actions", "toggle-properties"] {
                 let edge = cx.debug_bounds(id).expect("panel-owned toggle");
@@ -1577,35 +1562,25 @@ mod tests {
                 assert!(edge.left() >= px(0.) && edge.right() <= px(width));
                 assert!(edge.size.width >= px(24.) && edge.size.height >= px(24.));
             }
-            let canvas_header = cx.debug_bounds("designer-canvas-header").unwrap();
-            // R4 order: Steps, then Flowchart.
-            let view_controls = ["designer-canvas-steps", "designer-canvas-flowchart"]
-                .map(|id| cx.debug_bounds(id).expect("relocated Canvas view target"));
-            assert!(toolbar.bottom() <= canvas_header.top());
-            assert!(view_controls.iter().all(|control| {
-                control.size.width >= px(32.)
-                    && control.size.height >= px(32.)
-                    && canvas_header.contains(&control.origin)
-                    && control.right() <= canvas_header.right()
-                    && control.bottom() <= canvas_header.bottom()
-            }));
-            assert!(view_controls[0].right() < view_controls[1].left());
+            let controls = [
+                "file-trigger",
+                "designer-canvas-flowchart",
+                "designer-canvas-steps",
+                "view-trigger",
+                Cmd::Test.id(),
+                "runtime-v1-run",
+            ]
+            .map(|id| {
+                cx.debug_bounds(id)
+                    .expect("retained control on the one bar")
+            });
             assert!(cx.debug_bounds(Cmd::Flowchart.id()).is_none());
             assert!(cx.debug_bounds(Cmd::Steps.id()).is_none());
-            let first_gap = controls[1].left() - controls[0].right();
-            let second_gap = controls[2].left() - controls[1].right();
-            eprintln!(
-                "DV21-A3 {locale:?} dark={dark} {width}x{height} {mode}: {}",
-                format_args!(
-                    "toolbar={toolbar:?} test={test:?} group gaps={first_gap:?},{second_gap:?}"
-                )
-            );
             assert!(toolbar.left() >= px(0.) && toolbar.right() <= px(width));
             assert!(controls.iter().all(|control| {
-                control.size.width >= px(32.)
-                    && control.size.height >= px(32.)
+                control.size.width >= px(28.)
+                    && control.size.height >= px(28.)
                     && toolbar.contains(&control.origin)
-                    && control.right() <= toolbar.right()
                     && control.bottom() <= toolbar.bottom()
             }));
             assert!(
@@ -1614,18 +1589,9 @@ mod tests {
                     .all(|pair| pair[0].right() < pair[1].left())
             );
             assert!(
-                toolbar.right() - test.right() >= px(10.),
+                toolbar.right() - controls[4].right() >= px(10.),
                 "the Test target must keep its trailing safety inset"
             );
-            if mode == "icons" {
-                assert_eq!(first_gap, px(4.));
-                assert!(
-                    second_gap >= px(4.),
-                    "the far toolbar cluster must not overlap"
-                );
-            } else {
-                assert!(first_gap >= px(4.) && second_gap >= px(16.));
-            }
         }
     }
 
