@@ -582,267 +582,17 @@ impl Studio {
         deferred(surface).with_priority(1)
     }
 
-    pub(super) fn file_bar(
-        &self,
-        theme: Theme,
-        shell: &Shell,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let trigger = |menu,
-                       label: &'static str,
-                       icon: Icon,
-                       focus: &FocusHandle,
-                       context,
-                       id: &'static str| {
-            div()
-                .relative()
-                .flex_none()
-                .child(
-                    button(theme, id)
-                        .debug_selector(move || id.into())
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .key_context(context)
-                        .track_focus(focus)
-                        .aria_label(label)
-                        .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
-                        .aria_expanded(self.menu == Some(menu))
-                        .when(self.menu == Some(menu), |d| d.bg(rgb(theme.selection)))
-                        .active(move |d| d.bg(rgb(theme.selection)))
-                        .when(shell.icon_title_menus, |trigger| {
-                            trigger
-                                .w(px(adaptive::TITLE_MENU_ICON_WIDTH))
-                                .justify_center()
-                                .child(icon.glyph(theme.muted))
-                        })
-                        .when(!shell.icon_title_menus, |trigger| {
-                            trigger.px_2().child(label)
-                        })
-                        .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c))),
-                )
-                .when(self.menu == Some(menu), |d| {
-                    d.child(self.choice_menu(menu, shell, theme, cx))
-                })
-        };
-        let document_label = self.document_label();
-        let focused = self.workbench.focus;
-        let focus_label = if focused {
-            self.locale
-                .label(Msg::Source("Exit Focus Mode", "Thoát chế độ tập trung"))
-        } else {
-            Cmd::Focus.label(self.locale)
-        };
-        let focus_tooltip = format!("{focus_label} · Ctrl+Alt+F");
-        let visible_focus = self.locale.label(if focused {
-            Msg::Source("Exit Focus", "Thoát tập trung")
-        } else {
-            Msg::Source("Focus", "Tập trung")
-        });
-        div()
-            .id("studio-document-titlebar")
-            .debug_selector(|| "studio-document-titlebar".into())
-            .flex()
-            .items_center()
-            .text_size(px(shell.font))
-            .line_height(px(shell.line))
-            .h(px(shell.layout.chrome.tabs as f32))
-            .flex_none()
-            .when(shell.icon_title_menus, |bar| bar.px_1().gap(px(2.)))
-            .when(!shell.icon_title_menus, |bar| bar.px_3().gap_1())
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .child(trigger(
-                Menu::File,
-                self.locale.label(Msg::File),
-                Icon::File,
-                &self.file_trigger,
-                "FileTrigger",
-                "file-trigger",
-            ))
-            .child(trigger(
-                Menu::View,
-                self.locale.label(Msg::View),
-                Icon::ViewMenu,
-                &self.view_trigger,
-                "ViewTrigger",
-                "view-trigger",
-            ))
-            .when(!shell.icon_title_menus, |bar| {
-                bar.child(self.search_button(theme, shell))
-            })
-            .when(shell.icon_title_menus, |bar| {
-                let title = self.locale.label(Msg::SearchCommands);
-                bar.child(
-                    button(theme, "search-commands")
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .w(px(adaptive::TITLE_MENU_ICON_WIDTH))
-                        .justify_center()
-                        .key_context("SearchTrigger")
-                        .track_focus(&self.search_trigger)
-                        .aria_label(title)
-                        .aria_keyshortcuts("Control+K")
-                        .tooltip(tip(theme, &format!("{title} Ctrl+K")))
-                        .child(Icon::Lookup.glyph(theme.muted))
-                        .on_click(|_, w, c| w.dispatch_action(Box::new(SearchCommands), c)),
-                )
-            })
-            .child(
-                div()
-                    .id("active-document")
-                    .debug_selector(|| "active-document".into())
-                    .role(Role::Tab)
-                    .aria_selected(true)
-                    .aria_label(document_label.clone())
-                    .when(!self.blocked(cx), |tab| {
-                        tab.tooltip(move |_, cx| {
-                            cx.new(|_| rail::RailTip::document_title(document_label.clone(), theme))
-                                .into()
-                        })
-                    })
-                    .h_full()
-                    .flex()
-                    .min_w(px(if shell.compact_files { 0. } else { 112. }))
-                    .max_w(px(260.))
-                    .items_center()
-                    .when(shell.compact_files, |tab| tab.gap_1().px_2())
-                    .when(!shell.compact_files, |tab| tab.gap_2().px_3())
-                    .border_b_2()
-                    .border_color(rgb(theme.accent))
-                    .bg(rgb(theme.workspace))
-                    // Spend compact width on the title, not its decorative glyph.
-                    .when(!shell.compact_files, |tab| {
-                        tab.child(Icon::File.glyph(theme.muted))
-                    })
-                    .child(
-                        div()
-                            .debug_selector(|| "active-document-title".into())
-                            .min_w_0()
-                            .truncate()
-                            .child(self.document.title()),
-                    )
-                    .when(
-                        self.document.editable().is_some_and(Draft::is_dirty),
-                        |tab| {
-                            tab.child(
-                                div()
-                                    .debug_selector(|| "active-document-dirty".into())
-                                    .flex_none()
-                                    .size(px(8.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.accent)),
-                            )
-                        },
-                    ),
-            )
-            .child(
-                button(theme, "view.focus")
-                    .ml_auto()
-                    .debug_selector(|| "view.focus".into())
-                    .key_context("FocusTrigger")
-                    .track_focus(&self.focus_trigger)
-                    .aria_label(focus_label)
-                    .aria_keyshortcuts("Control+Alt+F")
-                    .tooltip(tip(theme, &focus_tooltip))
-                    .aria_toggled(toggled(focused))
-                    .w(px(shell.title_focus_width))
-                    .h(px(metrics::BUTTON.max(shell.line + 4.).max(28.)))
-                    .flex_none()
-                    .justify_center()
-                    .when(focused, |d| d.bg(rgb(theme.selection)))
-                    .child(
-                        if focused { Icon::Close } else { Icon::Focus }.glyph(if focused {
-                            theme.accent
-                        } else {
-                            theme.muted
-                        }),
-                    )
-                    .when(shell.title_focus_label, |d| {
-                        d.px_2().child(
-                            div()
-                                .id("studio-title-focus-label")
-                                .debug_selector(|| "studio-title-focus-label".into())
-                                .min_w_0()
-                                .child(visible_focus),
-                        )
-                    })
-                    // A press here first saves an open field, then acts.
-                    .when(!self.blocked(cx) || self.editing_inline(), |d| {
-                        d.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c)))
-                    })
-                    .when(self.blocked(cx), |d| d.tab_stop(false).cursor_default()),
-            )
-    }
-
-    fn shell_command_control(
-        &self,
-        (cmd, icon, selected, show): (Cmd, Icon, Option<bool>, bool),
-        (id, height, theme): (&'static str, f32, Theme),
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let label = cmd.label(self.locale);
-        let reason = if self.in_memory.is_some() {
-            Some(self.locale.label(Msg::Source(
-                "Close Run before editing",
-                "Đóng lượt chạy trước khi sửa",
-            )))
-        } else {
-            self.reason(cmd)
-        };
-        let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
-        if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
-            text.push_str(self.locale.label(Msg::StepNavigation));
-        }
-        let active = selected == Some(true);
-        button(theme, id)
-            .debug_selector(move || id.into())
-            .h(px(height))
-            .px_2()
-            .aria_label(text.clone())
-            .tooltip(tip(theme, &text))
-            .when_some(selected, |d, value| {
-                if matches!(cmd, Cmd::Flowchart | Cmd::Steps) {
-                    let tab = d.role(Role::Tab).aria_label(label).aria_selected(value);
-                    if cmd == Cmd::Steps {
-                        tab.aria_keyshortcuts("Alt+3")
-                    } else {
-                        tab
-                    }
-                } else {
-                    d.aria_toggled(toggled(value))
-                }
-            })
-            .when(active, |d| {
-                d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
-            })
-            .when(reason.is_some(), |d| {
-                d.tab_stop(false)
-                    .cursor_default()
-                    .text_color(rgb(theme.muted))
-            })
-            .child(icon.glyph(if active { theme.accent } else { theme.muted }))
-            .when(show, |d| d.child(label))
-            .when(reason.is_none(), |d| {
-                d.on_click(cx.listener(move |this, _, w, c| {
-                    if this.reason(cmd).is_none() {
-                        this.execute(cmd, w, c)
-                    }
-                }))
-            })
-    }
-
-    pub(super) fn designer_view_header(
+    /// Quiet controls over the top right corner of the Canvas: where the
+    /// selected step is, a way along a long flow and the layout preview.
+    pub(super) fn canvas_tools(
         &self,
         draft: &Draft,
-        step_count: usize,
         shell: &Shell,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Option<impl IntoElement + use<>> {
         let width = shell.layout.canvas.w;
         let flowchart = draft.view == View::Flowchart;
-
-        let view_labels = shell.designer_view_labels();
         let authored_scope = if width >= 900 {
             draft.selected.as_ref().and_then(|node| {
                 if draft.sequence_edge(node, false)?.scope.is_empty() {
@@ -854,414 +604,66 @@ impl Studio {
         } else {
             None
         };
-        let view_tab = |cmd, icon, active, id| {
-            self.shell_command_control(
-                (cmd, icon, Some(active), view_labels),
-                (id, shell.designer_header_control(), theme),
-                cx,
-            )
-            .rounded(px(0.))
-            .h(px(shell.designer_header() - 1.))
-            .bg(rgb(theme.panel))
-            .relative()
-            .when(active, |tab| {
-                tab.border_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(super::run_rows::tab_mark(theme))
-            })
-            .when(self.reason(cmd).is_none(), |tab| {
-                tab.key_context("ActivateChoice").on_action(cx.listener(
-                    move |this, _: &ActivateChoice, w, c| {
-                        if this.reason(cmd).is_none() {
-                            this.execute(cmd, w, c);
-                        }
-                    },
-                ))
-            })
-        };
-        div()
-            .id("designer-canvas-header")
-            .debug_selector(|| "designer-canvas-header".into())
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(shell.designer_header()))
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .text_size(px(shell.font))
-            .line_height(px(shell.line))
-            .child(
-                div()
-                    .id("designer-canvas-view-tabs")
-                    .debug_selector(|| "designer-canvas-view-tabs".into())
-                    .role(Role::TabList)
-                    .aria_label(
-                        self.locale
-                            .label(Msg::Source("Canvas view", "Chế độ khung vẽ")),
-                    )
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
-                            .track_focus(&self.steps_focus),
-                    )
-                    .child(view_tab(
-                        Cmd::Flowchart,
-                        Icon::Canvas,
-                        flowchart,
-                        "designer-canvas-flowchart",
-                    )),
-            )
-            .when(width >= 470, |header| {
-                let count = match (self.locale, step_count) {
-                    (Locale::En, 1) => "1 step".to_owned(),
-                    (Locale::En, n) => format!("{n} steps"),
-                    (Locale::Vi, n) => format!("{n} bước"),
-                };
-                header.child(
-                    div().flex_1().min_w_0().flex().justify_end().child(
-                        div()
-                            .debug_selector(|| "designer-step-count".into())
-                            .truncate()
-                            .text_size(px(shell.caption))
-                            .text_color(rgb(theme.muted))
-                            .child(count),
-                    ),
-                )
-            })
-            .when(flowchart, |header| {
-                header.child(self.smart_layout_preview_trigger(
-                    width >= 720,
-                    shell.designer_header_control(),
-                    theme,
-                    cx,
-                ))
-            })
-            .when_some(
-                self.compact_flow_continuation(shell, theme, cx),
-                |header, control| header.child(control),
-            )
-            .when_some(authored_scope, |header, (node, label)| {
-                let paint = ElementId::Name(
-                    format!(
-                        "canvas-scope-{:p}-{}-{}-{}",
-                        Rc::as_ptr(&self.document_session),
-                        draft.document().revision(),
-                        node.as_str(),
-                        self.locale.name(),
-                    )
-                    .into(),
-                );
-                header.child(
-                    div()
-                        .id(paint)
-                        .debug_selector(|| "designer-canvas-authored-scope".into())
-                        .role(Role::Label)
-                        .aria_label(label.clone())
-                        .min_w_0()
-                        .flex_1()
-                        .whitespace_nowrap()
-                        .text_ellipsis_start()
-                        .overflow_hidden()
-                        .text_size(px(shell.caption))
-                        .text_color(rgb(theme.muted))
-                        .child(label.clone())
-                        .hoverable_tooltip(move |_, cx| {
-                            cx.new(|_| rail::RailTip::scope(label.clone(), theme))
-                                .into()
-                        }),
-                )
-            })
-    }
-
-    fn toolbar_review_available(&self, c: &App) -> bool {
-        !self.blocked(c)
-            && self.reason(Cmd::Debugger).is_none()
-            && self.debugger.is_none()
-            && self.test_panel.is_none()
-            && self.variables.is_none()
-            && self.binding_lens.is_none()
-            && self.live_presentation.is_none()
-    }
-
-    fn open_toolbar_draft_review(&mut self, pin: &DraftPin, w: &mut Window, c: &mut Context<Self>) {
-        if !pin.matches(self)
-            || !self.toolbar_review_available(c)
-            || !self.draft_review_trigger.is_rendered(w)
-        {
-            return;
+        if !flowchart && authored_scope.is_none() {
+            return None;
         }
-        w.focus(&self.draft_review_trigger, c);
-        self.open_debugger(w, c);
-    }
-
-    pub(super) fn toolbar(
-        &self,
-        shell: &Shell,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let full = shell.layout.toolbar == "full";
-        let modes = full || shell.layout.toolbar == "overflow";
-        // In the icon-only band, reserve the row for controls and its edge inset.
-        // The separators are decorative; do not shrink the existing hit targets.
-        let separators = shell.layout.toolbar != "icons" && !shell.compact_focus_tools;
-        let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
-            self.shell_command_control(
-                (cmd, icon, selected, show),
-                (cmd.id(), metrics::BUTTON.max(shell.line + 4.), theme),
-                cx,
-            )
-        };
-        let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
-        let group = |id: &'static str, label| {
+        Some(
             div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(Role::Group)
-                .aria_label(self.locale.label(label))
+                .id("designer-canvas-header")
+                .debug_selector(|| "designer-canvas-header".into())
+                .absolute()
+                .top_2()
+                .right_2()
+                .max_w(px((width as f32 * 0.6).max(0.)))
                 .flex()
-                .flex_none()
                 .items_center()
                 .gap_1()
-        };
-        let viewport_width = shell.layout.canvas.x
-            + shell.layout.canvas.w
-            + if shell.layout.panel(Side::Right).mode == Mode::Docked {
-                shell.layout.panel(Side::Right).size
-            } else {
-                0
-            };
-        // Keep existing measured control order below the reference wide band,
-        // in Focus Mode, or when larger type needs the available width.
-        let grouped = full && viewport_width >= 1360 && shell.font <= metrics::BODY * 1.25;
-        let document = || {
-            group(
-                "designer-toolbar-document",
-                Msg::Source("Document", "Tài liệu"),
-            )
-            .child(control(Cmd::Save, Icon::Save, None, full).aria_keyshortcuts("Control+S"))
-            .child(control(Cmd::Undo, Icon::Undo, None, false).aria_keyshortcuts("Control+Z"))
-        };
-        let insert = || control(Cmd::Insert, Icon::Plus, None, full);
-        let run = || {
-            let label = self
-                .locale
-                .label(Msg::Source("Run in memory", "Chạy trong bộ nhớ"));
-            let caption = self.locale.label(Msg::Source("Run", "Chạy"));
-            let pin = DraftPin::current(self).map(Rc::new);
-            let paint = pin.as_ref().map_or_else(
-                || "runtime-v1-run-readonly".to_owned(),
-                |pin| {
-                    format!(
-                        "runtime-v1-run-{:p}-{}-{:?}",
-                        Rc::as_ptr(&pin.session),
-                        pin.revision,
-                        pin.orientation
+                .text_size(px(shell.font))
+                .line_height(px(shell.line))
+                .when_some(authored_scope, |header, (node, label)| {
+                    let paint = ElementId::Name(
+                        format!(
+                            "canvas-scope-{:p}-{}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            draft.document().revision(),
+                            node.as_str(),
+                            self.locale.name(),
+                        )
+                        .into(),
+                    );
+                    header.child(
+                        div()
+                            .id(paint)
+                            .debug_selector(|| "designer-canvas-authored-scope".into())
+                            .role(Role::Label)
+                            .aria_label(label.clone())
+                            .min_w_0()
+                            .px_2()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .overflow_hidden()
+                            .text_size(px(shell.caption))
+                            .text_color(rgb(theme.muted))
+                            .child(label.clone())
+                            .hoverable_tooltip(move |_, cx| {
+                                cx.new(|_| rail::RailTip::scope(label.clone(), theme))
+                                    .into()
+                            }),
                     )
-                },
-            );
-            let run_button = button_base(theme, paint)
-                .debug_selector(|| "runtime-v1-run".into())
-                .track_focus(&self.runtime_run_trigger)
-                .key_context("ActivateChoice")
-                .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                .aria_label(label)
-                .aria_keyshortcuts("Control+F5")
-                .tooltip(tip(theme, &format!("{label} · Ctrl+F5")))
-                .hover(|d| d.bg(rgb(PRIMARY_HOVER)))
-                .bg(rgb(PRIMARY))
-                .text_color(rgb(PRIMARY_TEXT))
-                .w(px(in_memory_run::EXECUTION_SLOT_WIDTH))
-                .flex_none()
-                .justify_center()
-                .child(Icon::Start.glyph(PRIMARY_TEXT))
-                .child(caption);
-            let run_button = self.follow_inline_press(
-                run_button,
-                |s, w, c| {
-                    if w.is_window_active() && s.runtime_run_trigger.is_rendered(w) {
-                        w.focus(&s.runtime_run_trigger, c);
-                        s.run_in_memory(None, w, c);
-                    }
-                },
-                cx,
-            );
-            if let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) {
-                let click = pin.clone();
-                run_button
-                    .on_click(cx.listener(move |s, _, w, c| {
-                        if w.is_window_active()
-                            && click.matches(s)
-                            && s.can_open_in_memory(c)
-                            && s.runtime_run_trigger.is_rendered(w)
-                        {
-                            w.focus(&s.runtime_run_trigger, c);
-                            s.run_in_memory(Some(&click), w, c);
-                        }
-                    }))
-                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                        s.run_in_memory(Some(&pin), w, c);
-                    }))
-            } else {
-                run_button.tab_stop(false).cursor_default()
-            }
-        };
-        let chip = self.toolbar_runtime_chip(
-            full && viewport_width >= 1180 && shell.font <= metrics::BODY * 1.25,
-            metrics::BUTTON.max(shell.line + 4.),
-            theme,
-            cx,
-        );
-        let (mut status_chip, chip_width, chip_clickable) = match chip {
-            Some((element, width, clickable)) => (Some(element), width, clickable),
-            None => (None, 0., false),
-        };
-        let draft_controls = || {
-            let check = control(Cmd::Test, Icon::Check, None, modes)
-                .track_focus(&self.test_trigger)
-                .into_any_element();
-            // At reference widths there is room for a direct authored
-            // Review action. Compact keeps Check Draft and Command Search.
-            let review = (full
-                && shell.layout.canvas.w >= 700
-                && shell.font <= metrics::BODY * 1.25
-                && self.document.editable().is_some())
-            .then(|| DraftPin::current(self))
-            .flatten();
-            if let Some(pin) = review {
-                let enabled = self.toolbar_review_available(cx);
-                let label = Cmd::Debugger.label(self.locale);
-                let pin = Rc::new(pin);
-                let click_pin = Rc::clone(&pin);
-                group(
-                    "designer-toolbar-draft-checks",
-                    Msg::Source("Draft checks", "Kiểm tra bản nháp"),
-                )
-                .child(
-                    button(theme, "designer-toolbar-draft-review")
-                        .debug_selector(|| "designer-toolbar-draft-review".into())
-                        .key_context("ActivateChoice")
-                        .track_focus(&self.draft_review_trigger)
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .w(px(metrics::BUTTON))
-                        .justify_center()
-                        .aria_label(label)
-                        .tooltip(tip(theme, label))
-                        .child(Icon::Log.glyph(if enabled { theme.accent } else { theme.muted }))
-                        .when(enabled, |button| {
-                            button
-                                .on_click(cx.listener(move |this, _, w, c| {
-                                    this.open_toolbar_draft_review(&click_pin, w, c)
-                                }))
-                                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                                    this.open_toolbar_draft_review(&pin, w, c)
-                                }))
-                        })
-                        .when(!enabled, |button| button.tab_stop(false).cursor_default()),
-                )
-                .child(check)
-                .into_any_element()
-            } else {
-                if grouped {
-                    group(
-                        "designer-toolbar-draft-checks",
-                        Msg::Source("Draft checks", "Kiểm tra bản nháp"),
-                    )
-                    .child(check)
-                    .into_any_element()
-                } else {
-                    check
-                }
-            }
-        };
-        let stop = self.toolbar_stop_control(metrics::BUTTON.max(shell.line + 4.), theme, cx);
-        let has_execution_slot = stop.is_some();
-        let unlocked = if has_execution_slot {
-            in_memory_run::EXECUTION_SLOT_WIDTH
-        } else {
-            0.
-        } + if chip_clickable {
-            chip_width + if has_execution_slot { 4. } else { 0. }
-        } else {
-            0.
-        };
-        let bar = div()
-            .relative()
-            .debug_selector(|| "designer-toolbar".into())
-            .flex()
-            .items_center()
-            .text_size(px(shell.font))
-            .line_height(px(shell.line))
-            .h(px(shell.layout.chrome.toolbar as f32))
-            .flex_none()
-            .px_3()
-            .gap_1()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.workspace));
-        let bar = if grouped {
-            bar.child(document())
-                .child(divider())
-                .child(
-                    group(
-                        "designer-toolbar-authoring",
-                        Msg::Source("Authoring", "Soạn thảo"),
-                    )
-                    .child(insert()),
-                )
-                .child(div().flex_1())
-                .child(divider())
-                .child(draft_controls())
-                .children(status_chip.take())
-                .when(
-                    self.document.editable().is_some() && self.in_memory.is_none(),
-                    |bar| bar.child(run()),
-                )
-        } else {
-            // The middle band keeps Save as an icon; only the icon band drops it.
-            bar.when(modes, |bar| bar.child(document()))
-                .when(!modes, |bar| {
-                    bar.child(control(Cmd::Undo, Icon::Undo, None, false))
                 })
-                .child(insert())
-                .when(separators, |bar| bar.child(divider()))
-                .child(div().flex_1())
-                .child(draft_controls())
-                .children(status_chip.take())
-                .when(
-                    self.document.editable().is_some() && self.in_memory.is_none(),
-                    |bar| bar.child(run()),
+                .when_some(
+                    self.compact_flow_continuation(shell, theme, cx),
+                    |header, control| header.child(control),
                 )
-        };
-        bar.children(stop).when(self.in_memory.is_some(), |bar| {
-            bar.child(
-                div()
-                    .id("runtime-v1-toolbar-authoring-scrim")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .right(px(if unlocked > 0. { unlocked + 12. } else { 0. }))
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, w, c| {
-                        w.prevent_default();
-                        c.stop_propagation();
-                    })
-                    .on_mouse_down(MouseButton::Right, |_, w, c| {
-                        w.prevent_default();
-                        c.stop_propagation();
-                    }),
-            )
-        })
+                .when(flowchart, |header| {
+                    header.child(self.smart_layout_preview_trigger(
+                        false,
+                        shell.control(),
+                        theme,
+                        cx,
+                    ))
+                }),
+        )
     }
 }
 

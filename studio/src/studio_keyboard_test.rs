@@ -202,7 +202,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             press(window, cx, &["shift-tab"]);
             assert!(studio.read(cx).file_trigger.is_focused(window));
             press(window, cx, &["shift-tab"]);
-            assert!(studio.read(cx).settings_trigger.is_focused(window));
+            assert!(studio.read(cx).view_trigger.is_focused(window));
             press(window, cx, &["shift-tab"]);
             assert!(workflows.is_focused(window));
             press(window, cx, &["tab", "tab", "tab"]);
@@ -897,7 +897,7 @@ fn press(window: &mut Window, cx: &mut App, keys: &[&'static str]) {
 
 fn apply_other_language(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     let prior = studio.read(cx).locale;
-    let gear = studio.read(cx).settings_trigger.clone();
+    let gear = studio.read(cx).view_trigger.clone();
     window.focus(&gear, cx);
     press(window, cx, &["space"]);
     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
@@ -916,7 +916,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
     use super::Locale;
     let original = window.viewport_size();
     press(window, cx, &["alt-3"]);
-    let gear = studio.read(cx).settings_trigger.clone();
+    let gear = studio.read(cx).view_trigger.clone();
     let snapshot = |cx: &App| {
         let d = draft(studio, cx);
         (

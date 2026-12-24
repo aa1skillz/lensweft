@@ -113,7 +113,11 @@ impl Parts<'_> {
             Toggle::Radio => Role::RadioButton,
         };
         // An unavailable mark keeps its shape and loses its weight.
-        let on = if self.state.available() { t.ink } else { t.muted };
+        let on = if self.state.available() {
+            t.ink
+        } else {
+            t.muted
+        };
         let edge = if self.state.available() {
             t.control_outline
         } else {

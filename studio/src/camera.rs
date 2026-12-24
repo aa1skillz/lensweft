@@ -79,23 +79,12 @@ impl Camera {
 }
 
 impl Shell {
-    pub(super) fn designer_header_control(&self) -> f32 {
-        metrics::BUTTON.max(self.line + 4.)
-    }
-
-    pub(super) fn designer_header(&self) -> f32 {
-        37_f32.max(self.designer_header_control() + 5.)
-    }
-
     pub(super) fn canvas_bar(&self) -> f32 {
         metrics::BUTTON.max(self.line + 4.) + footer::VERTICAL_SPACE
     }
     pub(super) fn graph_viewport(&self) -> (f32, f32) {
         let rect = self.layout.canvas;
-        (
-            rect.w as f32,
-            (rect.h as f32 - self.designer_header() - self.canvas_bar()).max(0.),
-        )
+        (rect.w as f32, (rect.h as f32 - self.canvas_bar()).max(0.))
     }
 }
 
@@ -590,10 +579,7 @@ impl Studio {
         let (width, height) = self.graph_viewport_with_overview(&shell);
         let canvas = shell.layout.canvas;
         Bounds::new(
-            point(
-                px(canvas.x as f32),
-                px(canvas.y as f32 + shell.designer_header()),
-            ),
+            point(px(canvas.x as f32), px(canvas.y as f32)),
             size(px(width), px(height)),
         )
     }
@@ -872,7 +858,7 @@ impl Studio {
                 .ml_auto()
                 .flex_none()
                 .min_w(px(64.))
-                .h(px(shell.designer_header_control()))
+                .h(px(shell.control()))
                 .gap_1()
                 .px_2()
                 .aria_label(label)
@@ -2431,7 +2417,6 @@ impl Studio {
             .items_center()
             .text_size(px(shell.font))
             .line_height(px(shell.line))
-            .bg(rgb(theme.panel))
             .when_some(scale, |bar, z| {
                 let reset = self
                     .navigation
@@ -2889,7 +2874,7 @@ mod tests {
                         bounds.origin,
                         point(
                             px(shell.layout.canvas.x as f32),
-                            px(shell.layout.canvas.y as f32 + shell.designer_header())
+                            px(shell.layout.canvas.y as f32)
                         )
                     );
                     assert!(matches!(s.camera, Camera::Fit));
@@ -5813,10 +5798,7 @@ mod r3_aperture_producer_witness {
                 assert!(s.document.editable().unwrap().view == View::Steps);
                 let shell = s.measure_shell(w, c.text_scale_factor(), "");
                 let b = s.scroll.bounds();
-                assert_eq!(
-                    b.size.height,
-                    px(shell.layout.canvas.h as f32 - shell.designer_header())
-                );
+                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32));
                 assert!(b.bottom() <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 let rows = s.canvas_controls.borrow();

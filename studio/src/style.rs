@@ -314,6 +314,7 @@ pub enum Icon {
     List,
     Toggle,
     More,
+    Mark,
 }
 
 impl Icon {
@@ -409,6 +410,7 @@ impl Icon {
             Self::List => "list.svg",
             Self::Toggle => "toggle.svg",
             Self::More => "ellipsis.svg",
+            Self::Mark => "mark.svg",
         }
     }
 
@@ -542,6 +544,7 @@ assets!(
     "list.svg",
     "toggle.svg",
     "ellipsis.svg",
+    "mark.svg",
 );
 
 #[cfg(test)]

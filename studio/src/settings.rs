@@ -488,11 +488,7 @@ impl Studio {
     }
 
     pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let restore = if self.view_trigger.is_focused(window) {
-            self.view_trigger.clone()
-        } else {
-            self.settings_trigger.clone()
-        };
+        let restore = self.view_trigger.clone();
         self.open_settings_for(restore, window, cx)
     }
 

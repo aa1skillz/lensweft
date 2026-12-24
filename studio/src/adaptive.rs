@@ -176,8 +176,6 @@ impl Studio {
                 // or in the open header, returns with the ordinary shell.
                 || previous == self.library_trigger
                 || previous == self.properties_trigger
-                || previous == self.workflow_focus
-                || previous == self.settings_trigger
             {
                 window.focus(&previous, cx);
             } else {
@@ -236,15 +234,18 @@ impl Studio {
             .top_0()
             .bottom_0()
             .w(px(9.))
-            .when(side == Side::Left, |d| d.right(px(-4.)))
-            .when(side == Side::Right, |d| d.left(px(-4.)))
+            // Centred in the ground between two sheets.
+            .when(side == Side::Left, |d| d.right(px(-10.)))
+            .when(side == Side::Right, |d| d.left(px(-10.)))
             .child(
                 div()
                     .absolute()
-                    .left(px(4.))
-                    .w(px(1.))
-                    .h_full()
-                    .bg(rgb(if active { theme.accent } else { theme.border }))
+                    .left(px(3.5))
+                    .w(px(2.))
+                    .top_4()
+                    .bottom_4()
+                    .rounded_full()
+                    .when(active, |line| line.bg(rgb(theme.accent)))
                     .group_hover(group, move |s| s.bg(rgb(theme.accent))),
             )
             .child(
@@ -277,9 +278,7 @@ impl Studio {
             .aria_numeric_value(width.into())
             .aria_numeric_value_step(crate::workbench::m::KEY_STEP.into())
             .aria_value(format!("{width} DIP"))
-            .hover(move |s| s.bg(rgb(theme.selection)))
             .focus_visible(move |s| theme.focus_ring(s.bg(rgb(theme.selection))))
-            .when(active, |d| d.bg(rgb(theme.selection)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let mods = event.keystroke.modifiers;
                 if this.blocked(cx)
@@ -466,7 +465,6 @@ impl Studio {
             }
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
-                .bg(rgb(theme.panel))
                 .child(self.panel_header(self.locale.label(Msg::Properties), panel, theme, cx))
                 .child(div().p_3().child(read_only_message(workflow, self.locale)))
                 .into_any_element(),
@@ -477,6 +475,11 @@ impl Studio {
             .relative()
             .flex_none()
             .w(px(solved.size as f32))
+            .bg(rgb(theme.workspace))
+            .rounded(px(metrics::DIALOG_RADIUS))
+            .when(solved.mode == Mode::Docked, |d| {
+                d.mx(px(layout.gutter as f32)).shadow_sm()
+            })
             // A docked panel stretches with its row. A percentage height cannot
             // resolve above the Run dock and would end at the panel's content.
             .when(solved.mode == Mode::Overlay, |d| {
@@ -484,8 +487,7 @@ impl Studio {
                     .overflow_hidden()
                     .top(px(8.))
                     .bottom(px(8.))
-                    .rounded(px(6.))
-                    .shadow_md()
+                    .shadow_lg()
                     .occlude()
                     .when(panel == Panel::Actions, |d| d.left(px(8.)))
                     .when(panel == Panel::Properties, |d| d.right(px(8.)))
@@ -499,33 +501,21 @@ impl Studio {
 
 pub(super) const FAMILY: &str = crate::style::FAMILY;
 
-pub(super) const TITLE_MENU_ICON_WIDTH: f32 = 36.;
-
-// Compact document tab: at least 44 DIP for the title, plus the horizontal
-// tab inset and the existing unsaved marker with its gap.
-const COMPACT_TITLE_RESERVE: f32 = 44. + 16. + 8. + 4.;
-
 pub(super) struct Shell {
     pub layout: Layout,
-    pub compact_focus_tools: bool,
+    pub detail: shell_bar::Detail,
     pub font: f32,
     pub line: f32,
     pub caption: f32,
     pub canvas_controls: f32,
-    pub designer_view_label_width: f32,
     pub menu_width: f32,
     pub menu_max_size: Size<Pixels>,
-    pub compact_files: bool,
-    pub shortcut_only: bool,
-    pub icon_title_menus: bool,
-    pub title_focus_width: f32,
-    pub title_focus_label: bool,
 }
 
 impl Shell {
-    pub(super) fn designer_view_labels(&self) -> bool {
-        let width = self.layout.canvas.w;
-        width >= 470 && width as f32 >= self.designer_view_label_width
+    /// The height of one control on the bar and over the Canvas.
+    pub(super) fn control(&self) -> f32 {
+        metrics::BUTTON.max(self.line + 4.)
     }
 }
 
@@ -572,14 +562,8 @@ impl Studio {
         };
         let shape = |text, size| shape_with_weight(text, size, FontWeight::NORMAL);
         use palette::Command::*;
-        let commands = [Undo, Insert, Actions, Flowchart, Steps, Inspector, Focus]
-            .map(|cmd| shape(cmd.label(self.locale), font));
-        let files = [
-            self.locale.label(Msg::File),
-            self.locale.label(Msg::View),
-            self.locale.label(Msg::Search),
-        ]
-        .map(|label| shape(label, font));
+        let commands = [Undo, Flowchart, Steps].map(|cmd| shape(cmd.label(self.locale), font));
+        let file = shape(self.locale.label(Msg::File), font);
         let menu_width = [
             Open,
             Save,
@@ -605,118 +589,63 @@ impl Studio {
         .fold(232., f32::max);
         let line = commands
             .iter()
-            .chain(&files)
+            .chain([&file])
             .map(|(_, height)| *height)
             .fold(18. * scale, f32::max)
             .ceil();
         let (_, status_height) = shape(status, caption);
         let caption_line = status_height.max(16. * scale).ceil();
+        let height = h;
         let chrome = Chrome {
-            tabs: metrics::DOCUMENT_TABS.max(line + 10.).ceil() as i32,
-            toolbar: metrics::TOOLBAR.max(line + 12.).ceil() as i32,
-            // One flow per workflow: a row naming it would only push work down.
+            // The document name over its saved state.
+            tabs: metrics::BAR.max(line + caption_line + 12.).ceil() as i32,
+            toolbar: 0,
             subflow: 0,
-            status: 26_f32.max(caption_line + 6.).ceil() as i32,
+            // The ground below the sheets; short windows give it to the Canvas.
+            status: if height < crate::workbench::m::SHORT_H {
+                8
+            } else {
+                crate::workbench::m::GUTTER
+            },
         };
-        // Six icon buttons, Focus, two dividers, padding and nine gaps.
-        let [undo, insert, actions, flow, steps, properties, focus] =
-            commands.map(|(width, _)| width);
-        // Focus Mode has no rail, but its expanded toolbar still needs
-        // seven icon cells (five for read-only), the labeled exit, the
-        // flexible spacer, and two decorative separators. Do not let
-        // those separators or the label clip actual commands.
-        let focus_icon_cells = if self.document.editable().is_some() {
-            7.
-        } else {
-            5.
-        };
-        let focus_tools =
-            24. + (focus_icon_cells + 3.) * 4. + 2. * 9. + focus_icon_cells * 34. + 18. + focus;
-        let compact_focus_tools = self.workbench.focus && focus_tools > w as f32;
-        let base = 24. + 9. * 4. + 2. * 9. + 6. * 34. + 18. + focus;
-        let overflow = base + 46. + shape(Test.label(self.locale), font).0 - focus - 22.
-            + 2. * 8.
-            + flow
-            + steps;
-        let full = overflow + focus + 22. + 4. * 8. + undo + insert + actions + properties;
+        let strong = |text| shape_with_weight(text, font, FontWeight::SEMIBOLD).0;
+        let views = strong(Flowchart.label(self.locale))
+            + strong(Steps.label(self.locale))
+            + strong(self.locale.label(Msg::Source("Results", "Kết quả")));
+        let widths = shell_bar::BarWidths::measure(
+            views,
+            shape(self.locale.label(shell_bar::DATA), font).0,
+            shape(self.locale.label(shell_bar::CHECK), font).0,
+            file.0,
+            self.workbench.focus.then(|| {
+                shape(
+                    self.locale
+                        .label(Msg::Source("Exit Focus", "Thoát tập trung")),
+                    font,
+                )
+                .0
+            }),
+        );
         let mut layout = self.presentation().solve_r4_measured(
             w,
             h,
             chrome,
-            full.ceil() as i32,
-            overflow.ceil() as i32,
+            widths.full.ceil() as i32,
+            widths.views.ceil() as i32,
         );
         layout.canvas.y += above;
-        let available = (w - layout.rail) as f32;
-        // The title Focus control uses the same measured text system as
-        // every other actual title menu. Reserve the wider of its two labels
-        // so toggling Focus does not shift the document tab at wide sizes.
-        let focus_caption = self.locale.label(Msg::Source("Focus", "Tập trung"));
-        let exit_caption = self
-            .locale
-            .label(Msg::Source("Exit Focus", "Thoát tập trung"));
-        let labeled_focus_width = (16.
-            + 2.
-            + metrics::GLYPH
-            + 8.
-            + shape(focus_caption, font)
-                .0
-                .max(shape(exit_caption, font).0))
-        .ceil()
-        .max(34.);
-        let title_base = 24. + 4. * 4. + 2. * 18. + 18. + files[0].0 + files[1].0;
-        let shortcut = shape("Ctrl+K", caption).0;
-        // Keep the compact icon and full accessibility name at narrow or
-        // very large text sizes. Title width remains explicitly budgeted.
-        let title_focus_label = w >= 1024
-            && title_base + labeled_focus_width + files[2].0 + 8. + shortcut + 112. <= available;
-        let title_focus_width = if title_focus_label {
-            labeled_focus_width
-        } else {
-            34.
-        };
-        let file_controls = title_base + title_focus_width;
-        let compact_files = file_controls + files[2].0 + 8. + shortcut + 112. > available;
-        let shortcut_only = file_controls + files[2].0 + 112. > available && shortcut < files[2].0;
-        // Measure the actual rendered compact search variant. File and View
-        // each use 16 DIP padding and two 1 DIP borders.
-        let title_bar_insets = 24. + 4. * 4. + title_focus_width;
-        let text_menus = files[0].0 + files[1].0 + 2. * 18.;
-        let compact_search = 16. + if shortcut_only { shortcut } else { files[2].0 };
-        let icon_title_menus = compact_files
-            && title_bar_insets + text_menus + compact_search + COMPACT_TITLE_RESERVE > available;
-        // Match designer_view_header: row insets and gaps, Canvas caption inset,
-        // and two button insets, borders, glyphs and label gaps.
-        let designer_view_label_width = if layout.canvas.w >= 470 {
-            let canvas = self.locale.label(Msg::Source("Canvas", "Khung vẽ"));
-            shape_with_weight(canvas, font, FontWeight::SEMIBOLD).0
-                + flow
-                + steps
-                + 16.
-                + 8.
-                + 8.
-                + 2. * (16. + 2. + metrics::GLYPH + 8.)
-        } else {
-            470.
-        };
         Shell {
             layout,
-            designer_view_label_width,
-            compact_focus_tools,
+            detail: widths.detail(w as f32),
             font,
             line,
             caption,
-            compact_files,
             menu_width,
             menu_max_size: commands::placement::menu_size(w, h),
             canvas_controls: 188.
                 + shape("200%", font).0
                 + shape(self.locale.label(Msg::Fit), font).0
                 + shape(self.locale.label(Msg::Layout), font).0,
-            shortcut_only,
-            icon_title_menus,
-            title_focus_width,
-            title_focus_label,
         }
     }
 }

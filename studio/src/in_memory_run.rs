@@ -1109,6 +1109,23 @@ impl Studio {
         }
     }
 
+    /// Whether a view tab may close this visit: never while work is running.
+    pub(super) fn can_leave_results(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            panel.current(self)
+                && panel
+                    .active
+                    .as_ref()
+                    .is_none_or(|active| active.report.is_some() || active.disconnected)
+        })
+    }
+
+    pub(super) fn leave_results(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if w.is_window_active() && self.can_leave_results() {
+            self.close_in_memory(w, c);
+        }
+    }
+
     fn invoke_in_memory_back(
         &mut self,
         painted: &FocusHandle,
@@ -2018,8 +2035,7 @@ impl Studio {
         // padding back for the Canvas, which has the least room there.
         let status = match shell.layout.chrome.status {
             full if !shared || full == 0 => 0,
-            full if height >= 600. => full,
-            full => full - 6,
+            full => full,
         };
         if shared {
             if !centred {
@@ -2052,12 +2068,12 @@ impl Studio {
             shell.layout.canvas.h = upper_height.floor() as i32;
             shell.layout.canvas.w = width;
         }
-        let rail = if shared && !shell.layout.focus {
-            shell.layout.rail
-        } else {
-            0
-        };
-        let (dock_left, dock_width) = (shell.layout.canvas.x - rail, shell.layout.canvas.w);
+        let (dock_left, dock_width) = (shell.layout.canvas.x, shell.layout.canvas.w);
+        // Ground between the Canvas and a dock that shares its column.
+        let gap = if centred { status as f32 } else { 0. };
+        if centred {
+            shell.layout.canvas.h = (shell.layout.canvas.h - status).max(0);
+        }
         // R4 Run phases share the real
         // Designer; the incumbent run visit stays locked until Back.
         // Neither a focus traversal nor a pointer on the upper preview
@@ -2068,8 +2084,13 @@ impl Studio {
             .for_each(|control| control.drawn = false);
         let draft = self.document.editable().expect("current run draft");
         let designer = if shared {
-            self.editor_body_above(&shell, theme, if centred { dock_height } else { 0. }, c)
-                .into_any_element()
+            self.editor_body_above(
+                &shell,
+                theme,
+                if centred { dock_height + gap } else { 0. },
+                c,
+            )
+            .into_any_element()
         } else {
             self.designer(draft, &shell, theme, c).into_any_element()
         };
@@ -2099,9 +2120,6 @@ impl Studio {
                 )
         };
 
-        let mut status_bar = shared.then(|| self.status_bar(&shell, theme)).flatten();
-        let centre_status = status_bar.take_if(|_| centred);
-
         let dock = div()
             .id("runtime-v1-run-dock")
             .debug_selector(|| "runtime-v1-run-dock".into())
@@ -2115,8 +2133,12 @@ impl Studio {
             .h(px(dock_height))
             .min_w_0()
             .bg(rgb(theme.workspace))
-            .border_t_1()
-            .border_color(rgb(theme.border))
+            .when(centred && !shell.layout.focus, |dock| {
+                dock.rounded(px(metrics::DIALOG_RADIUS)).shadow_sm()
+            })
+            .when(!centred || shell.layout.focus, |dock| {
+                dock.border_t_1().border_color(rgb(theme.border))
+            })
             .when(tools_shown, |dock| {
                 dock.children(self.run_tool_strip(panel, theme, c))
             })
@@ -2262,7 +2284,7 @@ impl Studio {
             (
                 Some(
                     dock.absolute()
-                        .bottom_0()
+                        .bottom(px(status as f32))
                         .left(px(dock_left as f32))
                         .w(px(dock_width as f32)),
                 ),
@@ -2278,7 +2300,7 @@ impl Studio {
             .flex()
             .flex_col()
             .min_h_0()
-            .bg(rgb(theme.workspace))
+            .bg(rgb(theme.ground))
             // The Run host is an alternate top-level render path, not a
             // child of Studio's normal themed root. Inherit the same actual
             // design tokens here in every phase; otherwise GPUI defaults
@@ -2392,15 +2414,6 @@ impl Studio {
                     .min_h_0()
                     .overflow_hidden()
                     .children(Self::run_dock_theme_probe(c, true))
-                    .when(shared && !shell.layout.focus, |upper| {
-                        upper.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .child(self.rail(theme, shell.layout.rail, c))
-                                .child(scrim("runtime-v1-readonly-rail-scrim")),
-                        )
-                    })
                     .child(
                         div()
                             .relative()
@@ -2410,15 +2423,7 @@ impl Studio {
                             .min_h_0()
                             .min_w_0()
                             .when(height >= 430., |upper| {
-                                upper
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_none()
-                                            .child(self.file_bar(theme, &shell, c))
-                                            .child(scrim("runtime-v1-readonly-filebar-scrim")),
-                                    )
-                                    .child(self.toolbar(&shell, theme, c))
+                                upper.child(self.shell_bar(&shell, theme, c))
                             })
                             .child(
                                 div()
@@ -2442,12 +2447,10 @@ impl Studio {
                                     .child(scrim("runtime-v1-readonly-designer-scrim"))
                                     // Above the scrim: the only live surface.
                                     .children(centre_dock),
-                            )
-                            .children(centre_status),
+                            ),
                     ),
             )
             .when_some(full_dock, |root, dock| root.child(dock))
-            .children(status_bar)
             .into_any_element()
     }
 

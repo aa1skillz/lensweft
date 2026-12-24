@@ -292,10 +292,7 @@ fn the_solved_canvas_is_where_it_is_painted_under_the_bar(app: &mut TestAppConte
         cx.update(|w, app| {
             let s = studio.read(app);
             let shell = s.measure_shell(w, app.text_scale_factor(), &s.document_status());
-            assert_eq!(
-                s.scroll.bounds().top(),
-                px(shell.layout.canvas.y as f32 + shell.designer_header())
-            );
+            assert_eq!(s.scroll.bounds().top(), px(shell.layout.canvas.y as f32));
         });
     };
     painted_as_solved(cx);

@@ -380,30 +380,6 @@ impl Command {
 }
 
 impl Studio {
-    pub(super) fn search_button(&self, theme: Theme, shell: &super::Shell) -> impl IntoElement {
-        let title = self.locale.label(Msg::SearchCommands);
-        button(theme, "search-commands")
-            .h(px(metrics::BUTTON.max(shell.line + 4.)))
-            .key_context("SearchTrigger")
-            .track_focus(&self.search_trigger)
-            .aria_label(title)
-            .aria_keyshortcuts("Control+K")
-            .tooltip(super::commands::tip(theme, &format!("{title} Ctrl+K")))
-            .px_2()
-            .when(!shell.shortcut_only, |d| {
-                d.child(self.locale.label(Msg::Search))
-            })
-            .when(!shell.compact_files || shell.shortcut_only, |button| {
-                button.child(
-                    div()
-                        .text_size(px(shell.caption))
-                        .text_color(rgb(theme.muted))
-                        .child("Ctrl+K"),
-                )
-            })
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(SearchCommands), cx))
-    }
-
     pub(super) fn open_palette(
         &mut self,
         slot: Option<Target>,
