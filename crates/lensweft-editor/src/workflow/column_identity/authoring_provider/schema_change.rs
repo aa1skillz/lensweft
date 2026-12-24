@@ -228,7 +228,7 @@ impl AuthoringMetadataProvider {
         }
     }
 
-    fn replace_session_columns(
+    pub(super) fn replace_session_columns(
         &mut self,
         table: &Id,
         expected: SchemaRevision,

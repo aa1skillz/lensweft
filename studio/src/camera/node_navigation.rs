@@ -138,7 +138,7 @@ impl Studio {
                         };
                         self.set_status(format!("{} · Ctrl+Z", self.locale.label(label)), false);
                     }
-                    Err(message) => self.set_status(message, true),
+                    Err(error) => self.report_step_edit_refusal(error),
                 }
                 cx.notify();
                 return true;

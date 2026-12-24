@@ -19,7 +19,7 @@ use lensweft_editor::{
 };
 
 const OPERATIONS: [Operation; 2] = [Operation::Group, Operation::Deduplicate];
-use tabular_authoring::saved::STALE;
+use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
 const INCOMPLETE: Msg = Msg::Source(
     "Add a key and choose each result table.",
     "Thêm cột khóa và chọn từng bảng kết quả.",
@@ -114,6 +114,8 @@ pub(super) struct GroupingPicker {
     columns: Vec<(ColumnRef, String)>,
     column: usize,
     keys: Vec<ColumnRef>,
+    /// Saved keys whose name fits more than one column.
+    ambiguous: Vec<ColumnRef>,
     destinations: [Vec<(Id, String)>; 2],
     destination: [Option<usize>; 2],
     source_caption: String,
@@ -396,6 +398,7 @@ impl Studio {
             return;
         };
         self.start_grouping(&offer, alias.as_deref().unwrap_or(""), w, cx);
+        let (keys, ambiguous) = self.present_columns(keys);
         let picker = self.picker.as_mut().unwrap();
         let Some(state) = picker.grouping.as_mut() else {
             return;
@@ -405,13 +408,11 @@ impl Studio {
                 .iter()
                 .position(|(id, _)| Some(id) == node.bindings().outputs.get(*output));
         }
-        if keys
-            .iter()
-            .any(|key| !state.columns.iter().any(|(c, _)| c.same_column(key)))
-        {
-            picker.error = Some(offer.locale.label(tabular_authoring::saved::RESELECT));
+        if !all_offered(&state.columns, &keys) {
+            picker.error = Some(offer.locale.label(RESELECT));
         }
         state.keys = keys;
+        state.ambiguous = ambiguous;
         // The restored keys can disable the control that start_grouping focused.
         w.focus(&state.focus_controls(cx)[0], cx);
     }
@@ -498,6 +499,7 @@ impl Studio {
             columns,
             column: 0,
             keys: Vec::new(),
+            ambiguous: Vec::new(),
             destinations,
             destination: [None, None],
             source_caption,
@@ -628,6 +630,9 @@ impl Studio {
         );
         if state.keys.is_empty() {
             return Err(INCOMPLETE);
+        }
+        if !all_offered(&state.columns, &state.keys) {
+            return Err(RESELECT);
         }
         let ordered_keys = &state.keys;
         let destination = state.target(0).ok_or(INCOMPLETE)?;
@@ -828,16 +833,7 @@ impl Studio {
             state
                 .keys
                 .iter()
-                .map(|key| {
-                    state
-                        .columns
-                        .iter()
-                        .find(|(c, _)| c.same_column(key))
-                        .map_or(
-                            locale.label(tabular_authoring::saved::MISSING),
-                            |(_, label)| label.as_str(),
-                        )
-                })
+                .map(|key| column_label(&state.columns, &state.ambiguous, key, locale))
                 .collect::<Vec<_>>()
                 .join(" → ")
         };
@@ -852,11 +848,16 @@ impl Studio {
             .flex_col()
             .gap_2()
             .p_3()
-            .child(div().flex_none().child(format!(
-                "{} · {}",
-                locale.label(identity(state.offer.operation).2),
-                state.source_caption
-            )))
+            .child(
+                div()
+                    .flex_none()
+                    .child(format!(
+                        "{} · {}",
+                        locale.label(identity(state.offer.operation).2),
+                        state.source_caption
+                    ))
+                    .children(self.recalled_note([&state.offer.source], locale, theme)),
+            )
             .child(self.grouping_control(
                 state,
                 Control::Column,

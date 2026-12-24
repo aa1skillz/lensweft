@@ -2163,6 +2163,8 @@ fn trim_source_filter_current(entry: &Entry, draft: &Draft, field: &Field) -> bo
             projection
                 .validate_opaque_text_input(field, node.bindings(), draft.document().variables())
                 .is_some()
+                || matches!(node.bindings().inputs.get(field.key), Some(Input::Variable(id))
+                    if prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
         })
 }
 
@@ -2410,9 +2412,13 @@ impl SavedFilterTarget {
         }
         let vars = draft.document().variables();
         match self {
-            Self::ReplaceSource | Self::ReplaceFind => projection
-                .validate_opaque_text_input(field, node.bindings(), vars)
-                .is_some(),
+            Self::ReplaceSource | Self::ReplaceFind => {
+                projection
+                    .validate_opaque_text_input(field, node.bindings(), vars)
+                    .is_some()
+                    || matches!(node.bindings().inputs.get(field.key), Some(Input::Variable(id))
+                        if prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
+            }
             Self::ReplaceDestination | Self::TrimDestination => node
                 .bindings()
                 .outputs
@@ -2670,8 +2676,7 @@ impl DestinationFilter {
     }
 
     fn supports_r4_browse(&self) -> bool {
-        // These exact saved Text source providers admit only Workflow Inputs.
-        // Earlier-produced Text is available in the separate Insert route.
+        // Only saved Text source pickers with the explicit Browse affordance.
         matches!(
             self.target,
             SavedFilterTarget::TrimSource
@@ -2993,10 +2998,19 @@ impl BindingForm {
     fn filter_candidate<'a>(
         &self,
         field: &Field,
-        variables: &'a [Variable],
+        draft: &'a Draft,
         id: &Id,
     ) -> Option<&'a Variable> {
         let filter = self.destination_filter.as_ref()?;
+        let variables = draft.document().variables();
+        if matches!(
+            filter.target,
+            SavedFilterTarget::TrimSource | SavedFilterTarget::ReplaceSource
+        ) && let Some(item) = prior_text_picker::saved_loop_items(draft, self.entry, field)
+            .find(|item| &item.id == id)
+        {
+            return Some(item);
+        }
         if filter.target == SavedFilterTarget::ReplaceReplacement {
             return replacement_choice(field, variables, id);
         }
@@ -4585,7 +4599,7 @@ impl BindingForm {
                     && match value {
                         Input::Text(_) => true,
                         Input::Variable(id) => self
-                            .filter_candidate(row.field, draft.document().variables(), id)
+                            .filter_candidate(row.field, draft, id)
                             .is_some(),
                         _ => false,
                     })
@@ -4612,7 +4626,6 @@ impl BindingForm {
                 .map(|filter| filter.target)
                 .filter(|target| target.directed_text_identity().is_some())
             {
-                let vars = draft.document().variables();
                 let valid = match (direct, &change) {
                     (
                         SavedFilterTarget::ReplaceSource | SavedFilterTarget::ReplaceFind,
@@ -4636,7 +4649,7 @@ impl BindingForm {
                         },
                     ) => {
                         key == row.field.key
-                            && direct.directed_text_choice(row.field, vars, id).is_some()
+                            && self.filter_candidate(row.field, draft, id).is_some()
                     }
                     _ => false,
                 };
@@ -4690,7 +4703,7 @@ impl BindingForm {
                 .is_some_and(|filter| filter.target == SavedFilterTarget::CsvReadTable)
                 && !matches!(&change, Change::Output { key, value: Some(id) }
                     if key == row.field.key
-                        && self.filter_candidate(row.field, draft.document().variables(), id).is_some())
+                        && self.filter_candidate(row.field, draft, id).is_some())
             {
                 return Err(stale);
             }
@@ -4702,10 +4715,7 @@ impl BindingForm {
                     key,
                     value: Some(Input::Variable(id)),
                 } = &change
-                && (key != row.field.key
-                    || self
-                        .filter_candidate(row.field, draft.document().variables(), id)
-                        .is_none())
+                && (key != row.field.key || self.filter_candidate(row.field, draft, id).is_none())
             {
                 return Err(stale);
             }
@@ -4720,7 +4730,7 @@ impl BindingForm {
                         .is_none_or(|pin| !pin.matches_draft(document_session, draft))
                     || !matches!(&change, Change::Output { key, value: Some(id) }
                         if key == row.field.key
-                            && self.filter_candidate(row.field, draft.document().variables(), id).is_some()))
+                            && self.filter_candidate(row.field, draft, id).is_some()))
             {
                 return Err(stale);
             }
@@ -5926,6 +5936,7 @@ impl Studio {
                                 variable.validate_reference(field).is_ok()
                             }
                         })
+                        .chain(prior_text_picker::saved_loop_items(draft, entry, field))
                         .take(2)
                         .count()
                         == 2
@@ -5941,6 +5952,7 @@ impl Studio {
                 .variables()
                 .iter()
                 .filter(|variable| variable.validate_reference(field).is_ok())
+                .chain(prior_text_picker::saved_loop_items(draft, entry, field))
                 .take(2)
                 .count()
                 == 2
@@ -6580,6 +6592,20 @@ impl Studio {
                         let caption=variable_label(declared,&names);
                         Some((id.clone(),format!("{caption} · {}",locale.label(prior_text_picker::RESULT))))
                     }));
+                }
+                if current.is_some()
+                    && matches!(mode, FormMode::Single(requested) if std::ptr::eq(f, requested))
+                {
+                    for item in prior_text_picker::saved_loop_items(draft, entry, f) {
+                        let caption = variable_label(item, &names);
+                        let origin = locale.label(prior_text_picker::LOOP_ITEM);
+                        row.choices.push((item.id.clone(), format!("{caption} · {origin}")));
+                        if current.and_then(|bindings| bindings.inputs.get(f.key))
+                            == Some(&Input::Variable(item.id.clone()))
+                        {
+                            row.index = row.options.len() + row.choices.len();
+                        }
+                    }
                 }
                 if f.role == FieldRole::Output {
                     // A loop writes its own item, so no step may write there.
@@ -7376,9 +7402,7 @@ impl Studio {
         let Some(index) = filter.visible_indices(row, cx).into_iter().find(|&index| {
             &row.choices[index].0 == selected
                 && &filter.result_focus[index] == painted
-                && form
-                    .filter_candidate(row.field, draft.document().variables(), selected)
-                    .is_some()
+                && form.filter_candidate(row.field, draft, selected).is_some()
         }) else {
             return;
         };
@@ -8230,11 +8254,10 @@ impl Studio {
             .flex()
             .flex_col()
             .gap_1();
-        let current_variables = self
+        let current_draft = self
             .document
             .editable()
-            .filter(|_| form.destination_filter_current(self))
-            .map(|draft| draft.document().variables());
+            .filter(|_| form.destination_filter_current(self));
         for index in filter.visible_indices(row, cx) {
             let (id, caption) = &row.choices[index];
             let focus = &filter.result_focus[index];
@@ -8250,8 +8273,8 @@ impl Studio {
             } else {
                 ElementId::from((ElementId::from(focus), "destination-match"))
             };
-            let candidate = current_variables
-                .and_then(|variables| form.filter_candidate(row.field, variables, id));
+            let candidate =
+                current_draft.and_then(|draft| form.filter_candidate(row.field, draft, id));
             let caption = if filter.lookup_incumbent.is_some()
                 || matches!(
                     filter.target,

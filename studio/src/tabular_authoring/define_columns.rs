@@ -1,6 +1,7 @@
 //! Native application-owned Define Columns for the exact live draft session.
-//! No workflow bytes, preview, external lease, or user-supplied ID can create
-//! or edit this publisher. The only input is an explicit column definition.
+//! No preview, external lease, or user-supplied ID can create or edit this
+//! publisher. Its input is an explicit column definition, or the names that the
+//! saved steps of the draft hold, which `recall_columns` takes in before.
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -68,6 +69,8 @@ struct SchemaUndo {
     table: Id,
     applied: SchemaRevision,
     previous: Option<Columns>,
+    /// The names were those that the steps of the workflow tell.
+    told: bool,
 }
 
 impl Studio {
@@ -194,6 +197,7 @@ impl Studio {
         if native {
             let active = self.tabular_metadata.as_mut().ok_or(E::StaleDraft)?;
             let history = &mut active.native_definitions;
+            let told = active.attachment.told_by_steps(&request.table);
             match active
                 .attachment
                 .change_described_schema(document, session, &request.table, change)
@@ -208,6 +212,7 @@ impl Studio {
                         table: request.table.clone(),
                         applied: revision,
                         previous,
+                        told,
                     });
                 }
                 SchemaChangeOutcome::Unchanged { .. } => return Ok(()),
@@ -256,6 +261,7 @@ impl Studio {
                         table: request.table.clone(),
                         applied: revision,
                         previous: None,
+                        told: false,
                     }),
                 },
             });
@@ -263,6 +269,23 @@ impl Studio {
         self.remember_columns();
         cx.notify();
         Ok(())
+    }
+
+    /// Apply without a change: the user takes the names of the workflow.
+    pub(in crate::studio) fn accept_define_columns(&mut self, request: &DefineColumnsRequest) {
+        if self.recheck_define_columns(request).is_err() {
+            return;
+        }
+        self.looked = None;
+        if let Some(draft) = self.document.editable()
+            && let Some(attached) = self.tabular_metadata.as_mut()
+            && attached.attachment.told_by_steps(&request.table)
+        {
+            attached
+                .attachment
+                .accept_recalled(draft.document(), &request.table);
+            attached.lease = Rc::new(());
+        }
     }
 
     /// Undo the most recent schema edit for this current table/session.
@@ -283,6 +306,7 @@ impl Studio {
         let history = &mut active.native_definitions;
         let previous = history.last.as_ref().ok_or(E::NoUndo)?;
         let expected = previous.applied.clone();
+        let told = previous.told;
         let change = match &previous.previous {
             None => SchemaChange::Retire { expected },
             Some(previous) => {
@@ -335,6 +359,9 @@ impl Studio {
             }
             SchemaChangeOutcome::Unchanged { .. } => history.last = None,
             SchemaChangeOutcome::Defined { .. } => unreachable!("Undo never defines"),
+        }
+        if let Some(active) = self.tabular_metadata.as_mut().filter(|_| told) {
+            active.attachment.restore_recalled(document, &request.table);
         }
         self.remember_columns();
         cx.notify();

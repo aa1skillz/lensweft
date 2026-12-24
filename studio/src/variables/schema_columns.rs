@@ -16,6 +16,7 @@ use super::*;
 
 #[path = "schema_columns/from_file.rs"]
 mod from_file;
+pub(in crate::studio) use from_file::HeaderDialog;
 use from_file::{FROM_FILE, FROM_FILE_HINT, FromFile};
 
 pub(super) const DEFINE_COLUMNS: Msg = Msg::Source("Define columns", "Định nghĩa cột");
@@ -30,6 +31,10 @@ const UNDO: Msg = Msg::Source("Undo column change", "Hoàn tác thay đổi cộ
 pub(super) const SAVED_WITH_STEPS: Msg = Msg::Source(
     "Each step saves the names of the columns it uses. No rows are kept.",
     "Mỗi bước lưu tên các cột mà nó dùng. Không giữ hàng dữ liệu.",
+);
+const FROM_STEPS: Msg = Msg::Source(
+    "These names come from the steps of this workflow, not from a file. The table can have more columns.",
+    "Các tên này lấy từ các bước của quy trình này, không phải từ tệp. Bảng có thể còn cột khác.",
 );
 const KEEP_ONE_COLUMN: Msg = Msg::Source(
     "Keep at least one column. No rows are kept.",
@@ -118,6 +123,8 @@ pub(super) struct SchemaColumns {
     from_file_focus: FocusHandle,
     from_file: FromFile,
     can_undo: bool,
+    /// Only the steps of the workflow told these columns when this opened.
+    recalled: bool,
     scroll: ScrollHandle,
     _bounds_watch: Subscription,
     error: Option<Msg>,
@@ -177,6 +184,7 @@ impl SchemaColumns {
             from_file_focus: focus(),
             from_file: FromFile::Idle,
             can_undo: seed.can_undo,
+            recalled: false,
             scroll: ScrollHandle::new(),
             _bounds_watch: bounds_watch,
             error: None,
@@ -327,7 +335,11 @@ impl Studio {
             .and_then(|draft| draft.document().variables().iter().find(|v| &v.id == table))
             .map(|variable| variable.name.clone());
         let Some(title) = title else { return };
+        let table = &table.clone();
+        self.recall_columns(table, None);
         let seed = self.begin_define_columns(table);
+        let recalled =
+            seed.as_ref().is_ok_and(|seed| !seed.columns.is_empty()) && self.only_recalled([table]);
         let header = self.header_of(table);
         let theme = self.theme();
         let locale = self.locale;
@@ -340,7 +352,8 @@ impl Studio {
                 return;
             }
         };
-        let editor = SchemaColumns::new(seed, header, title, theme, locale, window, cx);
+        let mut editor = SchemaColumns::new(seed, header, title, theme, locale, window, cx);
+        editor.recalled = recalled;
         form.selected = index;
         form.scroll.scroll_to_item(index);
         form.error = None;
@@ -381,6 +394,8 @@ impl Studio {
         }
         let form = self.variables.as_mut().expect("checked Variables");
         form.schema_columns = None;
+        self.forget_look();
+        let form = self.variables.as_mut().expect("checked Variables");
         let parent = form.schema_trigger.clone();
         let restore = if Rc::ptr_eq(&form.session, &self.document_session) {
             parent.clone()
@@ -456,7 +471,10 @@ impl Studio {
                 let result = match action {
                     SchemaAction::Apply => match editor.proposal(cx) {
                         Some(proposal) => self.apply_define_columns(&request, proposal, cx),
-                        None => return self.close_schema_columns(token, window, cx),
+                        None => {
+                            self.accept_define_columns(&request);
+                            return self.close_schema_columns(token, window, cx);
+                        }
                     },
                     SchemaAction::Undo if editor.can_undo && !editor.dirty(cx) => {
                         self.undo_define_columns(&request, cx)
@@ -761,6 +779,15 @@ impl Studio {
                 _ => button,
             }
         };
+        let notice = locale.label(if editor.has_unsaved_name(cx) {
+            LONG_NAME
+        } else if editor.recalled && !editor.dirty(cx) {
+            FROM_STEPS
+        } else if keep_one_column {
+            KEEP_ONE_COLUMN
+        } else {
+            SAVED_WITH_STEPS
+        });
         let dialog = div()
             .id("define-columns-dialog")
             .debug_selector(|| "define-columns-dialog".into())
@@ -790,16 +817,12 @@ impl Studio {
                     .flex_none()
                     .text_size(px(metrics::CAPTION))
                     .id("schema-metadata-notice")
+                    .role(Role::Note)
+                    .aria_label(notice)
                     .when(keep_one_column, |notice| {
                         notice.debug_selector(|| "schema-keep-one-column".into())
                     })
-                    .child(locale.label(if editor.has_unsaved_name(cx) {
-                        LONG_NAME
-                    } else if keep_one_column {
-                        KEEP_ONE_COLUMN
-                    } else {
-                        SAVED_WITH_STEPS
-                    })),
+                    .child(notice),
             )
             .child(
                 div()

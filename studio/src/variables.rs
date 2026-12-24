@@ -11,6 +11,7 @@ use std::{collections::HashSet, rc::Rc};
 
 #[path = "variables/schema_columns.rs"]
 mod schema_columns;
+pub(super) use schema_columns::HeaderDialog;
 use schema_columns::{DEFINE_COLUMNS, SAVED_WITH_STEPS, SchemaColumns};
 
 use super::{
