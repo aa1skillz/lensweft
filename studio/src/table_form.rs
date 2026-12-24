@@ -46,6 +46,8 @@ mod sort;
 mod tests;
 #[path = "table_form/view.rs"]
 mod view;
+#[path = "table_form/waiting.rs"]
+mod waiting;
 use filter::Filter;
 use group::Group;
 use join::Join;
@@ -532,6 +534,19 @@ impl Studio {
             form.problem = None;
             self.refresh_preview(cx);
             cx.notify();
+        }
+    }
+
+    /// Another name for the result. It changes no row, so rows that the user did
+    /// not wait for do not start again.
+    pub(super) fn table_form_named(&mut self, cx: &mut Context<Self>) {
+        let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
+        match form {
+            Some(form) if matches!(form.preview.state, preview::State::Stopped(_)) => {
+                form.problem = None;
+                cx.notify();
+            }
+            _ => self.table_form_changed(cx),
         }
     }
 

@@ -304,7 +304,11 @@ impl ValueField {
             Some(id) => Some(RuleValue::Variable(id)),
             None => Some(RuleValue::Literal(name.to_owned())),
         };
-        Self::new(field, "", label, cx)
+        let mut field = Self::new(field, "", label, cx);
+        field._watch = TextInput::observe_committed_changes(&field.input, cx, |studio, cx| {
+            studio.table_form_named(cx);
+        });
+        field
     }
 
     /// A name with nothing in the workflow to put in its place.

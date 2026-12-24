@@ -56,6 +56,7 @@ fn total(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> String {
             let why = match &form.preview.state {
                 preview::State::None(words) => words.to_string(),
                 preview::State::Working => "still working".into(),
+                preview::State::Stopped(_) => "stopped".into(),
                 preview::State::Files => "a file is asked for".into(),
                 preview::State::Waiting | preview::State::Shown => "nothing is said".into(),
             };
@@ -396,4 +397,86 @@ fn a_file_that_cannot_be_read_does_not_hold_apply(app: &mut TestAppContext) {
     browse(cx, &path);
     assert_eq!(presses::apply(&studio, cx), None);
     assert_eq!(body(&studio, cx).as_array().unwrap().len(), 1);
+}
+
+/// A file that takes long: what is read, a way to stop, and one to go on.
+#[gpui::test]
+fn a_long_look_can_be_stopped_and_started_again(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order,Amount\nA-1,1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    cx.simulate_accessibility_activation();
+    settle(cx);
+    let hold = |cx: &mut VisualTestContext, long: Duration| {
+        studio.update(cx, |s, _| {
+            let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
+            form.preview.hold = long;
+        });
+    };
+    let says = |cx: &mut VisualTestContext, text: &str| {
+        cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+    };
+    assert!(cx.debug_bounds("table-form-waits").is_none());
+    hold(cx, Duration::from_secs(20));
+    browse(cx, &path);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+    assert!(says(cx, "Reading orders.csv"));
+    assert!(!says(cx, "ends by itself"));
+    cx.executor().advance_clock(Duration::from_secs(9));
+    settle(cx);
+    assert!(says(
+        cx,
+        "Reading orders.csv. It ends by itself if it takes too long."
+    ));
+    click(cx, "table-form-rows-stop");
+    assert!(cx.debug_bounds("table-form-waits").is_none());
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
+    // The second half of a double click is not another press, and a new name
+    // for the table is no reason to read the file.
+    click(cx, "table-form-rows-stop");
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
+    let name = form(&studio, cx, |form, _| form.result[0].input.clone());
+    cx.update(|w, c| w.focus(&name.focus_handle(c), c));
+    cx.simulate_input("s");
+    // The work that ends now says nothing.
+    cx.executor().advance_clock(Duration::from_secs(20));
+    settle(cx);
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
+    // Stopped at once, before the work begins and while the old one goes on.
+    for ahead in [0, 300] {
+        click(cx, "table-form-rows-stop");
+        cx.executor()
+            .advance_clock(Duration::from_millis(400 + ahead));
+        settle(cx);
+        assert!(cx.debug_bounds("table-form-waits").is_some(), "{ahead}");
+        choose(&studio, cx, Open::Option(0), 1);
+        settle(cx);
+        click(cx, "table-form-rows-stop");
+        cx.executor().advance_clock(Duration::from_secs(60));
+        settle(cx);
+        assert!(cx.debug_bounds("table-form-stopped").is_some(), "{ahead}");
+        choose(&studio, cx, Open::Option(0), 0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+        click(cx, "table-form-rows-stop");
+        cx.executor().advance_clock(Duration::from_secs(60));
+        settle(cx);
+        assert!(cx.debug_bounds("table-form-stopped").is_some(), "{ahead}");
+    }
+    hold(cx, Duration::ZERO);
+    cx.simulate_keystrokes("enter");
+    wait(cx);
+    assert_eq!(first_row(&studio, cx), ["A-1", "1500"]);
+    assert!(cx.debug_bounds("table-form-stopped").is_none());
+    assert!(cx.debug_bounds("table-form-waits").is_none());
+    // The button is gone, and the rows have its keyboard.
+    cx.update(|w, c| {
+        let form = studio.read(c).table_form().unwrap();
+        let rows = form.preview.rows().unwrap().focus_handle(c);
+        assert!(rows.contains_focused(w, c));
+    });
 }
