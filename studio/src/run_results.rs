@@ -285,6 +285,11 @@ pub(super) fn refused_advice(failure: Failure, locale: Locale) -> Option<String>
     advice(NativeTerminal::Rejected(failure), locale)
 }
 
+/// What to do about a failure that a Try took over.
+pub(super) fn caught_advice(failure: Failure, locale: Locale) -> Option<String> {
+    advice(NativeTerminal::Failed(failure), locale)
+}
+
 fn advice(terminal: NativeTerminal, locale: Locale) -> Option<String> {
     if terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
         let words = label(
@@ -610,6 +615,11 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "The formula of this step gives a number or a date that is too large or too small. Check its values.",
             "Công thức của bước này cho ra số hoặc ngày quá lớn hoặc quá nhỏ. Hãy kiểm tra các giá trị trong đó.",
         ),
+        Failure::NotRepeatable => label(
+            locale,
+            "This step cannot be tried again by itself. Take it out of Try, or let Try run once.",
+            "Bước này không thể tự chạy lại. Hãy đưa bước ra khỏi Thử, hoặc để Thử chạy một lần.",
+        ),
         Failure::NoRow => label(
             locale,
             "No row of the table fits the rules of this step. Check the value it looks for, or let the step give another text when there is no such row.",
@@ -669,6 +679,30 @@ pub(super) fn excerpt(text: &str, cut: bool) -> String {
     shown
 }
 
+/// What a run says that did not do all of its work, beside how it ended.
+pub(super) const WENT_ON: (&str, &str) = ("went on after an error", "đã đi tiếp sau lỗi");
+
+/// What a Try did after a failure, without the step. A run that succeeded says
+/// so too: it did not do all of its work.
+pub(super) fn caught_outcome(
+    ended: NativeTerminal,
+    caught: &lensweft_runtime::runtime_v1::Caught,
+    locale: Locale,
+) -> &'static str {
+    let (en, vi) = if caught.gave_up > 0 {
+        (
+            "The run went on after an error",
+            "Lượt chạy đã đi tiếp sau lỗi",
+        )
+    } else if ended == NativeTerminal::Succeeded {
+        ("Worked after trying again", "Đã chạy được sau khi thử lại")
+    } else {
+        // It ended before the next attempt could show anything.
+        ("An attempt failed", "Có lần thử bị lỗi")
+    };
+    label(locale, en, vi)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -688,6 +722,7 @@ mod tests {
                     events: vec![],
                     log: Default::default(),
                     business_reason: None,
+                    caught: Vec::new(),
                     cells: Vec::new(),
                     tables: Vec::new(),
                     first_rows: Default::default(),

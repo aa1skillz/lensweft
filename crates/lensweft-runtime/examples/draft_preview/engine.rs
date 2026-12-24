@@ -46,7 +46,7 @@ fn index<'a>(
             }),
             // Even if the plan ever expands, this legacy index must not
             // register or traverse a typed condition as a Boolean toggle.
-            Node::IfV2 { .. } | Node::ForEach { .. } => {
+            Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } => {
                 return Err("action unsupported in simulation")
             }
         }

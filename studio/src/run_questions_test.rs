@@ -109,6 +109,9 @@ fn hold(cx: &mut VisualTestContext, key: &'static str) {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    if selector == "runtime-v1-submit" || selector.starts_with("run-file-") {
+        read_first(cx);
+    }
     let at = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector}"));
@@ -246,11 +249,13 @@ fn the_last_answers_come_back_for_the_same_workflow_only(app: &mut TestAppContex
             s.answer(at, answer, w, c);
         }
     });
+    read_first(cx);
     keys(cx, "ctrl-f5");
     assert_eq!(finish(&studio, cx), Terminal::Succeeded);
-    // The key that ends a run cannot start the next one.
+    // The key that ends a run cannot start the next one, and one that is held
+    // down comes again within a second.
     cx.executor()
-        .advance_clock(std::time::Duration::from_secs(1));
+        .advance_clock(std::time::Duration::from_secs(2));
     settle(cx);
     keys(cx, "ctrl-f5");
     assert_eq!(answers(&studio, cx), given);
@@ -364,6 +369,7 @@ fn a_key_that_is_held_answers_once_and_never_runs(app: &mut TestAppContext) {
             assert!(panel.active.is_none() && !panel.files.all_chosen());
         });
         // One long press on the file allows it and does not run.
+        read_first(cx);
         hold(cx, key);
         studio.read_with(cx, |s, _| {
             let panel = s.in_memory.as_ref().expect("the question");
@@ -383,6 +389,7 @@ fn a_key_that_is_held_answers_once_and_never_runs(app: &mut TestAppContext) {
     studio.update_in(cx, |s, w, c| s.answer(0, "2026-12-15", w, c));
     settle(cx);
     // Run with an answer missing goes to it and does not give it.
+    read_first(cx);
     cx.update(|w, c| {
         let launch = studio.read(c).in_memory.as_ref().unwrap().launch.clone();
         w.focus(&launch, c);
@@ -444,4 +451,26 @@ fn a_month_has_its_name_in_both_languages() {
     let day: Day = "2026-12-24".parse().unwrap();
     assert_eq!(month_words(day, Locale::En), "December 2026");
     assert_eq!(month_words(day, Locale::Vi), "Tháng 12 năm 2026");
+}
+
+/// The second of two quick presses on Run lands on "Use this file" or on Run in
+/// the dialog, and nobody has read yet what it asks.
+#[gpui::test]
+fn a_quick_second_press_answers_nothing(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("orders.csv");
+    std::fs::write(&path, "Order,Paid\n1,yes\n").unwrap();
+    open(&studio, cx, &file_wire(path.to_str().unwrap()));
+    cx.update(|w, c| w.focus(&studio.read(c).runtime_run_trigger.clone(), c));
+    let chosen = |s: &Studio, _: &App| {
+        let panel = s.in_memory.as_ref().expect("the question");
+        (panel.active.is_none(), panel.files.all_chosen())
+    };
+    hold(cx, "enter");
+    hold(cx, "enter");
+    assert_eq!(studio.read_with(cx, chosen), (true, false));
+    read_first(cx);
+    hold(cx, "enter");
+    assert_eq!(studio.read_with(cx, chosen), (true, true));
 }

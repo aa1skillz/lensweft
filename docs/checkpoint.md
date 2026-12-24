@@ -15,7 +15,7 @@ Only items present in this repository are listed. Each links to the document tha
 - **Catalog**: 152 action definitions, 10 structural controls and 439 directed fields, generated from the approved R3 archive. Definitions are metadata; `Availability::Unsupported` for every known action means the catalog grants nothing. See [Architecture](architecture/ARCHITECTURE.md).
 - **Action Factory**: a read-only projection (`catalog::action_factory::present`) with exact action/version/direction/key identity, consumed by the Studio binding form for Text Trim/Replace/Split/Sanitize filename, Date boundary and Data lookup. See [Action Factory](architecture/ACTION_FACTORY.md).
 - **Support disclosure**: for the Text Trim, Text Replace and Date boundary v1 forms Studio shows five separate axes (catalog, authoring, backend, simulation, run eligibility) as read-only text; none grants execution. Other forms do not yet show it. See [Studio UI](architecture/STUDIO_UI.md).
-- **Studio** (separate workspace, Rust 1.100.0): structural editing, typed variables, binding forms, draft preview (F5), inspection and CSV test step on Linux, EN/VI. See [studio/README.md](../studio/README.md).
+- **Studio** (separate workspace, Rust 1.100.0): structural editing, typed variables, binding forms, Check (F5) that lists what stops a run, inspection and CSV test step on Linux, EN/VI. See [studio/README.md](../studio/README.md).
 - **Reliability core** (root workspace, Rust 1.99.1): journal, queue, wait, runtime, reconciliation, editor, publication. G2 remains open.
 
 ## Runnable workflows increment (2026-12-23)

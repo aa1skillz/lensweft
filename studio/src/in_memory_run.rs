@@ -53,8 +53,8 @@ impl RunInput {
                 Ok(Value::Text(raw.into()))
             }
             Scalar::Text => Err(Msg::Source(
-                "Use at most 8192 UTF-8 bytes.",
-                "Nhập tối đa 8192 byte UTF-8.",
+                "This text is too long.",
+                "Đoạn chữ này quá dài.",
             )),
             Scalar::Boolean => raw
                 .parse()
@@ -62,8 +62,8 @@ impl RunInput {
                 .map_err(|_| Msg::Source("Choose Yes or No.", "Chọn Có hoặc Không.")),
             Scalar::Integer => raw.parse().map(Value::Integer).map_err(|_| {
                 Msg::Source(
-                    "Enter a signed 64-bit integer.",
-                    "Nhập số nguyên 64 bit có dấu.",
+                    "Enter a whole number, like 25.",
+                    "Nhập số nguyên, ví dụ 25.",
                 )
             }),
             Scalar::Date => lensweft_editor::Date::from_wire(raw)
@@ -89,6 +89,9 @@ pub(super) struct Panel {
     files: files::Files,
     validate_inputs: bool,
     unsupported_inputs: bool,
+    /// When it opened. The second of two quick presses on Run was not for what
+    /// it asks: nobody has read that yet.
+    opened: Instant,
     #[cfg(test)]
     hold_terminal_delivery: Rc<std::cell::Cell<bool>>,
     #[cfg(test)]
@@ -204,6 +207,10 @@ impl ExecutionStatus {
 }
 
 impl Panel {
+    fn just_opened(&self, c: &App) -> bool {
+        second_press(self.opened, c)
+    }
+
     /// What can take the keyboard here when its control went away.
     pub(super) fn key_stops(&self) -> [&FocusHandle; 3] {
         [&self.launch, &self.back, &self.close]
@@ -278,6 +285,8 @@ struct Active {
     /// The setup asked for nothing, so Run again starts at once.
     direct: bool,
     requested_stop: bool,
+    /// When Stop was pressed. "Close without a result" comes in its place.
+    stopped_at: Option<Instant>,
     disconnected: bool,
     started: Instant,
 }
@@ -287,6 +296,8 @@ struct Active {
 pub(super) enum RunningMark {
     Now,
     Done,
+    /// It failed inside a Try, which goes on another way.
+    Failed,
 }
 
 impl RunningMark {
@@ -294,6 +305,7 @@ impl RunningMark {
         locale.label(match self {
             Self::Now => Msg::Source("Running", "Đang chạy"),
             Self::Done => Msg::Source("Completed", "Đã xong"),
+            Self::Failed => progress::FAILED,
         })
     }
 
@@ -301,8 +313,27 @@ impl RunningMark {
         match self {
             Self::Now => (Icon::Start, theme.accent),
             Self::Done => (Icon::Check, theme.success),
+            Self::Failed => (Icon::Warning, theme.warning),
         }
     }
+}
+
+/// Whether a press now can still belong to the one at `first`.
+fn second_press(first: Instant, c: &App) -> bool {
+    c.background_executor().now().duration_since(first) < SECOND_PRESS
+}
+
+/// As long as two quick presses of one key take.
+const SECOND_PRESS: Duration = Duration::from_millis(500);
+
+/// The longest that Windows waits before it repeats a key is a second.
+const KEY_REPEATS: Duration = Duration::from_millis(1100);
+
+/// The last time that Ctrl+F5 came. Letting it go forgets this.
+#[derive(Clone, Copy)]
+pub(super) struct RunPress {
+    at: Instant,
+    refused: bool,
 }
 
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
@@ -432,22 +463,25 @@ impl Studio {
             .child(label)
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(c.listener(move |s, event: &gpui::ClickEvent, w, c| {
-                // The second half of a double click on Run lands here.
-                if event.click_count() < 2 {
+                // The second half of a double click on Run lands here, and a key
+                // clicks once more when it is let go.
+                if event.click_count() < 2 && !(event.is_keyboard() && s.run_just_began(c)) {
                     s.invoke_toolbar_stop(identity, w, c);
                 }
             }))
             .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
-                if !event.is_held
-                    && ((event.keystroke.modifiers == Modifiers::default()
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space"))
-                        || (event.keystroke.modifiers == Modifiers::shift()
-                            && event.keystroke.key == "f5"))
-                {
-                    s.invoke_toolbar_stop(identity, w, c);
-                    w.prevent_default();
-                    c.stop_propagation();
+                let (key, held) = (&event.keystroke, event.is_held);
+                let stop = key.modifiers == Modifiers::shift() && key.key == "f5";
+                let press =
+                    key.modifiers == Modifiers::default() && matches!(&*key.key, "enter" | "space");
+                if held || !(stop || press) {
+                    return;
                 }
+                if stop || !s.run_just_began(c) {
+                    s.invoke_toolbar_stop(identity, w, c);
+                }
+                w.prevent_default();
+                c.stop_propagation();
             }))
             .into_any_element(),
         )
@@ -469,7 +503,10 @@ impl Studio {
         match active.progress.stage(node)? {
             progress::Stage::Now => Some(RunningMark::Now),
             progress::Stage::Done => Some(RunningMark::Done),
-            progress::Stage::Waiting | progress::Stage::NotNeeded => None,
+            progress::Stage::Failed => Some(RunningMark::Failed),
+            progress::Stage::Waiting | progress::Stage::NotNeeded | progress::Stage::Unknown => {
+                None
+            }
         }
     }
 
@@ -605,6 +642,7 @@ impl Studio {
             files,
             validate_inputs: false,
             unsupported_inputs,
+            opened: c.background_executor().now(),
             #[cfg(test)]
             hold_terminal_delivery: Rc::new(std::cell::Cell::new(false)),
             #[cfg(test)]
@@ -617,6 +655,32 @@ impl Studio {
         c.notify();
     }
 
+    /// Ctrl+F5. While it is held down it comes again and again, and that is one
+    /// run: from the first repeat, which can be a second away, to the last.
+    pub(super) fn run_key(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let now = c.background_executor().now();
+        let repeats = self.run_key.is_some_and(|last| {
+            let ran = last.refused || self.run_ended().is_some_and(|ended| ended >= last.at);
+            ran && now.duration_since(last.at) < KEY_REPEATS
+        });
+        let refused = repeats || self.stop_was_just_here(c);
+        self.run_key = Some(RunPress { at: now, refused });
+        if !refused && self.leave_inline(w, c) {
+            self.run_in_memory(None, w, c);
+        }
+    }
+
+    pub(super) fn run_key_up(
+        &mut self,
+        event: &gpui::KeyUpEvent,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "f5" {
+            self.run_key = None;
+        }
+    }
+
     /// The user's Run: a workflow that asks for nothing starts at once. Any
     /// Input, file or finding keeps the setup open, so a grant is never implied.
     pub(super) fn run_in_memory(
@@ -625,7 +689,9 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if self.in_memory.is_some() {
+        // Every way in waits after a run, or the second half of a double press
+        // would run a short workflow twice and lose its first results.
+        if self.in_memory.is_some() || self.stop_was_just_here(c) {
             return;
         }
         self.open_in_memory(view_pin, w, c);
@@ -675,6 +741,7 @@ impl Studio {
                     && &panel.launch == painted
                     && panel.active.is_none()
                     && !panel.unsupported_inputs
+                    && !panel.just_opened(c)
             });
         if valid {
             self.start_in_memory(w, c);
@@ -827,7 +894,7 @@ impl Studio {
         panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
-        self.own_runs.begin(entry.workflow());
+        self.own_runs.begin(entry.started(), entry.workflow());
         panel.active = Some(Active {
             visit,
             receipt: receipt.clone(),
@@ -849,6 +916,7 @@ impl Studio {
             entry: entry.listed(self.run_log.as_ref()),
             direct,
             requested_stop: false,
+            stopped_at: None,
             disconnected: false,
             started: c.background_executor().now(),
         });
@@ -1042,6 +1110,13 @@ impl Studio {
         keep_polling
     }
 
+    /// The second of two quick presses on Run lands on Stop, which has taken its
+    /// place. It was meant for Run.
+    fn run_just_began(&self, c: &App) -> bool {
+        let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
+        active.is_some_and(|active| second_press(active.started, c))
+    }
+
     fn stop_in_memory(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(mut panel) = self.in_memory.take() else {
             return;
@@ -1052,6 +1127,7 @@ impl Studio {
                 .request_stop(self, &active.receipt, active.identity.run)
         {
             active.requested_stop = true;
+            active.stopped_at = Some(c.background_executor().now());
             active.sent_inputs.clear();
             // The way out shows from now on.
             active.progress.shown = true;
@@ -1087,6 +1163,7 @@ mod tests {
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
     include!("loop_run_test.rs");
+    include!("try_run_test.rs");
     include!("review2_run_test.rs");
     include!("review3_run_test.rs");
     include!("review7_run_test.rs");
@@ -1101,6 +1178,7 @@ mod tests {
     /// workflow asks for nothing. Tests set the hooks of a run in it.
     fn open_run_setup(studio: &Entity<Studio>, test: &mut VisualTestContext) {
         studio.update_in(test, |s, w, c| s.open_in_memory(None, w, c));
+        questions::read_first(test);
     }
 
     /// Until the report of the run is on screen.
@@ -1218,6 +1296,7 @@ mod tests {
             });
             hold.set(true);
             limit.set(0);
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             draw(test);
@@ -1775,6 +1854,7 @@ mod tests {
                         test.simulate_resize(size(px(width), px(height)));
                         draw(test);
                         let dialog = test.debug_bounds("runtime-v1-dialog").unwrap();
+                        questions::read_first(test);
                         let submit = test.debug_bounds("runtime-v1-submit").unwrap();
                         let bar = test.debug_bounds("studio-document-titlebar").unwrap();
                         let at = format!("{width}x{height}");
@@ -1798,6 +1878,7 @@ mod tests {
                     limit.set(1);
                     assert!(test.debug_bounds("r4-run-node-mark-trim_order").is_none());
                 }
+                questions::read_first(test);
                 let submit = test.debug_bounds("runtime-v1-submit").unwrap();
                 test.simulate_click(submit.center(), Modifiers::default());
                 if marks {
@@ -1937,6 +2018,8 @@ mod tests {
                         test.update(|w, c| {
                             assert!(studio.read(c).runtime_run_trigger.is_focused(w))
                         });
+                        // Later than a second press that was meant for Run.
+                        test.executor().advance_clock(SECOND_PRESS);
                         test.simulate_keystrokes("enter");
                     }
                 } else {
@@ -2006,6 +2089,7 @@ mod tests {
                     });
                 }
             }
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             finish_run(test);
@@ -2153,6 +2237,7 @@ mod tests {
                 s.invoke_in_memory_back(&old_back, w, c);
                 assert!(s.in_memory.as_ref().is_some_and(|p| p.active.is_none()));
             });
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             finish_run(test);
@@ -2198,6 +2283,7 @@ mod tests {
                 s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
             });
             hold.set(true);
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             draw(test);
@@ -2330,6 +2416,7 @@ mod tests {
                 .debug_bounds("runtime-v1-dialog")
                 .expect("the questions before the run");
             let setup_reading = test.debug_bounds("runtime-v1-setup-aperture").unwrap();
+            questions::read_first(test);
             let launch_control = test.debug_bounds("runtime-v1-submit").unwrap();
             assert!(
                 setup_reading.bottom() <= launch_control.top()
@@ -2365,6 +2452,7 @@ mod tests {
             draw(test);
             let compact_dialog = test.debug_bounds("runtime-v1-dialog").unwrap();
             let compact_reading = test.debug_bounds("runtime-v1-setup-aperture").unwrap();
+            questions::read_first(test);
             let compact_launch = test.debug_bounds("runtime-v1-submit").unwrap();
             assert!(
                 compact_reading.size.height > px(0.)
@@ -2394,6 +2482,7 @@ mod tests {
                 item.origin += p.setup_scroll.offset();
                 assert!(item.intersects(&p.setup_scroll.bounds()));
             });
+            questions::read_first(test);
             let submit = test.debug_bounds("runtime-v1-submit").unwrap();
             test.simulate_click(submit.center(), Modifiers::default());
             for _ in 0..10 {

@@ -59,6 +59,9 @@ fn open_setup(
 
 #[cfg(test)]
 fn click_on(test: &mut VisualTestContext, selector: &'static str) {
+    if selector == "runtime-v1-submit" {
+        questions::read_first(test);
+    }
     let at = test
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
@@ -247,6 +250,113 @@ fn a_round_of_a_loop_begins_with_none_of_its_steps_done(app: &mut TestAppContext
     );
 }
 
+/// A Try begins its steps again with every attempt, and says which way it went.
+#[gpui::test]
+fn a_try_shows_what_failed_and_what_took_its_place(app: &mut TestAppContext) {
+    use progress::{Progress, Stage};
+    let id = |id: &str| Id::new(id).unwrap();
+    let draft = try_run_draft("a");
+    let mut progress = app.update(|c| Progress::new(&draft, Locale::En, c));
+    let mut ordinal = 0;
+    let mut say = |progress: &mut Progress, node: &str, phase| {
+        progress.observe(runtime_v1::StepUpdate {
+            workflow_id: id("try_run"),
+            revision: 0,
+            generation: 1,
+            ordinal,
+            event: runtime_v1::Event {
+                node: id(node),
+                phase,
+            },
+        });
+        ordinal += 1;
+    };
+    let stages =
+        |progress: &Progress| ["tried", "risky", "instead"].map(|n| progress.stage(&id(n)).unwrap());
+    use Stage::{Done, Failed, NotNeeded, Now, Waiting};
+    let (first, second) = (
+        Phase::Attempt { number: 1, total: 2 },
+        Phase::Attempt { number: 2, total: 2 },
+    );
+    say(&mut progress, "each", Phase::Started);
+    say(&mut progress, "each", Phase::Iteration { number: 1, total: 2 });
+    say(&mut progress, "tried", first);
+    say(&mut progress, "risky", Phase::Started);
+    assert_eq!(stages(&progress), [Now, Now, Waiting]);
+    say(&mut progress, "tried", second);
+    assert_eq!(stages(&progress), [Now, Waiting, Waiting]);
+    say(&mut progress, "risky", Phase::Started);
+    say(&mut progress, "tried", Phase::Selected(lensweft_editor::Branch::Catch));
+    assert_eq!(stages(&progress), [Now, Failed, Waiting]);
+    say(&mut progress, "instead", Phase::Started);
+    say(&mut progress, "instead", Phase::Completed);
+    say(&mut progress, "tried", Phase::Completed);
+    assert_eq!(stages(&progress), [Done, Failed, Done]);
+    // The next item begins with a clean list, and this time nothing fails.
+    say(&mut progress, "each", Phase::Iteration { number: 2, total: 2 });
+    assert_eq!(stages(&progress), [Waiting; 3]);
+    say(&mut progress, "tried", first);
+    say(&mut progress, "risky", Phase::Started);
+    say(&mut progress, "risky", Phase::Completed);
+    say(&mut progress, "tried", Phase::Completed);
+    assert_eq!(stages(&progress), [Done, Done, NotNeeded]);
+}
+
+/// Each control takes the place of the one that was pressed, so the second of
+/// two quick presses does nothing.
+#[gpui::test]
+fn a_second_press_of_a_key_never_lands_on_what_came_in_its_place(app: &mut TestAppContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let draft = trims(3, Input::Text("a".into()));
+    let (studio, test) = open_setup(app, draft, Locale::En, OBSERVER_SIZES[0].1);
+    let hold = studio.read_with(test, |s, _| {
+        let panel = s.in_memory.as_ref().unwrap();
+        panel.hold_terminal_delivery.clone()
+    });
+    hold.set(true);
+    let press = |test: &mut VisualTestContext| {
+        let keystroke = gpui::Keystroke::parse("enter").unwrap();
+        test.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        test.simulate_event(gpui::KeyUpEvent { keystroke });
+        test.run_until_parked();
+        test.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+        });
+    };
+    let state = |s: &Studio, _: &App| {
+        let active = s.in_memory.as_ref()?.active.as_ref()?;
+        Some(active.requested_stop)
+    };
+    let wait = |test: &mut VisualTestContext| {
+        test.executor().advance_clock(Duration::from_millis(600));
+        test.run_until_parked();
+    };
+    click_on(test, "runtime-v1-submit");
+    test.update(|w, c| {
+        let stop = studio.read(c).runtime_run_trigger.clone();
+        w.focus(&stop, c);
+    });
+    press(test);
+    assert_eq!(studio.read_with(test, state), Some(false), "it was for Run");
+    wait(test);
+    press(test);
+    assert_eq!(studio.read_with(test, state), Some(true));
+    press(test);
+    assert_eq!(studio.read_with(test, state), Some(true), "it was for Stop");
+    wait(test);
+    press(test);
+    assert_eq!(studio.read_with(test, state), None, "the way out");
+}
+
 /// The worker is gone without a report. The way out has the keyboard, and Tab
 /// finds nothing that does nothing.
 #[gpui::test]
@@ -275,6 +385,9 @@ fn a_lost_run_can_be_closed_and_nothing_else(app: &mut TestAppContext) {
         test.run_until_parked();
         assert!(test.debug_bounds("run-progress").is_some());
         assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
+        // Nobody knows what became of the step that ran last.
+        let shown = test.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(!shown.contains(progress::Stage::Now.label(locale)), "{shown}");
         let on_close = |test: &mut VisualTestContext| {
             test.update(|w, c| {
                 let panel = studio.read(c).in_memory.as_ref().unwrap();
@@ -320,7 +433,8 @@ fn a_held_key_on_stop_does_not_leave_the_run(app: &mut TestAppContext) {
         });
         hold.set(true);
         click_on(test, "runtime-v1-submit");
-        test.executor().advance_clock(Duration::from_millis(300));
+        // A press right after Run is still the one for Run.
+        test.executor().advance_clock(Duration::from_millis(600));
         test.run_until_parked();
         let press = |test: &mut VisualTestContext, is_held| {
             test.simulate_event(KeyDownEvent {
@@ -393,6 +507,11 @@ fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppCont
             studio.read_with(test, state),
             (ExecutionStatus::Running, Some(0))
         );
+        // Stop has its key from the list of steps too.
+        test.update(|w, c| {
+            let list = studio.read(c).progress_list_focus();
+            w.focus(&list, c);
+        });
         test.simulate_keystrokes("shift-f5");
         test.run_until_parked();
         assert_eq!(
@@ -476,6 +595,8 @@ fn a_late_worker_never_publishes_into_a_newer_visit(app: &mut TestAppContext) {
         test.simulate_keystrokes("escape");
         test.run_until_parked();
         assert!(studio.read_with(test, |s, _| s.in_memory.is_none()));
+        // Run has taken the place of the way out, so it waits for a moment.
+        test.executor().advance_clock(Duration::from_millis(700));
         test.simulate_keystrokes("ctrl-f5");
         test.run_until_parked();
         let hold = studio.read_with(test, |s, _| {

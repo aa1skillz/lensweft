@@ -37,28 +37,16 @@ pub(super) fn uses(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
     let mut pending: Vec<&Node> = document.body().iter().rev().collect();
     while let Some(node) = pending.pop() {
         match node {
-            Node::If {
-                then_body,
-                else_body,
-                ..
-            } => pending.extend(then_body.iter().chain(else_body).rev()),
-            Node::ForEach { items, body, .. } => {
+            Node::ForEach { items, .. } => {
                 uses.entry(items).or_default().readers.push(node);
                 for local in node.loop_locals() {
                     uses.entry(local).or_default().writers.push(node);
                 }
-                pending.extend(body.iter().rev());
             }
-            Node::IfV2 {
-                condition,
-                then_body,
-                else_body,
-                ..
-            } => {
+            Node::IfV2 { condition, .. } => {
                 for id in condition.variables().into_iter().collect::<HashSet<_>>() {
                     uses.entry(id).or_default().readers.push(node);
                 }
-                pending.extend(then_body.iter().chain(else_body).rev());
             }
             Node::Action {
                 action: Action::Catalog(action),
@@ -85,8 +73,10 @@ pub(super) fn uses(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
                     uses.entry(id).or_default().writers.push(node);
                 }
             }
-            Node::Action { .. } => {}
+            _ => {}
         }
+        let inside: Vec<_> = node.arms().map(|(_, nodes)| nodes).collect();
+        pending.extend(inside.into_iter().rev().flat_map(|nodes| nodes.iter().rev()));
     }
     uses
 }

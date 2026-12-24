@@ -400,6 +400,7 @@ impl Studio {
             .font_family(adaptive::FAMILY)
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
+            .capture_key_up(c.listener(Self::run_key_up))
             .capture_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
                 s.question_key(&stops, event, w, c);
             }))
@@ -895,6 +896,13 @@ impl Studio {
                 ),
         )
     }
+}
+
+/// A person reads what the dialog asks before pressing anything in it.
+#[cfg(test)]
+pub(super) fn read_first(cx: &mut gpui::VisualTestContext) {
+    cx.executor().advance_clock(super::SECOND_PRESS);
+    cx.run_until_parked();
 }
 
 #[cfg(all(test, target_os = "linux", debug_assertions))]

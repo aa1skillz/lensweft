@@ -71,6 +71,7 @@ fn error(failure: Failure) -> Error {
         | Failure::NoDate
         | Failure::NoPerson
         | Failure::OutOfRange
+        | Failure::NotRepeatable
         | Failure::NoRow
         | Failure::SeveralRows
         | Failure::BusinessException
@@ -149,7 +150,12 @@ fn rows(draft: &Draft, report: &RunReport) -> (Option<u64>, Option<u64>) {
         let table = report.tables.iter().find(|table| &table.node == node)?;
         u64::try_from(table.rows).ok()
     };
-    let read: Vec<_> = made.iter().filter(|(_, step)| step.reads).collect();
+    // A step in a Try can have completed in more than one attempt.
+    let mut seen = HashSet::new();
+    let read: Vec<_> = made
+        .iter()
+        .filter(|(node, step)| step.reads && seen.insert(*node))
+        .collect();
     let known = |(node, step): &&(&Id, &TableStep)| (!step.repeated).then(|| count(node))?;
     let all = read.iter().map(&known).sum::<Option<u64>>();
     (
@@ -172,6 +178,10 @@ impl Entry {
 
     pub(super) fn workflow(&self) -> &str {
         &self.workflow
+    }
+
+    pub(super) fn started(&self) -> SystemTime {
+        self.started
     }
 
     /// The run begins. Before that nothing goes into the list.

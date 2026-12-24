@@ -675,6 +675,18 @@ fn context(location: &Location, locale: Locale) -> String {
         }
         Branch::Then => locale.label(Msg::DraftThen),
         Branch::Else => locale.label(Msg::DraftElse),
+        Branch::Try | Branch::Catch => {
+            return format!(
+                "{status} · {} {} / {}",
+                locale.label(Msg::Source("Try", "Thử")),
+                step.parent.as_str(),
+                locale.label(if step.branch == Branch::Try {
+                    crate::model::TRY_ARM
+                } else {
+                    crate::model::CATCH_ARM
+                })
+            );
+        }
     };
     format!("{status} · If {} / {arm}", step.parent.as_str())
 }

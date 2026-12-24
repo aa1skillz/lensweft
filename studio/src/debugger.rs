@@ -924,8 +924,8 @@ impl Panel {
             Pick::DesignerLocation => &self.designer_location_button,
             Pick::FilterDesigner => &self.designer_filter_button,
             Pick::BackDesignerSearch => &self.designer_back_button,
-            Pick::Arm(Branch::Then | Branch::Body) => &self.then_child,
-            Pick::Arm(Branch::Else) => &self.else_child,
+            Pick::Arm(Branch::Then | Branch::Body | Branch::Try) => &self.then_child,
+            Pick::Arm(Branch::Else | Branch::Catch) => &self.else_child,
             Pick::ParentInList => &self.parent_in_list,
             Pick::Evidence => &self.evidence,
             Pick::Mark => &self.mark,
@@ -1021,7 +1021,13 @@ impl Panel {
             if self.controlling_if().is_some() {
                 choices.push(Pick::ShowCondition);
             }
-            for arm in [Branch::Body, Branch::Then, Branch::Else] {
+            for arm in [
+                Branch::Body,
+                Branch::Then,
+                Branch::Else,
+                Branch::Try,
+                Branch::Catch,
+            ] {
                 if self.arm_child(arm).is_some() {
                     choices.push(Pick::Arm(arm));
                 }
@@ -3343,6 +3349,14 @@ impl Studio {
                                                             "debugger-location-if-else",
                                                             Msg::ElseBranch,
                                                         ),
+                                                        Branch::Try => (
+                                                            "debugger-location-try",
+                                                            crate::model::TRY_ARM,
+                                                        ),
+                                                        Branch::Catch => (
+                                                            "debugger-location-catch",
+                                                            crate::model::CATCH_ARM,
+                                                        ),
                                                     };
                                                     let mut text = format!(
                                                         "{} · {}: {count}",
@@ -3447,6 +3461,8 @@ impl Studio {
                                             Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
                                             Branch::Then => Msg::ThenBranch,
                                             Branch::Else => Msg::ElseBranch,
+                                            Branch::Try => crate::model::TRY_ARM,
+                                            Branch::Catch => crate::model::CATCH_ARM,
                                         });
                                         let text = format!(
                                             "{} · {} · {arm}",
@@ -3591,6 +3607,8 @@ impl Studio {
                     Branch::Body => Msg::Source("Loop body", "Thân vòng lặp"),
                     Branch::Then => Msg::ThenBranch,
                     Branch::Else => Msg::ElseBranch,
+                    Branch::Try => crate::model::TRY_ARM,
+                    Branch::Catch => crate::model::CATCH_ARM,
                 });
                 format!("{id} · {arm}", id = id.as_str())
             } else {
@@ -3720,6 +3738,10 @@ impl Studio {
                 ),
                 Pick::Arm(Branch::Then) => ("debugger-then-child", label(Msg::ThenBranch)),
                 Pick::Arm(Branch::Else) => ("debugger-else-child", label(Msg::ElseBranch)),
+                Pick::Arm(Branch::Try) => ("debugger-try-child", label(crate::model::TRY_ARM)),
+                Pick::Arm(Branch::Catch) => {
+                    ("debugger-catch-child", label(crate::model::CATCH_ARM))
+                }
                 Pick::ParentInList => (
                     "debugger-parent-in-list",
                     label(if panel.in_loop() {

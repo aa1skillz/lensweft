@@ -268,6 +268,11 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
     assert!(cx.debug_bounds("run-list-row-0").is_some());
     assert!(cx.debug_bounds("run-list-row-1").is_none());
     assert!(says(cx, "Today") && says(cx, "Succeeded"));
+    // A new workflow in another window, with the same first name, runs now.
+    let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+    log.record(run(FLOW, Duration::ZERO, End::Finished));
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-row-1").is_none());
     studio.update(cx, |s, _| {
         let file = kept.path().join("Orders of May.lwflow");
         s.document.editable_mut().unwrap().save_as(&file).unwrap();
@@ -278,6 +283,98 @@ fn a_new_workflow_has_only_its_own_runs_also_after_it_is_saved(app: &mut TestApp
         cx.debug_bounds("run-list-row-0").is_some(),
         "its first run stays"
     );
+}
+
+/// Another window keeps the file busy, so the writing thread cannot save.
+#[gpui::test]
+fn what_is_not_saved_yet_says_so_and_nothing_old_comes_back(app: &mut TestAppContext) {
+    let (studio, kept, cx) = listed(app, (1440., 900.), vec![run(FLOW, HOUR, End::Finished)]);
+    open(&studio, cx);
+    let hold = || {
+        let lock = std::fs::File::open(kept.path().join("run-log.lock")).unwrap();
+        lock.lock().unwrap();
+        lock
+    };
+    let look_soon = |cx: &mut VisualTestContext| {
+        for _ in 0..5 {
+            cx.executor().advance_clock(FIRST_LOOK);
+            settle(cx);
+        }
+    };
+    let answered = |cx: &mut VisualTestContext| {
+        let log = studio.read_with(cx, |s, _| s.run_log.clone().unwrap());
+        for _ in 0..200 {
+            if log.is_current() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(log.is_current());
+        cx.executor().advance_clock(LOOK_AGAIN);
+        settle(cx);
+    };
+    let other = hold();
+    press(cx, "run-list-keep");
+    look_soon(cx);
+    let shown = |s: &Studio, _: &App| s.run_list.as_ref().unwrap().recording;
+    assert_eq!(studio.read_with(cx, shown), Some(false));
+    answered(cx);
+    assert_eq!(studio.read_with(cx, shown), Some(false));
+    assert!(says(cx, "The list is not turned off yet."));
+    drop(other);
+    look(&studio, cx);
+    assert!(!says(cx, "not turned off yet"));
+    let other = hold();
+    press(cx, "run-list-clear");
+    press(cx, "run-list-remove");
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+    look_soon(cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_none(), "it comes back");
+    answered(cx);
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+    assert!(says(cx, "The list is not removed yet."));
+    drop(other);
+    look(&studio, cx);
+    assert!(cx.debug_bounds("run-list-trouble").is_none());
+    assert!(cx.debug_bounds("run-list-row-0").is_none());
+}
+
+#[gpui::test]
+fn a_key_that_is_held_down_asks_once(app: &mut TestAppContext) {
+    let (studio, _kept, cx) = listed(app, (1440., 900.), vec![run(FLOW, HOUR, End::Finished)]);
+    open(&studio, cx);
+    let press_key = |key: &'static str, cx: &mut VisualTestContext| {
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        for at in 0..4 {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: at > 0,
+                prefer_character_input: false,
+            });
+            settle(cx);
+        }
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+    };
+    let state = |s: &Studio, _: &App| {
+        let list = s.run_list.as_ref().unwrap();
+        (list.recording, list.clearing, list.runs.len())
+    };
+    for key in ["enter", "space"] {
+        studio.update_in(cx, |s, w, c| {
+            w.focus(&s.run_list.as_ref().unwrap().focus.keep, c);
+        });
+        let before = studio.read_with(cx, state).0.unwrap();
+        press_key(key, cx);
+        assert_eq!(studio.read_with(cx, state).0, Some(!before), "{key}");
+    }
+    studio.update_in(cx, |s, w, c| {
+        w.focus(&s.run_list.as_ref().unwrap().focus.clear, c);
+    });
+    press_key("enter", cx);
+    assert_eq!(studio.read_with(cx, state), (Some(true), true, 1));
+    press_key("enter", cx);
+    assert_eq!(studio.read_with(cx, state), (Some(true), false, 1), "kept");
 }
 
 #[gpui::test]

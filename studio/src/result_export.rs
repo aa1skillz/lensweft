@@ -290,6 +290,19 @@ fn copy_text(table: &DataTable) -> io::Result<(String, usize)> {
     ))
 }
 
+/// A value that is not a table, within the same limits. It cannot be saved as
+/// CSV, so the words do not offer that.
+pub(super) fn copy_value(text: String) -> Result<String, Msg> {
+    match ClipboardBytes::default().write(text.as_bytes()) {
+        Ok(_) => Ok(text),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(Msg::Source(
+            "This value has a sign that cannot be copied.",
+            "Giá trị này có ký tự không sao chép được.",
+        )),
+        Err(_) => Err(Msg::Source("Too large to copy.", "Quá lớn để sao chép.")),
+    }
+}
+
 fn formula_notice(locale: Locale, count: usize) -> String {
     if count == 0 {
         return String::new();

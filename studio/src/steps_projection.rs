@@ -72,6 +72,8 @@ impl Row<'_> {
                     Branch::Body => "body",
                     Branch::Then => "then",
                     Branch::Else => "else",
+                    Branch::Try => "try",
+                    Branch::Catch => "catch",
                 };
                 format!("steps-row-branch-{}-{arm}", step.parent.as_str())
             }

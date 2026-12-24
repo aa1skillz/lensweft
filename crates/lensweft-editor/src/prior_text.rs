@@ -770,6 +770,7 @@ fn action_has_read(document: &WorkflowDocument, action: &Action) -> bool {
 pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
     all_nodes(document.body()).any(|node| match node {
         Node::ForEach { .. }
+        | Node::Try { .. }
         | Node::IfV2 {
             condition: IfV2Condition::Rules(_),
             ..
@@ -782,6 +783,7 @@ pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
 pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) -> bool {
     match command {
         Command::InsertForEach { .. }
+        | Command::InsertTry { .. }
         | Command::InsertIfV2 {
             condition: IfV2Condition::Rules(_),
             ..
@@ -982,6 +984,14 @@ fn facts_after<'a>(
             let mut inside = available.clone();
             facts_after(document, body, &mut inside, depth + 1)?;
             available.retain(|id| inside.contains(id));
+        } else if let Node::Try {
+            body, catch_body, ..
+        } = node
+        {
+            let mut caught = available.clone();
+            facts_after(document, body, available, depth + 1)?;
+            facts_after(document, catch_body, &mut caught, depth + 1)?;
+            available.retain(|id| caught.contains(id));
         } else if let Some((then_body, else_body)) = node.if_branches() {
             let mut other = available.clone();
             facts_after(document, then_body, available, depth + 1)?;
@@ -1117,6 +1127,27 @@ fn validate_sequence<'a>(
                 // The body may execute zero times. Retain only facts also
                 // true on the empty path, including revocation by a writer.
                 available.retain(|id| inside.contains(id));
+            }
+            Node::Try {
+                id,
+                body,
+                catch_body,
+                ..
+            } => {
+                if depth >= crate::MAX_CONTROL_DEPTH {
+                    return Err(EditError::InvalidScope);
+                }
+                // The catch begins with what was there before the body: a run
+                // takes back what a failed attempt made.
+                let mut caught = available.clone();
+                for (branch, nodes, facts) in [
+                    (Branch::Try, body, &mut *available),
+                    (Branch::Catch, catch_body, &mut caught),
+                ] {
+                    let location = Sequence::Branch { parent: id, branch };
+                    validate_sequence(document, nodes, facts, location, depth + 1, observe)?;
+                }
+                available.retain(|id| caught.contains(id));
             }
             Node::If {
                 id,

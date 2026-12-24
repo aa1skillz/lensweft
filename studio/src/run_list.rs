@@ -3,7 +3,7 @@
 //! what it may hold, is `run_log.rs`.
 use super::results::{Page, row_words, took_words};
 use super::*;
-use crate::run_log::{self, End, Error, Problem, Run};
+use crate::run_log::{self, End, Error, Problem, Run, Unsaved};
 use crate::ui::parts::{Button, Density, Parts};
 use gpui::{Modifiers, ScrollHandle, UniformListScrollHandle, uniform_list};
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
@@ -25,33 +25,25 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// The writing thread has read the file by then, or it is slow.
 const FIRST_LOOK: Duration = Duration::from_millis(50);
 
-/// The runs since this workflow was opened. A new one is saved under another
-/// name after its first runs, and the list only has names.
-pub(super) struct OwnRuns {
-    since: SystemTime,
-    names: Vec<String>,
-}
-
-impl Default for OwnRuns {
-    fn default() -> Self {
-        Self {
-            since: SystemTime::now(),
-            names: Vec::new(),
-        }
-    }
-}
+/// The runs of this window since this workflow was opened, by their start. A new
+/// workflow is saved under another name after its first runs, and the list only
+/// has names.
+#[derive(Default)]
+pub(super) struct OwnRuns(Vec<(SystemTime, String)>);
 
 impl OwnRuns {
-    /// A run begins under this name.
-    pub(super) fn begin(&mut self, workflow: &str) {
-        let name = run_log::name_of(workflow);
-        if !self.names.contains(&name) {
-            self.names.push(name);
-        }
+    /// A run that began then goes into the list under this name.
+    pub(super) fn begin(&mut self, started: SystemTime, workflow: &str) {
+        self.0.push(run_log::key_of(started, workflow));
+        let extra = self.0.len().saturating_sub(run_log::MAX_RUNS);
+        self.0.drain(..extra);
     }
 
     fn has(&self, run: &Run) -> bool {
-        run.started >= self.since && self.names.contains(&run.workflow)
+        let same = |(started, name): &(SystemTime, String)| {
+            (*started, name) == (run.started, &run.workflow)
+        };
+        self.0.iter().any(same)
     }
 }
 
@@ -61,6 +53,7 @@ pub(super) struct RunList {
     /// None until the file was read.
     recording: Option<bool>,
     problem: Option<Problem>,
+    unsaved: Unsaved,
     only_problems: bool,
     /// The run that was chosen, by its place among those that are shown.
     chosen: usize,
@@ -238,6 +231,28 @@ fn trouble(problem: Problem, locale: Locale) -> &'static str {
     })
 }
 
+/// What the user asked for that did not reach the file: another window, and the
+/// next start, still have the list as it was.
+fn not_yet(unsaved: Unsaved, locale: Locale) -> Option<&'static str> {
+    Some(locale.label(match unsaved {
+        Unsaved { clear: true, .. } => {
+            Msg::Source("The list is not removed yet.", "Danh sách chưa được xóa.")
+        }
+        Unsaved {
+            recording: Some(false),
+            ..
+        } => Msg::Source(
+            "The list is not turned off yet.",
+            "Danh sách chưa được tắt.",
+        ),
+        Unsaved {
+            recording: Some(true),
+            ..
+        } => Msg::Source("The list is not turned on yet.", "Danh sách chưa được bật."),
+        _ => return None,
+    }))
+}
+
 /// "orders.csv", "orders.csv and 2 more", or the folder.
 fn file_words(run: &Run, locale: Locale) -> String {
     let files = &run.files;
@@ -293,6 +308,7 @@ impl RunList {
             runs: Rc::new([]),
             recording: None,
             problem: None,
+            unsaved: Unsaved::default(),
             only_problems: false,
             chosen: 0,
             today: None,
@@ -371,7 +387,15 @@ impl Studio {
                 if !matches!(goes_on, Ok(true)) {
                     break;
                 }
-                pause = LOOK_AGAIN;
+                // A slow disk has not answered the user yet.
+                let current = this.read_with(cx, |studio, _| {
+                    let log = studio.run_log.as_ref();
+                    log.is_none_or(|log| log.is_current())
+                });
+                pause = match current {
+                    Ok(false) => FIRST_LOOK,
+                    _ => LOOK_AGAIN,
+                };
             }
         })
         .detach();
@@ -382,6 +406,11 @@ impl Studio {
         let Some((log, list)) = self.run_log.as_ref().zip(self.run_list.as_mut()) else {
             return;
         };
+        // What the user just asked for shows already. The list from before that
+        // must not come back until the writing thread has seen it.
+        if !log.is_current() {
+            return;
+        }
         let snapshot = log.snapshot();
         let mut runs = snapshot.runs;
         // Every new workflow has the same name until it is saved, so the runs of
@@ -392,6 +421,7 @@ impl Studio {
         if *list.runs == *runs
             && list.today == today
             && (list.recording, list.problem) == (snapshot.recording, snapshot.problem)
+            && list.unsaved == snapshot.unsaved
         {
             return;
         }
@@ -403,6 +433,7 @@ impl Studio {
         // The choice between all and problems goes with the last run.
         list.only_problems &= !list.runs.is_empty();
         (list.recording, list.problem) = (snapshot.recording, snapshot.problem);
+        list.unsaved = snapshot.unsaved;
         let shown = list.shown();
         let place = shown
             .iter()
@@ -458,7 +489,7 @@ impl Studio {
         let Some(on) = list.recording else {
             return;
         };
-        // The answer of the writing thread corrects this if it could not.
+        // The writing thread says when it could not save this.
         log.set_recording(!on);
         list.recording = Some(!on);
         cx.notify();
@@ -870,7 +901,6 @@ impl Studio {
                     .button(id, kind, words, None)
                     .debug_selector(move || id.into())
                     .flex_none()
-                    .key_context("ActivateChoice")
                     .track_focus(focus)
             };
             let [yes, no] = &list.focus.answers;
@@ -892,7 +922,6 @@ impl Studio {
                         say("Remove", "Xóa"),
                         yes,
                     )
-                    .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.clear_runs(w, c)))
                     .on_click(cx.listener(|s, _, w, c| s.clear_runs(w, c))),
                 )
                 .child(
@@ -901,9 +930,6 @@ impl Studio {
                         Button::Secondary,
                         say("Keep the list", "Giữ danh sách"),
                         no,
-                    )
-                    .on_action(
-                        cx.listener(|s, _: &ActivateChoice, w, c| s.ask_to_clear_runs(false, w, c)),
                     )
                     .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(false, w, c))),
                 );
@@ -923,14 +949,16 @@ impl Studio {
                         .check("run-list-keep", words, on)
                         .debug_selector(|| "run-list-keep".into())
                         .flex_none()
-                        .key_context("ActivateChoice")
+                        // A click comes when the key is let go: once, however
+                        // long it was held. The same holds for the ones below.
                         .track_focus(&list.focus.keep)
-                        .on_action(cx.listener(|s, _: &ActivateChoice, _, c| s.keep_run_list(c)))
                         .on_click(cx.listener(|s, _, _, c| s.keep_run_list(c)))
                 }))
                 .children(list.problem.map(|problem| {
-                    let words = trouble(problem, locale);
-                    small(theme)(words.into())
+                    let words = not_yet(list.unsaved, locale).into_iter();
+                    let words = words.chain([trouble(problem, locale)]);
+                    let words = SharedString::from(words.collect::<Vec<_>>().join(" "));
+                    small(theme)(words.clone())
                         .id("run-list-trouble")
                         .debug_selector(|| "run-list-trouble".into())
                         .role(Role::Status)
@@ -948,11 +976,7 @@ impl Studio {
                 )
                 .debug_selector(|| "run-list-clear".into())
                 .flex_none()
-                .key_context("ActivateChoice")
                 .track_focus(&list.focus.clear)
-                .on_action(
-                    cx.listener(|s, _: &ActivateChoice, w, c| s.ask_to_clear_runs(true, w, c)),
-                )
                 .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(true, w, c))),
         )
     }
