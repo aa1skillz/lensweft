@@ -1608,7 +1608,7 @@ impl Studio {
 }
 
 /// Opens the Layout menu and says where its preview choice is.
-#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[cfg(test)]
 pub(super) fn preview_row(test: &mut gpui::VisualTestContext) -> Point<Pixels> {
     let trigger = test.debug_bounds("canvas-layout").expect("Layout button");
     test.simulate_click(trigger.center(), Default::default());

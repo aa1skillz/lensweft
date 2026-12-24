@@ -2421,7 +2421,7 @@ impl Studio {
 }
 
 /// Opens the zoom menu by its percentage and says where one of its choices is.
-#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[cfg(test)]
 pub(super) fn zoom_choice(
     test: &mut gpui::VisualTestContext,
     id: &'static str,
@@ -2433,7 +2433,7 @@ pub(super) fn zoom_choice(
     test.debug_bounds(id)
 }
 
-#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[cfg(test)]
 pub(super) fn choose_zoom(test: &mut gpui::VisualTestContext, id: &'static str) {
     let row = zoom_choice(test, id).expect("the zoom menu holds this choice");
     test.simulate_click(row.center(), Default::default());
