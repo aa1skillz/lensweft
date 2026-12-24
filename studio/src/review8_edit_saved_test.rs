@@ -748,6 +748,12 @@ fn the_named_tables_are_those_of_the_draft_on_the_screen(app: &mut TestAppContex
     studio.update_in(cx, |s, w, c| s.undo(w, c));
     settle(cx);
     assert_eq!(shown(cx, "undone").0, both);
+    studio.update_in(cx, |s, w, c| s.redo_if_edit(w, c));
+    settle(cx);
+    assert_eq!(shown(cx, "redone").0, ["places"]);
+    studio.update_in(cx, |s, w, c| s.undo(w, c));
+    settle(cx);
+    assert_eq!(shown(cx, "undone again").0, both);
     delete(cx);
     assert_eq!(shown(cx, "deleted again").0, ["places"]);
     for (path, tables) in [(&file, &both[..]), (&other, &both[..1]), (&file, &both[..])] {

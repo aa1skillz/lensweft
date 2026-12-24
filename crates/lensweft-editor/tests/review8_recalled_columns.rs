@@ -6,15 +6,15 @@ use lensweft_editor::workflow::{
     column_identity::{
         authoring_provider::{
             ColumnChange, ColumnSpec, MetadataError, NativeSortSchemaAttachment, SavedColumn,
-            SchemaChange,
+            SavedTableTarget, SchemaChange, SortSavedStage,
         },
-        saved, ColumnRef,
+        saved, ColumnRef, SortDirection, SortKey,
     },
     predicate::saved_predicate_rules,
     sort_binding::saved_sort_keys,
     OpenedWorkflow, WorkflowDraft,
 };
-use lensweft_editor::{Action, Id, Input, Node, Scalar};
+use lensweft_editor::{Action, Binding, CatalogAction, Command, Id, Input, Node, Scalar, Variable};
 use serde_json::{json, Value};
 
 fn id(value: &str) -> Id {
@@ -566,5 +566,222 @@ fn a_defined_table_replaced_by_its_own_join_has_each_column_once() {
             found.dedup();
             assert_eq!(found.len(), all, "{table}: {found:?}, at first {own:?}");
         }
+    }
+}
+
+/// The saved bytes without the revision, which only ever goes up, and every
+/// name that a reopened form would offer.
+fn state(draft: &WorkflowDraft, tables: &[&str]) -> (Value, Vec<Option<Vec<String>>>) {
+    let bytes = draft.to_bytes().unwrap();
+    let mut wire: Value = serde_json::from_slice(&bytes).unwrap();
+    wire["revision"] = json!(0);
+    let OpenedWorkflow::Editable(again) = saved::decode_for_run(&bytes).unwrap() else {
+        panic!("editable");
+    };
+    let mut again = Box::new(again);
+    let session = Rc::new(());
+    let names = match again.recall_saved_columns(&session) {
+        Some(columns) => {
+            let now = Session {
+                draft: again,
+                session,
+                columns,
+            };
+            tables.iter().map(|table| now.names(table)).collect()
+        }
+        None => vec![None; tables.len()],
+    };
+    (wire, names)
+}
+
+fn delete(draft: &WorkflowDraft, node: &str) -> Command {
+    Command::DeleteAction {
+        workflow: id("recall"),
+        revision: draft.editor().document().revision(),
+        scope: vec![],
+        node_id: id(node),
+    }
+}
+
+fn text_split(node: &str, text: &str) -> Value {
+    json!({"kind":"action","id":node,"action":"text.split","version":1,
+        "inputs":{"text":literal("Text", json!(text)),"delimiter":literal("Text", json!(","))},
+        "outputs":{"parts":"parts"}})
+}
+
+/// Undo and Redo of a table, loop, variable and binding edit give the same
+/// file and the same names of columns again.
+#[test]
+fn redo_gives_the_same_file_and_the_same_column_names() {
+    let tables = ["input", "iother", "kept", "sorted", "last"];
+    let mut wire: Value = {
+        let body = vec![
+            filter("first", "input", "kept", &[(3, "Region")]),
+            sort("second", "kept", "sorted", &[(4, "Item")]),
+            sort("third", "iother", "last", &[(5, "Price")]),
+            sort("fourth", "iother", "last", &[(6, "Unit")]),
+        ];
+        serde_json::from_slice(&open(&tables, body).to_bytes().unwrap()).unwrap()
+    };
+    let more = [
+        json!({"id":"parts","name":"parts","type":"List","scope":"local"}),
+        json!({"id":"part","name":"part","type":"Text","scope":"local"}),
+    ];
+    wire["variables"].as_array_mut().unwrap().extend(more);
+    let each = json!({"kind":"for_each","id":"each","label":"Each","disabled":false,"items":"parts",
+        "item":"part","body":[sort("inside", "input", "last", &[(7, "Zone")])]});
+    wire["body"].as_array_mut().unwrap().extend([
+        text_split("split", "a,b"),
+        text_split("again", "c,d"),
+        each,
+    ]);
+    let opened = saved::decode_for_run(&serde_json::to_vec(&wire).unwrap()).unwrap();
+    let OpenedWorkflow::Editable(mut draft) = opened else {
+        panic!("editable");
+    };
+    let other: CatalogAction = {
+        let body = draft.editor().document().body();
+        let Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } = &body[5]
+        else {
+            panic!("a split");
+        };
+        (**node).clone()
+    };
+    let edits: [&dyn Fn(&WorkflowDraft) -> Command; 6] = [
+        &|d| delete(d, "second"),
+        &|d| Command::SetBinding {
+            workflow: id("recall"),
+            revision: d.editor().document().revision(),
+            node_id: id("split"),
+            binding: Binding::Catalog(Box::new(other.clone())),
+        },
+        &|d| Command::AddVariable {
+            workflow: id("recall"),
+            revision: d.editor().document().revision(),
+            variable: Variable {
+                id: id("fresh"),
+                name: "Fresh".into(),
+                ..d.editor().document().variables()[2].clone()
+            },
+        },
+        &|d| Command::RenameForEachItem {
+            workflow: id("recall"),
+            revision: d.editor().document().revision(),
+            node_id: id("each"),
+            name: "Piece".into(),
+        },
+        &|d| Command::DeleteForEach {
+            workflow: id("recall"),
+            revision: d.editor().document().revision(),
+            scope: vec![],
+            node_id: id("each"),
+        },
+        &|d| delete(d, "first"),
+    ];
+    let mut states = vec![state(&draft, &tables)];
+    for edit in edits {
+        let command = edit(&draft);
+        draft.dispatch(command).unwrap();
+        states.push(state(&draft, &tables));
+    }
+    assert!(states.windows(2).all(|two| two[0].0 != two[1].0));
+    assert_ne!(states[0].1, states[6].1, "the names follow the edits");
+    for _ in 0..2 {
+        assert!(!draft.can_redo());
+        for before in states.iter().rev().skip(1) {
+            draft.dispatch(Command::Undo).unwrap();
+            assert_eq!(&state(&draft, &tables), before);
+        }
+        for after in &states[1..] {
+            draft.redo().unwrap();
+            assert_eq!(&state(&draft, &tables), after);
+        }
+    }
+}
+
+/// Apply in "Edit table step" and "Define columns" while something can be
+/// redone. The first ends the Redo. The second is no edit, and Redo then ends
+/// its live columns.
+#[test]
+fn redo_never_goes_over_an_applied_table_step_or_old_columns() {
+    let tables = ["input", "iother", "sorted", "last"];
+    let body = vec![
+        sort("one", "input", "sorted", &[(3, "Region"), (4, "Item")]),
+        sort("two", "iother", "last", &[(5, "Price")]),
+    ];
+    let mut draft = open(&tables, body);
+    let first = state(&draft, &tables);
+    let command = delete(&draft, "two");
+    draft.dispatch(command).unwrap();
+    let deleted = state(&draft, &tables);
+    draft.dispatch(Command::Undo).unwrap();
+    assert!(draft.can_redo());
+
+    let mut now = recall(draft);
+    now.define_anew("iother", &["Price", "Unit"]);
+    assert!(now.draft.can_redo(), "a definition is no edit");
+    now.draft.redo().unwrap();
+    assert_eq!(state(&now.draft, &tables), deleted);
+    assert_eq!(now.names("iother"), None, "columns of the draft before");
+    now.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(state(&now.draft, &tables), first);
+    assert_eq!(now.names("iother"), None);
+    assert!(now.draft.can_redo());
+
+    let mut now = recall(now.draft);
+    let own = now.issued("input");
+    let captions = now.columns.column_captions();
+    let (item, _) = captions
+        .iter()
+        .find(|(column, name)| name == "Item" && own.iter().any(|o| column.matches_column_id(o)))
+        .unwrap();
+    let keys = [SortKey {
+        column: item.clone(),
+        direction: SortDirection::Asc,
+    }];
+    let document = now.draft.editor().document();
+    let target = SavedTableTarget {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        node_id: id("one"),
+    };
+    let visit = now
+        .columns
+        .begin_sort_visit(document, &now.session)
+        .unwrap();
+    let lease = now
+        .columns
+        .sort_lease(document, &now.session, &visit, &id("input"))
+        .unwrap();
+    let stage = SortSavedStage {
+        target: target.clone(),
+        destination: &id("sorted"),
+        ordered_keys: &keys,
+    };
+    let (draft, session) = (&mut now.draft, &now.session);
+    let staged = now
+        .columns
+        .stage_saved_sort_controls(draft, session, &visit, &lease, stage)
+        .unwrap();
+    now.columns
+        .apply_saved_sort_controls(draft, session, &visit, &lease, &target, staged)
+        .unwrap();
+    let applied = state(&now.draft, &tables);
+    assert_ne!(applied, first);
+    assert!(!now.draft.can_redo(), "the old delete is over");
+    assert!(now.draft.redo().is_err());
+    assert_eq!(state(&now.draft, &tables), applied);
+    now.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(state(&now.draft, &tables), first);
+    // Either there is no Redo of this Apply, or it is exact.
+    if now.draft.can_redo() {
+        now.draft.redo().unwrap();
+        assert_eq!(state(&now.draft, &tables), applied);
+    } else {
+        assert!(now.draft.redo().is_err());
+        assert_eq!(state(&now.draft, &tables), first);
     }
 }
