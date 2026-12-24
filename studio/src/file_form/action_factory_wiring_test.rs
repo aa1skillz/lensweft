@@ -31685,7 +31685,7 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
                 "42",
                 "Boolean",
                 locale.label(Msg::True),
-                locale.label(Msg::Source("Then selected", "Đã chọn nhánh Thì")),
+                locale.label(Msg::Source("Took Yes", "Đã chọn nhánh Thì")),
             ] {
                 assert!(tree.contains(text), "no {text} at {width}");
             }

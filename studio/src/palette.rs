@@ -216,13 +216,13 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (
         EnterThen,
         "view.enter-then",
-        Msg::Source("Go to first Then step", "Đến bước đầu nhánh Nếu đúng"),
+        Msg::Source("Go to first Yes step", "Đến bước đầu nhánh Nếu đúng"),
         "branch first then navigate bước đầu nhánh nếu đúng",
     ),
     (
         EnterElse,
         "view.enter-else",
-        Msg::Source("Go to first Else step", "Đến bước đầu nhánh Nếu sai"),
+        Msg::Source("Go to first No step", "Đến bước đầu nhánh Nếu sai"),
         "branch first else navigate bước đầu nhánh nếu sai",
     ),
     (

@@ -437,7 +437,7 @@ mod tests {
 
     fn expected(depth: usize, locale: Locale) -> String {
         let (root, then, otherwise) = match locale {
-            Locale::En => ("Location: Main", "Then branch", "Else branch"),
+            Locale::En => ("Location: Main", "Yes branch", "No branch"),
             Locale::Vi => ("Vị trí: Luồng chính", "Nhánh đúng", "Nhánh sai"),
         };
         let mut s = root.to_owned();
@@ -495,8 +495,8 @@ mod tests {
             "an authored condition is not a Catalog edit route"
         );
         for (node, branch, suffix) in [
-            (&then, Branch::Then, "Then branch"),
-            (&otherwise, Branch::Else, "Else branch"),
+            (&then, Branch::Then, "Yes branch"),
+            (&otherwise, Branch::Else, "No branch"),
         ] {
             let slot = draft.sequence_edge(node, false).unwrap();
             assert_eq!(slot.scope.len(), 1);

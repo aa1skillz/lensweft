@@ -381,6 +381,13 @@ impl Summary {
         }
     }
 
+    /// The branch that this condition took last.
+    pub(super) fn taken(&self, node: &Id) -> Option<Branch> {
+        let step = self.steps.iter().find(|step| &step.id == node)?;
+        step.selected
+            .filter(|branch| matches!(branch, Branch::Then | Branch::Else))
+    }
+
     pub(super) fn view(
         &self,
         studio: &Studio,
@@ -415,8 +422,8 @@ impl Summary {
                 caption.push_str(" · ");
                 caption.push_str(match branch {
                     Branch::Body => msg("Loop body", "Thân vòng lặp"),
-                    Branch::Then => msg("Then selected", "Đã chọn nhánh Thì"),
-                    Branch::Else => msg("Else selected", "Đã chọn nhánh Khác"),
+                    Branch::Then => msg("Took Yes", "Đã chọn nhánh Thì"),
+                    Branch::Else => msg("Took No", "Đã chọn nhánh Khác"),
                 });
             }
             let progress = step.progress(locale);
@@ -456,8 +463,8 @@ impl Summary {
                         theme,
                         match branch {
                             Branch::Body => msg("Loop body", "Thân vòng lặp"),
-                            Branch::Then => msg("Then", "Thì"),
-                            Branch::Else => msg("Else", "Khác"),
+                            Branch::Then => msg("Yes", "Thì"),
+                            Branch::Else => msg("No", "Khác"),
                         },
                         theme.muted,
                     ))

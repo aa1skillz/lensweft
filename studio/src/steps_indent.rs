@@ -10,17 +10,21 @@ pub(super) struct Indent {
 
 impl Indent {
     pub(super) const SIDE_INSET: f32 = 20.;
-    pub(super) const NUMBER_GUTTER: f32 = 24.;
+    /// Left of a row of the main way: its rail and some air.
+    pub(super) const GUTTER: f32 = 28.;
+    /// Where the rail of the main way lies.
+    const RAIL: f32 = 12.;
+    const STEP: f32 = 24.;
 
     // Reserve space for the existing row padding, number, icon and title.
     // This caps only the extra indent; the row's own flex layout is unchanged.
-    const ROW_RESERVE: f32 = 132.;
+    const ROW_RESERVE: f32 = 188.;
 
     pub(super) fn root(pane_width: i32) -> Self {
         Self {
             offset: 0.,
             depth: 0,
-            step: 16.,
+            step: Self::STEP,
             limit: (pane_width as f32 - 2. * Self::SIDE_INSET - Self::ROW_RESERVE).max(0.),
         }
     }
@@ -37,10 +41,14 @@ impl Indent {
         self.depth
     }
 
-    pub(super) fn guides(self) -> impl Iterator<Item = f32> {
-        (0..self.depth)
-            .map(move |depth| (depth as f32 + 0.5) * self.step)
-            .take_while(move |position| *position < self.offset)
+    /// Where the rail of this level lies, from the left edge of the list.
+    pub(super) fn rail(self) -> f32 {
+        Self::RAIL + self.offset
+    }
+
+    /// Where the rows of this level start.
+    pub(super) fn start(self) -> f32 {
+        Self::GUTTER + self.offset
     }
 
     pub(super) fn offset(self) -> f32 {
@@ -59,11 +67,11 @@ mod tests {
                 .fold(Indent::root(width), |indent, _| indent.child())
                 .offset()
         };
-        for (width, expected) in [(519, 128.), (520, 128.), (521, 128.)] {
+        for (width, expected) in [(519, 192.), (520, 192.), (521, 192.)] {
             assert_eq!(at(width, 0), 0.);
             assert_eq!(at(width, 8), expected);
         }
-        assert_eq!(at(352, 30), 180.);
+        assert_eq!(at(352, 30), 124.);
         assert_eq!(at(172, 30), 0.);
         assert_eq!(at(0, 30), 0.);
     }
@@ -72,7 +80,6 @@ mod tests {
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 mod mounted {
     use super::super::{Document, Draft, Studio, View, bind_keys};
-    use super::Indent;
     use crate::catalog::Locale;
     use gpui::{TestAppContext, px, size};
     use lensweft_editor::{
@@ -130,7 +137,7 @@ mod mounted {
         test.simulate_accessibility_activation();
         let original = studio.read_with(test, |s, _| snapshot(s));
         for (outer, pane_width, indent) in
-            [(1109., 519, 128.), (1110., 520, 128.), (1111., 521, 128.)]
+            [(1109., 519, 192.), (1110., 520, 192.), (1111., 521, 192.)]
         {
             test.simulate_resize(size(px(outer), px(1240.)));
             test.run_until_parked();
@@ -142,8 +149,8 @@ mod mounted {
                 .debug_bounds("steps-number-steps-indent-shallow")
                 .unwrap();
             let nested = test.debug_bounds("steps-number-steps-indent-deep").unwrap();
-            assert_eq!(first.left(), nested.left(), "R3 fixed number gutter");
-            assert_eq!(first.size.width, px(Indent::NUMBER_GUTTER));
+            // The number stands in its row, so it moves in with the branch.
+            assert_eq!(nested.left() - first.left(), px(indent));
             assert_eq!(first.size.height, nested.size.height);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -247,11 +254,13 @@ mod mounted {
                     w.draw(c).clear(c);
                 });
                 let title = test.debug_bounds("steps-title-long-title").unwrap();
-                let gutter = test.debug_bounds("steps-number-long-title").unwrap();
-                assert!(title.top() >= gutter.top() && title.bottom() <= gutter.bottom());
-                (title.size.height, gutter.size.height)
+                let row = studio.read_with(test, |s, _| {
+                    s.canvas_controls.borrow()["node-long-title"].bounds.get()
+                });
+                assert!(title.top() >= row.top() && title.bottom() <= row.bottom());
+                (title.size.height, row.size.height)
             };
-            assert_eq!(measure(test), (px(32.), px(36.)));
+            assert_eq!(measure(test), (px(32.), px(46.)));
 
             test.simulate_keystrokes("alt-1 alt-3 home right");
             studio.read_with(test, |s, _| {
@@ -281,7 +290,7 @@ mod mounted {
             });
             let (title, gutter) = measure(test);
             assert_eq!(title, px(18.));
-            assert_eq!(gutter, px(28.));
+            assert_eq!(gutter, px(38.));
         }
     }
 }

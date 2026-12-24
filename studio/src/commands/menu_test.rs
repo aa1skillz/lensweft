@@ -12,7 +12,7 @@ fn first_row_above(bottom: Pixels) -> Pixels {
 fn keyboard_menu_flips_above_step_and_restores_focus(cx: &mut TestAppContext) {
     cx.update(bind_keys);
     let (studio, cx) = cx.add_window_view(Studio::new);
-    cx.simulate_resize(size(px(640.), px(512.)));
+    cx.simulate_resize(size(px(640.), px(430.)));
     cx.simulate_keystrokes("alt-3 alt-down alt-up");
     let (document, history) = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
@@ -30,7 +30,7 @@ fn keyboard_menu_flips_above_step_and_restores_focus(cx: &mut TestAppContext) {
         cx.update(|w, c| w.focus(&step.focus, c));
         cx.simulate_keystrokes("shift-f10");
         let row = step.bounds.get();
-        assert!(row.bottom() <= px(512.), "{row:?}");
+        assert!(row.bottom() <= px(430.), "{row:?}");
         let pos = point(row.left() + px(24.), first_row_above(row.top()));
         cx.simulate_click(pos, Default::default());
         assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
@@ -52,7 +52,7 @@ fn keyboard_menu_flips_above_step_and_restores_focus(cx: &mut TestAppContext) {
 fn pointer_menu_flips_away_from_click_at_window_edge(cx: &mut TestAppContext) {
     cx.update(bind_keys);
     let (studio, cx) = cx.add_window_view(Studio::new);
-    cx.simulate_resize(size(px(640.), px(512.)));
+    cx.simulate_resize(size(px(640.), px(430.)));
     cx.simulate_keystrokes("alt-3");
     let pos = studio.read_with(cx, |s, _| {
         let row = s.canvas_controls.borrow()["node-review"].bounds.get();

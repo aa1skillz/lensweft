@@ -32,6 +32,9 @@ pub mod metrics {
     pub const SPACE_12: f32 = 12.;
     pub const ROW_COMFORTABLE: f32 = 36.;
     pub const ROW_COMPACT: f32 = 30.;
+    pub const STEP_ROW: f32 = 40.;
+    /// Room for a name of two lines.
+    pub const STEP_ROW_COMFORTABLE: f32 = 48.;
     pub const CAPTION: f32 = 12.;
     pub const BODY: f32 = 13.;
     /// The one name a panel is about, such as the selected step.

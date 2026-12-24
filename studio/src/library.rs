@@ -949,6 +949,7 @@ impl Studio {
         &self,
         element: Stateful<Div>,
         target: Target,
+        lands: Option<steps_place::Lands>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -960,16 +961,19 @@ impl Studio {
         // GPUI hitboxes already include canvas zoom, pan and clipping.
         element
             .drag_over::<LibraryDrag>(move |style, drag, window, _| {
-                if window.is_window_active()
-                    && drag.workflow == workflow
-                    && drag.revision == revision
+                if !window.is_window_active()
+                    || drag.workflow != workflow
+                    || drag.revision != revision
                 {
-                    style
-                        .bg(rgb(theme.selection))
-                        .border_color(rgb(theme.accent))
-                } else {
-                    style
+                    return style;
                 }
+                if let Some(lands) = &lands {
+                    lands.set(true);
+                    return style;
+                }
+                style
+                    .bg(rgb(theme.selection))
+                    .border_color(rgb(theme.accent))
             })
             .on_drop(cx.listener(move |this, drag: &LibraryDrag, window, cx| {
                 if window.is_window_active() && drag.workflow == target.slot.workflow {

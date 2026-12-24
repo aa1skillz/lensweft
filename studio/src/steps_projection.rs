@@ -8,6 +8,11 @@ pub(super) enum Row<'a> {
     Slot {
         target: Target,
         level: Indent,
+        /// After the last step of its branch.
+        last: bool,
+        /// The step above ends with a branch.
+        below_branch: bool,
+        rails: Rails<'a>,
     },
     Node {
         node: &'a Node,
@@ -15,14 +20,43 @@ pub(super) enum Row<'a> {
         parent: Option<lensweft_editor::Id>,
         level: Indent,
         ordinal: usize,
+        rails: Rails<'a>,
     },
     Heading {
         sequence: Sequence<'a>,
         level: Indent,
+        rails: Rails<'a>,
     },
 }
 
+/// What a rail says at one place.
+#[derive(Clone, Copy)]
+pub(super) enum Carries<'a> {
+    /// What this step puts out, as on the canvas.
+    From(&'a Node),
+    Branch,
+    /// It only passes a branch on the way to the next step.
+    Nothing,
+}
+
+/// The rails beside one row, each from its outermost level inwards.
+#[derive(Clone, Default)]
+pub(super) struct Rails<'a> {
+    /// Rails of the levels around this one that go on below it.
+    pub(super) passing: Vec<Indent>,
+    /// The rail of this level above and below the middle of the row.
+    pub(super) above: Option<Carries<'a>>,
+    pub(super) below: Option<Carries<'a>>,
+}
+
 impl Row<'_> {
+    pub(super) fn level(&self) -> Indent {
+        match self {
+            Self::Slot { level, .. } | Self::Node { level, .. } => *level,
+            Self::Heading { level, .. } => level.child(),
+        }
+    }
+
     pub(super) fn key(&self) -> String {
         match self {
             Self::Slot { target, .. } => format!("steps-row-{}", target.key()),
@@ -47,30 +81,68 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
     fn collect<'a>(
         sequence: Sequence<'a>,
         level: Indent,
+        passing: &[Indent],
         ordinal: &mut usize,
         out: &mut Vec<Row<'a>>,
     ) {
+        let rails = |above, below| Rails {
+            passing: passing.to_vec(),
+            above,
+            below,
+        };
+        // Inside a branch the rail keeps the colour of the branch.
+        let within = !sequence.scope.is_empty();
+        let mut incoming = within.then_some(Carries::Branch);
         for (gap, node) in sequence.nodes.iter().enumerate() {
             out.push(Row::Slot {
                 target: sequence.target(gap),
                 level,
+                last: false,
+                below_branch: gap > 0 && sequence.nodes[gap - 1].arms().next().is_some(),
+                rails: rails(incoming, incoming),
             });
             *ordinal += 1;
+            let arms: Vec<_> = node.arms().collect();
+            let followed = gap + 1 < sequence.nodes.len();
+            let leaves = if within || !arms.is_empty() {
+                Carries::Branch
+            } else {
+                Carries::From(node)
+            };
             out.push(Row::Node {
                 node,
                 scope: sequence.name(),
                 parent: sequence.scope.last().map(|step| step.parent.clone()),
                 level,
                 ordinal: *ordinal,
+                rails: rails(incoming, (followed || !arms.is_empty()).then_some(leaves)),
             });
-            for (arm, nodes) in node.arms() {
+            incoming = Some(if arms.is_empty() {
+                leaves
+            } else {
+                Carries::Nothing
+            });
+            let count = arms.len();
+            for (index, (arm, nodes)) in arms.into_iter().enumerate() {
+                let on = followed || index + 1 < count;
                 out.push(Row::Heading {
                     sequence: sequence.branch(node.id(), arm, nodes),
                     level,
+                    rails: rails(
+                        Some(if index == 0 {
+                            Carries::Branch
+                        } else {
+                            Carries::Nothing
+                        }),
+                        on.then_some(Carries::Nothing),
+                    ),
                 });
+                let mut passing = passing.to_vec();
+                passing.extend(on.then_some(level));
                 collect(
                     sequence.branch(node.id(), arm, nodes),
                     level.child(),
+                    &passing,
                     ordinal,
                     out,
                 );
@@ -79,10 +151,14 @@ pub(super) fn rows<'a>(root: Sequence<'a>, level: Indent) -> Vec<Row<'a>> {
         out.push(Row::Slot {
             target: sequence.target(sequence.nodes.len()),
             level,
+            last: true,
+            below_branch: false,
+            // An empty branch leads to the place for its first step.
+            rails: rails(incoming.filter(|_| sequence.nodes.is_empty()), None),
         });
     }
     let mut out = Vec::new();
-    collect(root, level, &mut 0, &mut out);
+    collect(root, level, &[], &mut 0, &mut out);
     out
 }
 
