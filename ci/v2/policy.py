@@ -30,6 +30,11 @@ CODEGEN_ENV = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_PROFILE_TEST_OPT_L
 ROOT_GROUPS = (frozenset(INVENTORY["packages"].values()) - {"queue"}) | QUEUE_GROUPS
 FULL = ROOT_GROUPS | INVENTORY["proofs"].keys()
 FAST = {"reference", "windows"}
+# Only the Studio build reads these. studio/samples stays out: Runtime tests embed it.
+STUDIO_ASSETS = tuple(impact.glob_re(p) for p in (
+    "studio/README.md", "studio/locales/en.json", "studio/locales/vi.json",
+    "studio/assets/**.svg", "studio/src/**.svg",
+))
 # Inventory reviewed for the required-gate cutover; drift restores FULL.
 STUDIO_CUTOVER_INVENTORY = "914ba01ee85943547a9f383e335dcdffeeeb454881cfdb5a5382f5db2e26994d"
 ROOT = HERE.parents[1]
@@ -184,6 +189,8 @@ def plan(event, sha, base, pr_head, profile="shadow", root=ROOT):
         ):
             owners.add(owner)
         elif path.startswith("studio/src/") and path.endswith(".rs"):
+            owners.add("lensweft-studio")
+        elif mode == "targeted" and any(p.fullmatch(path) for p in STUDIO_ASSETS):
             owners.add("lensweft-studio")
         elif not any(p.fullmatch(path) for p in docs) or mode == "full":
             full = True
