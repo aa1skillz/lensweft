@@ -172,9 +172,10 @@ mod properties_scope;
 mod rail;
 #[path = "reorder.rs"]
 mod reorder;
+#[path = "run_results.rs"]
+mod result_export;
 #[path = "run_presentation.rs"]
 mod run_presentation;
-#[path = "run_results.rs"]
 mod run_results;
 #[path = "run_rows.rs"]
 mod run_rows;
@@ -443,6 +444,7 @@ pub struct Studio {
     recent_workflows: Vec<PathBuf>,
     recent_history: workflow_manager::RecentHistory,
     file_busy: bool,
+    result_export: result_export::Job,
     // A pending Open owns file_busy until its own reply releases it. If a
     // future handoff retires Open early, it must clear this lease first.
     open_file_request: Option<Rc<()>>,
@@ -857,6 +859,7 @@ impl Studio {
             recent_workflows: Vec::new(),
             recent_history: Default::default(),
             file_busy: false,
+            result_export: result_export::Job::default(),
             open_file_request: None,
             read_only_controls: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             disk_check: Rc::new(()),

@@ -1,0 +1,626 @@
+//! Explicit export of a finished result. The workflow and its runtime never call this.
+use super::{ActivateChoice, Studio, button, rail};
+use crate::{
+    catalog::{Locale, Msg},
+    style::Theme,
+};
+use gpui::{
+    App, ClipboardItem, Context, Div, ElementId, FocusHandle, PromptButton, PromptLevel, Stateful,
+    Window, div, prelude::*,
+};
+use lensweft_publication::{Mode, PublicationError, publish};
+use lensweft_runtime::{csv::DataTable, runtime_v1::Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{self, BufWriter, Read, Write},
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    },
+    time::SystemTime,
+};
+use tempfile::NamedTempFile;
+
+const COPY_LIMIT: usize = 256 * 1024;
+const WRITING: u8 = 0;
+const CANCELLED: u8 = 1;
+const PUBLISHING: u8 = 2;
+
+#[derive(Default)]
+pub(super) struct Cancellation(AtomicU8);
+
+impl Cancellation {
+    fn transition(&self, next: u8) -> bool {
+        self.0
+            .compare_exchange(WRITING, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    fn check(&self) -> io::Result<()> {
+        if self.0.load(Ordering::Relaxed) == CANCELLED {
+            Err(io::Error::from(io::ErrorKind::Interrupted))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Owned by the window. If it closes while staging, the worker discards the stage.
+#[derive(Default)]
+pub(super) struct Job(pub(super) Option<Arc<Cancellation>>);
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        if let Some(cancel) = &self.0 {
+            cancel.transition(CANCELLED);
+        }
+    }
+}
+
+fn label(l: Locale, en: &'static str, vi: &'static str) -> &'static str {
+    l.label(Msg::Source(en, vi))
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Page {
+    pub(super) output: usize,
+    pub(super) rows: Range<usize>,
+    pub(super) columns: Range<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    SaveOrCancel,
+    Copy,
+}
+
+pub(super) type OnAction = Rc<dyn Fn(Action, &FocusHandle, &mut Window, &mut App)>;
+
+pub(super) struct Toolbar {
+    pub(super) busy: bool,
+    pub(super) on_action: OnAction,
+}
+
+impl Toolbar {
+    pub(super) fn view(
+        &self,
+        save: &FocusHandle,
+        copy: &FocusHandle,
+        locale: Locale,
+        theme: Theme,
+    ) -> Div {
+        let control = |selector: &'static str, title, focus: &FocusHandle, action| {
+            let key = self.on_action.clone();
+            let click = key.clone();
+            let key_focus = focus.clone();
+            let click_focus = key_focus.clone();
+            button(theme, (ElementId::from(focus), selector))
+                .debug_selector(move || selector.into())
+                .track_focus(focus)
+                .key_context("ActivateChoice")
+                .aria_label(title)
+                .px_2()
+                .child(title)
+                .on_action(move |_: &ActivateChoice, w, c| key(action, &key_focus, w, c))
+                .on_click(move |_, w, c| click(action, &click_focus, w, c))
+        };
+        let save_button: Stateful<Div> = control(
+            if self.busy {
+                "run-export-cancel"
+            } else {
+                "run-export-save"
+            },
+            if self.busy {
+                label(locale, "Cancel CSV save", "Hủy lưu CSV")
+            } else {
+                label(locale, "Save as CSV…", "Lưu thành CSV…")
+            },
+            save,
+            Action::SaveOrCancel,
+        );
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .child(save_button.tooltip(rail::status_tip(
+                theme,
+                label(
+                    locale,
+                    "Save the whole table. Spreadsheet apps may run formula-like values.",
+                    "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                ),
+            )))
+            .child(control(
+                "run-export-copy",
+                label(
+                    locale,
+                    "Copy page (max 256 KiB)",
+                    "Sao chép trang (tối đa 256 KiB)",
+                ),
+                copy,
+                Action::Copy,
+            ))
+    }
+}
+
+#[derive(Debug)]
+enum SaveError {
+    Io(io::Error),
+    Conflict,
+    NotFile,
+    Uncertain {
+        path: PathBuf,
+        error: io::Error,
+        formulas: usize,
+    },
+    Dialog(String),
+    Cancelled,
+}
+
+impl From<io::Error> for SaveError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct FileVersion {
+    modified: SystemTime,
+    size: u64,
+    digest: [u8; 32],
+}
+
+struct Destination {
+    path: PathBuf,
+    displayed: PathBuf,
+    previous: Option<FileVersion>,
+}
+
+impl Destination {
+    fn inspect(selected: PathBuf, cancel: &Cancellation) -> Result<Self, SaveError> {
+        cancel.check()?;
+        let displayed = if selected.is_absolute() {
+            selected
+        } else {
+            std::env::current_dir()?.join(selected)
+        };
+        let (Some(parent), Some(name)) = (displayed.parent(), displayed.file_name()) else {
+            return Err(SaveError::NotFile);
+        };
+        let path = fs::canonicalize(parent)?.join(name);
+        let previous = file_version(&path, cancel)?;
+        Ok(Self {
+            path,
+            displayed,
+            previous,
+        })
+    }
+}
+
+// Compare the confirmed file's bytes before replacing it, as workflow Save does.
+// A writer outside this process can still race the final check and rename.
+fn file_version(path: &Path, cancel: &Cancellation) -> Result<Option<FileVersion>, SaveError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Err(SaveError::NotFile),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+    let mut file = File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 16 * 1024];
+    let mut size = 0;
+    loop {
+        cancel.check()?;
+        let len = file.read(&mut buffer)?;
+        if len == 0 {
+            break;
+        }
+        size += len as u64;
+        if size > metadata.len() {
+            return Err(SaveError::Conflict);
+        }
+        digest.update(&buffer[..len]);
+    }
+    let modified = metadata.modified()?;
+    let current = fs::symlink_metadata(path)?;
+    if !current.is_file()
+        || current.modified()? != modified
+        || size != metadata.len()
+        || current.len() != size
+    {
+        return Err(SaveError::Conflict);
+    }
+    Ok(Some(FileVersion {
+        modified,
+        size,
+        digest: digest.finalize().into(),
+    }))
+}
+
+fn save(
+    table: &DataTable,
+    destination: &Destination,
+    cancel: &Cancellation,
+) -> Result<usize, SaveError> {
+    save_with(
+        destination,
+        cancel,
+        |stage| write_csv(table, BufWriter::new(stage), cancel),
+        publish,
+    )
+}
+
+fn save_with(
+    destination: &Destination,
+    cancel: &Cancellation,
+    write: impl FnOnce(&mut File) -> io::Result<usize>,
+    publish_stage: impl FnOnce(NamedTempFile, &Path, Mode) -> Result<(), PublicationError>,
+) -> Result<usize, SaveError> {
+    cancel.check()?;
+    let mut stage = NamedTempFile::new_in(destination.path.parent().expect("resolved path"))?;
+    let formulas = write(stage.as_file_mut())?;
+    let mode = if let Some(previous) = &destination.previous {
+        if file_version(&destination.path, cancel)?.as_ref() != Some(previous) {
+            return Err(SaveError::Conflict);
+        }
+        Mode::Replace
+    } else {
+        Mode::CreateNew
+    };
+    if !cancel.transition(PUBLISHING) {
+        return Err(SaveError::Cancelled);
+    }
+    publish_stage(stage, &destination.path, mode).map_err(|error| match error {
+        PublicationError::BeforePublication(error)
+            if error.kind() == io::ErrorKind::AlreadyExists =>
+        {
+            SaveError::Conflict
+        }
+        PublicationError::BeforePublication(error) => SaveError::Io(error),
+        PublicationError::VisibleDurabilityUncertain(error) => SaveError::Uncertain {
+            path: destination.displayed.clone(),
+            error,
+            formulas,
+        },
+    })?;
+    Ok(formulas)
+}
+
+fn formula_like(text: &str) -> bool {
+    text.starts_with(['=', '+', '-', '@', '\t', '\r'])
+}
+
+fn record<'a>(
+    out: &mut impl Write,
+    fields: impl IntoIterator<Item = &'a str>,
+    separator: u8,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<usize> {
+    let mut formulas = 0;
+    for (index, text) in fields.into_iter().enumerate() {
+        check()?;
+        formulas += usize::from(formula_like(text));
+        if index > 0 {
+            out.write_all(&[separator])?;
+        }
+        let bytes = text.as_bytes();
+        // Quote empty fields too, so that a one-column empty row is not skipped
+        // as a blank record by the CSV reader.
+        let mut quoted = bytes.is_empty();
+        for chunk in bytes.chunks(16 * 1024) {
+            check()?;
+            if chunk
+                .iter()
+                .any(|&byte| matches!(byte, b'"' | b'\r' | b'\n') || byte == separator)
+            {
+                quoted = true;
+                break;
+            }
+        }
+        if quoted {
+            out.write_all(b"\"")?;
+        }
+        for chunk in bytes.chunks(16 * 1024) {
+            check()?;
+            if quoted {
+                let mut parts = chunk.split(|byte| *byte == b'"');
+                out.write_all(parts.next().expect("split always yields a part"))?;
+                for part in parts {
+                    out.write_all(b"\"\"")?;
+                    out.write_all(part)?;
+                }
+            } else {
+                out.write_all(chunk)?;
+            }
+        }
+        if quoted {
+            out.write_all(b"\"")?;
+        }
+    }
+    out.write_all(b"\r\n")?;
+    Ok(formulas)
+}
+
+fn write_csv(table: &DataTable, mut out: impl Write, cancel: &Cancellation) -> io::Result<usize> {
+    out.write_all(b"\xef\xbb\xbf")?;
+    let check = || cancel.check();
+    let mut formulas = record(&mut out, table.columns().map(|col| col.name), b',', check)?;
+    for row in table.rows() {
+        formulas += record(
+            &mut out,
+            row.cells().iter().map(String::as_str),
+            b',',
+            check,
+        )?;
+    }
+    out.flush()?;
+    Ok(formulas)
+}
+
+#[derive(Default)]
+struct ClipboardBytes(Vec<u8>);
+
+impl Write for ClipboardBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > COPY_LIMIT - self.0.len() {
+            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn copy_page(table: &DataTable, page: &Page) -> io::Result<(String, usize)> {
+    let mut out = ClipboardBytes::default();
+    let columns = page.columns.clone();
+    let header = || table.columns().skip(columns.start).take(columns.len());
+    let raw_bytes = header().map(|col| col.name.len()).sum::<usize>()
+        + table.rows()[page.rows.clone()]
+            .iter()
+            .flat_map(|row| &row.cells()[columns.clone()])
+            .map(String::len)
+            .sum::<usize>();
+    if raw_bytes > COPY_LIMIT {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
+    }
+    let mut formulas = record(&mut out, header().map(|col| col.name), b'\t', || Ok(()))?;
+    for row in &table.rows()[page.rows.clone()] {
+        formulas += record(
+            &mut out,
+            row.cells()[columns.clone()].iter().map(String::as_str),
+            b'\t',
+            || Ok(()),
+        )?;
+    }
+    Ok((
+        String::from_utf8(out.0).expect("exported UTF-8 text"),
+        formulas,
+    ))
+}
+
+fn formula_notice(locale: Locale, count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    let count = locale.quantity(count);
+    match locale {
+        Locale::En => {
+            format!(" {count} formula-like fields kept as written. Spreadsheet apps may run them.")
+        }
+        Locale::Vi => format!(
+            " Đã giữ nguyên {count} trường giống công thức. Ứng dụng bảng tính có thể chạy chúng."
+        ),
+    }
+}
+
+fn io_reason(locale: Locale, error: &io::Error) -> String {
+    use io::ErrorKind::*;
+    let message = match error.kind() {
+        _ if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => label(
+            locale,
+            "Another app has the file open. Close it in Excel or the other app and try again.",
+            "Ứng dụng khác đang mở tệp. Đóng tệp trong Excel hoặc ứng dụng đó rồi thử lại.",
+        ),
+        PermissionDenied => label(locale, "Permission denied.", "Không có quyền ghi."),
+        StorageFull => label(locale, "The disk is full.", "Ổ đĩa đã đầy."),
+        NotFound => label(
+            locale,
+            "The folder or file is missing.",
+            "Không tìm thấy thư mục hoặc tệp.",
+        ),
+        _ => return error.to_string(),
+    };
+    message.to_owned()
+}
+
+impl Studio {
+    pub(super) fn copy_result_page(
+        &mut self,
+        table: &DataTable,
+        page: &Page,
+        cx: &mut Context<Self>,
+    ) {
+        match copy_page(table, page) {
+            Ok((text, formulas)) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                let saved = label(self.locale, "Table page copied.", "Đã sao chép trang bảng.");
+                self.set_status(
+                    format!("{saved}{}", formula_notice(self.locale, formulas)),
+                    false,
+                );
+            }
+            Err(_) => self.set_notice(
+                Msg::Source(
+                    "This page exceeds 256 KiB. Use Save as CSV to keep the whole table.",
+                    "Trang này vượt 256 KiB. Dùng Lưu thành CSV để giữ toàn bộ bảng.",
+                ),
+                true,
+            ),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_result_or_cancel(
+        &mut self,
+        report: Arc<lensweft_runtime::runtime_v1::RunReport>,
+        output: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(cancel) = &self.result_export.0 {
+            if cancel.transition(CANCELLED) {
+                self.set_notice(
+                    Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…"),
+                    false,
+                );
+                cx.notify();
+            }
+            return;
+        }
+        if self.file_busy {
+            return;
+        }
+        let directory = self
+            .document
+            .path()
+            .and_then(Path::parent)
+            .unwrap_or(Path::new(""));
+        let selection = cx.prompt_for_new_path(directory, Some("results.csv"));
+        let cancel = Arc::new(Cancellation::default());
+        self.result_export.0 = Some(cancel.clone());
+        self.file_busy = true;
+        cx.notify();
+
+        let executor = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut owns_file_busy = true;
+            let result = async {
+                let path = selection
+                    .await
+                    .map_err(|error| SaveError::Dialog(error.to_string()))?
+                    .map_err(|error| SaveError::Dialog(error.to_string()))?
+                    .ok_or(SaveError::Cancelled)?;
+                let probe_cancel = cancel.clone();
+                let destination = executor
+                    .spawn(async move { Destination::inspect(path, &probe_cancel) })
+                    .await?;
+                if destination.previous.is_some() {
+                    let answer = this
+                        .update_in(cx, |s, w, c| {
+                            cancel.check()?;
+                            Ok::<_, io::Error>(w.prompt(
+                                PromptLevel::Warning,
+                                label(s.locale, "Replace this CSV file?", "Thay thế tệp CSV này?"),
+                                Some(&destination.displayed.to_string_lossy()),
+                                &[
+                                    PromptButton::cancel(s.locale.label(Msg::Cancel)),
+                                    PromptButton::new(label(s.locale, "Replace", "Thay thế")),
+                                ],
+                                c,
+                            ))
+                        })
+                        .map_err(|_| SaveError::Cancelled)??;
+                    if answer.await.ok() != Some(1) {
+                        return Err(SaveError::Cancelled);
+                    }
+                }
+                this.update_in(cx, |s, _, c| {
+                    s.file_busy = false;
+                    s.set_notice(Msg::Source("Saving CSV…", "Đang lưu CSV…"), false);
+                    c.notify();
+                })
+                .map_err(|_| SaveError::Cancelled)?;
+                owns_file_busy = false;
+                let worker_cancel = cancel.clone();
+                executor
+                    .spawn(async move {
+                        let Value::Table(table) = &report.outputs[output].1 else {
+                            return Err(SaveError::Cancelled);
+                        };
+                        let formulas = save(table, &destination, &worker_cancel)?;
+                        Ok((destination.displayed, formulas))
+                    })
+                    .await
+            }
+            .await;
+            let _ = this.update_in(cx, |s, _, c| {
+                s.result_export = Job::default();
+                if owns_file_busy {
+                    s.file_busy = false;
+                }
+                s.show_result_export(result);
+                c.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn show_result_export(&mut self, result: Result<(PathBuf, usize), SaveError>) {
+        let l = self.locale;
+        let reason = match result {
+            Ok((path, formulas)) => {
+                let saved = label(l, "CSV saved to", "Đã lưu CSV vào");
+                self.set_status(
+                    format!("{saved} {}.{}", path.display(), formula_notice(l, formulas)),
+                    false,
+                );
+                return;
+            }
+            Err(SaveError::Cancelled) => {
+                self.set_notice(Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."), false);
+                return;
+            }
+            Err(SaveError::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {
+                self.set_notice(Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."), false);
+                return;
+            }
+            Err(SaveError::Uncertain {
+                path,
+                error,
+                formulas,
+            }) => {
+                let message = label(
+                    l,
+                    "CSV is visible, but durability could not be confirmed.",
+                    "Tệp CSV đã xuất hiện, nhưng chưa xác nhận được lưu bền vững.",
+                );
+                self.set_status(
+                    format!(
+                        "{message} {} ({error}).{}",
+                        path.display(),
+                        formula_notice(l, formulas)
+                    ),
+                    true,
+                );
+                return;
+            }
+            Err(SaveError::Conflict) => label(
+                l,
+                "Another file is already there or it changed. Choose the destination again.",
+                "Đã có tệp ở đó hoặc tệp đã thay đổi. Hãy chọn lại nơi lưu.",
+            )
+            .to_owned(),
+            Err(SaveError::NotFile) => label(
+                l,
+                "Choose a regular file.",
+                "Hãy chọn một tệp thông thường.",
+            )
+            .to_owned(),
+            Err(SaveError::Io(error)) => io_reason(l, &error),
+            Err(SaveError::Dialog(error)) => error,
+        };
+        let failed = label(l, "Could not save CSV.", "Không thể lưu CSV.");
+        self.set_status(format!("{failed} {reason}"), true);
+    }
+}
