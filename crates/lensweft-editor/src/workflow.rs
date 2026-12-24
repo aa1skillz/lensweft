@@ -257,13 +257,19 @@ impl From<DraftEditError> for EditError {
     }
 }
 
+/// Dispatched edits that Undo can hand to Redo, newest last.
+#[derive(Clone, Debug, Default)]
+struct EditHistory {
+    applied_edits: Vec<(crate::HistoryStateId, Command)>,
+    redo_edits: Vec<Command>,
+    redo_base: Option<crate::HistoryStateId>,
+}
+
 pub struct WorkflowDraft {
     editor: EditorSession,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
-    applied_edits: Vec<(crate::HistoryStateId, Command)>,
-    redo_edits: Vec<Command>,
-    redo_base: Option<crate::HistoryStateId>,
+    history: Box<EditHistory>,
     native_sort_define: column_identity::authoring_provider::NativeSortDefineState,
 }
 
@@ -282,9 +288,7 @@ impl WorkflowDraft {
             editor,
             metadata: Box::new(metadata),
             source: None,
-            applied_edits: Vec::new(),
-            redo_edits: Vec::new(),
-            redo_base: None,
+            history: Box::default(),
             native_sort_define: Default::default(),
         }
     }
@@ -427,28 +431,29 @@ impl WorkflowDraft {
         }
         if let Some(state) = undo {
             if self
+                .history
                 .applied_edits
                 .last()
                 .is_some_and(|(edited, _)| *edited == state)
             {
-                let (_, command) = self.applied_edits.pop().expect("matched edit");
+                let (_, command) = self.history.applied_edits.pop().expect("matched edit");
                 if let Command::DuplicateIfV2 { nodes, .. } = &command {
                     self.metadata.forget_copied_node_fields(nodes);
                 }
-                if self.redo_base != Some(before) {
-                    self.redo_edits.clear();
+                if self.history.redo_base != Some(before) {
+                    self.history.redo_edits.clear();
                 }
-                self.redo_edits.push(command);
-                self.redo_base = Some(after);
+                self.history.redo_edits.push(command);
+                self.history.redo_base = Some(after);
             } else {
-                self.redo_edits.clear();
-                self.redo_base = None;
+                self.history.redo_edits.clear();
+                self.history.redo_base = None;
             }
         } else if after != before {
-            self.redo_edits.clear();
-            self.redo_base = None;
+            self.history.redo_edits.clear();
+            self.history.redo_base = None;
             if let Some(command) = replay {
-                self.applied_edits.push((after, command));
+                self.history.applied_edits.push((after, command));
             }
         }
         if self.editor.orientation() != previous {
@@ -458,7 +463,8 @@ impl WorkflowDraft {
     }
 
     pub fn can_redo(&self) -> bool {
-        self.redo_base == Some(self.editor.history_state()) && !self.redo_edits.is_empty()
+        self.history.redo_base == Some(self.editor.history_state())
+            && !self.history.redo_edits.is_empty()
     }
 
     /// Replay the most recently undone edit against the current revision.
@@ -466,17 +472,22 @@ impl WorkflowDraft {
         if !self.can_redo() {
             return Err(DraftEditError::Edit(EditError::InvalidScope));
         }
-        let mut command = self.redo_edits.last().expect("available redo").clone();
+        let mut command = self
+            .history
+            .redo_edits
+            .last()
+            .expect("available redo")
+            .clone();
         let current = self.editor.document().revision();
         command.retarget(current);
-        let mut pending = std::mem::take(&mut self.redo_edits);
+        let mut pending = std::mem::take(&mut self.history.redo_edits);
         if let Err(error) = self.dispatch_step_edit(command) {
-            self.redo_edits = pending;
+            self.history.redo_edits = pending;
             return Err(error);
         }
         pending.pop();
-        self.redo_base = Some(self.editor.history_state());
-        self.redo_edits = pending;
+        self.history.redo_base = Some(self.editor.history_state());
+        self.history.redo_edits = pending;
         Ok(())
     }
 
@@ -680,9 +691,7 @@ fn decode_owned(
                     editor,
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
-                    applied_edits: Vec::new(),
-                    redo_edits: Vec::new(),
-                    redo_base: None,
+                    history: Box::default(),
                     native_sort_define: Default::default(),
                 }));
             }
