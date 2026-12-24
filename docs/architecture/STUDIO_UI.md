@@ -80,7 +80,7 @@ One 52 DIP bar runs across the top. Below it, the panels and the canvas are roun
 - **Left of the bar:** workflow name with its saved state, File, Save and Undo.
 - **Centre:** Flowchart, Steps and Results. One of them is always selected.
 - **Right:** Search, Data, Panels and settings, Check, then the green Run button.
-- **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then the commands that the File and View menus or a shortcut also offer. Run, File and the way back never leave the bar.
+- **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then Data, Save, Undo and Results, which menus, Search or a key also reach. File, Search, Check and Run stay down to 340 DIP.
 - **Notices** float above the lower edge of the canvas. News goes away after six seconds. An error stays until it is closed or replaced.
 - **Focus mode** hides the panels and shows one named button to leave.
 
