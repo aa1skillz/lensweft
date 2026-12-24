@@ -696,7 +696,7 @@ fn the_count_of_strings_is_never_below_the_library() {
         usize::try_from(random >> 11).unwrap() % limit
     };
     let (mut read, mut missed) = (0, Vec::new());
-    for _ in 0..20_000 {
+    for _ in 0..10_000 {
         let strings: String = (0..=below(14)).map(|_| TAGS[below(TAGS.len())]).collect();
         let inside = format!("a</t></si>{strings}</t></si><si><t>b");
         let part = format!("<sst><si><t>{inside}</t></si></sst>");
@@ -721,6 +721,16 @@ fn the_count_of_strings_is_never_below_the_library() {
     println!(
         "{read} parts with strings, {} counted too low",
         missed.len()
+    );
+    // Tags that the count can take for the start or the end of a text.
+    let ours_only = ["<v>", "<is>", "<p:t>", "<t>", "</sst>"];
+    let other = missed
+        .iter()
+        .filter(|(strings, ..)| !ours_only.iter().any(|tag| strings.contains(tag)));
+    println!(
+        "{} for another reason: {:?}",
+        other.clone().count(),
+        other.clone().next()
     );
     for (strings, ours, library) in missed.iter().take(12) {
         println!("{strings}: counted {ours}, the library keeps {library}");

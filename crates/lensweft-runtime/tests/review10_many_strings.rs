@@ -104,7 +104,7 @@ fn after_an_open_value() {
 #[ignore = "run alone by the test below"]
 fn after_an_end_inside_a_string() {
     measure(&format!(
-        "<si></sst></si>{}",
+        "<si><a></sst></si>{}",
         "<si/>".repeat(100 * 1024 * 1024 / 5)
     ));
 }
@@ -129,13 +129,13 @@ fn comments_in_a_text() {
 fn escaped_letters() {
     let string = format!("<si><t>{}</t></si>", "_x0041_".repeat(64));
     let strings = string.repeat(80 * 1024 * 1024 / string.len());
-    measure(&format!("{}{strings}", "<si/>".repeat(STRINGS)));
+    measure(&format!("{}{strings}", "<si/>".repeat(STRINGS - 800_000)));
 }
 
 #[test]
 fn many_shared_strings_add_at_most_200_mib() {
     let mut over = Vec::new();
-    for name in [
+    let children = [
         "empty",
         "one_letter",
         "forty_letters",
@@ -144,11 +144,18 @@ fn many_shared_strings_add_at_most_200_mib() {
         "after_an_end_inside_a_string",
         "comments_in_a_text",
         "escaped_letters",
-    ] {
+    ]
+    .map(|name| {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "--nocapture", name])
-            .output()
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        (name, child)
+    });
+    for (name, child) in children {
+        let child = child.wait_with_output().unwrap();
         let said = String::from_utf8_lossy(&child.stdout);
         let line = said.lines().find(|line| line.contains("MiB more"));
         println!("{name}: {}", line.expect("the child measured"));

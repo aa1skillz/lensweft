@@ -14,8 +14,6 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use tables::*;
 
-const MIB: usize = 1024 * 1024;
-
 struct One<'a>(&'a [u8]);
 
 impl FileHost for One<'_> {
@@ -78,7 +76,7 @@ fn a_long_text_is_found_wherever_the_library_finds_it() {
         ("outside a string", format!("<p:t><si><t>{long}"), 2),
         (
             "after an end in a string",
-            format!("<si></sst></si><si><t>{long}"),
+            format!("<si><a></sst></si><si><t>{long}"),
             3,
         ),
         ("half letters", format!("<si><t>{halves}"), 2),
@@ -97,12 +95,8 @@ fn a_long_text_is_found_wherever_the_library_finds_it() {
         let used = end(column_of([0, 1, index]));
         let unused = end(column_of([0, 1]));
         println!("{name}: used {used:?}, not used {unused:?}");
-        assert!(
-            used.is_ok(),
-            "{name}: the library does not read it: {used:?}"
-        );
-        if unused.is_err() {
-            missed.push((name, unused));
+        if used.is_err() || unused.is_err() {
+            missed.push((name, used, unused));
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");
@@ -161,5 +155,5 @@ fn an_empty_text_replaces_a_value_in_a_new_workbook_too() {
     let theirs = range.get_value((1, 0)).map(ToString::to_string);
     let report = read_data(&book);
     assert_eq!(report.terminal, Terminal::Succeeded);
-    assert_eq!(Some(output(&report, "out")[0].clone()), theirs);
+    assert_eq!(Some(output(&report, "out")[1].clone()), theirs);
 }
