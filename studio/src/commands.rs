@@ -155,10 +155,7 @@ impl Studio {
         match draft.redo_if_edit() {
             Ok(()) => {
                 self.focus_selection(w, c);
-                self.set_notice(
-                    Msg::Source("Edit redone", "Đã làm lại thay đổi"),
-                    false,
-                );
+                self.set_notice(Msg::Source("Edit redone", "Đã làm lại thay đổi"), false);
             }
             Err(error) => self.report_step_edit_refusal(error),
         }
