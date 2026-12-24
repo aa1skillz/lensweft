@@ -21,7 +21,6 @@ mod focus_selected_tests;
 mod footer;
 #[path = "camera/node_navigation.rs"]
 mod node_navigation;
-pub(super) use node_navigation::sequence_peer;
 #[path = "camera/overview.rs"]
 mod overview;
 pub(super) use overview::OverviewSearchReturn;
@@ -1795,6 +1794,16 @@ impl Studio {
         self.navigation
             .zoom_reset
             .get_or_init(|| cx.focus_handle().tab_stop(true))
+    }
+
+    /// The zoom the canvas shows now.
+    pub(super) fn flow_zoom(&self) -> f32 {
+        self.flow_bounds().map_or(1., |view| {
+            self.camera.scale(
+                self.navigation.extent.get(),
+                (view.size.width.into(), view.size.height.into()),
+            )
+        })
     }
 
     pub(super) fn shows_actual_size(&self) -> bool {

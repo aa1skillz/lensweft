@@ -6373,7 +6373,7 @@ mod tests {
             cx.has_pending_prompt(),
             "Undo after saving leaves a dirty draft"
         );
-        cx.simulate_prompt_answer("Discard");
+        cx.simulate_prompt_answer("Don't save");
         cx.run_until_parked();
         studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();

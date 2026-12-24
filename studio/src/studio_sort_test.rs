@@ -1,4 +1,5 @@
 use super::*;
+use crate::studio::table_form::presses;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{OpenedWorkflow, decode};
 
@@ -105,17 +106,14 @@ fn picker(cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn stage(cx: &mut VisualTestContext, alternate: bool) {
+/// The form with one key: the first column, or the second one from Z to A.
+fn fill(studio: &Entity<Studio>, cx: &mut VisualTestContext, alternate: bool) {
     click(cx, "picker-sort-authorized");
-    assert!(cx.debug_bounds("sort-picker-form").is_some());
+    assert!(cx.debug_bounds("table-form").is_some());
+    presses::first_key(studio, cx, usize::from(alternate), 0);
     if alternate {
-        click(cx, "sort-picker-column");
-        click(cx, "sort-picker-direction");
+        presses::press(cx, "sort-0-down");
     }
-    click(cx, "sort-picker-add-key");
-    click(cx, "sort-picker-destination");
-    click(cx, "sort-picker-submit");
-    assert!(cx.debug_bounds("sort-picker-staged").is_some());
 }
 
 #[gpui::test]
@@ -153,9 +151,9 @@ fn native_sort_defines_stages_applies_saves_undoes_and_cold_opens_without_author
         cx.simulate_keystrokes("escape");
         settle(cx);
         picker(cx);
-        stage(cx, true);
+        fill(&studio, cx, true);
         assert_eq!(studio.read_with(cx, |s, _| wire(s)), before);
-        click(cx, "sort-picker-submit");
+        click(cx, "table-form-apply");
         let committed = studio.read_with(cx, |s, _| {
             let draft = s.document.editable().unwrap();
             assert!(s.picker.is_none());
@@ -164,17 +162,28 @@ fn native_sort_defines_stages_applies_saves_undoes_and_cold_opens_without_author
             let Node::Action { id, action } = &body[0] else {
                 panic!("expected persisted Sort Action")
             };
-            assert_eq!((action.id(), action.version()), ("data.sort", 1));
+            assert_eq!((action.id(), action.version()), ("data.sort", 2));
             assert_eq!(draft.selected_node().map(Node::id), Some(id));
             let bytes = draft.workflow_bytes();
             let saved: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
             let action = &saved["body"][0];
             assert_eq!(action["inputs"]["table"]["id"], "source");
             assert_eq!(action["outputs"]["table"], "destination");
-            let keys = lensweft_editor::workflow::sort_binding::parse_sort_binding(
-                &action["inputs"]["columns"].to_string(),
-            )
-            .unwrap();
+            use lensweft_editor::workflow::typed_table::{
+                CellCompare, TypedTableConfig, saved_typed_table,
+            };
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = &draft.document().body()[0]
+            else {
+                panic!("a step of the catalog")
+            };
+            let Some(TypedTableConfig::Sort(keys)) = saved_typed_table(node) else {
+                panic!("the keys of a Sort")
+            };
+            // "A to Z" as a reader means it.
+            assert_eq!(keys[0].compare, CellCompare::Text { ignore_case: true });
             assert_eq!(keys.len(), 1);
             assert!(keys[0].column.matches_column_id(use_column.as_str()));
             assert_eq!(
@@ -231,33 +240,25 @@ fn native_sort_cancel_revocation_and_same_wire_replacement_refuse_stale_apply(
     cx.simulate_keystrokes("escape");
     settle(cx);
     picker(cx);
-    stage(cx, false);
+    fill(&studio, cx, false);
     click(cx, "cancel-insert");
-    assert!(cx.debug_bounds("sort-picker-form").is_none());
+    assert!(cx.debug_bounds("table-form").is_none());
     assert_eq!(studio.read_with(cx, |s, _| wire(s)), before);
     picker(cx);
-    assert!(cx.debug_bounds("sort-picker-staged").is_none());
-    stage(cx, false);
-    let target = cx.debug_bounds("sort-picker-submit").unwrap().center();
+    fill(&studio, cx, false);
+    let target = cx.debug_bounds("table-form-apply").unwrap().center();
     cx.simulate_mouse_down(target, MouseButton::Left, Modifiers::default());
     // Model the UI host revoking the exact issued visit while its Add press
     // remains in flight. This is the genuine lower revocation, not mock proof.
-    studio.update(cx, |s, c| {
-        s.tabular_metadata
-            .as_mut()
-            .unwrap()
-            .attachment
-            .invalidate_sort_visits();
-        c.notify();
-    });
+    presses::revoke(&studio, cx);
     cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::default());
     settle(cx);
     assert_eq!(studio.read_with(cx, |s, _| wire(s)), before);
     cx.simulate_keystrokes("escape");
     settle(cx);
     picker(cx);
-    stage(cx, false);
-    let screen = cx.debug_bounds("sort-picker-submit").unwrap().center();
+    fill(&studio, cx, false);
+    let screen = cx.debug_bounds("table-form-apply").unwrap().center();
     cx.simulate_mouse_down(screen, MouseButton::Left, Modifiers::default());
     studio.update_in(cx, |s, window, c| {
         s.replace_document(fresh_document(), "Same wire, different instance", window, c);
@@ -267,7 +268,7 @@ fn native_sort_cancel_revocation_and_same_wire_replacement_refuse_stale_apply(
     assert_eq!(studio.read_with(cx, |s, _| wire(s)), before);
     picker(cx);
     assert!(cx.debug_bounds("picker-sort-authorized").is_none());
-    assert!(cx.debug_bounds("sort-picker-form").is_none());
+    assert!(cx.debug_bounds("table-form").is_none());
     assert_eq!(studio.read_with(cx, |s, _| wire(s)), before);
 }
 
@@ -411,7 +412,7 @@ fn native_sort_sibling_schema_uses_same_issuer_and_never_inherits_sort_authority
         cx.simulate_keystrokes("escape");
         settle(cx);
         picker(cx);
-        stage(cx, true);
+        fill(&studio, cx, true);
         click(cx, "cancel-insert");
         assert_eq!(studio.read_with(cx, |s, _| wire(s)), before);
     }

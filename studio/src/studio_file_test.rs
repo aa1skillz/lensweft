@@ -10,7 +10,7 @@ fn edited_studio(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestCon
         crate::input::bind_keys(app);
     });
     let (studio, cx) = cx.add_window_view(Studio::new);
-    cx.simulate_keystrokes("a enter x enter");
+    cx.simulate_keystrokes("a l o g enter x enter");
     studio.read_with(cx, |state, _| {
         let draft = state.document.editable().unwrap();
         assert!(draft.is_dirty() && draft.editor().can_undo());
@@ -38,7 +38,7 @@ fn undo_to_saved_point_closes_without_discard(cx: &mut TestAppContext) {
 fn dirty_close_allows_cancel_or_discard_without_stacking_prompts(cx: &mut TestAppContext) {
     let (studio, cx) = edited_studio(cx);
     assert!(!cx.simulate_close());
-    assert!(cx.pending_prompt().unwrap().0.starts_with("Close Studio"));
+    assert!(cx.pending_prompt().unwrap().0.starts_with("Save "));
     assert!(studio.read_with(cx, |state, _| state.file_busy));
     assert!(!cx.simulate_close());
     cx.simulate_prompt_answer("Cancel");
@@ -50,7 +50,7 @@ fn dirty_close_allows_cancel_or_discard_without_stacking_prompts(cx: &mut TestAp
         assert!(state.document.editable().unwrap().is_dirty());
     });
     assert!(!cx.simulate_close());
-    cx.simulate_prompt_answer("Discard");
+    cx.simulate_prompt_answer("Don't save");
     cx.run_until_parked();
     assert!(cx.windows().is_empty());
 }
@@ -110,12 +110,7 @@ fn cancel_open_keeps_dirty_document_and_history(cx: &mut TestAppContext) {
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     cx.run_until_parked();
-    assert!(
-        cx.pending_prompt()
-            .unwrap()
-            .0
-            .starts_with("Open another workflow")
-    );
+    assert!(cx.pending_prompt().unwrap().0.starts_with("Save "));
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
@@ -180,7 +175,7 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     cx.simulate_keystrokes("ctrl-shift-s");
     cx.simulate_new_path_selection(|_| Some(current.clone()));
     cx.run_until_parked();
-    cx.simulate_keystrokes("a enter y enter");
+    cx.simulate_keystrokes("a l o g enter y enter");
     let authored = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.is_dirty());
@@ -194,7 +189,7 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     let mut external = fs::read(&current).unwrap();
     external.extend_from_slice(b"\n ");
     fs::write(&current, &external).unwrap();
-    cx.simulate_prompt_answer("Save and continue");
+    cx.simulate_prompt_answer("Save");
     cx.run_until_parked();
     assert!(!cx.did_prompt_for_new_path());
     assert!(cx.pending_prompt().is_none());
@@ -212,7 +207,7 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     cx.simulate_keystrokes("ctrl-shift-s");
     cx.simulate_new_path_selection(|_| Some(recovered.clone()));
     cx.run_until_parked();
-    cx.simulate_keystrokes("a enter z enter");
+    cx.simulate_keystrokes("a l o g enter z enter");
     let revised = studio.read_with(cx, |s, _| {
         let d = s.document.editable().unwrap();
         assert!(d.is_dirty());
@@ -221,7 +216,7 @@ fn open_save_and_continue_keeps_the_edited_document_when_disk_file_changes(
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![other.clone()]));
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Save and continue");
+    cx.simulate_prompt_answer("Save");
     cx.run_until_parked();
     assert!(!cx.did_prompt_for_new_path());
     assert_eq!(fs::read(&current).unwrap(), external);
@@ -253,7 +248,7 @@ fn stale_save_as_reply_cannot_save_or_replace_a_new_document_instance(cx: &mut T
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![next.clone()]));
     cx.run_until_parked();
-    cx.simulate_prompt_answer("Save and continue");
+    cx.simulate_prompt_answer("Save");
     cx.run_until_parked();
     assert!(cx.did_prompt_for_new_path());
 

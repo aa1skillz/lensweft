@@ -1,0 +1,756 @@
+//! The form of a step that works on tables: a heading, the settings, the rows
+//! that the step would give, and the buttons. It opens for a new step and for
+//! one that is there, and the workflow changes once, when Apply is pressed.
+//! What each step asks is in its own file: `filter.rs`, `sort.rs`, `group.rs`,
+//! `join.rs`.
+use super::*;
+use crate::catalog::Msg;
+use gpui::Subscription;
+use lensweft_editor::{
+    CatalogAction, Scalar, Scope, Variable,
+    workflow::{
+        WorkflowDraft,
+        column_identity::{
+            ColumnRef,
+            authoring_provider::{
+                StagedTypedJoin, StagedTypedTable, StagedWire, TypedJoinStage,
+                TypedTableApplyIssue, TypedTableStage, TypedTableTarget,
+            },
+        },
+    },
+};
+use predicate_picker::Offer;
+use tabular_authoring::saved::{STALE, column_label};
+
+#[path = "table_form/filter.rs"]
+mod filter;
+#[path = "table_form/group.rs"]
+mod group;
+#[path = "table_form/join.rs"]
+mod join;
+#[path = "table_form/one_table.rs"]
+mod one_table;
+#[cfg(test)]
+#[path = "table_form/presses.rs"]
+pub(super) mod presses;
+#[path = "table_form/preview.rs"]
+mod preview;
+#[path = "table_form/rules.rs"]
+mod rules;
+#[path = "table_form/sort.rs"]
+mod sort;
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "table_form/tests.rs"]
+mod tests;
+#[path = "table_form/view.rs"]
+mod view;
+use filter::Filter;
+use group::Group;
+use join::Join;
+pub(super) use join::PairPart;
+use one_table::OneTable;
+use preview::Preview;
+use rules::{Column, ValueField};
+pub(super) use rules::{Part, operator_words};
+use sort::Sort;
+use view::REMOVE;
+
+const CHOOSE_COLUMN: Msg = Msg::Source("Choose a column", "Chọn cột");
+const STEP: Msg = Msg::Source("Step", "Bước");
+const NAME_RESULT: Msg = Msg::Source("Give the result a name.", "Hãy đặt tên cho kết quả.");
+const NAME_TAKEN: Msg = Msg::Source(
+    "Something in this workflow has this name. Use another one.",
+    "Quy trình này đã có tên đó. Hãy dùng tên khác.",
+);
+const SAME_RESULT: Msg = Msg::Source(
+    "Each result needs a table of its own. Choose another one.",
+    "Mỗi kết quả cần một bảng riêng. Hãy chọn bảng khác.",
+);
+const RESULT_GONE: Msg = Msg::Source(
+    "The table for the result is gone. Choose another one.",
+    "Bảng nhận kết quả không còn. Hãy chọn bảng khác.",
+);
+
+/// The one list that is open in the form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Open {
+    /// The part of the rule, the sort key, the column or the calculation with
+    /// this key.
+    Rule(usize, Part),
+    /// The part of the pair of columns with this key.
+    Pair(usize, PairPart),
+    /// The first or the second table that comes in.
+    Source(usize),
+    /// The table for the first or the second result.
+    Result(usize),
+}
+
+/// Where a problem is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Spot {
+    Form,
+    /// The rule, the sort key or the pair at this place. In a Group the
+    /// calculations follow the columns.
+    Item(usize),
+    /// The columns to add.
+    Columns,
+    Result(usize),
+}
+
+/// What keeps Apply from working.
+struct Problem {
+    at: Spot,
+    words: &'static str,
+}
+
+/// The step that the form is for, with its own settings.
+enum Kind {
+    Filter(Box<Filter>),
+    Sort(Box<Sort>),
+    Group(Box<Group>),
+    Join(Box<Join>),
+}
+
+/// One thing that the step gives, and the name it has when nobody names it.
+struct Gives {
+    label: Msg,
+    name: Msg,
+}
+
+pub(super) struct TableForm {
+    offer: Rc<Offer>,
+    kind: Kind,
+    /// The tables that can take a result in place of a new one.
+    results: Vec<(Id, String)>,
+    result: Vec<ValueField>,
+    open: Option<Open>,
+    problem: Option<Problem>,
+    scroll: ScrollHandle,
+    preview: Preview,
+    /// In a small window: the rows are shown in place of the settings.
+    shows_rows: bool,
+    tabs: [FocusHandle; 2],
+}
+
+/// The settings as the program takes them.
+enum Config {
+    Table(lensweft_editor::workflow::typed_table::TypedTableConfig),
+    Join(lensweft_editor::workflow::typed_join::TypedJoin),
+}
+
+/// A checked edit that is not made yet.
+enum Staged {
+    Table(StagedTypedTable),
+    Join(StagedTypedJoin),
+}
+
+impl Kind {
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Filter(_) => "data.filter",
+            Self::Sort(_) => "data.sort",
+            Self::Group(_) => "data.group",
+            Self::Join(_) => "data.join",
+        }
+    }
+
+    fn name(&self) -> Msg {
+        match self {
+            Self::Filter(_) => Msg::Source("Filter rows", "Lọc hàng"),
+            Self::Sort(_) => sort::NAME,
+            Self::Group(_) => group::NAME,
+            Self::Join(_) => join::NAME,
+        }
+    }
+
+    fn gives(&self) -> &'static [Gives] {
+        match self {
+            Self::Filter(_) => &filter::GIVES,
+            Self::Sort(_) => &sort::GIVES,
+            Self::Group(_) => &group::GIVES,
+            Self::Join(_) => &join::GIVES,
+        }
+    }
+
+    /// Everything that takes the keyboard, for each block of the settings.
+    fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
+        match self {
+            Self::Filter(filter) => filter.blocks(cx),
+            Self::Sort(sort) => sort.blocks(),
+            Self::Group(group) => group.blocks(cx),
+            Self::Join(join) => join.blocks(),
+        }
+    }
+
+    fn is_composing(&self, cx: &App) -> bool {
+        match self {
+            Self::Filter(filter) => filter.is_composing(cx),
+            Self::Group(group) => group.is_composing(cx),
+            Self::Sort(_) | Self::Join(_) => false,
+        }
+    }
+
+    /// What the form says now, or the first place that is not finished.
+    fn config(&self, locale: Locale, cx: &App) -> Result<Config, Problem> {
+        match self {
+            Self::Filter(filter) => filter.config(locale, cx).map(Config::Table),
+            Self::Sort(sort) => sort.config(locale).map(Config::Table),
+            Self::Group(group) => group.config(locale, cx).map(Config::Table),
+            Self::Join(join) => join.config(locale).map(Config::Join),
+        }
+    }
+
+    /// The control to start with when the item at this place is wrong.
+    fn wrong_part(&self, at: usize, cx: &App) -> Option<FocusHandle> {
+        match self {
+            Self::Filter(filter) => filter.wrong_part(at, cx),
+            Self::Sort(sort) => sort.wrong_part(at),
+            Self::Group(group) => group.wrong_part(at, cx),
+            Self::Join(join) => join.wrong_part(at),
+        }
+    }
+
+    /// The table of a step that reads only one.
+    fn one_table(&self) -> Option<&OneTable> {
+        match self {
+            Self::Filter(filter) => Some(&filter.table),
+            Self::Sort(sort) => Some(&sort.table),
+            Self::Group(group) => Some(&group.table),
+            Self::Join(_) => None,
+        }
+    }
+
+    /// Why the program did not take the settings.
+    fn refused(&self, issue: TypedTableApplyIssue, locale: Locale) -> Problem {
+        match self {
+            Self::Filter(filter) => filter.refused(issue, locale),
+            Self::Sort(sort) => sort.refused(issue, locale),
+            Self::Group(group) => group.refused(issue, locale),
+            Self::Join(_) => Problem::form(STALE, locale),
+        }
+    }
+}
+
+impl Problem {
+    fn form(words: Msg, locale: Locale) -> Self {
+        Self {
+            at: Spot::Form,
+            words: locale.label(words),
+        }
+    }
+}
+
+impl TableForm {
+    pub(super) fn menu_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub(super) fn is_composing(&self, cx: &App) -> bool {
+        let mut names = self.result.iter();
+        self.kind.is_composing(cx) || names.any(|name| name.input.read(cx).is_composing())
+    }
+
+    /// The blocks of the part that scrolls: the settings, then each result.
+    fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
+        let mut blocks = self.kind.blocks(cx);
+        blocks.extend(self.result.iter().map(|name| name.stops(cx).collect()));
+        blocks
+    }
+
+    /// Everything that takes the keyboard, from the top to the end.
+    pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let tabs = self.tabs.iter().cloned();
+        tabs.chain(self.blocks(cx).into_iter().flatten())
+            .chain(self.preview.stops(cx))
+            .collect()
+    }
+
+    /// Bring the part with the keyboard into view.
+    pub(super) fn reveal_focus(&self, window: &Window, cx: &App) {
+        let blocks = self.blocks(cx);
+        let mut blocks = blocks.iter();
+        let held = blocks.position(|stops| stops.iter().any(|stop| stop.is_focused(window)));
+        if let Some(at) = held {
+            self.scroll.scroll_to_item(at);
+        }
+    }
+
+    fn filter(&self) -> Option<&Filter> {
+        match &self.kind {
+            Kind::Filter(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    fn filter_mut(&mut self) -> Option<&mut Filter> {
+        match &mut self.kind {
+            Kind::Filter(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    fn sort_mut(&mut self) -> Option<&mut Sort> {
+        match &mut self.kind {
+            Kind::Sort(sort) => Some(sort),
+            _ => None,
+        }
+    }
+
+    fn group_mut(&mut self) -> Option<&mut Group> {
+        match &mut self.kind {
+            Kind::Group(group) => Some(group),
+            _ => None,
+        }
+    }
+
+    fn join(&self) -> Option<&Join> {
+        match &self.kind {
+            Kind::Join(join) => Some(join),
+            _ => None,
+        }
+    }
+
+    fn join_mut(&mut self) -> Option<&mut Join> {
+        match &mut self.kind {
+            Kind::Join(join) => Some(join),
+            _ => None,
+        }
+    }
+
+    /// The field that a list belongs to.
+    fn field_focus(&self, place: Open) -> Option<FocusHandle> {
+        match place {
+            Open::Rule(key, part) => match &self.kind {
+                Kind::Filter(filter) => filter.part_focus(key, part),
+                Kind::Sort(sort) => sort.part_focus(key, part),
+                Kind::Group(group) => group.part_focus(key, part),
+                Kind::Join(_) => None,
+            },
+            Open::Pair(key, part) => self.join()?.part_focus(key, part),
+            Open::Source(at) => self.join()?.source_focus(at),
+            Open::Result(at) => Some(self.result.get(at)?.focus.clone()),
+        }
+    }
+}
+
+fn name_is_taken(draft: &Draft, name: &str) -> bool {
+    let name = name.to_lowercase();
+    let mut variables = draft.document().variables().iter();
+    variables.any(|variable| variable.name.trim().to_lowercase() == name)
+}
+
+/// A new table for the result at this place. It is not in the workflow yet.
+fn new_table(draft: &Draft, at: usize, name: String) -> Variable {
+    let prefix = if at == 0 { "result" } else { "rest" };
+    Variable {
+        id: draft.fresh_authored_id(prefix, draft.document().revision()),
+        name,
+        ty: Scalar::DataTable,
+        scope: Scope::Local,
+    }
+}
+
+impl Studio {
+    /// Show the form with these settings: for a step at the place of the popup,
+    /// or for the saved step that the popup was opened for.
+    fn show_table_form(
+        &mut self,
+        offer: &Rc<Offer>,
+        kind: Kind,
+        saved: Option<&CatalogAction>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let locale = offer.locale;
+        let sources = match &kind {
+            Kind::Join(join) => join.sources().map(Clone::clone).to_vec(),
+            _ => vec![offer.table.clone()],
+        };
+        let results = predicate_picker::result_tables(draft, &sources);
+        let names: Vec<_> = kind
+            .gives()
+            .iter()
+            .map(|one| draft.free_name(locale.label(one.name), &[]))
+            .collect();
+        let saved = saved.map(|node| {
+            let keys = ["table", "unmatched"].into_iter().take(names.len());
+            let outputs = &node.bindings().outputs;
+            keys.map(|key| outputs.get(key).cloned())
+                .collect::<Vec<_>>()
+        });
+        let result = names.iter().enumerate().map(|(at, name)| {
+            let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
+            let label = locale.label(kind.gives()[at].label);
+            ValueField::result(table, name, label, cx)
+        });
+        let form = TableForm {
+            offer: offer.clone(),
+            result: result.collect(),
+            kind,
+            results,
+            open: None,
+            problem: None,
+            scroll: ScrollHandle::new(),
+            preview: Preview::new(window, cx),
+            shows_rows: false,
+            tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+        };
+        // The first thing that has to be chosen.
+        let first = match &form.kind {
+            Kind::Join(join) => join.first_focus(),
+            _ => form.kind.wrong_part(0, cx),
+        };
+        let first = first.or_else(|| form.stops(cx).into_iter().nth(2));
+        if let Some(first) = first {
+            window.focus(&first, cx);
+        }
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
+        picker.error = None;
+        picker.table_form = Some(form);
+        self.refresh_preview(cx);
+        cx.notify();
+    }
+
+    /// Escape and Tab close an open list first. The settings stay.
+    pub(super) fn dismiss_table_form_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
+        let Some((form, place)) = form.and_then(|form| {
+            let place = form.open.take()?;
+            Some((form, place))
+        }) else {
+            return false;
+        };
+        if let Some(field) = form.field_focus(place) {
+            window.focus(&field, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    /// The columns that the form was made for are not there any more.
+    fn table_form_refused(&mut self, locale: Locale, cx: &mut Context<Self>) {
+        if let Some(picker) = self.picker.as_mut() {
+            picker.error = Some(locale.label(STALE));
+        }
+        cx.notify();
+    }
+
+    fn table_form(&self) -> Option<&TableForm> {
+        self.picker.as_ref()?.table_form.as_ref()
+    }
+
+    /// Whether the open form still speaks of this draft, this place and these
+    /// columns.
+    fn table_form_current(&self, window: &Window, cx: &App) -> bool {
+        let Some((picker, form)) = self
+            .picker
+            .as_ref()
+            .and_then(|picker| Some((picker, picker.table_form.as_ref()?)))
+        else {
+            return false;
+        };
+        window.is_window_active()
+            && !self.file_busy
+            && self.in_memory.is_none()
+            && !form.is_composing(cx)
+            && picker.cancel.is_rendered(window)
+            && picker.target.slot == form.offer.slot
+            && self.table_selection_current()
+            && form.offer.pin.matches(self)
+            && self.tabular_metadata.as_ref().is_some_and(|attached| {
+                attached.pin.matches(self)
+                    && Rc::ptr_eq(&attached.lease, &form.offer.lease)
+                    && self.document.editable().is_some_and(|draft| {
+                        let draft = draft.workflow_draft();
+                        let session = &self.document_session;
+                        let one = form.kind.one_table();
+                        let one = one.is_none_or(|table| table.holds(attached, draft, session));
+                        let two = form.join();
+                        one && two.is_none_or(|join| join.holds(attached, draft, session))
+                    })
+            })
+    }
+
+    /// One change by the user. What was wrong before may be right now.
+    pub(super) fn table_form_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
+            form.problem = None;
+            self.refresh_preview(cx);
+            cx.notify();
+        }
+    }
+
+    fn change_table_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut TableForm, &mut Window, &mut Context<Self>),
+    ) {
+        if !self.table_form_current(window, cx) {
+            return;
+        }
+        let Some(mut form) = self.picker.as_mut().and_then(|p| p.table_form.take()) else {
+            return;
+        };
+        let problem = form.problem.take();
+        let before = form.open;
+        change(&mut form, window, cx);
+        // Opening a list changes no setting.
+        let same = form.open != before && form.open.is_some();
+        if same {
+            form.problem = problem;
+        }
+        if let Some(picker) = self.picker.as_mut() {
+            picker.table_form = Some(form);
+        }
+        self.read_wanted_tables(cx);
+        if !same {
+            self.refresh_preview(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn retire_table_form(&mut self, form: &TableForm) {
+        if let Some(attached) = &mut self.tabular_metadata
+            && Rc::ptr_eq(&attached.lease, &form.offer.lease)
+        {
+            if let Some(table) = form.kind.one_table() {
+                table.retire(attached);
+            }
+            if let Some(join) = form.join() {
+                join.retire(attached);
+            }
+        }
+    }
+
+    /// Put the step into the workflow as one edit, or say what is missing.
+    fn apply_table_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.table_form() else {
+            return;
+        };
+        let locale = form.offer.locale;
+        let result = if self.table_form_current(window, cx) {
+            self.edit_with_table_form(window, cx)
+        } else if form.is_composing(cx) {
+            return;
+        } else {
+            Err(Problem::form(STALE, locale))
+        };
+        let Err(problem) = result else {
+            return;
+        };
+        let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
+            return;
+        };
+        // The keyboard goes to what has to change.
+        form.shows_rows = false;
+        let stop = match problem.at {
+            Spot::Form => None,
+            Spot::Item(at) => form.kind.wrong_part(at, cx),
+            Spot::Columns => form.join().map(Join::columns_focus),
+            Spot::Result(at) => form.result[at].stops(cx).next(),
+        };
+        if let Some(stop) = stop {
+            window.focus(&stop, cx);
+            form.reveal_focus(window, cx);
+        }
+        form.problem = Some(problem);
+        cx.notify();
+    }
+
+    /// The tables for the results, and those to declare because they are new.
+    fn table_form_results(
+        &self,
+        form: &TableForm,
+        cx: &App,
+    ) -> Result<(Vec<Id>, Vec<Variable>), Problem> {
+        let locale = form.offer.locale;
+        let draft = self
+            .document
+            .editable()
+            .ok_or_else(|| Problem::form(STALE, locale))?;
+        let mut tables = Vec::with_capacity(form.result.len());
+        let mut declare: Vec<Variable> = Vec::new();
+        for (at, field) in form.result.iter().enumerate() {
+            let wrong = |words: Msg| Problem {
+                at: Spot::Result(at),
+                words: locale.label(words),
+            };
+            if let Some(id) = &field.variable {
+                if tables.contains(id) {
+                    return Err(wrong(SAME_RESULT));
+                }
+                tables.push(id.clone());
+                continue;
+            }
+            let name = field.input.read(cx).value().trim().to_owned();
+            if name.is_empty() {
+                return Err(wrong(NAME_RESULT));
+            }
+            let folded = name.to_lowercase();
+            let mut before = declare.iter();
+            if name_is_taken(draft, &name) || before.any(|t| t.name.to_lowercase() == folded) {
+                return Err(wrong(NAME_TAKEN));
+            }
+            let table = new_table(draft, at, name);
+            tables.push(table.id.clone());
+            declare.push(table);
+        }
+        Ok((tables, declare))
+    }
+
+    /// The step with these settings, checked against the columns of its tables.
+    /// Nothing changes until it is applied.
+    fn stage_table_form(
+        &self,
+        form: &TableForm,
+        tables: &[Id],
+        declare: Vec<Variable>,
+        config: Config,
+    ) -> Result<(TypedTableTarget, Staged), Problem> {
+        let locale = form.offer.locale;
+        let picker = self.picker.as_ref();
+        let attached = self.tabular_metadata.as_ref();
+        let (Some(draft), Some(picker), Some(attached)) =
+            (self.document.editable(), picker, attached)
+        else {
+            return Err(Problem::form(STALE, locale));
+        };
+        let prefix = form.kind.action().trim_start_matches("data.");
+        let target = picker.saved_table.clone().map_or_else(
+            || TypedTableTarget::Insert {
+                slot: form.offer.slot.clone(),
+                node_id: draft.fresh_authored_id(prefix, draft.document().revision()),
+            },
+            TypedTableTarget::Saved,
+        );
+        let known = &attached.attachment;
+        let workflow = draft.workflow_draft();
+        let session = &self.document_session;
+        let staged = match (&form.kind, config, tables) {
+            (kind, Config::Table(config), [table]) => {
+                let request = TypedTableStage {
+                    target: target.clone(),
+                    destination: table.clone(),
+                    declare,
+                    config,
+                };
+                let of = kind
+                    .one_table()
+                    .ok_or_else(|| Problem::form(STALE, locale))?;
+                known
+                    .stage_typed_table(workflow, session, &of.visit, &of.lease, request)
+                    .map(Staged::Table)
+                    .map_err(|issue| kind.refused(issue, locale))?
+            }
+            (Kind::Join(join), Config::Join(config), [table, alone]) => {
+                let request = TypedJoinStage {
+                    target: target.clone(),
+                    destinations: [table.clone(), alone.clone()],
+                    declare,
+                    join: config,
+                };
+                known
+                    .stage_typed_join(workflow, session, &join.visit, &join.lease, request)
+                    .map(Staged::Join)
+                    .map_err(|issue| join.refused(issue, locale))?
+            }
+            _ => return Err(Problem::form(STALE, locale)),
+        };
+        Ok((target, staged))
+    }
+
+    /// The workflow with this edit in it. Nothing changes.
+    fn table_form_wire(&self, form: &TableForm, staged: &Staged) -> Option<StagedWire> {
+        let known = &self.tabular_metadata.as_ref()?.attachment;
+        let draft = self.document.editable()?.workflow_draft();
+        let session = &self.document_session;
+        match (&form.kind, staged) {
+            (kind, Staged::Table(staged)) => {
+                let of = kind.one_table()?;
+                known
+                    .typed_table_wire(draft, session, &of.visit, &of.lease, staged)
+                    .ok()
+            }
+            (Kind::Join(join), Staged::Join(staged)) => known
+                .typed_join_wire(draft, session, &join.visit, &join.lease, staged)
+                .ok(),
+            _ => None,
+        }
+    }
+
+    fn edit_with_table_form(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), Problem> {
+        let picker = self.picker.as_ref().expect("the form is open");
+        let form = picker.table_form.as_ref().expect("the form is open");
+        let locale = form.offer.locale;
+        let stale = || Problem::form(STALE, locale);
+        let config = form.kind.config(locale, cx)?;
+        let (tables, declare) = self.table_form_results(form, cx)?;
+        let (target, staged) = self.stage_table_form(form, &tables, declare, config)?;
+        let node_id = match &target {
+            TypedTableTarget::Insert { node_id, .. } => Some(node_id.clone()),
+            TypedTableTarget::Saved(_) => None,
+        };
+        let anchor = node_id
+            .is_some()
+            .then(|| self.capture_insert_edit_point(&picker.target, window))
+            .flatten();
+        let draft = self.document.editable_mut().ok_or_else(stale)?;
+        let known = &mut self.tabular_metadata.as_mut().ok_or_else(stale)?.attachment;
+        let workflow = draft.workflow_draft_mut();
+        let session = &self.document_session;
+        match (&form.kind, staged) {
+            (kind, Staged::Table(staged)) => {
+                let of = kind.one_table().ok_or_else(stale)?;
+                known
+                    .apply_typed_table(workflow, session, &of.visit, &of.lease, &target, staged)
+                    .map_err(|issue| kind.refused(issue, locale))?;
+            }
+            (Kind::Join(join), Staged::Join(staged)) => {
+                known
+                    .apply_typed_join(workflow, session, &join.visit, &join.lease, &target, staged)
+                    .map_err(|issue| join.refused(issue, locale))?;
+            }
+            _ => return Err(stale()),
+        }
+        if node_id.is_some() {
+            draft.selected = node_id;
+        }
+        self.table_published();
+        self.close_picker(window, cx);
+        if let Some(anchor) = anchor {
+            self.finish_insert_edit_point(anchor, window, cx);
+        }
+        Ok(())
+    }
+
+    /// The step of the form in its own words, for the first line of the form.
+    fn table_form_heading(&self, picker: &Picker, form: &TableForm) -> (String, String) {
+        let locale = form.offer.locale;
+        let name = locale.label(form.kind.name());
+        let saved = picker.saved_table.as_ref().and_then(|target| {
+            let draft = self.document.editable()?;
+            let title = draft.localized_title(draft.node(&target.node_id)?, locale);
+            let step = Self::step_number(draft, &target.node_id)?;
+            let place = match locale {
+                _ if title != name => format!("{} {step}, {name}", locale.label(STEP)),
+                _ => format!("{} {step}", locale.label(STEP)),
+            };
+            Some((title.to_owned(), place))
+        });
+        saved.unwrap_or_else(|| (name.to_owned(), self.picker_place(&picker.target, locale)))
+    }
+}

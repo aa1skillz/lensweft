@@ -70,6 +70,8 @@ pub struct TextInput {
     logical_line_navigation: bool,
     // Up to three lines, as tall as the text. Other hosts always show three.
     fit_lines: bool,
+    // The input is the whole white field, with this much room at its right.
+    field: Option<f32>,
     last_layout: Vec<LineLayout>,
     is_selecting: bool,
 }
@@ -119,6 +121,7 @@ impl TextInput {
             multiline: false,
             logical_line_navigation: false,
             fit_lines: false,
+            field: None,
             last_layout: Vec::new(),
             is_selecting: false,
         }
@@ -134,6 +137,20 @@ impl TextInput {
         input.content = value.to_owned().into();
         input.selected_range = value.len()..value.len();
         input
+    }
+
+    /// Look like the other fields of a form and leave this much room at the
+    /// right, for a button.
+    pub(crate) fn for_a_form(mut self, room: f32) -> Self {
+        self.field = Some(room);
+        self
+    }
+
+    /// Start with a value beside a placeholder that says how to type one.
+    pub(crate) fn with_value(mut self, value: &str) -> Self {
+        self.content = value.to_owned().into();
+        self.selected_range = value.len()..value.len();
+        self
     }
 
     /// Edit the exact path on focus and show its file name first at rest.
@@ -1076,8 +1093,16 @@ impl Render for TextInput {
             .border_1()
             .rounded(px(metrics::CONTROL_RADIUS))
             .border_color(rgb(theme.border))
-            .focus(move |style| theme.focus_ring(style))
             .bg(rgb(theme.canvas))
+            .when_some(self.field, |input, room| {
+                input
+                    .pl(px(12.))
+                    .pr(px(room))
+                    .border_color(rgb(theme.control_outline))
+                    .bg(rgb(theme.workspace))
+                    .hover(move |style| style.border_color(rgb(theme.ink)))
+            })
+            .focus(move |style| theme.focus_ring(style))
             .line_height(px(20.))
             .when_else(
                 summary.is_some(),

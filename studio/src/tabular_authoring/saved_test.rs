@@ -1,5 +1,6 @@
 //! Mounted producer journeys through the actual Properties and Picker controls.
 use super::*;
+use crate::studio::table_form::presses;
 
 fn properties(cx: &mut VisualTestContext) {
     if cx.debug_bounds("properties-scroll").is_none() {
@@ -18,60 +19,24 @@ fn insert(
     cx.simulate_input(id);
     settle(cx);
     match id {
-        "data.sort" => {
-            click(cx, "picker-sort-authorized");
-            click(cx, "sort-picker-column");
-            click(cx, "sort-picker-direction");
-            click(cx, "sort-picker-add-key");
-            click(cx, "sort-picker-column");
-            click(cx, "sort-picker-add-key");
-            click(cx, "sort-picker-destination");
-            ("sort-picker-submit", "sort-picker-remove-key")
-        }
-        "data.group" | "data.deduplicate" => {
-            let group = id == "data.group";
-            click(
-                cx,
-                if group {
-                    "picker-group-authorized"
-                } else {
-                    "picker-deduplicate-authorized"
-                },
-            );
+        "data.deduplicate" => {
+            click(cx, "picker-deduplicate-authorized");
             click(cx, "native-grouping-column");
             click(cx, "native-grouping-add-key");
             click(cx, "native-grouping-result");
-            if group {
-                let bounds = cx.debug_bounds("native-grouping-alias").unwrap();
-                cx.simulate_click(
-                    point(bounds.center().x, bounds.bottom() - px(10.)),
-                    Modifiers::default(),
-                );
-                cx.simulate_input("Count");
-                settle(cx);
-                ("native-grouping-submit", "native-grouping-result")
-            } else {
-                click(cx, "native-grouping-column");
-                click(cx, "native-grouping-add-key");
-                click(cx, "native-grouping-duplicates");
-                ("native-grouping-submit", "native-grouping-remove-key")
-            }
+            click(cx, "native-grouping-column");
+            click(cx, "native-grouping-add-key");
+            click(cx, "native-grouping-duplicates");
+            ("native-grouping-submit", "native-grouping-remove-key")
         }
         _ => {
-            let op = if id == "data.filter" {
-                FILTER
-            } else {
-                VALIDATE
-            };
-            click(cx, offer(op));
+            click(cx, offer(VALIDATE));
             click(cx, "native-predicate-column");
             add_rule(studio, cx, FIRST_TEXT);
             click(cx, "native-predicate-column");
             add_rule(studio, cx, SECOND_TEXT);
             click(cx, "native-predicate-destination");
-            if op == VALIDATE {
-                click(cx, "native-predicate-errors");
-            }
+            click(cx, "native-predicate-errors");
             (SUBMIT, "native-predicate-remove-rule")
         }
     }
@@ -121,7 +86,7 @@ fn reject_stale(
         assert_eq!(snapshot(s), before);
         let picker = s.picker.as_ref().expect("keep the form open");
         assert_eq!(
-            picker.error,
+            presses::refused(s).or(picker.error),
             Some(s.locale.label(tabular_authoring::saved::STALE))
         );
         if let Some(p) = &picker.predicate {
@@ -184,28 +149,15 @@ fn journey(app: &mut TestAppContext, id: &str) {
         assert_eq!(node["action"], id);
         let inputs = &node["inputs"];
         let key = match id {
-            "data.filter" | "data.validate" => {
-                let input = if id == "data.filter" {
-                    "condition"
-                } else {
-                    "schema"
-                };
-                let rules = inputs[input]["value"]["value"]["all"].as_array().unwrap();
+            "data.validate" => {
+                let rules = inputs["schema"]["value"]["value"]["all"]
+                    .as_array()
+                    .unwrap();
                 assert_eq!(rules.len(), 1);
                 assert_eq!(rules[0]["text"], FIRST_TEXT);
                 &rules[0]["column"]["column_id"]
             }
-            "data.sort" => {
-                let keys = inputs["columns"]["value"]["value"].as_array().unwrap();
-                assert_eq!(keys.len(), 1);
-                assert_eq!(keys[0]["value"]["direction"]["value"], "desc");
-                &keys[0]["value"]["column"]["value"]["column_id"]["value"]
-            }
             _ => {
-                if id == "data.group" {
-                    assert_eq!(node["outputs"]["table"], "errors");
-                    assert_eq!(inputs["aggregations"]["value"]["value"]["alias"], "Count");
-                }
                 let keys = inputs["keys"]["value"]["value"].as_array().unwrap();
                 assert_eq!(keys.len(), 1);
                 &keys[0]["value"]["column_id"]["value"]
@@ -235,20 +187,8 @@ fn journey(app: &mut TestAppContext, id: &str) {
 }
 
 #[gpui::test]
-fn filter(app: &mut TestAppContext) {
-    journey(app, "data.filter");
-}
-#[gpui::test]
 fn validate(app: &mut TestAppContext) {
     journey(app, "data.validate");
-}
-#[gpui::test]
-fn sort(app: &mut TestAppContext) {
-    journey(app, "data.sort");
-}
-#[gpui::test]
-fn group(app: &mut TestAppContext) {
-    journey(app, "data.group");
 }
 #[gpui::test]
 fn deduplicate(app: &mut TestAppContext) {
@@ -324,27 +264,29 @@ fn join(app: &mut TestAppContext) {
         let before = studio.read_with(cx, |s, _| snapshot(s));
         cx.simulate_resize(size(px(width), px(height)));
         settle(cx);
-        let stage = |cx: &mut VisualTestContext| {
+        // The pair of the step has a column that is gone. It is chosen again.
+        let fill = |cx: &mut VisualTestContext| {
             properties(cx);
-            assert!(cx.debug_bounds("join-form").is_some());
-            cx.simulate_keystrokes("enter");
-            settle(cx);
-            click(cx, "join-remove");
-            click(cx, "join-left");
-            click(cx, "join-add");
-            click(cx, "join-submit");
+            assert!(
+                cx.debug_bounds("join-older").is_some(),
+                "it says what changes"
+            );
+            for (side, column) in [1, 0].into_iter().enumerate() {
+                let part = table_form::PairPart::Column(side);
+                presses::choose(&studio, cx, table_form::Open::Pair(0, part), column);
+            }
         };
-        stage(cx);
+        fill(cx);
         exit(cx);
         assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
-        stage(cx);
-        click(cx, "join-submit");
+        fill(cx);
+        assert_eq!(presses::apply(&studio, cx), None);
         let after = studio.read_with(cx, |s, _| snapshot(s));
         assert_eq!(after.2, 1);
         let wire: Value = serde_json::from_slice(&after.0).unwrap();
-        let pair = &wire["body"][0]["inputs"]["keys"]["value"]["value"][0]["value"];
+        let pair = &wire["body"][0]["inputs"]["options"]["value"]["value"]["pairs"][0];
         for (side, id) in ["left", "right"].into_iter().zip(ids) {
-            assert_eq!(pair[side]["value"]["column_id"]["value"], id.as_str());
+            assert_eq!(pair[side]["column_id"], id.as_str());
         }
         assert_eq!(wire["body"][0]["id"], "saved");
         cx.simulate_keystrokes("ctrl-s");
@@ -359,9 +301,8 @@ fn join(app: &mut TestAppContext) {
         );
         if width == 1440. {
             properties(cx);
-            click(cx, "join-submit");
-            click(cx, "join-submit");
-            reject_stale(&studio, cx, "join-submit", "right");
+            assert!(cx.debug_bounds("join-older").is_none(), "version 2 now");
+            reject_stale(&studio, cx, "table-form-apply", "right");
         }
         cx.simulate_keystrokes("ctrl-z");
         settle(cx);
@@ -425,30 +366,31 @@ fn cold_saved_steps_use_the_bound_input_even_when_its_namesake_was_defined_first
         });
         exit(cx);
         properties(cx);
-        studio.read_with(cx, |s, _| {
-            assert_eq!(
-                s.picker.as_ref().unwrap().error,
-                Some(s.locale.label(tabular_authoring::saved::RESELECT))
-            )
-        });
-        let submit = if filter {
-            click(cx, "native-predicate-remove-rule");
-            add_rule(&studio, cx, FIRST_TEXT);
-            SUBMIT
+        if filter {
+            // The form names the old column and offers those of this table.
+            assert_eq!(presses::columns(&studio, cx), ["Unresolved column"]);
+            assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));
+            presses::first_rule(&studio, cx, (0, 0), FIRST_TEXT);
+            assert_eq!(presses::apply(&studio, cx), None);
         } else {
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.picker.as_ref().unwrap().error,
+                    Some(s.locale.label(tabular_authoring::saved::RESELECT))
+                )
+            });
             click(cx, "native-grouping-remove-key");
             click(cx, "native-grouping-add-key");
-            "native-grouping-submit"
-        };
-        click(cx, submit);
-        click(cx, submit);
+            click(cx, "native-grouping-submit");
+            click(cx, "native-grouping-submit");
+        }
         let after = studio.read_with(cx, |s, _| snapshot(s));
         assert_eq!(after.2, 1);
         let updated: Value = serde_json::from_slice(&after.0).unwrap();
         let inputs = &updated["body"][0]["inputs"];
         assert_eq!(inputs["table"]["id"], "right");
         let id = if filter {
-            &inputs["condition"]["value"]["value"]["all"][0]["column"]["column_id"]
+            &inputs["condition"]["value"]["value"]["rules"][0]["column"]["column_id"]
         } else {
             &inputs["keys"]["value"]["value"][0]["value"]["column_id"]["value"]
         };

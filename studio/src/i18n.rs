@@ -129,9 +129,6 @@ pub enum Pattern {
     AfterAction {
         title: String,
     },
-    NextGroup {
-        name: &'static str,
-    },
     ReadOnlySchema {
         version: String,
     },

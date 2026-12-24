@@ -238,7 +238,12 @@ fn nested_controlling_if_return_unwinds_to_the_same_nonfirst_else_step(cx: &mut 
         }
         draw(test);
         assert_visible_exact(&studio, test, "inner");
-        test.simulate_keystrokes("left");
+        // In Steps the first Left puts the steps of the inner If away.
+        test.simulate_keystrokes(if view_key == "alt-3" {
+            "left left"
+        } else {
+            "left"
+        });
         draw(test);
         assert_visible_exact(&studio, test, "outer");
 
@@ -253,6 +258,13 @@ fn nested_controlling_if_return_unwinds_to_the_same_nonfirst_else_step(cx: &mut 
         assert_visible_exact(&studio, test, "inner");
         test.simulate_keystrokes("alt-right");
         draw(test);
+        if view_key == "alt-3" {
+            // The inner If was folded. Its row takes the keyboard a frame later.
+            for _ in 0..2 {
+                test.update(|w, c| w.simulate_next_frame(c));
+                draw(test);
+            }
+        }
         assert_visible_exact(&studio, test, "true-origin");
         studio.read_with(test, |s, _| {
             let d = s.document.editable().unwrap();
@@ -281,12 +293,13 @@ fn changing_branch_navigation_retires_nested_return_instead_of_retargeting(
         let d = s.document.editable().unwrap();
         (d.portable_test_wire().unwrap(), d.editor().history_state())
     });
-    test.simulate_keystrokes("left left alt-right");
+    // The second Left puts the steps of the inner If away.
+    test.simulate_keystrokes("left left left alt-right");
     draw(test);
     assert_visible_exact(&studio, test, "inner");
     // A direct visit to the first Then child replaces the old stack. The
     // next Alt+Right must not jump into the original Else.
-    test.simulate_keystrokes("right alt-right");
+    test.simulate_keystrokes("right right alt-right");
     draw(test);
     assert_visible_exact(&studio, test, "then-head");
     studio.read_with(test, |s, _| {
@@ -421,7 +434,7 @@ fn exact_flowchart_return_survives_reset_but_not_a_new_branch_choice(cx: &mut Te
     });
     assert_visible_exact(&studio, test, "inner");
     // A user choosing a different authored row still supersedes Return.
-    test.simulate_keystrokes("right alt-right");
+    test.simulate_keystrokes("right right alt-right");
     draw(test);
     assert_visible_exact(&studio, test, "then-head");
     studio.read_with(test, |s, _| {

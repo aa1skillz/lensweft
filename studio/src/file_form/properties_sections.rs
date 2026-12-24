@@ -24,23 +24,19 @@ impl Kind {
     }
 }
 
-/// The caption above the first field of a role group.
+/// Where a role group starts: a line between what a step takes and what it
+/// saves. The name of the group is for a screen reader.
 pub(super) fn heading(index: usize, kind: Kind, locale: Locale, theme: Theme) -> impl IntoElement {
     let heading = kind.label(locale);
     div()
         .id(("properties-role-heading", index))
-        .when(index > 0, |h| {
-            h.border_t_1().border_color(rgb(theme.border))
-        })
         .debug_selector(move || format!("properties-role-heading-{index}"))
         .role(Role::Heading)
         .aria_level(2)
         .aria_label(heading)
-        .pt_1()
-        .text_size(px(metrics::CAPTION))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(theme.muted))
-        .child(heading)
+        .h(px(1.))
+        .flex_none()
+        .when(index > 0, |line| line.my_1().bg(rgb(theme.border)))
 }
 
 /// Find the first field in the adjacent canonical role group without changing
@@ -238,8 +234,9 @@ mod tests {
                 assert!(field.contains(&heading.center()) && field.contains(&edit.center()));
                 assert!(heading.bottom() <= edit.top());
                 assert!(edit.size.height >= px(metrics::BUTTON));
+                // Both are in the words for a screen reader, below.
                 for marker in [required, kind] {
-                    assert!(heading.contains(&test.debug_bounds(marker).unwrap().center()));
+                    assert!(test.debug_bounds(marker).is_none(), "{marker}");
                 }
                 let description = format!(
                     "{} · Text · {}",
@@ -264,7 +261,7 @@ mod tests {
                     );
                 });
             }
-            assert!(test.debug_bounds("r4-property-field-scope-3").is_some());
+            assert!(test.debug_bounds("r4-property-field-scope-3").is_none());
             studio.update_in(test, |s, w, app| {
                 w.focus(&s.file_focus[3], app);
                 s.reveal_binding(w, app);
@@ -341,14 +338,14 @@ mod tests {
             };
             let before = studio.read_with(test, snapshot);
             studio.update_in(test, |s, w, app| {
-                w.focus(&s.edit_all_focus, app);
-                s.reveal_edit_all_focus(w, app);
+                w.focus(&s.properties_menu, app);
+                s.reveal_step_menu_button(w, app);
             });
             settle(test);
             let aperture = test.debug_bounds("properties-scroll").unwrap();
-            let bulk = test.debug_bounds("edit-all-fields").unwrap();
+            let bulk = test.debug_bounds("properties-menu").unwrap();
             assert!(aperture.contains(&bulk.center()));
-            test.simulate_click(bulk.center(), gpui::Modifiers::default());
+            crate::studio::step_menu::test_presses::choose(test, "step.all-fields");
             settle(test);
             let sheet = test.debug_bounds("r4-edit-all-sheet").unwrap();
             let dialog = test.debug_bounds("insert-picker").unwrap();
@@ -366,7 +363,7 @@ mod tests {
             settle(test);
             assert!(test.debug_bounds("insert-picker").is_none());
             assert_eq!(studio.read_with(test, snapshot), before);
-            test.update(|w, app| assert!(studio.read(app).edit_all_focus.is_focused(w)));
+            test.update(|w, app| assert!(studio.read(app).properties_menu.is_focused(w)));
             // The output field still opens its original narrow, anchored host.
             studio.update_in(test, |s, w, app| {
                 w.focus(&s.file_focus[3], app);
@@ -451,7 +448,9 @@ mod tests {
                 )
             };
             let before = studio.read_with(test, snapshot);
-            let check = |test: &mut VisualTestContext, ids: [&'static str; 4], notice: Msg| {
+            let check = |test: &mut VisualTestContext,
+                         ids: [&'static str; 4],
+                         notice: Option<Msg>| {
                 let header = test.debug_bounds(ids[0]).unwrap();
                 for id in &ids[1..3] {
                     let child = test.debug_bounds(id).unwrap();
@@ -460,7 +459,7 @@ mod tests {
                         "identity element {id} must be inside header"
                     );
                 }
-                assert!(test.debug_bounds(ids[3]).is_some());
+                assert_eq!(test.debug_bounds(ids[3]).is_some(), notice.is_some());
                 test.update(|w, _| {
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
@@ -474,8 +473,10 @@ mod tests {
                                 ) && !desc.contains("text.replace")
                             })
                     }));
-                    assert!(nodes.values().any(|node| node["aria"]["role"] == "Label"
-                        && node["aria"]["label"] == locale.label(notice)));
+                    if let Some(notice) = notice {
+                        assert!(nodes.values().any(|node| node["aria"]["role"] == "Label"
+                            && node["aria"]["label"] == locale.label(notice)));
+                    }
                 });
             };
             check(
@@ -486,20 +487,21 @@ mod tests {
                     "r4-properties-catalog-title",
                     "r4-properties-support-notice",
                 ],
-                Msg::Source("Runs in this version", "Chạy được ở phiên bản này"),
+                // A step that runs says nothing about it.
+                None,
             );
             studio.update_in(test, |s, w, app| {
-                w.focus(&s.edit_all_focus, app);
-                s.reveal_edit_all_focus(w, app);
+                w.focus(&s.properties_menu, app);
+                s.reveal_step_menu_button(w, app);
             });
             settle(test);
-            let bulk = test.debug_bounds("edit-all-fields").unwrap();
+            let bulk = test.debug_bounds("properties-menu").unwrap();
             assert!(
                 test.debug_bounds("properties-scroll")
                     .unwrap()
                     .contains(&bulk.center())
             );
-            test.simulate_click(bulk.center(), gpui::Modifiers::default());
+            crate::studio::step_menu::test_presses::choose(test, "step.all-fields");
             settle(test);
             check(
                 test,
@@ -509,15 +511,15 @@ mod tests {
                     "r4-config-catalog-title",
                     "r4-config-support-notice",
                 ],
-                Msg::Source(
+                Some(Msg::Source(
                     "Nothing runs while you edit.",
                     "Không có gì chạy khi bạn chỉnh sửa.",
-                ),
+                )),
             );
             test.simulate_keystrokes("escape");
             settle(test);
             assert_eq!(studio.read_with(test, snapshot), before);
-            test.update(|w, app| assert!(studio.read(app).edit_all_focus.is_focused(w)));
+            test.update(|w, app| assert!(studio.read(app).properties_menu.is_focused(w)));
             assert!(test.debug_bounds("r4-config-action-header").is_none());
         }
     }

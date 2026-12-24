@@ -45,6 +45,25 @@ fn an_empty_canvas_offers_the_first_step_until_there_is_one(app: &mut TestAppCon
             let bar = cx.debug_bounds("designer-camera-strip").unwrap();
             assert!(hint.bottom() <= bar.top(), "{hint:?} over {bar:?}");
         }
+        // A file first, in its own form. Escape goes back and adds nothing.
+        for id in ["csv.read", crate::catalog::EXCEL_READ_FILE_ID] {
+            let start = cx
+                .debug_bounds(match id {
+                    "csv.read" => "empty-workflow-csv.read",
+                    _ => "empty-workflow-excel.read_file",
+                })
+                .expect(id);
+            assert!(hint.contains(&start.center()));
+            cx.simulate_click(start.center(), Default::default());
+            frame(cx);
+            studio.read_with(cx, |s, _| {
+                let picker = s.picker.as_ref().expect("its form");
+                assert!(matches!(picker.phase, Phase::Bindings(_)));
+                assert!(picker.target.ends_workflow());
+            });
+            cx.simulate_keystrokes("escape");
+            frame(cx);
+        }
         let before = studio.read_with(cx, |s, _| {
             s.document.editable().unwrap().editor().undo_depth()
         });

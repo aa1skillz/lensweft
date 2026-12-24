@@ -123,6 +123,20 @@ impl Studio {
         {
             return;
         }
+        let away = self
+            .document
+            .editable()
+            .and_then(|draft| draft.put_away_by(&painted.child));
+        if away.is_some()
+            && let Some(draft) = self.document.editable_mut()
+        {
+            // Its row comes back with the selection and takes the keyboard.
+            draft.selected = Some(painted.child.clone());
+            self.navigation.branch_caller = painted.previous.clone();
+            w.focus(&self.focus, c);
+            c.notify();
+            return;
+        }
         let Some(child) = self
             .canvas_controls
             .borrow()

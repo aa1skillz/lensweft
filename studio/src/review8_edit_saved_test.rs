@@ -61,17 +61,19 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
             let before = bytes(&studio, cx);
             open_form(&studio, cx, true);
             let submit = edit_of(kind).submit;
-            if kind == "data.join" {
-                click(cx, submit); // Check with two empty tables.
-            }
             for name in lost {
                 let told = format!("{}: {name}", locale.label(MISSING));
                 assert!(says(cx, &told), "{kind}: {told}");
             }
-            assert!(says(cx, locale.label(RESELECT)), "{kind}");
-            for _ in 0..2 {
-                click(cx, submit);
-                assert!(says(cx, locale.label(RESELECT)), "{kind}: Stage refuses");
+            if has_rows_beside(kind) {
+                let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
+                assert_eq!(presses::apply(&studio, cx), Some(choose), "{kind}");
+            } else {
+                assert!(says(cx, locale.label(RESELECT)), "{kind}");
+                for _ in 0..2 {
+                    click(cx, submit);
+                    assert!(says(cx, locale.label(RESELECT)), "{kind}: Stage refuses");
+                }
             }
             assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
             assert_eq!(bytes(&studio, cx), before, "{kind}");
@@ -130,7 +132,8 @@ fn a_step_on_a_grouped_table_tells_the_source_of_its_names(app: &mut TestAppCont
         "Properties before the form"
     );
     open_form(&studio, cx, true);
-    assert!(says(cx, "1. 1 · Region"), "the saved key is shown");
+    let shown = presses::columns(&studio, cx);
+    assert_eq!(shown, ["Region"], "the saved key is shown");
     let form = says(cx, Locale::En.label(NOT_A_FILE));
     keys(cx, "escape");
     let after = says(cx, Locale::En.label(NOT_A_FILE));
@@ -213,7 +216,7 @@ fn a_look_at_one_step_does_not_block_a_step_on_another_input(app: &mut TestAppCo
             studio.read_with(cx, |s, _| s
                 .picker
                 .as_ref()
-                .is_some_and(|p| p.sort.is_some())),
+                .is_some_and(|p| p.table_form.is_some())),
             "the form opens; looked at the other step first: {look}"
         );
     }
@@ -228,16 +231,11 @@ fn undo_with_an_open_form_never_applies_the_old_form(app: &mut TestAppContext) {
     let (studio, cx) = reopen(app, &file, (Locale::En, false));
     resize(cx, (1440., 900.));
     open_form(&studio, cx, true);
-    for control in [
-        "sort-picker-direction",
-        "sort-picker-submit",
-        "sort-picker-submit",
-    ] {
-        click(cx, control);
-    }
+    presses::press(cx, "sort-0-down");
+    assert_eq!(presses::apply(&studio, cx), None);
     let applied = bytes(&studio, cx);
     open_form(&studio, cx, true);
-    click(cx, "sort-picker-direction");
+    presses::press(cx, "sort-0-up");
     keys(cx, "ctrl-z");
     assert_eq!(bytes(&studio, cx), applied, "the form keeps the keyboard");
     // The step goes away under the form.
@@ -247,8 +245,8 @@ fn undo_with_an_open_form_never_applies_the_old_form(app: &mut TestAppContext) {
     });
     settle(cx);
     for _ in 0..2 {
-        if cx.debug_bounds("sort-picker-submit").is_some() {
-            click(cx, "sort-picker-submit");
+        if cx.debug_bounds("table-form-apply").is_some() {
+            click(cx, "table-form-apply");
         }
     }
     assert_eq!(bytes(&studio, cx), applied, "a stale form changes nothing");
@@ -351,19 +349,14 @@ fn a_dropped_key_can_be_added_again_after_apply(app: &mut TestAppContext) {
         let (studio, cx) = reopen(app, &file, (Locale::En, false));
         resize(cx, (1440., 900.));
         open_form(&studio, cx, true);
-        for control in [
-            "sort-picker-remove-key",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            click(cx, control);
-        }
+        presses::press(cx, "sort-1-remove");
+        assert_eq!(presses::apply(&studio, cx), None);
         assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
         open_form(&studio, cx, true);
-        click(cx, "sort-picker-column");
-        assert!(
-            says(cx, "2 · Item"),
-            "Item is no longer offered; two branches: {branches}"
+        assert_eq!(
+            presses::all_columns(&studio, cx),
+            ["Region", "Item"],
+            "both are offered; two branches: {branches}"
         );
     }
 }
@@ -408,7 +401,7 @@ fn a_step_after_two_defined_branches_still_opens(app: &mut TestAppContext) {
         studio.read_with(cx, |s, _| s
             .picker
             .as_ref()
-            .is_some_and(|p| p.sort.is_some())),
+            .is_some_and(|p| p.table_form.is_some())),
         "the button is offered but the form does not open"
     );
 }
@@ -481,11 +474,7 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
         assert_eq!(bytes(&studio, cx), opened, "{kind}: no workflow edit");
         for _ in 0..2 {
             open_form(&studio, cx, true);
-            let edit = edit_of(kind);
-            if kind == "data.join" {
-                click(cx, edit.submit);
-            }
-            assert!(says(cx, edit.shows[0]), "{kind}");
+            assert!(shows(&studio, cx, kind, false), "{kind}");
             assert!(!says(cx, Locale::En.label(MISSING)), "{kind}");
             let form = says(cx, Locale::En.label(NOT_A_FILE));
             keys(cx, "escape");
@@ -495,14 +484,8 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
         studio.update_in(cx, |s, w, c| w.focus(&s.focus, c));
         settle(cx);
         offer(cx, "data.sort", "picker-sort-authorized");
-        for control in [
-            "sort-picker-add-key",
-            "sort-picker-destination",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            click(cx, control);
-        }
+        presses::first_key(&studio, cx, 0, 0);
+        assert_eq!(presses::apply(&studio, cx), None);
         studio.read_with(cx, |s, _| {
             assert!(s.picker.is_none(), "{kind}: the new step is added");
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
@@ -515,7 +498,7 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
 /// adding it to the definition brings it back. The workflow never changes.
 #[gpui::test]
 fn a_name_that_acceptance_leaves_out_is_told_and_can_be_added(app: &mut TestAppContext) {
-    use crate::studio::tabular_authoring::saved::{MISSING, RESELECT};
+    use crate::studio::tabular_authoring::saved::MISSING;
     let folder = folder();
     let file = folder.path().join("flow.lwflow");
     let mut wire = saved_flow("data.filter");
@@ -540,7 +523,8 @@ fn a_name_that_acceptance_leaves_out_is_told_and_can_be_added(app: &mut TestAppC
     keys(cx, "escape");
     let missing = format!("{}: Item", Locale::En.label(MISSING));
     open_form(&studio, cx, true);
-    assert!(says(cx, &missing) && says(cx, Locale::En.label(RESELECT)));
+    assert!(says(cx, &missing), "the field says which one");
+    assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));
     keys(cx, "escape");
 
     open_columns(&studio, cx, "define-columns-raw");
@@ -550,7 +534,8 @@ fn a_name_that_acceptance_leaves_out_is_told_and_can_be_added(app: &mut TestAppC
     click(cx, "schema-apply");
     keys(cx, "escape");
     open_form(&studio, cx, true);
-    assert!(says(cx, "1. 2 · Item") && !says(cx, &missing));
+    assert_eq!(presses::columns(&studio, cx), ["Item"]);
+    assert!(!says(cx, &missing));
     keys(cx, "escape");
     assert_eq!(bytes(&studio, cx), before);
 }
@@ -599,14 +584,11 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
         click(cx, "schema-apply");
         keys(cx, "escape");
         open_form(&studio, cx, true);
-        for control in [
-            "sort-picker-remove-key",
-            "sort-picker-add-key",
-            "sort-picker-submit",
-            "sort-picker-submit",
-        ] {
-            click(cx, control);
-        }
+        presses::press(cx, "sort-0-remove");
+        presses::press(cx, "sort-add-key");
+        let column = table_form::Open::Rule(1, table_form::Part::Column);
+        presses::choose(&studio, cx, column, 0);
+        assert_eq!(presses::apply(&studio, cx), None);
         assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "applied");
         let mine = columns(cx, "places").expect("defined");
         assert_eq!(columns(cx, "raw"), None);
@@ -630,8 +612,8 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
         settle(cx);
         let now = bytes(&studio, cx);
         for _ in 0..2 {
-            if cx.debug_bounds("sort-picker-submit").is_some() {
-                click(cx, "sort-picker-submit");
+            if cx.debug_bounds("table-form-apply").is_some() {
+                click(cx, "table-form-apply");
             }
         }
         if studio.read_with(cx, |s, _| s.picker.is_some()) {
@@ -647,7 +629,8 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
             if change == "undo" {
                 choose_step(&studio, cx, "first");
                 open_form(&studio, cx, true);
-                assert!(says(cx, "1. 1 · Region"), "a fresh look works");
+                let shown = presses::columns(&studio, cx);
+                assert_eq!(shown, ["Region"], "a fresh look works");
                 keys(cx, "escape");
             }
             continue;

@@ -110,41 +110,29 @@ fn u1_runs_filter_lists_exactly_what_the_runtime_admits(app: &mut TestAppContext
         let before = authored(&studio, cx);
         let initial = listed(&studio, cx);
         assert_eq!(initial.0, initial.1);
-        click(cx, "library-runs-here");
+        toggle_every_action(&studio, cx);
         let (all, runnable) = listed(&studio, cx);
         assert_eq!(initial, (runnable, runnable));
         assert!(runnable > 0 && runnable < all, "both kinds are listed");
 
-        let filter = cx.debug_bounds("library-runs-here").unwrap();
+        let filter = cx.debug_bounds("library-filter").unwrap();
         assert!(filter.left() >= px(0.) && filter.right() <= px(width));
         assert!(filter.bottom() <= px(height));
         assert!(filter.size.width >= px(24.) && filter.size.height >= px(24.));
-        // The family name keeps its room beside or above the filters.
-        if let Some(family) = cx.debug_bounds("library-family-filter") {
-            assert!(family.size.width >= px(120.), "{family:?}");
-        }
-        let name = locale.label(RunSupport::Runs.sentence());
-        let toggle = |cx: &mut VisualTestContext| {
-            let node = named(cx, name)
-                .into_iter()
-                .find(|node| !node["aria"]["toggled"].is_null())
-                .expect("the filter keeps its full name, also as a bare mark");
-            node["aria"]["toggled"].clone()
+        // The button says what its menu has changed, and no more.
+        let mark = |cx: &mut VisualTestContext, on: bool| {
+            let caption = locale.label(Msg::Source("Filter actions", "Lọc hành động"));
+            let every = locale.label(Msg::Source("All actions", "Mọi hành động"));
+            let mut name = format!("{caption}: {every}");
+            if on {
+                name = format!("{name} · {}", locale.label(SHOW_ALL));
+            }
+            assert_eq!(named(cx, &name).len(), 1, "{name}");
         };
-        let off = toggle(cx);
-        click(cx, "library-runs-here");
+        mark(cx, true);
+        toggle_every_action(&studio, cx);
         assert_eq!(listed(&studio, cx), (runnable, runnable));
-        let on = toggle(cx);
-        assert_ne!(on, off);
-
-        // The same control by keyboard: once off, once on.
-        cx.simulate_keystrokes("space");
-        settle(cx);
-        assert_eq!(listed(&studio, cx), (all, runnable));
-        assert_eq!(toggle(cx), off);
-        cx.simulate_keystrokes("enter");
-        settle(cx);
-        assert_eq!(toggle(cx), on);
+        mark(cx, false);
 
         // A match this version cannot run is offered back, never lost.
         studio.update_in(cx, |s, w, c| {
@@ -154,7 +142,7 @@ fn u1_runs_filter_lists_exactly_what_the_runtime_admits(app: &mut TestAppContext
         settle(cx);
         assert_eq!(listed(&studio, cx).0, 0);
         click(cx, "library-show-view-only");
-        assert!(!studio.read_with(cx, |s, c| s.library_runs_only(c)));
+        assert!(!studio.read_with(cx, |s, _| s.library_runs_only()));
         assert!(listed(&studio, cx).0 > 0);
         assert_eq!(authored(&studio, cx), before, "looking changes nothing");
     }
@@ -181,15 +169,22 @@ fn u1_library_rows_say_whether_they_run(app: &mut TestAppContext) {
             });
             cx.simulate_input(query);
             settle(cx);
-            let sentence = locale.label(support.sentence());
+            // Only an action that does not run says so, on its row and in the
+            // tree. The others need no word for it.
+            let limited = !support.runs();
+            if limited {
+                click(cx, "library-show-view-only");
+            }
+            let sentence = locale.label(RunSupport::EditOnly.sentence());
             cx.update(|w, _| {
                 let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                assert!(
+                assert_eq!(
                     tree["nodes"].as_object().unwrap().values().any(|node| {
                         node["aria"]["description"]
                             .as_str()
                             .is_some_and(|text| text.starts_with(sentence))
                     }),
+                    limited,
                     "{query} {locale:?}"
                 );
             });
@@ -255,14 +250,12 @@ fn u1_properties_says_whether_each_kind_of_step_runs(app: &mut TestAppContext) {
                 c.notify();
             });
             settle(cx);
-            let line = cx.debug_bounds("r4-properties-support-notice").expect(id);
+            // Only a step that does not run says so.
+            let line = cx.debug_bounds("r4-properties-support-notice");
+            assert_eq!(line.is_none(), runs, "{id}");
+            let Some(line) = line else { continue };
             assert!(line.left() >= px(0.) && line.right() <= px(case.2), "{id}");
-            let support = if runs {
-                RunSupport::Runs
-            } else {
-                RunSupport::EditOnly
-            };
-            let sentence = locale.label(support.sentence());
+            let sentence = locale.label(RunSupport::EditOnly.sentence());
             assert!(!named(cx, sentence).is_empty(), "{id} {locale:?}");
         }
     }

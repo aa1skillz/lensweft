@@ -11,8 +11,8 @@ pub(super) struct DiskConflict {
 }
 
 const CHANGED: Msg = Msg::Source(
-    "This file changed on disk. Nothing was overwritten.",
-    "Tệp này đã thay đổi trên đĩa. Chưa có gì bị ghi đè.",
+    "Another program changed this file. Nothing was overwritten.",
+    "Chương trình khác đã thay đổi tệp này. Chưa có gì bị ghi đè.",
 );
 const MISSING: Msg = Msg::Source(
     "This file was moved or deleted. Save your workflow to a new file.",

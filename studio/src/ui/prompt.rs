@@ -1,0 +1,228 @@
+//! The questions Studio asks before something is lost, drawn like the rest of
+//! Studio in place of the dialog of the system. The words and the order of the
+//! answers come from the caller; the answer goes back by its index.
+use crate::style::{Theme, metrics};
+use crate::ui::parts::{Button, Density, Parts};
+use gpui::{
+    App, Context, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, PromptButton,
+    PromptHandle, PromptLevel, PromptResponse, RenderablePromptHandle, Role, SharedString, Window,
+    div, prelude::*, px, rgb, rgba,
+};
+
+const WIDTH: f32 = 440.;
+
+pub(crate) fn install(cx: &mut App) {
+    cx.set_prompt_builder(build);
+}
+
+fn build(
+    _: PromptLevel,
+    question: &str,
+    detail: Option<&str>,
+    answers: &[PromptButton],
+    handle: PromptHandle,
+    window: &mut Window,
+    cx: &mut App,
+) -> RenderablePromptHandle {
+    let answers: Vec<_> = answers
+        .iter()
+        .enumerate()
+        .map(|(index, answer)| Answer {
+            index,
+            cancels: answer.is_cancel(),
+            label: answer.label().clone(),
+            focus: cx.focus_handle().tab_stop(true),
+        })
+        .collect();
+    let prompt = Prompt {
+        question: question.to_owned().into(),
+        detail: detail.map(|detail| detail.to_owned().into()),
+        answers,
+        focus: cx.focus_handle(),
+    };
+    let first = prompt.first().focus.clone();
+    let view = cx.new(|_| prompt);
+    let handle = handle.with_view(view, window, cx);
+    window.focus(&first, cx);
+    handle
+}
+
+struct Answer {
+    index: usize,
+    cancels: bool,
+    label: SharedString,
+    focus: FocusHandle,
+}
+
+struct Prompt {
+    question: SharedString,
+    detail: Option<SharedString>,
+    answers: Vec<Answer>,
+    focus: FocusHandle,
+}
+
+impl Prompt {
+    /// Saving is the way on when it is offered. Otherwise the keyboard starts
+    /// on the answer that loses nothing.
+    fn first(&self) -> &Answer {
+        let cancel = self.answers.iter().find(|answer| answer.cancels);
+        match cancel {
+            Some(cancel) if self.answers.len() < 3 => cancel,
+            _ => self.answers.last().expect("a prompt has an answer"),
+        }
+    }
+
+    /// What loses something stands apart at the left, what goes on at the right.
+    fn shown(&self) -> (Vec<&Answer>, Vec<&Answer>) {
+        let (way_out, on): (Vec<_>, Vec<_>) =
+            self.answers.iter().partition(|answer| answer.cancels);
+        match on.split_last() {
+            Some((last, rest)) => (rest.to_vec(), way_out.into_iter().chain([*last]).collect()),
+            None => (Vec::new(), way_out),
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let step = match event.keystroke.key.as_str() {
+            // The key that asked may still be down.
+            "enter" | "space" => {
+                cx.stop_propagation();
+                window.prevent_default();
+                let mut answers = self.answers.iter();
+                if let Some(answer) = answers.find(|answer| answer.focus.is_focused(window))
+                    && !event.is_held
+                {
+                    cx.emit(PromptResponse(answer.index));
+                }
+                return;
+            }
+            "escape" => {
+                cx.stop_propagation();
+                if let Some(cancel) = self.answers.iter().find(|answer| answer.cancels) {
+                    cx.emit(PromptResponse(cancel.index));
+                }
+                return;
+            }
+            "tab" if event.keystroke.modifiers.shift => -1,
+            "left" | "up" => -1,
+            "tab" | "right" | "down" => 1,
+            _ => return,
+        };
+        // Tab stays among the answers: what lies below cannot be used now.
+        cx.stop_propagation();
+        window.prevent_default();
+        let (left, right) = self.shown();
+        let all: Vec<_> = left.into_iter().chain(right).collect();
+        let at = all.iter().position(|a| a.focus.is_focused(window));
+        let next = match at {
+            Some(at) => (at as isize + step).rem_euclid(all.len() as isize) as usize,
+            None => 0,
+        };
+        window.focus(&all[next].focus, cx);
+        cx.notify();
+    }
+}
+
+impl EventEmitter<PromptResponse> for Prompt {}
+
+impl Focusable for Prompt {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Prompt {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = super::shown_theme(cx).unwrap_or(Theme::LIGHT);
+        let parts = Parts::new(theme, Density::Compact);
+        let (left, right) = self.shown();
+        let last = right.last().map(|answer| answer.index);
+        let button = |answer: &Answer| {
+            let index = answer.index;
+            let kind = if Some(index) == last && !answer.cancels {
+                Button::Primary
+            } else {
+                Button::Secondary
+            };
+            parts
+                .action(("prompt-answer", index), kind, answer.label.clone())
+                .debug_selector(move || format!("prompt-answer-{index}"))
+                .min_w(px(84.))
+                .track_focus(&answer.focus)
+                .child(answer.label.clone())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PromptResponse(index));
+                }))
+        };
+        div()
+            .id("prompt")
+            .size_full()
+            .occlude()
+            .bg(rgba(0x00000066))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_4()
+            .text_size(px(metrics::BODY))
+            .line_height(px(20.))
+            .text_color(rgb(theme.ink))
+            .track_focus(&self.focus)
+            // Ahead of the button with the keyboard, which would take a key that is
+            // still down from before as its own press.
+            .capture_key_down(cx.listener(Self::key))
+            .child(
+                div()
+                    .id("prompt-card")
+                    .debug_selector(|| "prompt-card".into())
+                    .role(Role::AlertDialog)
+                    .aria_label(self.question.clone())
+                    .when_some(self.detail.clone(), |card, detail| {
+                        card.aria_description(detail)
+                    })
+                    .w_full()
+                    .max_w(px(WIDTH))
+                    .max_h_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(metrics::SPACE_16))
+                    .p(px(metrics::SPACE_16))
+                    .rounded(px(metrics::DIALOG_RADIUS))
+                    .bg(rgb(theme.panel))
+                    .border_1()
+                    .border_color(rgb(theme.border))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(metrics::TITLE))
+                                    .line_height(px(metrics::TITLE_LINE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(self.question.clone()),
+                            )
+                            .when_some(self.detail.clone(), |words, detail| {
+                                words.child(div().text_color(rgb(theme.muted)).child(detail))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .children(left.into_iter().map(button))
+                            .child(div().flex_1())
+                            .children(right.into_iter().map(button)),
+                    ),
+            )
+    }
+}
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "prompt_test.rs"]
+mod tests;

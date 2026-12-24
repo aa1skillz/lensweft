@@ -1,10 +1,12 @@
 //! Studio owns picker commands and draft state. HeroGPUI edits the search query only.
 pub(crate) mod dialog;
 pub mod parts;
+pub(crate) mod prompt;
+pub(crate) mod rows;
 use crate::catalog::Msg;
 use crate::{
     catalog::Locale,
-    style::{Theme, metrics},
+    style::{Icon, Theme, metrics},
 };
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, Global, IntoElement, KeyBinding,
@@ -177,7 +179,7 @@ pub fn apply_theme(dark: bool, cx: &mut App) {
         .foreground(rgb(colors.ink).into())
         .accent(rgb(colors.accent).into())
         .focus(rgb(colors.focus).into())
-        .field(rgb(colors.canvas).into(), rgb(colors.ink).into())
+        .field(rgb(colors.workspace).into(), rgb(colors.ink).into())
         .field_border(rgb(colors.control_outline).into())
         .field_placeholder(rgb(colors.muted).into())
         .field_radius(px(metrics::CONTROL_RADIUS))
@@ -211,8 +213,25 @@ impl ActionSearch {
         }
     }
 
-    pub fn field(&self, locale: Locale, id: &'static str) -> impl IntoElement + use<> {
-        self.labeled_field(locale.label(Msg::SearchActions), id)
+    /// The search for an action: a field with the glass in front.
+    pub fn field(
+        &self,
+        locale: Locale,
+        theme: Theme,
+        id: &'static str,
+    ) -> impl IntoElement + use<> {
+        self.glass_field(locale.label(Msg::SearchActions), theme, id)
+    }
+
+    /// A search field with the glass in front.
+    pub(crate) fn glass_field(
+        &self,
+        label: &'static str,
+        theme: Theme,
+        id: &'static str,
+    ) -> impl IntoElement + use<> {
+        self.input(label, id)
+            .start_content(Icon::Search.glyph(theme.muted))
     }
 
     pub(crate) fn labeled_field(
@@ -220,6 +239,10 @@ impl ActionSearch {
         label: &'static str,
         id: &'static str,
     ) -> impl IntoElement + use<> {
+        self.input(label, id)
+    }
+
+    fn input(&self, label: &'static str, id: &'static str) -> Input {
         Input::new(&self.state)
             .accessibility_id(id)
             .aria_label(label)

@@ -157,7 +157,7 @@ fn draft<'a>(studio: &Entity<Studio>, cx: &'a App) -> &'a Draft {
 
 fn choose_view_theme(studio: &Entity<Studio>, window: &mut Window, cx: &mut App, dark: bool) {
     let initial = studio.read(cx).dark;
-    press(window, cx, &["end", "enter"]);
+    press(window, cx, &["end", "up", "enter"]);
     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
     window.focus(&controls[2 + usize::from(dark)], cx);
     press(window, cx, &["space"]);
@@ -304,23 +304,19 @@ fn exercise_action_search(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     let picker = studio.read(cx).picker.as_ref().unwrap();
     let focus = picker.phase.focus_handle(cx);
     assert!(focus.is_focused(window));
-    for locale in [super::Locale::Vi, super::Locale::En] {
-        press(
-            window,
-            cx,
-            &["tab", "tab", "enter", "shift-tab", "shift-tab"],
-        );
-        let picker = studio.read(cx).picker.as_ref().unwrap();
-        let super::Phase::Search(search) = &picker.phase else {
-            panic!("language switch must preserve the search field")
-        };
-        assert_eq!(picker.filter.locale, locale);
-        assert_eq!(search.value(cx), "log");
-        assert_eq!(search.selection(cx), Some((0, 3)));
-        assert!(focus.is_focused(window));
-        assert_eq!(studio.read(cx).scroll.offset(), scroll);
-        assert_eq!(draft(studio, cx).selected, selected);
-    }
+    // The switch for the language is gone: the popup has the one of Studio.
+    // Out of the field and back keeps the words and what is marked in them.
+    press(window, cx, &["tab", "shift-tab"]);
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    let super::Phase::Search(search) = &picker.phase else {
+        panic!("Tab must preserve the search field")
+    };
+    assert_eq!(picker.filter.locale, studio.read(cx).locale);
+    assert_eq!(search.value(cx), "log");
+    assert_eq!(search.selection(cx), Some((0, 3)));
+    assert!(focus.is_focused(window));
+    assert_eq!(studio.read(cx).scroll.offset(), scroll);
+    assert_eq!(draft(studio, cx).selected, selected);
     press(window, cx, &["x", "ctrl-z"]);
     assert_eq!(studio.read(cx).picker.as_ref().unwrap().value(cx), "x");
     press(window, cx, &["escape"]);
@@ -374,6 +370,15 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     assert!(picker.searching() && search.is_focused(window));
     assert_eq!(picker.value(cx), "wait for element");
     assert!(picker.available(cx).is_none());
+    // Neither can run yet, so the popup only offers to show them.
+    assert!(picker.search_results(cx).is_empty());
+    // The offer itself has its own test in a window that is active.
+    studio.update(cx, |studio, cx| {
+        studio.picker.as_mut().unwrap().show_all = true;
+        cx.notify();
+    });
+    let picker = studio.read(cx).picker.as_ref().unwrap();
+    assert!(search.is_focused(window));
     assert_eq!(
         picker
             .search_results(cx)
@@ -382,30 +387,18 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
             .collect::<Vec<_>>(),
         [("desktop.wait", 1, false), ("browser.wait", 1, false)]
     );
-    assert_eq!(draft(studio, cx).document(), &original);
-    assert!(!draft(studio, cx).editor().can_undo());
-    press(window, cx, &["tab", "enter", "enter"]);
-    let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(
-        picker.filter.results(picker.value(cx))[0].id,
-        "desktop.wait"
-    );
-    press(window, cx, &["tab", "space", "shift-tab", "enter"]);
-    let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(picker.filter.group_name(), "Tự động hóa trình duyệt");
-    assert_eq!(
-        picker.filter.results(picker.value(cx))[0].id,
-        "browser.wait"
-    );
-    press(window, cx, &["shift-tab", "enter"]);
+    press(window, cx, &["enter"]);
     assert!(studio.read(cx).picker.as_ref().unwrap().searching());
     press(window, cx, &["escape"]);
     assert!(studio.read(cx).picker.is_none());
     assert_eq!(draft(studio, cx).document(), &original);
     assert!(!draft(studio, cx).editor().can_undo());
 
-    // The rail and the next picker retain the session language after Escape.
-    assert_eq!(studio.read(cx).locale, super::Locale::Vi);
+    // The next popup follows the language of Studio.
+    studio.update(cx, |studio, cx| {
+        studio.locale = super::Locale::Vi;
+        cx.notify();
+    });
     let expected = draft(studio, cx).target_after_selection();
     press(
         window,
@@ -422,15 +415,11 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
         studio.read(cx).picker.as_ref().unwrap().filter.locale,
         super::Locale::Vi
     );
-    // Switch twice without losing the query or the current group.
-    press(window, cx, &["g", "h", "i", "tab", "enter", "tab", "enter"]);
-    assert_eq!(studio.read(cx).locale, super::Locale::En);
-    press(window, cx, &["space"]);
+    press(window, cx, &["g", "h", "i"]);
     let picker = studio.read(cx).picker.as_ref().unwrap();
-    assert_eq!(picker.filter.locale, super::Locale::Vi);
-    assert_eq!(picker.filter.group_name(), "Hệ thống và tương tác");
     assert_eq!(picker.value(cx), "ghi");
-    press(window, cx, &["tab", "enter"]);
+    assert_eq!(picker.search_results(cx)[0].id, "system.log");
+    press(window, cx, &["enter"]);
     let super::Phase::Configure(entry, _) = studio.read(cx).picker.as_ref().unwrap().phase else {
         panic!("expected message form")
     };
@@ -502,7 +491,9 @@ fn exercise_keyboard_sequence(studio: &Entity<Studio>, window: &mut Window, cx: 
     press(
         window,
         cx,
-        &["alt-3", "a", "enter", "z", "tab", "tab", "enter"],
+        &[
+            "alt-3", "a", "l", "o", "g", "enter", "z", "tab", "tab", "enter",
+        ],
     );
     assert_eq!(node_detail(draft(studio, cx).selected_node().unwrap()), "z");
     press(window, cx, &["alt-1", "ctrl-z"]);
@@ -1034,12 +1025,12 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     assert_eq!(state.library_scroll.offset(), scroll);
                     let list = &state.library_scroll;
                     let entries = state.library_results(cx);
-                    let mut enabled = Vec::new();
+                    let mut heights = Vec::new();
                     for group in entries.chunk_by(|a, b| a.group == b.group) {
-                        enabled.push(false); // heading
-                        enabled.extend(group.iter().map(|e| e.can_insert()));
+                        heights.push(32.); // heading
+                        heights.extend(group.iter().map(|_| if comfortable { 44. } else { 36. }));
                     }
-                    let rows: Vec<_> = (0..enabled.len())
+                    let rows: Vec<_> = (0..heights.len())
                         .map(|i| list.bounds_for_item(i).unwrap())
                         .collect();
                     assert!(list.bounds_for_item(rows.len()).is_none());
@@ -1048,12 +1039,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                             .all(|pair| pair[0].bottom() <= pair[1].top())
                     );
                     assert!(list.bounds().size.height >= px(64.));
-                    for (index, row) in rows.iter().enumerate() {
-                        let expected = if enabled[index] {
-                            state.row_height().max(32.)
-                        } else {
-                            state.row_height()
-                        };
+                    for (row, expected) in rows.iter().zip(heights) {
                         assert_eq!(row.size.height, px(expected));
                         assert!(
                             row.left() >= list.bounds().left()
@@ -1114,7 +1100,7 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     let before = draft(studio, cx).workflow_bytes();
     // The drag exercise includes both Log and a passive Desktop row.
     studio.update(cx, |s, c| {
-        s.library_runs = Some(false);
+        s.library_show_all = true;
         c.notify();
     });
     exercise_library_drag(studio, window, cx);
@@ -1182,12 +1168,13 @@ fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) 
     assert_eq!(picker.target.key(), target.key());
     press(window, cx, &["escape"]);
     assert!(focus.is_focused(window));
-    press(window, cx, &["tab", "space"]);
+    // The filter button stands between the field and the list.
+    press(window, cx, &["tab", "tab", "space"]);
     assert_eq!(
         studio.read(cx).picker.as_ref().unwrap().target.key(),
         target.key()
     );
-    press(window, cx, &["escape", "shift-tab"]);
+    press(window, cx, &["escape", "shift-tab", "shift-tab"]);
     assert!(focus.is_focused(window));
     assert_eq!(draft(studio, cx).workflow_bytes(), before);
     press(

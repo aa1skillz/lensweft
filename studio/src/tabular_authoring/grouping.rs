@@ -1,7 +1,6 @@
-//! Scoped native Group/Deduplicate configuration. No data or Runtime access.
+//! Scoped native Deduplicate configuration. No data or Runtime access.
 use super::*;
 use crate::catalog::{Group, fold_search};
-use gpui::Subscription;
 use lensweft_editor::{
     InsertionSlot, Scalar,
     workflow::{
@@ -14,46 +13,23 @@ use lensweft_editor::{
             },
         },
         deduplicate_binding::deduplicate_v1_fields,
-        group_join::group::group_v1_fields,
     },
 };
 
-const OPERATIONS: [Operation; 2] = [Operation::Group, Operation::Deduplicate];
 use tabular_authoring::saved::{RESELECT, STALE, all_offered, column_label};
 const INCOMPLETE: Msg = Msg::Source(
     "Add a key and choose each result table.",
     "Thêm cột khóa và chọn từng bảng kết quả.",
-);
-const ALIAS: Msg = Msg::Source(
-    "Enter a unique count-column name, up to 128 UTF-8 bytes.",
-    "Nhập tên cột đếm duy nhất, tối đa 128 byte UTF-8.",
 );
 const REFUSED: Msg = Msg::Source(
     "These keys or tables were refused. No change was saved.",
     "Các cột khóa hoặc bảng này bị từ chối. Không lưu thay đổi.",
 );
 
-fn identity(operation: Operation) -> (&'static str, &'static str, Msg) {
-    match operation {
-        Operation::Group => (
-            "data.group",
-            "picker-group-authorized",
-            Msg::Source("Group rows", "Nhóm hàng"),
-        ),
-        Operation::Deduplicate => (
-            "data.deduplicate",
-            "picker-deduplicate-authorized",
-            Msg::Source("Deduplicate rows", "Loại hàng trùng"),
-        ),
-    }
-}
-
-fn index(operation: Operation) -> usize {
-    usize::from(operation == Operation::Deduplicate)
-}
+const ID: &str = "data.deduplicate";
+const TITLE: Msg = Msg::Source("Deduplicate rows", "Loại hàng trùng");
 
 pub(super) struct Offer {
-    operation: Operation,
     pin: DraftPin,
     slot: InsertionSlot,
     lease: Rc<()>,
@@ -67,8 +43,7 @@ pub(super) struct Offer {
 
 impl Offer {
     fn same_paint(&self, other: &Self) -> bool {
-        self.operation == other.operation
-            && self.slot == other.slot
+        self.slot == other.slot
             && self.source == other.source
             && self.picker == other.picker
             && self.search == other.search
@@ -119,21 +94,12 @@ pub(super) struct GroupingPicker {
     destinations: [Vec<(Id, String)>; 2],
     destination: [Option<usize>; 2],
     source_caption: String,
-    alias: Option<Entity<TextInput>>,
-    observed_alias: String,
     staged: Option<Staged>,
     focus: [FocusHandle; 5],
     scroll: ScrollHandle,
-    _watch: Option<Subscription>,
 }
 
 impl GroupingPicker {
-    pub(super) fn is_composing(&self, cx: &App) -> bool {
-        self.alias
-            .as_ref()
-            .is_some_and(|alias| alias.read(cx).is_composing())
-    }
-
     fn target(&self, which: usize) -> Option<&Id> {
         self.destination[which].map(|choice| &self.destinations[which][choice].0)
     }
@@ -156,11 +122,11 @@ impl GroupingPicker {
             }
             Control::Remove => !self.keys.is_empty(),
             Control::Output => !self.destinations[0].is_empty(),
-            Control::Duplicates => self.offer.operation == Operation::Deduplicate,
+            Control::Duplicates => true,
         }
     }
 
-    pub(super) fn focus_controls(&self, cx: &App) -> Vec<FocusHandle> {
+    pub(super) fn focus_controls(&self) -> Vec<FocusHandle> {
         [
             Control::Column,
             Control::Add,
@@ -171,19 +137,12 @@ impl GroupingPicker {
         .into_iter()
         .filter(|&control| self.enabled(control))
         .map(|control| self.focus[control.slot()].clone())
-        .chain(self.alias.as_ref().map(|alias| alias.focus_handle(cx)))
         .collect()
     }
 
-    pub(super) fn reveal_focus(&self, w: &Window, cx: &App) {
+    pub(super) fn reveal_focus(&self, w: &Window) {
         if let Some(slot) = self.focus.iter().position(|focus| focus.is_focused(w)) {
             self.scroll.scroll_to_item(slot + 1);
-        } else if self
-            .alias
-            .as_ref()
-            .is_some_and(|alias| alias.focus_handle(cx).is_focused(w))
-        {
-            self.scroll.scroll_to_item(5);
         }
     }
 
@@ -193,50 +152,26 @@ impl GroupingPicker {
     }
 }
 
-fn destinations(
-    draft: &Draft,
-    source: &Id,
-    operation: Operation,
-) -> Option<[Vec<(Id, String)>; 2]> {
-    let fields = match operation {
-        Operation::Group => [Some(group_v1_fields()?[3]), None],
-        Operation::Deduplicate => {
-            let [_, _, _, retained, duplicates] = deduplicate_v1_fields()?;
-            [Some(retained), Some(duplicates)]
-        }
-    };
+fn destinations(draft: &Draft, source: &Id) -> Option<[Vec<(Id, String)>; 2]> {
+    let [_, _, _, retained, duplicates] = deduplicate_v1_fields()?;
     let variables = draft.document().variables();
     let names = file_form::name_counts(variables);
-    let choices = fields.map(|field| {
+    let choices = [retained, duplicates].map(|field| {
         variables
             .iter()
-            .filter(|v| {
-                &v.id != source && field.is_some_and(|field| v.validate_reference(field).is_ok())
-            })
+            .filter(|v| &v.id != source && v.validate_reference(field).is_ok())
             .map(|v| (v.id.clone(), file_form::variable_label(v, &names)))
             .collect::<Vec<_>>()
     });
-    let available = match operation {
-        Operation::Group => !choices[0].is_empty(),
-        Operation::Deduplicate => choices[0]
-            .iter()
-            .any(|(id, _)| choices[1].iter().any(|(other, _)| other != id)),
-    };
-    available.then_some(choices)
+    let mut retained = choices[0].iter();
+    retained
+        .any(|(id, _)| choices[1].iter().any(|(other, _)| other != id))
+        .then_some(choices)
 }
 
 fn issue(error: GroupingApplyIssue) -> Msg {
     match error {
         GroupingApplyIssue::Authority(_) | GroupingApplyIssue::TargetChanged => STALE,
-        GroupingApplyIssue::Group(
-            lensweft_editor::workflow::group_join::DraftIssue::InvalidToken,
-        ) => ALIAS,
-        GroupingApplyIssue::Group(
-            lensweft_editor::workflow::group_join::DraftIssue::OutputColumnCollision,
-        ) => Msg::Source(
-            "Choose different names for the grouped columns and count column.",
-            "Chọn tên khác nhau cho các cột nhóm và cột đếm.",
-        ),
         _ => REFUSED,
     }
 }
@@ -256,7 +191,7 @@ impl Studio {
             && self.in_memory.is_none()
     }
 
-    fn grouping_offer(&self, operation: Operation, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
+    fn grouping_offer(&self, picker: &Picker, cx: &App) -> Option<Rc<Offer>> {
         if !picker.searching()
             || picker.action_preview.is_some()
             || picker.family_menu_open
@@ -269,7 +204,7 @@ impl Studio {
         {
             return None;
         }
-        let (id, _, title) = identity(operation);
+        let (id, title) = (ID, TITLE);
         let locale = picker.filter.locale;
         let query = picker.value(cx);
         let query_key = query.trim();
@@ -302,9 +237,8 @@ impl Studio {
         }) {
             return None;
         }
-        destinations(draft, source, operation)?;
+        destinations(draft, source)?;
         Some(Rc::new(Offer {
-            operation,
             pin: DraftPin::current(self)?,
             slot: picker.target.slot.clone(),
             lease: attached.lease.clone(),
@@ -317,87 +251,78 @@ impl Studio {
         }))
     }
 
-    pub(super) fn native_grouping_offers(
+    pub(super) fn native_grouping_offer(
         &self,
         picker: &Picker,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> Vec<Stateful<Div>> {
-        OPERATIONS
-            .into_iter()
-            .filter_map(|operation| {
-                let slot = index(operation);
-                let offer = {
-                    let current = self.grouping_offer(operation, picker, cx);
-                    let mut painted = picker.grouping_offer_epoch.borrow_mut();
-                    if painted[slot]
-                        .as_ref()
-                        .zip(current.as_ref())
-                        .is_none_or(|(old, new)| !old.same_paint(new))
-                    {
-                        painted[slot] = current;
-                    }
-                    painted[slot].clone()?
-                };
-                let (_, selector, title) = identity(operation);
-                let title = offer.locale.label(title);
-                let keyboard = offer.clone();
-                Some(
-                    button(theme, (selector, Rc::as_ptr(&offer) as usize))
-                        .debug_selector(move || selector.into())
-                        .track_focus(&picker.grouping_offer_focus[slot])
-                        .key_context("ActivateChoice")
-                        .aria_label(title)
-                        .child(title)
-                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                            s.begin_grouping(&keyboard, w, c)
-                        }))
-                        .on_click(cx.listener(move |s, _, w, c| s.begin_grouping(&offer, w, c))),
+    ) -> Option<Stateful<Div>> {
+        let offer = {
+            let current = self.grouping_offer(picker, cx);
+            let mut painted = picker.grouping_offer_epoch.borrow_mut();
+            if painted
+                .as_ref()
+                .zip(current.as_ref())
+                .is_none_or(|(old, new)| !old.same_paint(new))
+            {
+                *painted = current;
+            }
+            painted.clone()?
+        };
+        let selector = "picker-deduplicate-authorized";
+        let title = offer.locale.label(TITLE);
+        let keyboard = offer.clone();
+        Some(
+            button(theme, (selector, Rc::as_ptr(&offer) as usize))
+                .debug_selector(move || selector.into())
+                .track_focus(&picker.grouping_offer_focus)
+                .key_context("ActivateChoice")
+                .aria_label(title)
+                .map(|row| picker_list::offer_row(row, ID, title, theme))
+                .on_action(
+                    cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.begin_grouping(&keyboard, w, c)
+                    }),
                 )
-            })
-            .collect()
+                .on_click(cx.listener(move |s, _, w, c| s.begin_grouping(&offer, w, c))),
+        )
     }
 
     fn begin_grouping(&mut self, offer: &Rc<Offer>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = &self.picker else { return };
-        let slot = index(offer.operation);
         if !w.is_window_active()
             || !offer.pin.matches(self)
             || !offer.search.is_rendered(w)
-            || !picker.grouping_offer_focus[slot].is_rendered(w)
-            || picker.grouping_offer_epoch.borrow()[slot]
+            || !picker.grouping_offer_focus.is_rendered(w)
+            || picker
+                .grouping_offer_epoch
+                .borrow()
                 .as_ref()
                 .is_none_or(|paint| !Rc::ptr_eq(paint, offer))
             || self
-                .grouping_offer(offer.operation, picker, cx)
+                .grouping_offer(picker, cx)
                 .is_none_or(|current| !offer.same_paint(&current))
         {
             return;
         }
-        self.start_grouping(offer, "", w, cx);
+        self.start_grouping(offer, w, cx);
     }
 
     pub(super) fn reopen_grouping(
         &mut self,
-        id: &str,
         node: &lensweft_editor::CatalogAction,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let operation = if id == "data.group" {
-            Operation::Group
-        } else {
-            Operation::Deduplicate
-        };
-        let Some(offer) = self.grouping_offer(operation, self.picker.as_ref().unwrap(), cx) else {
+        let Some(offer) = self.grouping_offer(self.picker.as_ref().unwrap(), cx) else {
             return;
         };
-        let Some((keys, alias)) =
+        let Some((keys, _)) =
             lensweft_editor::workflow::column_identity::saved::grouping_options(node)
         else {
             return;
         };
-        self.start_grouping(&offer, alias.as_deref().unwrap_or(""), w, cx);
+        self.start_grouping(&offer, w, cx);
         let (keys, ambiguous) = self.present_columns(keys);
         let picker = self.picker.as_mut().unwrap();
         let Some(state) = picker.grouping.as_mut() else {
@@ -414,16 +339,10 @@ impl Studio {
         state.keys = keys;
         state.ambiguous = ambiguous;
         // The restored keys can disable the control that start_grouping focused.
-        w.focus(&state.focus_controls(cx)[0], cx);
+        w.focus(&state.focus_controls()[0], cx);
     }
 
-    fn start_grouping(
-        &mut self,
-        offer: &Rc<Offer>,
-        initial: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_grouping(&mut self, offer: &Rc<Offer>, w: &mut Window, cx: &mut Context<Self>) {
         let draft = self.document.editable().unwrap();
         let variables = draft.document().variables();
         let Some(table) = variables
@@ -433,7 +352,7 @@ impl Studio {
             return;
         };
         let source_caption = file_form::variable_label(table, &file_form::name_counts(variables));
-        let Some(destinations) = destinations(draft, &offer.source, offer.operation) else {
+        let Some(destinations) = destinations(draft, &offer.source) else {
             return;
         };
         let attached = self.tabular_metadata.as_mut().unwrap();
@@ -442,7 +361,7 @@ impl Studio {
         let Ok(visit) = attached.attachment.begin_grouping_visit(
             draft,
             session,
-            offer.operation,
+            Operation::Deduplicate,
             &offer.source,
         ) else {
             self.picker.as_mut().unwrap().error = Some(offer.locale.label(STALE));
@@ -467,29 +386,6 @@ impl Studio {
             cx.notify();
             return;
         };
-        let theme = self.theme();
-        let alias = (offer.operation == Operation::Group).then(|| {
-            let name = offer
-                .locale
-                .label(Msg::Source("Count column name", "Tên cột đếm"));
-            cx.new(|c| TextInput::single_line(theme, initial, name, c))
-        });
-        let watch = alias.as_ref().map(|alias| {
-            cx.observe(alias, |s, input, c| {
-                let value = input.read(c).value();
-                if let Some(picker) = &mut s.picker
-                    && let Some(state) = &mut picker.grouping
-                    && state.alias.as_ref() == Some(&input)
-                    && (state.observed_alias != value
-                        || (input.read(c).is_composing() && state.staged.is_some()))
-                {
-                    state.observed_alias = value.to_owned();
-                    state.invalidate();
-                    picker.error = None;
-                    c.notify();
-                }
-            })
-        });
         let state = GroupingPicker {
             offer: offer.clone(),
             visit,
@@ -503,16 +399,13 @@ impl Studio {
             destinations,
             destination: [None, None],
             source_caption,
-            alias,
-            observed_alias: initial.to_owned(),
             staged: None,
             focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             scroll: ScrollHandle::new(),
-            _watch: watch,
         };
-        w.focus(&state.focus_controls(cx)[0], cx);
+        w.focus(&state.focus_controls()[0], cx);
         let picker = self.picker.as_mut().unwrap();
-        picker.grouping_offer_epoch.replace([None, None]);
+        picker.grouping_offer_epoch.take();
         picker.error = None;
         picker.grouping = Some(state);
         cx.notify();
@@ -533,11 +426,6 @@ impl Studio {
         };
         w.is_window_active()
             && self.grouping_surface_available()
-            && !state.is_composing(cx)
-            && state
-                .alias
-                .as_ref()
-                .is_none_or(|input| input.read(cx).value() == state.observed_alias)
             && picker.action_preview.is_none()
             && !picker.family_menu_open
             && picker.cancel == state.offer.picker
@@ -614,20 +502,14 @@ impl Studio {
             &state.focus[3]
         };
         w.focus(focus, cx);
-        state.reveal_focus(w, cx);
+        state.reveal_focus(w);
         cx.notify();
     }
 
     fn stage_native_grouping(&self, state: &GroupingPicker) -> Result<Staged, Msg> {
         let draft = self.document.editable().ok_or(STALE)?;
         let attachment = &self.tabular_metadata.as_ref().ok_or(STALE)?.attachment;
-        let node = draft.fresh_authored_id(
-            match state.offer.operation {
-                Operation::Group => "group_rows",
-                Operation::Deduplicate => "deduplicate_rows",
-            },
-            draft.document().revision(),
-        );
+        let node = draft.fresh_authored_id("deduplicate_rows", draft.document().revision());
         if state.keys.is_empty() {
             return Err(INCOMPLETE);
         }
@@ -636,20 +518,12 @@ impl Studio {
         }
         let ordered_keys = &state.keys;
         let destination = state.target(0).ok_or(INCOMPLETE)?;
-        let targets = match state.offer.operation {
-            Operation::Group => GroupingFormTargets::Group {
-                fields: group_v1_fields().ok_or(REFUSED)?,
-                destination,
-                ordered_keys,
-                count_alias: &state.observed_alias,
-            },
-            Operation::Deduplicate => GroupingFormTargets::Deduplicate {
-                fields: deduplicate_v1_fields().ok_or(REFUSED)?,
-                retained: destination,
-                duplicates: state.target(1).ok_or(INCOMPLETE)?,
-                ordered_keys,
-                retain_policy: "keep_first",
-            },
+        let targets = GroupingFormTargets::Deduplicate {
+            fields: deduplicate_v1_fields().ok_or(REFUSED)?,
+            retained: destination,
+            duplicates: state.target(1).ok_or(INCOMPLETE)?,
+            ordered_keys,
+            retain_policy: "keep_first",
         };
         // The Editor borrows fresh proof and produces the exact typed operation's
         // sealed edit. The host never serializes keys or accepts proof from metadata.
@@ -695,10 +569,7 @@ impl Studio {
         let Some(state) = &picker.grouping else {
             return;
         };
-        if !Rc::ptr_eq(&state.token, token)
-            || state.paint != paint
-            || !picker.submit.is_rendered(w)
-            || state.is_composing(cx)
+        if !Rc::ptr_eq(&state.token, token) || state.paint != paint || !picker.submit.is_rendered(w)
         {
             return;
         }
@@ -765,7 +636,7 @@ impl Studio {
                 state.invalidate();
                 state.staged = Some(staged);
                 w.focus(&state.focus[3], cx);
-                state.reveal_focus(w, cx);
+                state.reveal_focus(w);
             })
         };
         self.picker.as_mut().unwrap().error = result.err().map(|message| locale.label(message));
@@ -853,7 +724,7 @@ impl Studio {
                     .flex_none()
                     .child(format!(
                         "{} · {}",
-                        locale.label(identity(state.offer.operation).2),
+                        locale.label(TITLE),
                         state.source_caption
                     ))
                     .children(self.recalled_note([&state.offer.source], locale, theme)),
@@ -898,39 +769,23 @@ impl Studio {
                 theme,
                 cx,
             ))
-            .when(state.offer.operation == Operation::Deduplicate, |div| {
-                div.child(self.grouping_control(
-                    state,
-                    Control::Duplicates,
-                    "native-grouping-duplicates",
-                    format!(
-                        "{} · {}",
-                        label("Duplicates table", "Bảng trùng lặp"),
-                        selected_name(1)
-                    ),
-                    theme,
-                    cx,
-                ))
-            })
-            .when_some(state.alias.clone(), |div, alias| {
-                div.child(
-                    gpui::div()
-                        .debug_selector(|| "native-grouping-alias".into())
-                        .flex_none()
-                        .child(label(
-                            "Count rows · output column",
-                            "Đếm hàng · cột kết quả",
-                        ))
-                        .child(alias),
-                )
-            })
-            .when(state.offer.operation == Operation::Deduplicate, |div| {
-                div.child(
-                    gpui::div()
-                        .flex_none()
-                        .child(label("Keep first occurrence", "Giữ lần xuất hiện đầu")),
-                )
-            })
+            .child(self.grouping_control(
+                state,
+                Control::Duplicates,
+                "native-grouping-duplicates",
+                format!(
+                    "{} · {}",
+                    label("Duplicates table", "Bảng trùng lặp"),
+                    selected_name(1)
+                ),
+                theme,
+                cx,
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .child(label("Keep first occurrence", "Giữ lần xuất hiện đầu")),
+            )
             .child(
                 div()
                     .id("native-grouping-ordered-keys")

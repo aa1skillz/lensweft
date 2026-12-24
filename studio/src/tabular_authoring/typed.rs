@@ -1,5 +1,5 @@
-//! What a saved Sort, Filter, Group, Join, Map columns or Lookup of version 2 does, in words. It is shown and not
-//! changed here: the forms for version 2 do not exist yet.
+//! What a saved Sort, Filter, Group, Join, Map columns or Lookup of version 2 does, in words.
+//! Filter has a form (`table_form`); the others are shown and not changed yet.
 use super::saved;
 use crate::studio::*;
 use lensweft_editor::Variable;
@@ -34,7 +34,7 @@ const WRONG_VALUES_IF: Msg = Msg::Source(
 
 const EXTRA_SPACES: Msg = Msg::Source(", ignoring extra spaces", ", bỏ qua khoảng trắng thừa");
 const WRONG_CELLS_JOIN: Msg = Msg::Source(
-    "A cell that is empty or does not fit its comparison has no partner.",
+    "A cell that is empty or does not fit its comparison matches nothing.",
     "Ô trống hoặc không khớp kiểu so sánh thì không có dòng tương ứng.",
 );
 
@@ -67,25 +67,6 @@ fn compare_label(compare: CellCompare, locale: Locale) -> String {
             format!("{} {}", say("date", "ngày"), pattern.as_str())
         }
     }
-}
-
-fn operator_label(operator: RuleOperator, locale: Locale) -> &'static str {
-    use RuleOperator as O;
-    locale.label(match operator {
-        O::Is => Msg::Source("is", "là"),
-        O::IsNot => Msg::Source("is not", "không là"),
-        O::Less => Msg::Source("is less than", "nhỏ hơn"),
-        O::AtMost => Msg::Source("is at most", "không quá"),
-        O::Greater => Msg::Source("is greater than", "lớn hơn"),
-        O::AtLeast => Msg::Source("is at least", "ít nhất là"),
-        O::Between => Msg::Source("is between", "nằm trong khoảng"),
-        O::Contains => Msg::Source("contains", "chứa"),
-        O::StartsWith => Msg::Source("starts with", "bắt đầu bằng"),
-        O::EndsWith => Msg::Source("ends with", "kết thúc bằng"),
-        O::OneOf => Msg::Source("is one of", "là một trong"),
-        O::IsEmpty => Msg::Source("is empty", "trống"),
-        O::IsNotEmpty => Msg::Source("is not empty", "không trống"),
-    })
 }
 
 /// Longer lists of values end with a count, so that one rule stays readable.
@@ -281,11 +262,11 @@ fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     lines.push(
         match join.alone {
             RowsAlone::Keep => say(
-                "Rows without a partner stay, with empty cells.",
+                "Rows with no match stay, with empty cells.",
                 "Giữ dòng không có dòng tương ứng, ô thêm vào để trống.",
             ),
             RowsAlone::LeaveOut => say(
-                "Rows without a partner are left out.",
+                "Rows with no match are left out.",
                 "Bỏ dòng không có dòng tương ứng.",
             ),
         }
@@ -294,15 +275,15 @@ fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     lines.push(
         match join.several {
             SeveralPartners::Refuse => say(
-                "A row with several partners stops the run.",
+                "A row with several matches stops the run.",
                 "Dòng có nhiều dòng tương ứng làm lần chạy dừng.",
             ),
             SeveralPartners::First => say(
-                "Of several partners the first one is used.",
+                "Of several matches the first one is used.",
                 "Nếu có nhiều dòng tương ứng thì dùng dòng đầu tiên.",
             ),
             SeveralPartners::Every => say(
-                "A row is repeated for each of its partners.",
+                "A row is repeated for each of its matches.",
                 "Dòng được lặp lại cho từng dòng tương ứng.",
             ),
         }
@@ -344,7 +325,8 @@ fn rule_line(
             format!("{} {}", say("variable", "biến"), name(id, variables))
         }
     };
-    let mut line = format!("{subject} {}", operator_label(operator, locale));
+    let asked = table_form::operator_words(operator, compare, locale);
+    let mut line = format!("{subject} {asked}");
     let shown: Vec<_> = values.iter().take(SHOWN_VALUES).map(value).collect();
     if !shown.is_empty() {
         let and = if operator == RuleOperator::Between {
@@ -512,7 +494,9 @@ impl Studio {
             .min_w_0()
             .gap_2()
             .children(lines.into_iter().map(line))
-            .child(line(self.locale.label(READ_ONLY).into()));
+            .when(!saved::has_typed_form(node), |panel| {
+                panel.child(line(self.locale.label(READ_ONLY).into()))
+            });
         Some(panel.into_any_element())
     }
 }
@@ -673,10 +657,10 @@ mod tests {
                 "Rows belong together when",
                 "1. Customer is Name (text, ignoring extra spaces)",
                 "2. Day is Since (date dd/MM/yyyy / date yyyy-MM-dd)",
-                "Rows without a partner stay, with empty cells.",
-                "A row with several partners stops the run.",
+                "Rows with no match stay, with empty cells.",
+                "A row with several matches stops the run.",
                 "Adds: Phone, City",
-                "A cell that is empty or does not fit its comparison has no partner.",
+                "A cell that is empty or does not fit its comparison matches nothing.",
             ]
         );
         join.columns = None;

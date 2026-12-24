@@ -77,6 +77,16 @@ impl Drop for Reading {
 }
 
 impl GivenColumns {
+    /// The files that the user has chosen in this session, by their path.
+    pub(in crate::studio) fn chosen_files(&self) -> &HashSet<String> {
+        &self.chosen
+    }
+
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(in crate::studio) fn forget_chosen_files(&mut self) {
+        self.chosen.clear();
+    }
+
     fn find(&self, table: &Id, source: &Source, by_user: bool) -> Option<&[ColumnSpec]> {
         let mut all = self.all.iter();
         let given = all.find(|given| {

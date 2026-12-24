@@ -345,10 +345,11 @@ fn a_docked_data_lens_lies_below_the_one_bar(app: &mut TestAppContext) {
         });
         cx.simulate_click(card.center(), Default::default());
         draw(cx);
-        if cx.debug_bounds("binding-lens-0").is_none() {
+        if !studio.update_in(cx, |s, w, _| s.show_panel(Panel::Properties, w)) {
             studio.update_in(cx, |s, w, c| s.toggle_panel(Panel::Properties, w, c));
             draw(cx);
         }
+        crate::studio::step_menu::test_presses::open(cx, "binding-lens-0");
         const BAR: [&str; 7] = [
             "studio-document-titlebar",
             "file-trigger",

@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "workflow_id": "add_up_bill",
+  "name": "Add up a bill",
+  "revision": 1,
+  "variables": [
+    {
+      "id": "goods",
+      "name": "Goods",
+      "type": "Integer",
+      "scope": "local"
+    },
+    {
+      "id": "total",
+      "name": "Total",
+      "type": "Integer",
+      "scope": "output"
+    }
+  ],
+  "resources": [],
+  "subflows": [],
+  "layout": {
+    "positions": {}
+  },
+  "body": [
+    {
+      "id": "price_times_quantity",
+      "kind": "action",
+      "action": "number.multiply",
+      "version": 1,
+      "inputs": {
+        "left": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 24
+          }
+        },
+        "right": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 3
+          }
+        }
+      },
+      "outputs": {
+        "result": "goods"
+      }
+    },
+    {
+      "id": "add_delivery",
+      "kind": "action",
+      "action": "number.add",
+      "version": 1,
+      "inputs": {
+        "left": {
+          "kind": "variable",
+          "id": "goods"
+        },
+        "right": {
+          "kind": "literal",
+          "value": {
+            "type": "Integer",
+            "value": 8
+          }
+        }
+      },
+      "outputs": {
+        "result": "total"
+      }
+    }
+  ]
+}

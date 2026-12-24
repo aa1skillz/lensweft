@@ -25,6 +25,20 @@ pub(super) enum Unit {
     Hours,
 }
 
+/// The largest unit that says it without a fraction: 90000 is 90 s.
+pub(super) fn words(milliseconds: i64) -> String {
+    let unit = Unit::ALL
+        .into_iter()
+        .rev()
+        .find(|unit| milliseconds != 0 && milliseconds % i64::from(unit.factor()) == 0)
+        .unwrap_or(Unit::Milliseconds);
+    format!(
+        "{} {}",
+        milliseconds / i64::from(unit.factor()),
+        unit.suffix()
+    )
+}
+
 impl Unit {
     const ALL: [Self; 4] = [
         Self::Milliseconds,

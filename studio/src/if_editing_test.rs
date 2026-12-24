@@ -100,9 +100,18 @@ fn if_editing_keyboard_copy_move_delete_undo_redo_save_and_run(app: &mut TestApp
         );
 
         select(&studio, cx, "gate");
-        keys(cx, "alt-o shift-f10");
+        tab_to_canvas(&studio, cx, "node-gate");
+        keys(cx, "shift-f10");
         assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
-        keys(cx, "end enter");
+        let at = studio.read_with(cx, |s, _| {
+            let mut entries = s.menu_entries(Menu::Node).into_iter();
+            entries.position(|cmd| cmd == palette::Command::Duplicate)
+        });
+        keys(cx, "home");
+        for _ in 0..at.unwrap() {
+            keys(cx, "down");
+        }
+        keys(cx, "enter");
         let copied = bytes(&studio, cx);
         let nodes = body(&studio, cx);
         let copy = &nodes[3];

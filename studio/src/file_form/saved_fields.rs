@@ -215,25 +215,29 @@ impl Studio {
                 .into_any_element(),
             None => heading.into_any_element(),
         };
-        let shown = div()
-            .flex_1()
-            .min_w_0()
-            .truncate()
-            .child(value.clone())
-            .into_any_element();
+        let shown = field_anatomy::held(
+            if scope.is_some() {
+                field_anatomy::bare(&value).to_owned()
+            } else {
+                value.clone()
+            },
+            declared.map(|variable| variable.ty),
+            theme,
+        )
+        .into_any_element();
         let inline = open.and_then(|(_, _, slot)| self.inline_editor(slot, name, theme, cx));
         let control = match open {
             Some(_) if inline.is_some() => inline?,
             Some((route, selector, slot)) => self
                 .pinned_saved_field_control(draft, (route, field), selector, slot, theme, cx)?
+                .when(!self.blocked(cx), |control| {
+                    control.when_some(scope.as_deref(), |control, scope| {
+                        control.tooltip(commands::tip(theme, &format!("{value} · {scope}")))
+                    })
+                })
                 .aria_description(match &scope {
                     Some(scope) => format!("{value} · {scope}"),
                     None => value,
-                })
-                .when(scope.is_some(), |control| {
-                    control
-                        .bg(rgb(theme.selection))
-                        .child(Icon::Variable.glyph(theme.accent).flex_none())
                 })
                 .child(shown)
                 .child(field_anatomy::value_mark(
@@ -262,9 +266,6 @@ impl Studio {
                 .rounded(px(metrics::CONTROL_RADIUS))
                 .border_1()
                 .border_color(rgb(theme.border))
-                .when(scope.is_some(), |value| {
-                    value.child(Icon::Variable.glyph(theme.muted).flex_none())
-                })
                 .child(shown)
                 .into_any_element(),
         };
@@ -273,13 +274,6 @@ impl Studio {
                 .w_full()
                 .child(heading)
                 .child(control)
-                .children(scope.map(|scope| {
-                    div()
-                        .min_w_0()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(scope)
-                }))
                 .into_any_element(),
         )
     }

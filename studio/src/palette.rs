@@ -58,6 +58,7 @@ impl Palette {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
+    Home,
     New,
     Insert,
     Earlier,
@@ -88,6 +89,10 @@ pub(super) enum Command {
     ReturnCameraPose,
     EnterThen,
     EnterElse,
+    Fold,
+    Unfold,
+    FoldOthers,
+    UnfoldAll,
     Appearance,
     ExecutionSettings,
     Manager,
@@ -100,6 +105,10 @@ pub(super) enum Command {
     Test,
     Debugger,
     Variables,
+    /// For the step that Properties shows, from its own menu.
+    AllFields,
+    WhereUsed(usize),
+    AboutStep,
     TestPortableText,
     TestPortableSplit,
 }
@@ -128,6 +137,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.redo-if",
         Msg::Source("Redo", "Làm lại"),
         "ctrl+shift+z",
+    ),
+    (
+        Home,
+        "view.home",
+        Msg::Source("Home", "Trang chủ"),
+        "home start recent templates trang chủ bắt đầu gần đây mẫu",
     ),
     (
         New,
@@ -232,6 +247,30 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "return camera before local fit original pan zoom về vị trí thu phóng trước",
     ),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
+    (
+        Fold,
+        "view.fold",
+        Msg::Source("Fold the steps inside", "Gập các bước bên trong"),
+        "collapse if loop outline thu gọn nhánh vòng lặp",
+    ),
+    (
+        Unfold,
+        "view.unfold",
+        Msg::Source("Unfold the steps inside", "Mở các bước bên trong"),
+        "expand if loop outline mở rộng nhánh vòng lặp",
+    ),
+    (
+        FoldOthers,
+        "view.fold-others",
+        Msg::Source("Fold everything else", "Gập mọi phần khác"),
+        "collapse focus path outline thu gọn nhánh khác",
+    ),
+    (
+        UnfoldAll,
+        "view.unfold-all",
+        Msg::Source("Unfold everything", "Mở tất cả"),
+        "expand all outline mở rộng tất cả",
+    ),
     (
         Debugger,
         "view.debugger",
@@ -374,6 +413,12 @@ impl Command {
     }
 
     pub(super) fn id(self) -> &'static str {
+        match self {
+            AllFields => return "step.all-fields",
+            WhereUsed(_) => return "step.where-used",
+            AboutStep => return "step.about",
+            _ => (),
+        }
         COMMANDS
             .iter()
             .find(|row| row.0 == self)
@@ -387,6 +432,9 @@ impl Command {
             Actions => Msg::Actions,
             Focus => Msg::Focus,
             Insert => Msg::Insert,
+            AllFields => Msg::FormEditAllMenu,
+            WhereUsed(_) => super::binding_lens::WHERE_USED,
+            AboutStep => super::file_form::ABOUT_ACTION,
             _ => {
                 COMMANDS
                     .iter()
@@ -409,12 +457,15 @@ impl Command {
             Duplicate => "Ctrl+D",
             Undo => "Ctrl+Z",
             RedoIfEdit => "Ctrl+Shift+Z",
+            New => "Ctrl+N",
             Open => "Ctrl+O",
             Save => "Ctrl+S",
             SaveAs => "Ctrl+Shift+S",
             Steps => "Alt+3",
             Vertical => "Alt+1",
             Horizontal => "Alt+2",
+            Fold => "Left",
+            Unfold => "Right",
             Fit => "F",
             ActualSize => "Ctrl+0",
             ReturnBranchCaller => "Alt+Right",
@@ -444,6 +495,13 @@ impl Studio {
             window.focus(&focus, cx);
             cx.notify();
             return;
+        }
+        // Commands act on the workflow, so the search stands in front of it.
+        if self.home.is_some() {
+            if self.nothing_open {
+                self.start_example(super::onboarding::Example::Blank, window, cx);
+            }
+            self.leave_home(window, cx);
         }
         self.close_menu(window, cx);
         self.cancel_resize();
@@ -566,8 +624,9 @@ impl Studio {
         let mut results: Vec<_> = COMMANDS
             .iter()
             .filter(|(command, _, _, _)| match command {
-                Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
-                | Welcome | Resources | ExecutionSettings | LiveExecution | Operations => true,
+                Home | Open | Focus | Actions | Inspector | Appearance | About | Manager
+                | Templates | Welcome | Resources | ExecutionSettings | LiveExecution
+                | Operations => true,
                 Fit | ActualSize => draft.is_some_and(|d| d.view == View::Flowchart),
                 LayoutPreview => {
                     draft.is_some_and(|d| d.view == View::Flowchart)
@@ -602,6 +661,9 @@ impl Studio {
                 }
                 Earlier | Later | Delete | Duplicate => {
                     command.available_for(palette.action.as_ref())
+                }
+                Fold | Unfold | FoldOthers | UnfoldAll => {
+                    draft.is_some_and(|d| d.fold_commands().any(|useful| useful == *command))
                 }
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 RedoIfEdit => draft.is_some_and(Draft::can_redo_if_edit),
@@ -778,6 +840,7 @@ impl Studio {
                 let restore = window.focused(cx).unwrap_or_else(|| self.focus.clone());
                 self.open_execution_settings(restore, window, cx);
             }
+            Home => self.open_home(window, cx),
             About => self.open_about(window, cx),
             Manager => self.open_manager(window, cx),
             Templates => self.open_templates(window, cx),
@@ -817,6 +880,8 @@ impl Studio {
             // keyboard branch return has its separate focused-card handler.
             EnterThen | EnterElse | ReturnBranchCaller | ReturnCameraPose => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
+            Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
+            AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),
             RedoIfEdit => self.redo_if_edit(window, cx),
             Focus => self.toggle_focus(window, cx),

@@ -230,6 +230,48 @@ impl<'a> Parts<'a> {
             .child(div().min_w_0().truncate().child(name))
     }
 
+    /// A setting that is on or off, with a box in front of its words.
+    pub fn check(
+        self,
+        id: impl Into<ElementId>,
+        words: impl Into<SharedString>,
+        on: bool,
+    ) -> Stateful<Div> {
+        let t = self.theme;
+        let words = words.into();
+        let tick = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(16.))
+            .rounded(px(4.))
+            .border_1()
+            .map(|tick| {
+                if on {
+                    let glyph = Icon::Check.glyph(t.accent_on).size(px(12.));
+                    tick.bg(rgb(t.accent))
+                        .border_color(rgb(t.accent))
+                        .child(glyph)
+                } else {
+                    tick.bg(rgb(t.workspace))
+                        .border_color(rgb(t.control_outline))
+                }
+            });
+        self.action(id, Button::Quiet, words.clone())
+            .role(gpui::Role::CheckBox)
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .justify_start()
+            .min_w_0()
+            .px(px(4.))
+            .child(tick)
+            .child(div().min_w_0().truncate().child(words))
+    }
+
     /// Native editors own the text role, selection, composition and focus.
     pub fn text_field(
         self,

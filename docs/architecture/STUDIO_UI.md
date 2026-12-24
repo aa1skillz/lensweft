@@ -73,9 +73,11 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 **State of a card.** Two channels that never borrow from each other (`flowchart_card.rs`). Outline and ground belong to the user: selected is a 2 DIP `accent` line with a soft edge, the pointer changes the ground, the keyboard adds the focus outline. What a run did is one small mark with its word in the tooltip. Only the card where the run ended has a frame, inside the card, so it never hides the selection. The gallery in `flowchart_card_test.rs` holds selected or not with every mark, in both themes; add a new mark there first.
 
+**Home** (`home.rs`, `home_view.rs`) is a view over the open workflow and not a place to put things away: going there closes nothing, asks nothing and leaves selection, zoom and Undo alone. The logo and **Esc** lead back. It shows what can be opened and what to start from, and nothing the program does not know: no last result before runs are kept, no entry for a screen that does not exist. A row says its name, its time and its problem as one sentence, names only, with the folder in the tooltip and beside the name when two are equal. Run on a row shows with the pointer or the keyboard. The files are looked at in the background, each on its own. A template on Home runs to its end without a question and saves nothing; `home_test.rs` runs every one. Keys of the workbench do nothing here, and a message that comes while Home is open shows on Home.
+
 **Canvas.** A line has the colour of the kind of value that the step it leaves puts out, from `Theme::wire`. After a condition or a loop it has the logic colour. Before the first step, and after a step that puts out nothing, it stays neutral. The colour is a hint for the eye and never the only place that says something: the card names the values, and Data names their kind. A place for a new step is a small ring on the line in the same colour. It grows to a plus under the pointer, with the keyboard and while something is dragged. The last place always says "Add a step". Below 75% the rings go and only the last plus stays; the others still answer the pointer and the keyboard beside the line, so that a card stays easy to select. The dots belong to the canvas: they move and spread with it, get fewer on the way out, and are gone below 45%.
 
-**Steps.** One rail for the main way and one inset rail for each branch, with "Yes" and "No" as small words on them (`steps_place.rs`; `Rails` in `steps_projection.rs` says where a rail goes on). A dot has the colour of the line on the canvas, and a filled dot is the selected step. A rail that only passes a branch is quiet. After a run, a branch it did not take is dashed and says "Not run"; its words keep their contrast. What a step puts out stands in one column at the right, first the name and in a wide list the kind. Counts appear only when a run really has them. A place between two rows is empty at rest; with the pointer, the keyboard or a drop there it is a line across the list with a plus on the rail. Every branch ends with "Add a step".
+**Steps.** One rail for the main way and one inset rail for each branch, with "Yes" and "No" as small words on them (`steps_place.rs`; `Rails` in `steps_projection.rs` says where a rail goes on). A dot has the colour of the line on the canvas, and a filled dot is the selected step. A rail that only passes a branch is quiet. After a run, a branch it did not take is dashed and says "Not run"; its words keep their contrast. What a step puts out stands in one column at the right, first the name and in a wide list the kind. Counts appear only when a run really has them. A place between two rows is empty at rest; with the pointer, the keyboard or a drop there it is a line across the list with a plus on the rail. Every branch ends with "Add a step". An If or a loop has an arrow in place of its dot, which folds away the steps inside it (`steps_fold.rs`): the numbers of the other steps stay, the row says how many are inside, and any step that gets selected is shown again. Folding belongs to the view and is never saved.
 
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
 
@@ -146,12 +148,39 @@ dates, variables and loops ahead of specialist operations. In the picker, promot
 steps that accept the preceding step’s output type. Suggestions never bind a value.
 Keep the catalog identity, version and existing form for every result.
 
-**Browse or type.** Search starts across the catalog, including unavailable items.
-Choosing a family also reveals its whole range. A checked filter is an explicit
-restriction. Clear it to widen the list without losing the query. One family name
-and chevron open one menu. Language belongs in Settings. Keep the action icon,
-name and availability wording consistent in both places. The panel uses compact
-rows for browsing and the picker gives each result a second line.
+**Browse or type.** A chosen family is an explicit restriction: when the words fit
+only actions of other families, the list offers to search all of them and keeps the
+words. Language belongs in Settings. Keep the action icon, name and availability
+wording consistent in the Actions panel and in the Add popup.
+
+**The Actions panel** is one search field, one filter button and one list. A row is
+36 DIP: the icon in its family colour and the name. One press chooses a row, two or
+Enter add it, and it can be dragged. The plus shows on the row under the pointer, on
+the focused and on the chosen one; touch has the chosen one. While the pointer is on
+the plus or the keyboard is on a row, the canvas and Steps show the place the step
+would go. That is a picture only: nothing is written and there is nothing to undo.
+The name of a row says the place too, as in “Trim text. Add after step 1”.
+
+The list starts with what runs and says no number while it is whole. The filter menu
+holds the families that have something to show and one switch, “Show actions that
+can’t run yet”, off at first. When a search also fits actions that cannot run, the
+end of the list offers that switch. Never say that a word is unknown to the app:
+search reads the aliases of the catalog.
+
+**The Add popup** (`picker_list.rs`) is the same list at one place: the place in
+words, the search field, the filter button of the panel and 36 DIP rows of one line
+under the names of their families. The switch for actions that cannot run is one and
+the same in both. Words in the name of an action come before words in its family. The
+popup stands beside the outline of the step to come, at the right, at the left, or
+under or over it, and never on it unless the window has no room; then the ring stays
+in view. It has no Cancel: Escape and a press outside close it. A form that follows
+keeps its Cancel. Down and Up walk from the field through the
+offers and the list and back. Enter in the field takes the marked row, and nothing when no
+row is marked. A form that follows stands beside the same
+place.
+
+**An empty flowchart** (`empty_workflow.rs`) asks what comes first and offers only
+actions that run. The logo stands there, and on no other canvas.
 
 **Explain limits in words.** “Can add · Cannot run yet” means the step can be
 configured and saved. Properties repeats the limitation after insertion.

@@ -7056,8 +7056,8 @@ mod search_tests {
         });
         repaint(cx);
 
-        // Real Designer route: Outline end reveals/selects the last stable ID.
-        cx.simulate_keystrokes("alt-3 alt-o end enter");
+        // Real Designer route: End in Steps selects the last stable ID.
+        cx.simulate_keystrokes("alt-3 end");
         repaint(cx);
         let before = cx.update(|w, c| {
             let s = studio.read(c);
@@ -7860,8 +7860,8 @@ mod search_tests {
             c.notify();
         });
         repaint(cx);
-        // The actual Designer Outline locates and selects this exact step.
-        cx.simulate_keystrokes("alt-3 alt-o end enter");
+        // The actual list of steps locates and selects this exact step.
+        cx.simulate_keystrokes("alt-3 end");
         repaint(cx);
         let before = cx.update(|w, c| {
             let s = studio.read(c);
@@ -8092,7 +8092,7 @@ mod search_tests {
             c.notify();
         });
         repaint(cx);
-        cx.simulate_keystrokes("alt-3 alt-o end enter");
+        cx.simulate_keystrokes("alt-3 end");
         repaint(cx);
         let before = studio.read_with(cx, |s, _| {
             let d = s.document.editable().unwrap();
@@ -9171,7 +9171,7 @@ mod search_tests {
         });
         repaint(cx);
         if compact_off_cap {
-            cx.simulate_keystrokes("alt-3 alt-o end enter");
+            cx.simulate_keystrokes("alt-3 end");
             repaint(cx);
             studio.read_with(cx, |s, _| {
                 assert_eq!(

@@ -16,6 +16,11 @@ impl Example {
             Self::Review => Msg::StartReview,
             Self::OrderCode => Msg::StartOrderCode,
             Self::Trace => Msg::StartTrace,
+            Self::CleanCode => Msg::Source("Clean up an order code", "Làm sạch mã đơn hàng"),
+            Self::DueDate => Msg::Source("Count the days left", "Đếm số ngày còn lại"),
+            Self::EachItem => Msg::Source("Go through a list", "Đi qua một danh sách"),
+            Self::Bill => Msg::Source("Add up a bill", "Cộng một hóa đơn"),
+            Self::ReadJson => Msg::Source("Read one value from JSON", "Lấy một giá trị từ JSON"),
         })
     }
 
@@ -25,6 +30,26 @@ impl Example {
             Self::Review => Msg::StartReviewHint,
             Self::OrderCode => Msg::StartOrderCodeHint,
             Self::Trace => Msg::StartTraceHint,
+            Self::CleanCode => Msg::Source(
+                "Turns “ ord-2026-08 ” into ORD202608.",
+                "Đổi “ ord-2026-08 ” thành ORD202608.",
+            ),
+            Self::DueDate => Msg::Source(
+                "From a day you set until an invoice is due.",
+                "Từ ngày bạn chọn đến hạn trả hóa đơn.",
+            ),
+            Self::EachItem => Msg::Source(
+                "Does the same step for every name on it.",
+                "Làm cùng một bước cho từng tên.",
+            ),
+            Self::Bill => Msg::Source(
+                "Price times quantity, plus delivery.",
+                "Đơn giá nhân số lượng, cộng phí giao hàng.",
+            ),
+            Self::ReadJson => Msg::Source(
+                "Finds the customer in an order.",
+                "Tìm tên khách hàng trong một đơn hàng.",
+            ),
         })
     }
 }
@@ -385,7 +410,7 @@ mod ui_tests {
                 s.recent_workflows.clone(),
             )
         };
-        cx.simulate_keystrokes("a enter x enter");
+        cx.simulate_keystrokes("a l o g enter x enter");
         settle(cx);
         for (locale, dark, width, height) in [
             (Locale::En, false, 960., 660.),

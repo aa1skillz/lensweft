@@ -2,6 +2,7 @@
 //! A path in the workflow only asks. The exact file that was open when the
 //! user chose it is the one that the run may read, for this run alone.
 use super::*;
+use lensweft_editor::WorkflowDocument;
 use lensweft_runtime::{
     ReadError, SelectedFile,
     file_grants::FileGrants,
@@ -9,7 +10,7 @@ use lensweft_runtime::{
     runtime_v1::{Access, NeededPath, RunKey, file_needs},
 };
 use lensweft_wait::StopSignal;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 const NOT_CHOSEN: Msg = Msg::Source(
     "Choose this file before running.",
@@ -182,24 +183,29 @@ impl Row {
 }
 
 /// An Input that gets its value from the user's choice.
-pub(super) struct ChosenInput {
-    pub(super) id: Id,
-    pub(super) name: String,
-    pub(super) path: String,
-    pub(super) folder: bool,
+pub(in crate::studio) struct ChosenInput {
+    pub(in crate::studio) id: Id,
+    pub(in crate::studio) name: String,
+    pub(in crate::studio) path: String,
+    pub(in crate::studio) folder: bool,
 }
 
 type Granted = (FileGrants, Vec<ChosenInput>);
 
 #[derive(Default)]
-pub(super) struct Files {
+pub(in crate::studio) struct Files {
     rows: Vec<Row>,
     validate: bool,
 }
 
 impl Files {
-    pub(super) fn of(draft: &Draft, locale: Locale, c: &App) -> Self {
-        let document = draft.document();
+    /// What `document` reads: the workflow of `draft`, or the part up to a step.
+    pub(in crate::studio) fn of(
+        draft: &Draft,
+        document: &WorkflowDocument,
+        locale: Locale,
+        c: &App,
+    ) -> Self {
         let names = file_form::name_counts(document.variables());
         let mut rows: Vec<Row> = Vec::new();
         for need in file_needs(document) {
@@ -262,35 +268,66 @@ impl Files {
         }
     }
 
-    pub(super) fn is_empty(&self) -> bool {
+    pub(in crate::studio) fn all_chosen(&self) -> bool {
+        let mut rows = self.rows.iter();
+        rows.all(|row| matches!(row.choice, Choice::Ready(_)))
+    }
+
+    /// Whether another choice was made for the same paths.
+    pub(in crate::studio) fn asks_like(&self, other: &Self) -> bool {
+        let paths = |files: &Self| -> Vec<_> {
+            let rows = files.rows.iter();
+            rows.map(|row| (row.path.clone(), row.want.folder))
+                .collect()
+        };
+        paths(self) == paths(other)
+    }
+
+    /// The rows whose file the user has chosen before in this session.
+    pub(in crate::studio) fn known<'a>(
+        &'a self,
+        known: &'a HashSet<String>,
+    ) -> impl Iterator<Item = FocusHandle> + 'a {
+        let rows = self.rows.iter();
+        rows.filter(|row| !row.want.folder && row.literal().is_some_and(|p| known.contains(p)))
+            .map(|row| row.confirm.clone())
+    }
+
+    pub(in crate::studio) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(in crate::studio) fn len(&self) -> usize {
         self.rows.len()
     }
 
     /// Whether choosing a file here also gives this Input its value.
-    pub(super) fn covers(&self, input: &Id) -> bool {
+    pub(in crate::studio) fn covers(&self, input: &Id) -> bool {
         self.rows
             .iter()
             .any(|row| matches!(&row.path, NeededPath::Input(id) if id == input))
     }
 
-    pub(super) fn first_focus(&self) -> Option<FocusHandle> {
+    pub(in crate::studio) fn first_focus(&self) -> Option<FocusHandle> {
         Some(self.rows.first()?.first_focus().clone())
     }
 
     /// Every control with the index of its row.
-    pub(super) fn controls(&self) -> impl Iterator<Item = (usize, FocusHandle)> {
+    pub(in crate::studio) fn controls(&self) -> impl Iterator<Item = (usize, FocusHandle)> {
         self.rows
             .iter()
             .enumerate()
             .flat_map(|(index, row)| row.controls().map(move |focus| (index, focus.clone())))
     }
 
+    /// The buttons for another file, where every row has one.
+    pub(in crate::studio) fn others(&self) -> impl Iterator<Item = FocusHandle> {
+        let rows = self.rows.iter().filter(|row| row.browses());
+        rows.map(|row| row.browse.clone())
+    }
+
     /// The first row without a file, marked for the user.
-    pub(super) fn missing(&mut self) -> Option<(usize, FocusHandle)> {
+    pub(in crate::studio) fn missing(&mut self) -> Option<(usize, FocusHandle)> {
         let index = self
             .rows
             .iter()
@@ -300,7 +337,7 @@ impl Files {
     }
 
     /// The chosen files, without the folders.
-    pub(super) fn names(&self) -> Vec<String> {
+    pub(in crate::studio) fn names(&self) -> Vec<String> {
         let files = self.rows.iter().filter(|row| row.want.file.is_some());
         let chosen = files.filter_map(|row| match &row.choice {
             Choice::Ready(chosen) => Some(chosen.path.clone()),
@@ -309,13 +346,20 @@ impl Files {
         chosen.collect()
     }
 
-    pub(super) fn any_folder(&self) -> bool {
+    pub(in crate::studio) fn any_folder(&self) -> bool {
         self.rows.iter().any(|row| row.want.folder)
     }
 
     /// Turn the choices into the grants of this very run and the values of the
     /// Inputs they stand for. The choices are used up, or none of them is.
-    pub(super) fn grant(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {
+    pub(in crate::studio) fn grant(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {
+        let granted = self.lend(run)?;
+        self.rows.clear();
+        Ok(granted)
+    }
+
+    /// Like `grant`, and the choices stay for the next time.
+    pub(in crate::studio) fn lend(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {
         let mut grants = FileGrants::for_run(run);
         let mut inputs = Vec::new();
         for row in &mut self.rows {
@@ -348,7 +392,6 @@ impl Files {
                 return Err(row.first_focus().clone());
             }
         }
-        self.rows.clear();
         Ok((grants, inputs))
     }
 
@@ -364,7 +407,10 @@ impl Files {
 
 impl Studio {
     fn choosable_files(&mut self) -> Option<&mut Files> {
-        let panel = self.in_memory.as_ref()?;
+        let Some(panel) = self.in_memory.as_ref() else {
+            // The rows beside an open form come from the same files.
+            return self.preview_files();
+        };
         if panel.active.is_some() || panel.authored_check.is_some() || !panel.current(self) {
             return None;
         }
@@ -372,9 +418,17 @@ impl Studio {
     }
 
     fn choose_run_file(&mut self, painted: &FocusHandle, w: &mut Window, c: &mut Context<Self>) {
-        if !w.is_window_active() || !painted.is_rendered(w) {
-            return;
+        if w.is_window_active() && painted.is_rendered(w) {
+            self.open_run_file(painted, w, c);
         }
+    }
+
+    pub(in crate::studio) fn open_run_file(
+        &mut self,
+        painted: &FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) {
         let locale = self.locale;
         let Some(files) = self.choosable_files() else {
             return;
@@ -466,8 +520,14 @@ impl Studio {
             .enumerate()
             .find(|(_, row)| !matches!(row.choice, Choice::Ready(_)))
             .map(|(index, row)| (index, row.first_focus().clone()));
+        let Some(panel) = self.in_memory.as_ref() else {
+            if held && let Some((_, focus)) = next {
+                w.focus(&focus, c);
+            }
+            self.preview_file_settled(c);
+            return;
+        };
         if ready && held {
-            let panel = self.in_memory.as_ref().expect("current run setup");
             if let Some((row, focus)) = next {
                 // In a short window the next row can be below the fold.
                 panel
@@ -482,7 +542,7 @@ impl Studio {
         c.notify();
     }
 
-    pub(super) fn run_file_heading(&self, files: &Files, theme: Theme) -> Stateful<Div> {
+    pub(in crate::studio) fn run_file_heading(&self, files: &Files, theme: Theme) -> Stateful<Div> {
         let (title, note) = if files.rows.iter().any(|row| row.want.folder) {
             (
                 Msg::Source(
@@ -515,7 +575,7 @@ impl Studio {
             .child(run_rows::note(theme, note))
     }
 
-    pub(super) fn run_file_rows(
+    pub(in crate::studio) fn run_file_rows(
         &self,
         files: &Files,
         theme: Theme,
@@ -530,6 +590,71 @@ impl Studio {
                     .into_any_element()
             })
             .collect()
+    }
+
+    /// One quiet line for each file that is read, with a way to change it.
+    pub(in crate::studio) fn other_file_rows(
+        &self,
+        files: &Files,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let l = self.locale;
+        let rows = files.rows.iter().enumerate().filter(|(_, r)| r.browses());
+        let rows = rows.map(|(index, row)| {
+            let file = |path: &str| {
+                let name = std::path::Path::new(path).file_name();
+                run_results::readable(name.and_then(|name| name.to_str()).unwrap_or(path))
+            };
+            let own = row.literal().map(file);
+            let chosen = match &row.choice {
+                Choice::Ready(chosen) => Some(file(&chosen.path)),
+                _ => None,
+            };
+            let own = own.unwrap_or_else(|| row.caption.clone());
+            let words = match chosen {
+                Some(chosen) if chosen != own => format!("{own}: {chosen}"),
+                _ => own,
+            };
+            let other = l.label(if row.want.folder {
+                Msg::Source("Choose another folder…", "Chọn thư mục khác…")
+            } else {
+                Msg::Source("Choose another file…", "Chọn tệp khác…")
+            });
+            let (click, key) = (row.browse.clone(), row.browse.clone());
+            let another = button_base(theme, (ElementId::from(&row.browse), "run-file-other"))
+                .debug_selector(move || format!("run-file-other-{index}"))
+                .track_focus(&row.browse)
+                .key_context("ActivateChoice")
+                .aria_label(format!("{other} · {words}"))
+                .flex_none()
+                .px_2()
+                .border_color(gpui::transparent_black())
+                .hover(move |button| button.bg(rgb(theme.hover)))
+                .child(other)
+                .on_action(
+                    c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_file(&key, w, c)),
+                )
+                .on_click(c.listener(move |s, _, w, c| s.choose_run_file(&click, w, c)));
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(Icon::File.glyph(theme.muted))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(theme.muted))
+                        .child(words),
+                )
+                .child(another)
+                .into_any_element()
+        });
+        rows.collect()
     }
 
     fn run_file_row(

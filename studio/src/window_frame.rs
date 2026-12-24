@@ -81,6 +81,9 @@ impl Studio {
     /// Whether the screen shown next has the bar at its top, over the whole
     /// width. Every other screen gets a row of its own for the window buttons.
     fn bar_spans_window(&self, window: &Window) -> bool {
+        if self.home.is_some() && self.in_memory.is_none() {
+            return true;
+        }
         if self.in_memory.is_some() {
             return f32::from(window.viewport_size().height) >= BAR_MIN_HEIGHT;
         }
@@ -138,6 +141,9 @@ impl Studio {
 
     /// For the taskbar and Alt+Tab. The file name, never its folder.
     fn window_title(&self) -> String {
+        if self.home.is_some() {
+            return "Lensweft Studio".to_owned();
+        }
         format!("{} - Lensweft Studio", self.bar_title())
     }
 

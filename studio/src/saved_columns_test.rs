@@ -80,7 +80,7 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
         assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
         keys(cx, "escape");
         resize(cx, (1024., 768.));
-        author_filter_and_sort(cx);
+        author_filter_and_sort(&studio, cx);
 
         let file = folder.path().join(format!("orders-{index}.lwflow"));
         keys(cx, "ctrl-shift-s");
@@ -298,19 +298,20 @@ fn a_sheet_offers_its_names_and_a_table_without_a_file_offers_none(app: &mut Tes
     }
 }
 
-/// Long names that do not fit one step are left out, and the step says so. The
+/// Names that are too long for a step are left out, and the step says so. The
 /// session that defined them still knows its columns.
 #[gpui::test]
 fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppContext) {
     for (locale, dark, _) in SIZES {
-        for (long, count) in [(false, 2), (true, 8)] {
+        for (long, quotes) in [(false, 5), (true, 90)] {
+            let count = 2;
             let read = read_step("read", literal(std::path::Path::new("/a.csv")), "raw");
             let variables = json!([table("raw", "local"), table("sorted", "output")]);
             let (studio, cx) = mount(app, &flow(variables, json!([read])), locale, dark);
             open_columns(&studio, cx, "define-columns-raw");
             for index in 0..count {
                 click(cx, "schema-add");
-                let name = format!("{index}{}", "\"".repeat(if long { 79 } else { 5 }));
+                let name = format!("{index}{}", "\"".repeat(quotes));
                 cx.simulate_input(&name);
                 settle(cx);
             }
@@ -320,13 +321,13 @@ fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppConte
             cx.simulate_input("data.sort");
             settle(cx);
             click(cx, "picker-sort-authorized");
-            for _ in 0..count {
-                click(cx, "sort-picker-add-key");
-                click(cx, "sort-picker-column");
+            presses::first_key(&studio, cx, 0, 0);
+            for key in 1..count {
+                presses::press(cx, "sort-add-key");
+                let column = table_form::Open::Rule(key, table_form::Part::Column);
+                presses::choose(&studio, cx, column, key);
             }
-            click(cx, "sort-picker-destination");
-            click(cx, "sort-picker-submit");
-            click(cx, "sort-picker-submit");
+            assert_eq!(presses::apply(&studio, cx), None);
             studio.read_with(cx, |s, _| {
                 assert!(s.picker.is_none(), "Sort is added");
                 assert_eq!(s.document.editable().unwrap().document().body().len(), 2);
@@ -338,7 +339,7 @@ fn a_step_without_room_for_its_names_is_added_and_says_so(app: &mut TestAppConte
             }
             assert_eq!(cx.debug_bounds("saved-table-without-names").is_some(), long);
             click(cx, "saved-table-edit");
-            assert!(cx.debug_bounds("sort-picker-form").is_some());
+            assert!(cx.debug_bounds("table-form").is_some());
             assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
         }
     }

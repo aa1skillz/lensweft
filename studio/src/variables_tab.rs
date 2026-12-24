@@ -731,8 +731,10 @@ mod tests {
                 let focus = studio.read_with(cx, |s, _| s.right_tabs.tabs[0].clone());
                 cx.update(|w, c| w.focus(&focus, c));
                 settle(cx);
-                press(cx, "alt-o");
-                assert!(studio.read_with(cx, |s, _| s.outline));
+                press(cx, "alt-3");
+                assert!(studio.read_with(cx, |s, _| {
+                    s.document.editable().unwrap().view == View::Steps
+                }));
                 assert!(state(cx) == before);
             }
         }

@@ -89,6 +89,14 @@ fn form(studio: &Studio) -> &BindingForm {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    // The list starts with what runs. A search for another action offers it.
+    if selector.starts_with("picker-")
+        && cx.debug_bounds(selector).is_none()
+        && let Some(offer) = cx.debug_bounds("picker-show-every")
+    {
+        cx.simulate_click(offer.center(), Default::default());
+        frame(cx);
+    }
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
@@ -350,7 +358,7 @@ fn a_saved_path_is_browsed_and_a_variable_has_no_dialog(app: &mut TestAppContext
         frame(cx);
     }
     let before = snapshot(&studio, cx);
-    studio.update_in(cx, |s, w, c| w.focus(&s.edit_all_focus.clone(), c));
+    studio.update_in(cx, |s, w, c| s.focus_all_fields(w, c));
     frame(cx);
     cx.simulate_keystrokes("enter");
     frame(cx);
@@ -369,7 +377,7 @@ fn a_saved_path_is_browsed_and_a_variable_has_no_dialog(app: &mut TestAppContext
     expected["body"][0]["inputs"]["path"] = lit("FilePath", "/new/note.txt");
     assert_eq!((saved, depth), (expected, before.1 + 1));
 
-    studio.update_in(cx, |s, w, c| w.focus(&s.edit_all_focus.clone(), c));
+    studio.update_in(cx, |s, w, c| s.focus_all_fields(w, c));
     frame(cx);
     cx.simulate_keystrokes("enter");
     frame(cx);

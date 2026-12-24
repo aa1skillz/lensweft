@@ -40,7 +40,7 @@ It is **in development**. There is no release yet, and the builds are for trying
 
 **From source.** The core and Studio are two workspaces, each with its own pinned Rust version. Follow the [build and test guide](docs/guides/BUILD_TEST.md). Linux is enough for the core and for the headless Studio tests.
 
-**First run.** Download [route-request.lwflow](studio/samples/route-request.lwflow), open it with **Ctrl+O** and press **Run**.
+**First run.** Studio starts on **Home**. Choose a template, for example **Clean up an order code**, and press **Run**. The [samples](studio/samples) hold more workflows; open one with **Ctrl+O**.
 
 ## How it is built
 
