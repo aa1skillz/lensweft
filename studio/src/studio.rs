@@ -5126,7 +5126,7 @@ impl Render for Studio {
             && !self.variables_over_workbench()
         {
             return self
-                .variables_view(form, self.theme(), cx)
+                .variables_view(form, self.theme(), window, cx)
                 .into_any_element();
         }
         if let Some(panel) = &self.live_presentation {
@@ -5464,7 +5464,7 @@ impl Render for Studio {
                     div()
                         .absolute()
                         .inset_0()
-                        .child(self.variables_view(form, theme, cx)),
+                        .child(self.variables_view(form, theme, window, cx)),
                 )
                 .into_any_element()
         } else {
