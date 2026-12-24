@@ -468,7 +468,10 @@ fn a_long_look_can_be_stopped_and_started_again(app: &mut TestAppContext) {
         assert!(cx.debug_bounds("table-form-stopped").is_some(), "{ahead}");
     }
     hold(cx, Duration::ZERO);
+    // The button acts when the key is let go.
     cx.simulate_keystrokes("enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
     wait(cx);
     assert_eq!(first_row(&studio, cx), ["A-1", "1500"]);
     assert!(cx.debug_bounds("table-form-stopped").is_none());
@@ -503,7 +506,7 @@ fn a_file_that_opens_after_stop_does_not_start_the_look_again(app: &mut TestAppC
         form.preview.halt();
     });
     wait(cx);
-    assert_eq!(total(&studio, cx), "stopped");
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
     let opening = form(&studio, cx, |form, _| {
         form.preview.files.as_ref().unwrap().opening().count()
     });
@@ -545,7 +548,7 @@ fn a_held_key_on_stop_does_not_start_the_look_again(app: &mut TestAppContext) {
         }
         cx.simulate_event(gpui::KeyUpEvent { keystroke });
         settle(cx);
-        assert_eq!(total(&studio, cx), "stopped", "{key}");
+        assert!(cx.debug_bounds("table-form-stopped").is_some(), "{key}");
         cx.executor().advance_clock(Duration::from_secs(1));
         click(cx, "table-form-rows-stop");
     }
