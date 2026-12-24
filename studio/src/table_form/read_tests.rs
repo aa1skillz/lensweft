@@ -151,6 +151,10 @@ fn the_separator_and_the_letters_are_found(app: &mut TestAppContext) {
         "1 row, 1 column",
         "the comma of the user stays"
     );
+    assert!(
+        cx.debug_bounds("read-note-0").is_some(),
+        "and the form says so"
+    );
     choose(&studio, cx, Open::Option(0), 1);
     wait(cx);
     assert_eq!(first_row(&studio, cx), ["An", "Hue"]);
@@ -239,6 +243,7 @@ fn another_path_forgets_what_was_found_in_the_file_before(app: &mut TestAppConte
     let (studio, cx) = open_read(app, Locale::En);
     browse(cx, &first);
     assert_eq!(total(&studio, cx), "1 row, 2 columns");
+    assert_eq!(result_name(&studio, cx), "A");
     cx.simulate_keystrokes("ctrl-a");
     // As Windows copies a path.
     cx.simulate_input(&format!("\"{}\"", second.to_str().unwrap()));
@@ -248,9 +253,16 @@ fn another_path_forgets_what_was_found_in_the_file_before(app: &mut TestAppConte
         files.controls().count()
     });
     assert_eq!(asked, 1, "to use this file, and no other one");
+    assert_eq!(result_name(&studio, cx), "Table", "not of the first file");
     assert_eq!(presses::apply(&studio, cx), None);
     let inputs = body(&studio, cx)[0]["inputs"].take();
     assert_eq!(inputs["path"]["value"]["value"], second.to_str().unwrap());
+    let names = studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap().document();
+        let names = draft.variables().iter().map(|one| one.name.clone());
+        names.collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["Where", "Table"], "not the name of the first file");
     assert!(inputs.get("delimiter").is_none(), "{inputs}");
 }
 
@@ -316,4 +328,72 @@ fn the_rows_do_not_wait_for_the_steps_before(app: &mut TestAppContext) {
     assert_eq!(total(&studio, cx), "1 row, 2 columns");
     assert_eq!(presses::apply(&studio, cx), None);
     assert_eq!(body(&studio, cx).as_array().unwrap().len(), 2);
+}
+
+/// "Use this file" takes a moment on a slow drive.
+#[gpui::test]
+fn apply_waits_while_a_confirmed_file_is_still_opening(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order;Amount\nA-1;1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    cx.simulate_input(path.to_str().unwrap());
+    cx.executor().allow_parking();
+    wait(cx);
+    studio.update_in(cx, |s, w, c| {
+        let files = s.picker.as_ref().unwrap().table_form.as_ref().unwrap();
+        let files = files.preview.files.as_ref().unwrap();
+        let confirm = files.controls().next().unwrap().1.clone();
+        s.open_run_file(&confirm, w, c);
+        let early = s.edit_with_read_form(w, c).unwrap_err();
+        assert!(early.words.starts_with("Studio is still looking"));
+    });
+    wait(cx);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let inputs = body(&studio, cx)[0]["inputs"].take();
+    assert_eq!(inputs["delimiter"]["value"]["value"], ";");
+}
+
+/// The last look was at the other file.
+#[gpui::test]
+fn apply_after_going_back_to_an_earlier_file_looks_at_it_again(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (dir.path().join("a.csv"), dir.path().join("b.csv"));
+    std::fs::write(&first, "Order;Amount\nA-1;1500\n").unwrap();
+    std::fs::write(&second, "Order,Amount\nA-1,1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    browse(cx, &first);
+    browse(cx, &second);
+    let back = |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
+        let form = s.picker.as_ref().unwrap().table_form.as_ref().unwrap();
+        let Kind::Read(read) = &form.kind else {
+            unreachable!()
+        };
+        let input = read.path.input.clone();
+        let first = first.to_str().unwrap();
+        input.update(c, |input, c| input.restore_value(first, w, c));
+        s.edit_with_read_form(w, c)
+    };
+    studio.update_in(cx, |s, w, c| {
+        let early = back(s, w, c).unwrap_err();
+        assert!(early.words.starts_with("Studio is still looking"));
+    });
+    wait(cx);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let inputs = body(&studio, cx)[0]["inputs"].take();
+    assert_eq!(inputs["path"]["value"]["value"], first.to_str().unwrap());
+    assert_eq!(inputs["delimiter"]["value"]["value"], ";");
+}
+
+/// A look that failed is an end: the step can be added for a later run.
+#[gpui::test]
+fn a_file_that_cannot_be_read_does_not_hold_apply(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.csv");
+    std::fs::write(&path, "Order;Amount\nA-1;1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    std::fs::remove_file(&path).unwrap();
+    browse(cx, &path);
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(body(&studio, cx).as_array().unwrap().len(), 1);
 }

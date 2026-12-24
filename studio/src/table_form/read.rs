@@ -8,7 +8,7 @@ use crate::{
 };
 use file_form::CsvReadOption;
 use gpui::PathPromptOptions;
-use lensweft_editor::Input;
+use lensweft_editor::{Input, workflow::DraftEditError};
 use lensweft_runtime::{
     ReadError,
     csv::{CsvPreview, EncodingReason, check_selected},
@@ -43,6 +43,10 @@ const NOT_TEXT: Msg = Msg::Source(
 const DIALOG_FAILED: Msg = Msg::Source(
     "The system dialog could not open. Enter the path instead.",
     "Không mở được hộp thoại hệ thống. Hãy nhập đường dẫn.",
+);
+const TOO_LARGE: Msg = Msg::Source(
+    "The workflow would be too large to save. Take out some steps first.",
+    "Quy trình sẽ quá lớn để lưu. Hãy bớt vài bước trước.",
 );
 const OPTIONS: [CsvReadOption; 2] = [CsvReadOption::Delimiter, CsvReadOption::Encoding];
 
@@ -146,13 +150,17 @@ impl Read {
         if self.by_user[at] {
             return self.options[at];
         }
-        let id = self.found(cx).and_then(|sample| match OPTIONS[at] {
-            CsvReadOption::Delimiter => sample.delimiter.map(|one| one.id()),
-            CsvReadOption::Encoding => Some(sample.encoding.id()),
-        });
-        let mut all = OPTIONS[at].ids().iter();
-        id.and_then(|id| all.position(|one| *one == id))
-            .unwrap_or_default()
+        self.seen(at, cx).unwrap_or_default()
+    }
+
+    /// What the file itself shows for this option.
+    fn seen(&self, at: usize, cx: &App) -> Option<usize> {
+        let sample = self.found(cx)?;
+        let id = match OPTIONS[at] {
+            CsvReadOption::Delimiter => sample.delimiter?.id(),
+            CsvReadOption::Encoding => sample.encoding.id(),
+        };
+        OPTIONS[at].ids().iter().position(|one| *one == id)
     }
 
     /// Whether the file that the field names now is still looked at.
@@ -334,7 +342,10 @@ impl Studio {
         let typed = self.read_form().and_then(|(read, ..)| read.typed_path(cx));
         let allowed = self.given_columns.chosen_files();
         let typed = typed.filter(|path| allowed.contains(path));
+        // The name of an earlier file does not stay for another one.
+        let locale = self.read_form().map(|(.., locale)| locale);
         let name = typed.and_then(|path| table_name(&path));
+        let name = name.or(locale.map(|locale| locale.label(GIVES[0].name).to_owned()));
         let name = name.zip(self.document.editable());
         let name = name.map(|(name, draft)| draft.free_name(&name, &[]));
         if let Some((read, result, _)) = self.read_form()
@@ -475,6 +486,27 @@ impl Studio {
         self.look_at_read_file(cx);
     }
 
+    /// Whether Studio does not know yet how the allowed file is written. A look
+    /// that could not read it is an end, too: the step can still be added.
+    fn still_looks(&mut self, cx: &mut Context<Self>) -> bool {
+        let form = self.picker.as_ref().and_then(|p| p.table_form.as_ref());
+        let Some((Kind::Read(read), files)) = form.map(|form| (&form.kind, &form.preview.files))
+        else {
+            return false;
+        };
+        let Some(path) = read.typed_path(cx) else {
+            return false;
+        };
+        if files.as_ref().is_some_and(|files| files.opens(&path)) {
+            return true;
+        }
+        // The last look can be at another file.
+        if read.look.as_ref().is_none_or(|look| look.path != path) {
+            self.look_at_read_file(cx);
+        }
+        self.read_form().is_some_and(|(read, ..)| read.looks(cx))
+    }
+
     pub(super) fn edit_with_read_form(
         &mut self,
         window: &mut Window,
@@ -484,9 +516,11 @@ impl Studio {
         let picker = self.picker.as_ref().expect("the form is open");
         let form = picker.table_form.as_ref().expect("the form is open");
         let locale = form.place.locale;
-        if matches!(&form.kind, Kind::Read(read) if read.looks(cx)) {
+        if self.still_looks(cx) {
             return Err(Problem::form(STILL_LOOKING, locale));
         }
+        let picker = self.picker.as_ref().expect("the form is open");
+        let form = picker.table_form.as_ref().expect("the form is open");
         let stale = || Problem::form(STALE, locale);
         let Config::Read(inputs) = form.kind.config(locale, cx)? else {
             return Err(stale());
@@ -496,13 +530,15 @@ impl Studio {
         let target = picker.target.clone();
         let anchor = self.capture_insert_edit_point(&target, window);
         let draft = self.document.editable_mut().ok_or_else(stale)?;
-        let made = match table {
+        match table {
             Some(table) => draft
                 .insert_action_with_local(&target, action, table)
-                .map_err(|_| stale()),
+                .map_err(|error| match error {
+                    DraftEditError::WireTooLarge => Problem::form(TOO_LARGE, locale),
+                    DraftEditError::Edit(_) => stale(),
+                }),
             None => draft.insert_action(&target, action).map_err(|_| stale()),
-        };
-        made?;
+        }?;
         let step = draft.selected.clone();
         self.close_picker(window, cx);
         if let Some(step) = step {
@@ -619,6 +655,16 @@ impl Studio {
                     )),
                 },
             });
+            // The choice of the user stays for the next file, but not in silence.
+            let other = read.seen(at, cx).filter(|_| read.by_user[at]);
+            let other = other.filter(|&seen| seen != read.options[at]).map(|seen| {
+                let seen = words(seen);
+                SharedString::from(match locale {
+                    Locale::En => format!("You chose this. The file itself looks like {seen}."),
+                    Locale::Vi => format!("Do bạn chọn. Bản thân tệp có vẻ dùng {seen}."),
+                })
+            });
+            let note = note.map(SharedString::from).or(other);
             let field = div()
                 .flex()
                 .flex_col()
@@ -626,7 +672,7 @@ impl Studio {
                 .child(list)
                 .children(note.map(|note| {
                     parts
-                        .caption(note)
+                        .caption(note.clone())
                         .id(("read-note", at))
                         .debug_selector(move || format!("read-note-{at}"))
                         .role(Role::Note)

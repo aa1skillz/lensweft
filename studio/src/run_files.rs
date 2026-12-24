@@ -328,6 +328,13 @@ impl Files {
         })
     }
 
+    /// Whether the file that the user has just allowed is still on its way.
+    pub(in crate::studio) fn opens(&self, path: &str) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(row.choice, Choice::Opening(_)) && row.literal().is_some_and(|own| own == path)
+        })
+    }
+
     pub(in crate::studio) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
