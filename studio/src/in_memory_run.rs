@@ -27,32 +27,16 @@ mod pause;
 #[path = "run_progress.rs"]
 mod progress;
 
+#[path = "run_questions.rs"]
+mod questions;
+use questions::RunInput;
+
 #[path = "in_memory_run_entry.rs"]
 mod entry;
 
 #[path = "in_memory_run_field_check.rs"]
 mod field_check;
 pub(super) use field_check::{RecheckNotice, RepairOrigin};
-
-struct DockNavigation {
-    order: Vec<FocusHandle>,
-    /// Focusable children of a scrolled view, by child index.
-    rows: Option<(ScrollHandle, Vec<(usize, FocusHandle)>)>,
-}
-
-impl DockNavigation {
-    fn new(order: Vec<FocusHandle>) -> Self {
-        Self { order, rows: None }
-    }
-}
-
-struct RunInput {
-    id: Id,
-    name: String,
-    ty: Scalar,
-    field: Entity<TextInput>,
-    _watch: gpui::Subscription,
-}
 
 impl RunInput {
     fn kind(&self) -> &'static str {
@@ -78,7 +62,7 @@ impl RunInput {
             Scalar::Boolean => raw
                 .parse()
                 .map(Value::Boolean)
-                .map_err(|_| Msg::Source("Enter true or false.", "Nhập true hoặc false.")),
+                .map_err(|_| Msg::Source("Choose Yes or No.", "Chọn Có hoặc Không.")),
             Scalar::Integer => raw.parse().map(Value::Integer).map_err(|_| {
                 Msg::Source(
                     "Enter a signed 64-bit integer.",
@@ -102,11 +86,8 @@ pub(super) struct Panel {
     launch: FocusHandle,
     back: FocusHandle,
     setup_scroll: ScrollHandle,
-    dock_toggle: FocusHandle,
-    dock_chip: FocusHandle,
-    collapsed: bool,
-    forced_compact: bool,
-    dock_return: Option<FocusHandle>,
+    close: FocusHandle,
+    calendar: Option<questions::Calendar>,
     inputs: Vec<RunInput>,
     files: files::Files,
     validate_inputs: bool,
@@ -228,25 +209,12 @@ impl ExecutionStatus {
         };
         Some(locale.label(Msg::Source(en, vi)))
     }
-    pub(super) fn mark(self) -> &'static str {
-        match self {
-            Self::Succeeded => "✓",
-            Self::Failed | Self::Rejected | Self::TimedOut => "×",
-            Self::UnsupportedInputs
-            | Self::FieldRepair
-            | Self::Stopping
-            | Self::Disconnected
-            | Self::BusinessException => "!",
-            Self::Stopped | Self::Cancelled => "■",
-            _ => "●",
-        }
-    }
 }
 
 impl Panel {
     /// What can take the keyboard here when its control went away.
     pub(super) fn key_stops(&self) -> [&FocusHandle; 3] {
-        [&self.launch, &self.back, &self.dock_toggle]
+        [&self.launch, &self.back, &self.close]
     }
 
     pub(super) fn execution_status(&self, studio: &Studio) -> Option<ExecutionStatus> {
@@ -301,28 +269,6 @@ impl Panel {
         }
         let loops = loop_progress::loops_around(studio.document.editable()?, node);
         loop_progress::text(&active.progress.loops.of(&loops), studio.locale)
-    }
-
-    fn compact(&self, window: &Window) -> bool {
-        self.collapsed || !Self::can_expand(window)
-    }
-
-    fn can_expand(window: &Window) -> bool {
-        f32::from(window_frame::screen_size(window).height) >= 292.
-    }
-
-    fn expanded_default_focus(&self, c: &App) -> FocusHandle {
-        self.inputs
-            .first()
-            .map(|input| input.field.focus_handle(c))
-            .or_else(|| self.files.first_focus())
-            .unwrap_or_else(|| {
-                if self.unsupported_inputs {
-                    self.back.clone()
-                } else {
-                    self.launch.clone()
-                }
-            })
     }
 }
 
@@ -517,157 +463,6 @@ impl Studio {
         )
     }
 
-    /// Run keeps its place on the bar while the setup is open, and starts what
-    /// it shows.
-    pub(super) fn bar_run_ready(&self) -> bool {
-        self.in_memory.as_ref().is_some_and(|panel| {
-            panel.current(self)
-                && panel.active.is_none()
-                && panel.authored_check.is_none()
-                && !panel.unsupported_inputs
-        })
-    }
-
-    pub(super) fn run_from_bar(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if !w.is_window_active()
-            || !self.runtime_run_trigger.is_rendered(w)
-            || !self.bar_run_ready()
-        {
-            return;
-        }
-        self.start_in_memory(w, c);
-    }
-
-    fn toolbar_can_expand_dock(&self) -> bool {
-        self.in_memory
-            .as_ref()
-            .is_some_and(|p| p.current(self) && p.collapsed && !p.forced_compact)
-    }
-
-    fn activate_run_status_chip(
-        &mut self,
-        painted: &FocusHandle,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active() || !Panel::can_expand(w) || !painted.is_rendered(w) {
-            return;
-        }
-        let Some(toggle) = self
-            .in_memory
-            .as_ref()
-            .filter(|p| {
-                p.current(self) && p.dock_chip == *painted && p.collapsed && !p.forced_compact
-            })
-            .map(|p| p.dock_toggle.clone())
-        else {
-            return;
-        };
-        // Reuse the exact existing compact Expand control's canonical
-        // transition and focus restoration. No new Run or report lifecycle.
-        self.toggle_in_memory_dock(&toggle, true, w, c);
-    }
-
-    /// One status source, actionable only when this exact dock is collapsed
-    /// and physically expandable. Wide text/compact symbol keep full AX.
-    pub(super) fn toolbar_runtime_chip(
-        &self,
-        wide: bool,
-        height: f32,
-        theme: Theme,
-        c: &Context<Self>,
-    ) -> Option<(AnyElement, f32, bool)> {
-        // During a run the list of its steps says it.
-        let p = self.in_memory.as_ref().filter(|p| p.active.is_none())?;
-        let phase = p.execution_status(self)?;
-        let title = phase.label(self.locale);
-        let width = if wide { 176. } else { 36. };
-        // R4 status is one bounded chip. At compact width the glyph is
-        // retained, but the exact localized phase remains in its AX name
-        // and tooltip rather than competing with the primary Run/Stop.
-        let contents = || {
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .min_w_0()
-                .gap(px(6.))
-                .child(div().flex_none().child(phase.mark()))
-                .when(wide, |row| {
-                    row.child(
-                        div()
-                            .debug_selector(|| "designer-runtime-caption".into())
-                            .text_color(rgb(theme.muted))
-                            .min_w_0()
-                            .truncate()
-                            .child(title),
-                    )
-                })
-        };
-        if self.toolbar_can_expand_dock() {
-            let action = self
-                .locale
-                .label(Msg::Source("Show Run dock", "Mở vùng Chạy"));
-            let name = format!("{action} · {title}");
-            let click = p.dock_chip.clone();
-            let key = click.clone();
-            Some((
-                button(theme, (ElementId::from(&click), "designer-runtime-open"))
-                    .debug_selector(|| "designer-runtime-open".into())
-                    .track_focus(&p.dock_chip)
-                    .aria_label(name.clone())
-                    .aria_keyshortcuts("Control+J")
-                    .tooltip(super::commands::tip(theme, &name))
-                    .h(px(height))
-                    .w(px(width))
-                    .flex_none()
-                    .justify_center()
-                    .when(wide, |d| d.justify_end().px_2())
-                    .text_color(rgb(phase.tone(theme)))
-                    .child(contents())
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(
-                        c.listener(move |s, _, w, c| s.activate_run_status_chip(&click, w, c)),
-                    )
-                    .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                        if !e.is_held
-                            && e.keystroke.modifiers == Modifiers::default()
-                            && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                        {
-                            s.activate_run_status_chip(&key, w, c);
-                            w.prevent_default();
-                            c.stop_propagation();
-                        }
-                    }))
-                    .into_any_element(),
-                width,
-                true,
-            ))
-        } else {
-            Some((
-                div()
-                    .id("designer-runtime-status")
-                    .debug_selector(|| "designer-runtime-status".into())
-                    .role(Role::Status)
-                    .aria_label(title)
-                    .text_color(rgb(phase.tone(theme)))
-                    .flex_none()
-                    .w(px(width))
-                    .h(px(height))
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(wide, |d| d.justify_end().px_2())
-                    .tooltip(super::commands::tip(theme, title))
-                    .child(contents())
-                    .into_any_element(),
-                width,
-                false,
-            ))
-        }
-    }
-
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
         self.results_summary()?.terminal_mark(node)
     }
@@ -759,6 +554,9 @@ impl Studio {
                             Msg::Source("Text input for this run", "Văn bản đầu vào của lượt chạy")
                         }
                     });
+                    let before = self.last_answers.get(&var.id);
+                    let before = before.filter(|(ty, _)| *ty == var.ty);
+                    let before = before.map(|(_, answer)| answer.clone());
                     let field = c.new(|cx| {
                         if var.ty == Scalar::Text {
                             TextInput::new(theme, "", label, cx)
@@ -769,14 +567,20 @@ impl Studio {
                             "{} · {label}",
                             file_form::variable_label(var, &names)
                         ))
+                        .with_offered_value(before.as_deref().unwrap_or_default())
                     });
-                    let watch =
-                        TextInput::observe_committed_changes(&field, c, |_, cx| cx.notify());
+                    let watch = TextInput::observe_committed_changes(&field, c, |s, cx| {
+                        s.follow_typed_day(cx);
+                        cx.notify();
+                    });
                     RunInput {
                         id: var.id.clone(),
-                        name: var.name.clone(),
+                        name: file_form::variable_label(var, &names),
                         ty: var.ty,
                         field,
+                        before,
+                        choice: std::array::from_fn(|_| c.focus_handle().tab_stop(true)),
+                        day: std::array::from_fn(|_| c.focus_handle().tab_stop(true)),
                         _watch: watch,
                     }
                 })
@@ -787,7 +591,7 @@ impl Studio {
         let focused = authored_check
             .as_ref()
             .map(|finding| finding.focus.clone())
-            .or_else(|| inputs.first().map(|input| input.field.focus_handle(c)))
+            .or_else(|| inputs.first().map(|input| input.first_focus(c)))
             .or_else(|| files.first_focus())
             .unwrap_or_else(|| {
                 if unsupported_inputs {
@@ -802,11 +606,8 @@ impl Studio {
             launch,
             back,
             setup_scroll: ScrollHandle::new(),
-            dock_toggle: c.focus_handle().tab_stop(true),
-            dock_chip: c.focus_handle().tab_stop(true),
-            collapsed: false,
-            forced_compact: !Panel::can_expand(w),
-            dock_return: None,
+            close: c.focus_handle().tab_stop(true),
+            calendar: None,
             inputs,
             files,
             validate_inputs: false,
@@ -820,12 +621,7 @@ impl Studio {
             worker_pause: Rc::default(),
             active: None,
         });
-        let focus = if !Panel::can_expand(w) {
-            self.in_memory.as_ref().expect("new Run visit").back.clone()
-        } else {
-            focused
-        };
-        w.focus(&focus, c);
+        w.focus(&focused, c);
         c.notify();
     }
 
@@ -949,7 +745,7 @@ impl Studio {
             let Ok(value) = input.parse(c) else {
                 panel.validate_inputs = true;
                 panel.setup_scroll.scroll_to_item(index);
-                w.focus(&input.field.focus_handle(c), c);
+                w.focus(&input.first_focus(c), c);
                 self.in_memory = Some(panel);
                 c.notify();
                 return;
@@ -963,9 +759,7 @@ impl Studio {
             inputs.insert(input.id.clone(), value);
         }
         if let Some((row, focus)) = panel.files.missing() {
-            panel
-                .setup_scroll
-                .scroll_to_item(panel.inputs.len() + 1 + row);
+            panel.setup_scroll.scroll_to_item(panel.inputs.len() + row);
             w.focus(&focus, c);
             self.in_memory = Some(panel);
             c.notify();
@@ -992,6 +786,7 @@ impl Studio {
             self.in_memory = Some(panel);
             return;
         };
+        self.keep_answers(&panel, c);
         let direct = panel.inputs.is_empty() && panel.files.is_empty();
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
@@ -1276,825 +1071,16 @@ impl Studio {
         self.in_memory = Some(panel);
     }
 
-    fn restore_dock_focus(
-        &mut self,
-        toggle: FocusHandle,
-        candidate: Option<FocusHandle>,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        c.on_next_frame(w, move |s, w, c| {
-            let Some(p) = s
-                .in_memory
-                .as_ref()
-                .filter(|p| p.current(s) && p.dock_toggle == toggle && !p.compact(w))
-            else {
-                return;
-            };
-            if !w.is_window_active() || !toggle.is_focused(w) {
-                return;
-            }
-            let default = p.expanded_default_focus(c);
-            let focus = candidate.filter(|f| f.is_rendered(w)).unwrap_or(default);
-            if focus.is_rendered(w) {
-                w.focus(&focus, c);
-            }
-        });
-    }
-
-    pub(super) fn reconcile_in_memory_dock_focus(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        let forced = !Panel::can_expand(w);
-        let Some(panel) = self.in_memory.as_mut() else {
-            return;
-        };
-        if panel.forced_compact == forced {
-            return;
-        }
-        panel.forced_compact = forced;
-        if forced {
-            if !panel.collapsed {
-                panel.dock_return = w.focused(c);
-            }
-            w.focus(&panel.back.clone(), c);
-        } else if !panel.collapsed {
-            let toggle = panel.dock_toggle.clone();
-            let candidate = panel.dock_return.take();
-            w.focus(&toggle, c);
-            self.restore_dock_focus(toggle, candidate, w, c);
-        } else {
-            w.focus(&panel.dock_toggle, c);
-        }
-    }
-
-    fn toggle_in_memory_dock(
-        &mut self,
-        painted: &FocusHandle,
-        expected_collapsed: bool,
-        w: &mut Window,
-        c: &mut Context<Self>,
-    ) {
-        if !w.is_window_active()
-            || !Panel::can_expand(w)
-            || !painted.is_rendered(w)
-            || !self.in_memory.as_ref().is_some_and(|p| {
-                p.current(self) && p.dock_toggle == *painted && p.collapsed == expected_collapsed
-            })
-        {
-            return;
-        }
-        let p = self.in_memory.as_mut().expect("validated exact run visit");
-        if p.collapsed {
-            p.collapsed = false;
-            let candidate = p.dock_return.take();
-            let toggle = p.dock_toggle.clone();
-            w.focus(&toggle, c);
-            self.restore_dock_focus(toggle, candidate, w, c);
-        } else {
-            p.dock_return = w.focused(c);
-            p.collapsed = true;
-            w.focus(&p.dock_toggle, c);
-        }
-        c.notify();
-    }
-
-    fn compact_run_line(&self, panel: &Panel, c: &Context<Self>) -> (AnyElement, Vec<FocusHandle>) {
-        let theme = self.theme();
-        let l = self.locale;
-        let msg = |en, vi| l.label(Msg::Source(en, vi));
-        let phase = panel
-            .execution_status(self)
-            .expect("current compact Run visit");
-        let status = phase.label(l);
-        let can_expand = !panel.forced_compact;
-        let expand = panel.dock_toggle.clone();
-        let key_expand = expand.clone();
-        let click_expand = expand.clone();
-        let back = panel.back.clone();
-        let key_back = back.clone();
-        let click_back = back.clone();
-        let order = can_expand
-            .then_some(expand.clone())
-            .into_iter()
-            .chain(Some(back.clone()))
-            .collect();
-        let expand_label = msg("Expand Run dock", "Mở rộng vùng Chạy");
-        let back_label = msg("Back", "Quay lại");
-        let line = div()
-            .id("runtime-v1-compact-line")
-            .debug_selector(|| "runtime-v1-compact-line".into())
-            .role(Role::Group)
-            .aria_label(msg("Collapsed Run dock", "Vùng Chạy thu gọn"))
-            .flex()
-            .items_center()
-            .size_full()
-            .min_w_0()
-            .gap_1()
-            .px_2()
-            .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                if e.keystroke.modifiers == Modifiers::default()
-                    && !e.is_held
-                    && e.keystroke.key == "escape"
-                {
-                    s.invoke_in_memory_back(&key_back, w, c);
-                } else if e.keystroke.modifiers == Modifiers::default()
-                    && !e.is_held
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    if can_expand && key_expand.is_focused(w) {
-                        s.toggle_in_memory_dock(&key_expand, true, w, c);
-                    } else if key_back.is_focused(w) {
-                        s.invoke_in_memory_back(&key_back, w, c);
-                    } else {
-                        return;
-                    }
-                } else {
-                    return;
-                }
-                w.prevent_default();
-                c.stop_propagation();
-            }))
-            .child(
-                div()
-                    .id("run-dock-compact-status")
-                    .flex_1()
-                    .min_w_0()
-                    .role(Role::Status)
-                    .aria_label(status)
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(phase.icon().glyph(phase.tone(theme)))
-                    .child(div().min_w_0().truncate().child(status)),
-            )
-            .when(can_expand, |line| {
-                line.child(
-                    button(theme, (ElementId::from(&expand), "run-dock-expand"))
-                        .debug_selector(|| "run-dock-expand".into())
-                        .track_focus(&expand)
-                        .aria_label(expand_label)
-                        .aria_keyshortcuts("Control+J")
-                        .px_2()
-                        .child(Icon::Right.glyph(theme.accent))
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .on_click(c.listener(move |s, _, w, c| {
-                            s.toggle_in_memory_dock(&click_expand, true, w, c)
-                        })),
-                )
-            })
-            .when(!can_expand, |line| {
-                line.child(
-                    div()
-                        .id("run-dock-compact-resize-hint")
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .role(Role::Label)
-                        .aria_label(msg(
-                            "Enlarge window to expand Run dock",
-                            "Tăng kích thước cửa sổ để mở vùng Chạy",
-                        ))
-                        .child(msg("Resize to expand", "Tăng kích thước")),
-                )
-            })
-            .child(
-                button(theme, (ElementId::from(&back), "run-dock-back"))
-                    .debug_selector(|| "run-dock-back".into())
-                    .track_focus(&back)
-                    .aria_label(back_label)
-                    .px_2()
-                    .child(back_label)
-                    .on_click(
-                        c.listener(move |s, _, w, c| s.invoke_in_memory_back(&click_back, w, c)),
-                    ),
-            );
-        (line.into_any_element(), order)
-    }
-
-    fn in_memory_dock_host(
-        &self,
-        window: &Window,
-        c: &Context<Self>,
-        panel: &Panel,
-        content: AnyElement,
-        navigation: DockNavigation,
-        setup_scroll: Option<(ScrollHandle, usize)>,
-    ) -> AnyElement {
-        let DockNavigation { mut order, rows } = navigation;
-        let theme = self.theme();
-        let l = self.locale;
-        let height = f32::from(window_frame::screen_size(window).height);
-        // The dock is a bounded sibling, never an overlay over Canvas.
-        // At compact heights preserve at least its reachable report
-        // footer; the upper authored view retains the remaining aperture.
-        let compact = panel.compact(window);
-        let toggle = panel.dock_toggle.clone();
-        let key_toggle = toggle.clone();
-        let expected_collapsed = panel.collapsed;
-        let click_toggle = toggle.clone();
-        // Compact head wraps status and metadata into distinct measured rows.
-        let narrow_head = f32::from(window_frame::screen_size(window).width) < 620.;
-        let phase = panel
-            .execution_status(self)
-            .expect("current Run dock visit");
-        let phase_label = phase.label(l);
-        let detail = phase.detail(l);
-        let meta = l.label(Msg::Source("Not run yet", "Chưa chạy")).to_owned();
-        if !compact {
-            order.insert(0, toggle.clone());
-        }
-        if self.toolbar_can_expand_dock() {
-            order.push(panel.dock_chip.clone());
-        }
-        if self.bar_run_ready() {
-            order.push(self.runtime_run_trigger.clone());
-        }
-        let dock_height = if compact {
-            44_f32.min(height)
-        } else {
-            (height * 0.36)
-                .clamp(220., 340.)
-                .min((height - 72.).max(0.))
-        };
-        // Every phase of the visit keeps the incumbent authored workbench, so
-        // starting or finishing a run moves nothing. No separate panel state,
-        // fake Inspector or duplicate layout solver. The host stays locked;
-        // very short apertures retain the bare Designer so Back stays usable.
-        let shared =
-            height >= 430. && self.workbench.drawer != Some(crate::workbench::Side::Bottom);
-        let width = f32::from(window_frame::screen_size(window).width).floor() as i32;
-        let mut shell = self.measure_shell(window, c.text_scale_factor());
-        // R4 puts the Run dock in the centre column, below the Canvas. Use it
-        // whenever that column can hold the one-line head; otherwise the dock
-        // spans the window and the panels end above it.
-        let centred = shared && shell.layout.drawer.is_none() && shell.layout.canvas.w >= 620;
-        // The ground below the sheets stays under the dock as well.
-        let status = match shell.layout.chrome.status {
-            full if !shared || full == 0 => 0,
-            full => full,
-        };
-        if shared {
-            if !centred {
-                shell = self.measure_shell_in_aperture(
-                    window,
-                    c.text_scale_factor(),
-                    (
-                        width,
-                        (height - dock_height - status as f32).max(0.).floor() as i32,
-                    ),
-                );
-            }
-            shell.layout.chrome.status = status;
-            shell.layout.canvas.h = (height
-                - dock_height
-                - status as f32
-                - (shell.layout.chrome.tabs
-                    + shell.layout.chrome.toolbar
-                    + shell.layout.chrome.subflow) as f32)
-                .max(0.)
-                .floor() as i32;
-        } else {
-            let chrome = if height >= 430. {
-                (shell.layout.chrome.tabs + shell.layout.chrome.toolbar) as f32
-            } else {
-                0.
-            };
-            let upper_height = (height - dock_height - chrome).max(0.);
-            shell.layout.canvas.h = upper_height.floor() as i32;
-            shell.layout.canvas.w = width;
-        }
-        let (dock_left, dock_width) = (shell.layout.canvas.x, shell.layout.canvas.w);
-        // Ground between the Canvas and a dock that shares its column.
-        let gap = if centred { status as f32 } else { 0. };
-        if centred {
-            shell.layout.canvas.h = (shell.layout.canvas.h - status).max(0);
-        }
-        // R4 Run phases share the real
-        // Designer; the incumbent run visit stays locked until Back.
-        // Neither a focus traversal nor a pointer on the upper preview
-        // can acquire authoring authority.
-        self.canvas_controls
-            .borrow_mut()
-            .values_mut()
-            .for_each(|control| control.drawn = false);
-        let draft = self.document.editable().expect("current run draft");
-        let designer = if shared {
-            self.editor_body_above(
-                &shell,
-                theme,
-                if centred { dock_height + gap } else { 0. },
-                c,
-            )
-            .into_any_element()
-        } else {
-            self.designer(draft, &shell, theme, c).into_any_element()
-        };
-        let scrim = |id| {
-            let still = |_: &gpui::MouseDownEvent, w: &mut Window, c: &mut App| {
-                w.prevent_default();
-                c.stop_propagation();
-            };
-            div()
-                .id(id)
-                .absolute()
-                .inset_0()
-                .occlude()
-                .on_mouse_down(MouseButton::Left, still)
-                .on_mouse_down(MouseButton::Right, still)
-        };
-
-        let dock = div()
-            .id("runtime-v1-run-dock")
-            .debug_selector(|| "runtime-v1-run-dock".into())
-            .role(Role::Group)
-            .aria_label(l.label(Msg::Source("Run", "Chạy")))
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .h(px(dock_height))
-            .min_w_0()
-            .bg(rgb(theme.workspace))
-            .when(centred && !shell.layout.focus, |dock| {
-                dock.rounded(px(metrics::CARD_RADIUS))
-            })
-            .when(!centred || shell.layout.focus, |dock| {
-                dock.border_t_1().border_color(rgb(theme.border))
-            })
-            .when(!compact, |dock| {
-                let meta_view = |value: String| {
-                    div()
-                        .id("run-dock-head-meta")
-                        .debug_selector(|| "run-dock-head-meta".into())
-                        .role(Role::Label)
-                        .aria_label(value.clone())
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(value)
-                };
-                let status = div()
-                    .id("run-dock-head-status")
-                    .when_some(detail, |status, detail| status.aria_description(detail))
-                    .debug_selector(|| "runtime-v1-phase".into())
-                    .role(Role::Status)
-                    .aria_label(phase_label)
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .flex_1()
-                    .gap_2()
-                    .child(run_rows::disc(phase.icon(), phase.tone(theme)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .line_height(px(16.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(phase_label),
-                            )
-                            .when_some(detail.filter(|_| !narrow_head), |text, detail| {
-                                text.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(metrics::CAPTION))
-                                        .text_color(rgb(theme.muted))
-                                        .child(detail),
-                                )
-                            }),
-                    );
-                let collapse_label = l.label(Msg::Source("Collapse Run dock", "Thu gọn vùng Chạy"));
-                let collapse = button(theme, (ElementId::from(&toggle), "run-dock-collapse"))
-                    .debug_selector(|| "run-dock-collapse".into())
-                    .track_focus(&toggle)
-                    .aria_label(collapse_label)
-                    .aria_keyshortcuts("Control+J")
-                    .px_2()
-                    .tooltip(super::commands::tip(theme, collapse_label))
-                    .child(Icon::Down.glyph(theme.muted))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .on_click(c.listener(move |s, _, w, c| {
-                        s.toggle_in_memory_dock(&click_toggle, false, w, c)
-                    }));
-                let head = div()
-                    .id("run-dock-head")
-                    .debug_selector(|| "run-dock-head".into())
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .h(px(if narrow_head { 56. } else { 44. }))
-                    .min_w_0()
-                    .px_2()
-                    .child(
-                        div()
-                            .id("run-dock-head-primary")
-                            .debug_selector(|| "run-dock-head-primary".into())
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .min_w_0()
-                            .gap_2()
-                            .h(px(if narrow_head { 32. } else { 43. }))
-                            .child(status)
-                            .when(!narrow_head, |row| {
-                                row.child(meta_view(meta.clone()).flex_none())
-                            })
-                            .child(collapse),
-                    )
-                    .when(narrow_head, |header| header.child(meta_view(meta)));
-                dock.child(head)
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(content),
-            );
-        let (centre_dock, full_dock) = if centred {
-            (
-                Some(
-                    dock.absolute()
-                        .bottom(px(status as f32))
-                        .left(px(dock_left as f32))
-                        .w(px(dock_width as f32)),
-                ),
-                None,
-            )
-        } else {
-            (None, Some(dock))
-        };
-
-        div()
-            .id("runtime-v1-docked-workbench")
-            .size_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .bg(rgb(theme.ground))
-            // The Run host is an alternate top-level render path, not a
-            // child of Studio's normal themed root. Inherit the same actual
-            // design tokens here in every phase; otherwise GPUI defaults
-            // unstyled text to black (observed native dark-theme RED).
-            .text_color(rgb(theme.ink))
-            .font_family(adaptive::FAMILY)
-            .text_size(px(metrics::BODY))
-            .line_height(px(18.))
-            .capture_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
-                let key = &event.keystroke;
-                if key.key == "j" && key.modifiers == Modifiers::control() {
-                    if !event.is_held {
-                        s.toggle_in_memory_dock(&key_toggle, expected_collapsed, w, c);
-                    }
-                    w.prevent_default();
-                    c.stop_propagation();
-                    return;
-                }
-                if !compact
-                    && key_toggle.is_focused(w)
-                    && key.modifiers == Modifiers::default()
-                    && matches!(key.key.as_str(), "enter" | "space")
-                {
-                    if !event.is_held {
-                        s.toggle_in_memory_dock(&key_toggle, expected_collapsed, w, c);
-                    }
-                    w.prevent_default();
-                    c.stop_propagation();
-                    return;
-                }
-                let active: Vec<_> = order
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, focus)| focus.is_rendered(w))
-                    .collect();
-                if active.is_empty() {
-                    return;
-                }
-                let current = active.iter().position(|(_, focus)| focus.is_focused(w));
-                if key.key == "tab"
-                    && (key.modifiers == Modifiers::default()
-                        || key.modifiers == Modifiers::shift())
-                {
-                    let next = current.map_or(0, |at| {
-                        (at + if key.modifiers.shift {
-                            active.len() - 1
-                        } else {
-                            1
-                        }) % active.len()
-                    });
-                    let (index, focus) = active[next];
-                    if let Some((scroll, inputs)) = &setup_scroll
-                        && index > 0
-                        && index <= *inputs
-                    {
-                        scroll.scroll_to_item(index - 1);
-                    }
-                    if let Some((scroll, rows)) = &rows
-                        && let Some((index, _)) = rows.iter().find(|(_, row)| row == focus)
-                    {
-                        scroll.scroll_to_item(*index);
-                    }
-                    w.focus(focus, c);
-                    w.prevent_default();
-                    c.stop_propagation();
-                } else if current.is_none() {
-                    // A key that belongs to the locked workbench brings the
-                    // keyboard back to the dock.
-                    w.focus(active[0].1, c);
-                    w.prevent_default();
-                    c.stop_propagation();
-                }
-            }))
-            .child(
-                div()
-                    .id("runtime-v1-run-designer")
-                    .debug_selector(|| "runtime-v1-run-designer".into())
-                    .relative()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
-                            .when(height >= 430., |upper| {
-                                upper.child(self.shell_bar(&shell, theme, c))
-                            })
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .min_w_0()
-                                    .id("runtime-live-designer-aperture")
-                                    .debug_selector(|| "runtime-live-designer-aperture".into())
-                                    .child(designer)
-                                    .child(scrim("runtime-v1-readonly-designer-scrim"))
-                                    // Above the scrim: the only live surface.
-                                    .children(centre_dock.map(|dock| TabPlace::Below.wrap(dock))),
-                            ),
-                    ),
-            )
-            .when_some(full_dock, |root, dock| {
-                root.child(TabPlace::Below.wrap(dock))
-            })
-            .into_any_element()
-    }
-
     pub(super) fn in_memory_view(
         &self,
         panel: &Panel,
         window: &Window,
         c: &Context<Self>,
     ) -> AnyElement {
-        let theme = self.theme();
-        let l = self.locale;
-        let msg = |en, vi| l.label(Msg::Source(en, vi));
         if let Some(active) = &panel.active {
             return self.running_view(panel, active, window, c);
         }
-        let title = msg("Run setup", "Thiết lập lượt chạy");
-        if panel.compact(window) {
-            let (line, order) = self.compact_run_line(panel, c);
-            return self.in_memory_dock_host(
-                window,
-                c,
-                panel,
-                line,
-                DockNavigation::new(order),
-                None,
-            );
-        }
-        if let Some(finding) = &panel.authored_check {
-            let (content, order) = self.run_authored_field_check(panel, finding, c);
-            return self.in_memory_dock_host(
-                window,
-                c,
-                panel,
-                content,
-                DockNavigation::new(order),
-                None,
-            );
-        }
-        let action = &panel.launch;
-        let action_label = msg("Run", "Chạy");
-        let info = if panel.unsupported_inputs {
-            msg(
-                "Use up to 256 referenced inputs of type Text, Boolean, Integer or Date.",
-                "Dùng tối đa 256 đầu vào được tham chiếu thuộc kiểu Text, Boolean, Integer hoặc Date.",
-            )
-        } else {
-            // The dock heading already says that values stay in this run.
-            ""
-        };
-        let input_focus: Vec<_> = panel
-            .inputs
-            .iter()
-            .map(|input| input.field.focus_handle(c))
-            .collect();
-        let action_focus = action.clone();
-        let back = panel.back.clone();
-        let key_back = back.clone();
-        let click_back = back.clone();
-        let click_action = action.clone();
-        let enabled = !panel.unsupported_inputs;
-        // Child places in the scrolled setup: inputs, files heading, files.
-        let first_file = panel.inputs.len() + 1;
-        let file_count = panel.files.len();
-        let rows: Vec<_> = panel
-            .files
-            .controls()
-            .map(|(row, focus)| (first_file + row, focus))
-            .collect();
-        let file_focus: Vec<_> = rows.iter().map(|(_, focus)| focus.clone()).collect();
-        let ready_to_run = info.is_empty() && panel.inputs.is_empty() && file_count == 0;
-        let order: Vec<_> = input_focus
-            .into_iter()
-            .chain(file_focus)
-            .chain(enabled.then_some(action_focus.clone()))
-            .chain(Some(back.clone()))
-            .collect();
-        let container = div()
-            .id("runtime-v1-dialog")
-            .debug_selector(|| "runtime-v1-dialog".into())
-            .role(Role::Group)
-            .aria_label(title)
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .bg(rgb(theme.workspace))
-            .rounded_b(px(metrics::CARD_RADIUS))
-            .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                if e.keystroke.modifiers == Modifiers::shift() && e.keystroke.key == "f5" {
-                    // Nothing runs yet, and the key of Stop never starts a run.
-                } else if e.keystroke.modifiers == Modifiers::default()
-                    && !e.is_held
-                    && e.keystroke.key == "escape"
-                {
-                    s.invoke_in_memory_back(&key_back, w, c);
-                } else if enabled
-                    && action_focus.is_focused(w)
-                    && e.keystroke.modifiers == Modifiers::default()
-                    && !e.is_held
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    s.invoke_in_memory_run(&action_focus, w, c);
-                } else if key_back.is_focused(w)
-                    && e.keystroke.modifiers == Modifiers::default()
-                    && !e.is_held
-                    && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                {
-                    s.invoke_in_memory_back(&key_back, w, c);
-                } else {
-                    return;
-                }
-                w.prevent_default();
-                c.stop_propagation();
-            }))
-            .child(
-                div()
-                    .id("runtime-v1-setup-aperture")
-                    .debug_selector(|| "runtime-v1-setup-aperture".into())
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&panel.setup_scroll)
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .children(panel.inputs.iter().map(|input| {
-                        let stable = input.id.as_str().to_owned();
-                        let error = panel
-                            .validate_inputs
-                            .then(|| input.parse(c).err())
-                            .flatten();
-                        let selector = format!("runtime-v1-input-{stable}");
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector.clone())
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(input.name.clone()),
-                                    )
-                                    .child(run_rows::badge(theme, input.kind(), theme.muted))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(metrics::CAPTION))
-                                            .text_color(rgb(theme.muted))
-                                            .child(stable.clone()),
-                                    ),
-                            )
-                            .child(input.field.clone())
-                            .when_some(error, |row, error| {
-                                let error = l.label(error);
-                                row.child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("runtime-v1-error-{stable}")
-                                        })
-                                        .id(format!("run-error-{}", input.id.as_str()))
-                                        .role(Role::Status)
-                                        .aria_label(format!("{} · {error}", input.name))
-                                        .text_color(rgb(theme.danger))
-                                        .child(error),
-                                )
-                            })
-                    }))
-                    .when(file_count > 0, |body| {
-                        body.child(self.run_file_heading(&panel.files, theme))
-                            .children(self.run_file_rows(&panel.files, theme, c))
-                    })
-                    .when(!info.is_empty(), |body| {
-                        body.child(div().id("runtime-v1-status").role(Role::Status).child(info))
-                    })
-                    .when(ready_to_run, |body| {
-                        body.child(run_rows::note(
-                            theme,
-                            msg(
-                                "Nothing to fill in. Press Run to start.",
-                                "Không cần nhập gì thêm. Nhấn Chạy để bắt đầu.",
-                            ),
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .px_3()
-                    .py_1()
-                    .flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        button(theme, (ElementId::from(&back), "runtime-v1-back"))
-                            .track_focus(&back)
-                            .px_3()
-                            .child(msg("Back", "Quay lại"))
-                            .on_click(c.listener(move |s, _, w, c| {
-                                s.invoke_in_memory_back(&click_back, w, c)
-                            })),
-                    )
-                    .when(enabled, |bar| {
-                        bar.child(
-                            button_base(theme, (ElementId::from(action), "runtime-v1-submit"))
-                                .debug_selector(|| "runtime-v1-submit".into())
-                                .track_focus(action)
-                                .px_3()
-                                .bg(rgb(theme.run))
-                                .text_color(rgb(theme.on_run))
-                                .hover(move |style| style.bg(rgb(theme.run_hover)))
-                                .child(Icon::Start.glyph(theme.on_run))
-                                .child(action_label)
-                                .on_click(c.listener(move |s, _, w, c| {
-                                    s.invoke_in_memory_run(&click_action, w, c)
-                                })),
-                        )
-                    }),
-            );
-        self.in_memory_dock_host(
-            window,
-            c,
-            panel,
-            container.into_any_element(),
-            DockNavigation {
-                rows: Some((panel.setup_scroll.clone(), rows)),
-                ..DockNavigation::new(order)
-            },
-            Some((panel.setup_scroll.clone(), panel.inputs.len())),
-        )
+        self.questions_view(panel, window, c)
     }
 }
 
@@ -2628,33 +1614,33 @@ mod tests {
     fn studio_runtime_v1_runs_real_editor_authored_trim_then_replace_without_mutation(
         app: &mut TestAppContext,
     ) {
-        runtime_dock_journey(app, false, false, false, false, false);
+        run_journey(app, false, false, false, false, false);
     }
 
     #[gpui::test]
     fn r4_terminal_dock_toolbar_and_stop_use_one_current_run_visit(app: &mut TestAppContext) {
-        runtime_dock_journey(app, true, false, false, false, false);
+        run_journey(app, true, false, false, false, false);
     }
 
     #[gpui::test]
     fn r4_actual_latest_observation_marks_exact_designer_node(app: &mut TestAppContext) {
-        runtime_dock_journey(app, true, true, false, false, false);
+        run_journey(app, true, true, false, false, false);
     }
 
     #[gpui::test]
     fn r4_toolbar_stop_same_visit_pointer_and_keyboard(app: &mut TestAppContext) {
-        runtime_dock_journey(app, true, false, true, false, false);
+        run_journey(app, true, false, true, false, false);
     }
     #[gpui::test]
-    fn r4_toolbar_status_reopens_exact_collapsed_run_visit(app: &mut TestAppContext) {
-        runtime_dock_journey(app, true, false, false, true, false);
+    fn the_questions_of_a_run_stay_inside_every_window(app: &mut TestAppContext) {
+        run_journey(app, true, false, false, true, false);
     }
     #[gpui::test]
     fn the_workbench_is_free_after_a_run_and_the_results_stay(app: &mut TestAppContext) {
-        runtime_dock_journey(app, false, false, false, false, true);
+        run_journey(app, false, false, false, false, true);
     }
 
-    fn runtime_dock_journey(
+    fn run_journey(
         app: &mut TestAppContext,
         shortcut: bool,
         marks: bool,
@@ -2781,7 +1767,7 @@ mod tests {
                 (panel.launch.clone(), panel.back.clone())
             });
             if shortcut {
-                assert!(test.debug_bounds("runtime-v1-phase").is_some());
+                assert!(test.debug_bounds("runtime-v1-dialog").is_some());
                 test.simulate_keystrokes("shift-f5");
                 draw(test);
                 let hold = studio.read_with(test, |s, _| {
@@ -2790,49 +1776,23 @@ mod tests {
                     assert!(panel.active.is_none());
                     panel.hold_terminal_delivery.clone()
                 });
-                assert!(test.debug_bounds("runtime-v1-run-dock").is_some());
-                assert!(test.debug_bounds("designer-runtime-status").is_some());
+                assert!(test.debug_bounds("runtime-v1-dialog").is_some());
                 assert!(test.debug_bounds("runtime-v1-run").is_some());
                 if chip {
-                    // Collapsed, the setup keeps one line and its place on the bar.
-                    let collapsed = |s: &Studio, _: &App| s.in_memory.as_ref().unwrap().collapsed;
-                    test.simulate_keystrokes("ctrl-j");
-                    draw(test);
-                    let line = test.debug_bounds("runtime-v1-compact-line").unwrap();
-                    assert!(line.size.height > px(0.) && line.size.height <= px(44.));
-                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
-                    assert_eq!(dock.size.height, px(44.));
-                    assert!(test.debug_bounds("run-dock-expand").is_some());
-                    assert!(studio.read_with(test, collapsed));
-                    let chip = studio
-                        .read_with(test, |s, _| s.in_memory.as_ref().unwrap().dock_chip.clone());
-                    let hit = test
-                        .debug_bounds("designer-runtime-open")
-                        .expect("the chip of the collapsed setup");
-                    let bar = test.debug_bounds("studio-document-titlebar").unwrap();
-                    assert!(bar.contains(&hit.center()));
-                    let wide = locale == Locale::En;
-                    assert_eq!(hit.size.width, px(if wide { 176. } else { 36. }));
-                    let caption = "designer-runtime-caption";
-                    assert_eq!(test.debug_bounds(caption).is_some(), wide);
-                    if wide {
-                        test.simulate_click(hit.center(), Modifiers::default());
-                    } else {
-                        test.update(|w, c| w.focus(&chip, c));
-                        test.simulate_keystrokes("enter");
-                    }
-                    draw(test);
-                    assert!(test.debug_bounds("designer-runtime-open").is_none());
-                    let status = test.debug_bounds("designer-runtime-status").unwrap();
-                    assert_eq!(status.size.width, px(if wide { 176. } else { 36. }));
-                    assert!(!studio.read_with(test, collapsed));
-                    // The smallest window keeps the line and the way back.
+                    // The dialog and its Run stay inside every window.
                     let before = test.update(|w, _| w.viewport_size());
-                    test.simulate_resize(size(px(352.), px(260.)));
-                    draw(test);
-                    let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
-                    assert_eq!(dock.size.height, px(44.));
-                    assert!(test.debug_bounds("run-dock-expand").is_none());
+                    for (width, height) in [(352., 260.), (640., 430.), (1440., 900.)] {
+                        test.simulate_resize(size(px(width), px(height)));
+                        draw(test);
+                        let dialog = test.debug_bounds("runtime-v1-dialog").unwrap();
+                        let submit = test.debug_bounds("runtime-v1-submit").unwrap();
+                        let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+                        let at = format!("{width}x{height}");
+                        assert!(dialog.top() >= bar.bottom(), "{at}");
+                        assert!(dialog.bottom() <= px(height), "{at}");
+                        assert!(dialog.left() >= px(0.) && dialog.right() <= px(width));
+                        assert!(dialog.contains(&submit.center()), "{at}");
+                    }
                     test.simulate_resize(before);
                     draw(test);
                 }
@@ -2957,15 +1917,13 @@ mod tests {
                         let steps = test.debug_bounds("run-progress-steps");
                         assert_eq!(steps.is_some(), list, "{at}");
                         assert!(test.debug_bounds("run-progress-time").is_some());
-                        assert!(test.debug_bounds("runtime-v1-run-dock").is_none());
+                        assert!(test.debug_bounds("runtime-v1-dialog").is_none());
                         if list {
                             let row = test.debug_bounds("run-progress-step-trim_order");
                             assert!(view.contains(&row.unwrap().center()), "{at}");
                         } else {
                             assert_eq!(view.size.height, px(44.), "{at}");
                         }
-                        // No chip on the bar says it a second time.
-                        assert!(test.debug_bounds("designer-runtime-status").is_none());
                     }
                     test.simulate_resize(size(px(1024.), px(768.)));
                     draw(test);
@@ -3026,7 +1984,6 @@ mod tests {
                     // It ended before Stop was heard, so nothing of it is shown.
                     assert!(s.last_report().unwrap().outputs.is_empty());
                 });
-                assert!(test.debug_bounds("designer-runtime-status").is_none());
                 assert!(test.debug_bounds("runtime-v1-run").is_some());
                 if marks {
                     assert!(
@@ -3106,7 +2063,7 @@ mod tests {
                 (sheet.left(), sheet.right()),
                 (canvas.left(), canvas.right())
             );
-            assert!(test.debug_bounds("runtime-v1-run-dock").is_none());
+            assert!(test.debug_bounds("runtime-v1-dialog").is_none());
             assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
             assert!(test.debug_bounds("runtime-v1-run").is_some());
             if editing {
@@ -3265,7 +2222,6 @@ mod tests {
             test.simulate_click(run, Modifiers::default());
             draw(test);
             studio.read_with(test, |s, _| {
-                assert!(!s.bar_run_ready());
                 assert_eq!(s.in_memory_generation, started);
                 let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
                 assert!(active.disconnected);
@@ -3380,16 +2336,14 @@ mod tests {
             let before = studio.read_with(test, snapshot);
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
-            let setup_dock = test
-                .debug_bounds("runtime-v1-run-dock")
-                .expect("real setup dock before execution");
-            let authored_canvas = studio.read_with(test, |s, _| s.scroll.bounds());
+            let dialog = test
+                .debug_bounds("runtime-v1-dialog")
+                .expect("the questions before the run");
             let setup_reading = test.debug_bounds("runtime-v1-setup-aperture").unwrap();
             let launch_control = test.debug_bounds("runtime-v1-submit").unwrap();
-            assert!(authored_canvas.bottom() <= setup_dock.top());
             assert!(
                 setup_reading.bottom() <= launch_control.top()
-                    && launch_control.bottom() <= setup_dock.bottom()
+                    && launch_control.bottom() <= dialog.bottom()
             );
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
@@ -3419,7 +2373,7 @@ mod tests {
             test.simulate_input("-");
             test.simulate_resize(size(px(352.), px(320.)));
             draw(test);
-            let compact_dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
+            let compact_dialog = test.debug_bounds("runtime-v1-dialog").unwrap();
             let compact_reading = test.debug_bounds("runtime-v1-setup-aperture").unwrap();
             let compact_launch = test.debug_bounds("runtime-v1-submit").unwrap();
             assert!(
@@ -3427,14 +2381,8 @@ mod tests {
                     && compact_reading.bottom() <= compact_launch.top()
             );
             assert!(
-                compact_launch.bottom() <= compact_dock.bottom()
-                    && compact_dock.bottom() <= px(320.)
-            );
-            assert!(
-                test.debug_bounds("runtime-v1-run-designer")
-                    .unwrap()
-                    .bottom()
-                    <= compact_dock.top()
+                compact_launch.bottom() <= compact_dialog.bottom()
+                    && compact_dialog.bottom() <= px(320.)
             );
             // Compact setup reflow must not replace current input entities or
             // the actual admitted user inputs. Traverse the actual input

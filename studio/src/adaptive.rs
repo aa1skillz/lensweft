@@ -554,7 +554,7 @@ impl Studio {
                     .rounded(px(metrics::CARD_RADIUS))
             })
             // A docked panel stretches with its row. A percentage height cannot
-            // resolve above the Run dock and would end at the panel's content.
+            // resolve above the run view and would end at the panel's content.
             .when(solved.mode == Mode::Overlay, |d| {
                 d.absolute()
                     .overflow_hidden()
@@ -585,8 +585,6 @@ pub(super) struct Shell {
     pub centred: bool,
     /// Room for the state of the file on the narrowest bar.
     pub state: shell_bar::StateRoom,
-    /// Room for the run status in words beside every named command.
-    pub wide_status: bool,
     pub font: f32,
     pub line: f32,
     pub caption: f32,
@@ -727,7 +725,6 @@ impl Studio {
             centred: w as f32 >= widths.centre.max(widths.full),
             search: shell_bar::has_search(w as f32 - bar_end, self.workbench.focus),
             state: shell_bar::state_room(w as f32 - bar_end, captions),
-            wide_status: w as f32 >= widths.full + 180.,
             font,
             line,
             caption,

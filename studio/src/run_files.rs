@@ -339,10 +339,6 @@ impl Files {
         self.rows.is_empty()
     }
 
-    pub(in crate::studio) fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     /// Whether choosing a file here also gives this Input its value.
     pub(in crate::studio) fn covers(&self, input: &Id) -> bool {
         self.rows
@@ -572,9 +568,7 @@ impl Studio {
         if ready && held {
             if let Some((row, focus)) = next {
                 // In a short window the next row can be below the fold.
-                panel
-                    .setup_scroll
-                    .scroll_to_item(panel.inputs.len() + 1 + row);
+                panel.setup_scroll.scroll_to_item(panel.inputs.len() + row);
                 w.focus(&focus, c);
             } else {
                 // An Input field that comes first may still need its value.
@@ -613,7 +607,6 @@ impl Studio {
             .aria_label(title)
             .aria_description(note)
             .flex_none()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(run_rows::note(theme, note))
     }
 
@@ -756,21 +749,23 @@ impl Studio {
                 Role::Status,
             ),
         };
+        let ready = match &row.choice {
+            Choice::Ready(chosen) => Some(chosen.path.as_str()),
+            _ => None,
+        };
+        // After another choice the file of the workflow can come back.
+        let offers = row.literal().is_some() && ready != row.literal();
+        let ready = ready.is_some();
         let control = |focus: &FocusHandle, name: &'static str, text: &'static str| {
-            let click = focus.clone();
-            let key = focus.clone();
-            button(theme, (ElementId::from(focus), name))
+            let painted = focus.clone();
+            let button = button(theme, (ElementId::from(focus), name))
                 .debug_selector(move || format!("{name}-{index}"))
                 .track_focus(focus)
-                .key_context("ActivateChoice")
                 .aria_label(format!("{text} · {} · {steps}", row.caption))
                 .px_2()
                 .border_color(rgb(theme.control_outline))
-                .child(text)
-                .on_action(
-                    c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_file(&key, w, c)),
-                )
-                .on_click(c.listener(move |s, _, w, c| s.choose_run_file(&click, w, c)))
+                .child(text);
+            questions::pressed(button, c, move |s, w, c| s.choose_run_file(&painted, w, c))
         };
         div()
             .id(("run-file", index))
@@ -820,7 +815,7 @@ impl Studio {
                             .child(state),
                     ),
             )
-            .when(row.literal().is_some(), |line| {
+            .when(offers, |line| {
                 line.child(control(
                     &row.confirm,
                     "run-file-confirm",
@@ -838,7 +833,13 @@ impl Studio {
                     &row.browse,
                     "run-file-browse",
                     l.label(if row.want.folder {
-                        Msg::Source("Choose folder…", "Chọn thư mục…")
+                        if ready {
+                            Msg::Source("Choose another folder…", "Chọn thư mục khác…")
+                        } else {
+                            Msg::Source("Choose folder…", "Chọn thư mục…")
+                        }
+                    } else if ready {
+                        Msg::Source("Choose another file…", "Chọn tệp khác…")
                     } else {
                         Msg::Source("Choose file…", "Chọn tệp…")
                     }),

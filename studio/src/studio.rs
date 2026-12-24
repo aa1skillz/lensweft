@@ -551,6 +551,8 @@ pub struct Studio {
     results_open: bool,
     in_memory_generation: u64,
     run_list: Option<run_list::RunList>,
+    /// What the user answered before the last run, by the id of the question.
+    last_answers: HashMap<Id, (lensweft_editor::Scalar, String)>,
     own_runs: run_list::OwnRuns,
     /// When the user left a run that gave no report.
     run_left: Option<std::time::Instant>,
@@ -979,6 +981,7 @@ impl Studio {
             results_open: false,
             in_memory_generation: 0,
             run_list: None,
+            last_answers: HashMap::new(),
             own_runs: Default::default(),
             run_left: None,
             run_log: None,
@@ -1420,6 +1423,7 @@ impl Studio {
         self.results = None;
         self.results_open = false;
         self.run_list = None;
+        self.last_answers.clear();
         self.own_runs = Default::default();
         self.typed_condition_editor = None;
         self.binding_lens = None;
@@ -2442,8 +2446,8 @@ impl Studio {
             )
     }
 
-    /// The same body with `reserve` DIP kept free below the Canvas only, so a
-    /// Run dock can sit in the centre column while both panels keep full height.
+    /// The same body with `reserve` DIP kept free below the Canvas only, so what
+    /// lies there keeps to the centre column and both panels keep full height.
     fn editor_body_above(
         &self,
         shell: &Shell,
@@ -5228,9 +5232,8 @@ impl Studio {
 
     /// The one screen that is open.
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.reconcile_in_memory_dock_focus(window, cx);
         if let Some(panel) = &self.in_memory {
-            // The dock view has its own frame, without the notices.
+            // The run has its own frame, without the notices.
             self.recheck_height.set(0.);
             return self.in_memory_view(panel, window, cx);
         }

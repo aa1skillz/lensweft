@@ -33,13 +33,13 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `run_rows::heading` / `note` | `run_rows.rs` | Steps, Inputs, Outputs, Locals, Trace, Attempts | title plus quiet note |
 | `run_rows::row` | `run_rows.rs` | values, trace, attempts | full fact in the accessible name |
 | `run_rows::ValueRow` | `run_rows.rs` | sent inputs, outputs | name, type, value, size, state on one line |
-| `run_rows::strip_tab` | `run_rows.rs` | Properties / Variables, Run dock tools | one text tab of a header strip; the caller adds role, name, focus and keys |
-| `run_rows::tab_mark` | `run_rows.rs` | Library, Designer and Run dock tabs | 2 DIP accent line; the tab must be `relative` |
+| `run_rows::strip_tab` | `run_rows.rs` | Properties / Variables | one text tab of a header strip; the caller adds role, name, focus and keys |
+| `run_rows::tab_mark` | `run_rows.rs` | Library and Designer tabs | 2 DIP accent line; the tab must be `relative` |
 | `run_rows::badge`, `disc` | `run_rows.rs` | rows, Run head | glyph differs per outcome, never colour alone |
 | `file_form::field_anatomy` | `file_form/` | Properties, Edit all fields | label, requirement and type from the SDK descriptor |
 | `Studio::changed_heading` | `file_form/saved_values.rs` | Edit all fields | "Changed" in words beside a reset for that one field; staged state only |
 | `flowchart_node_output::caption` | `flowchart_node_output.rs` | flow cards | `source → destination`, names only |
-| `ExecutionStatus` (`label`, `detail`, `icon`, `tone`) | `in_memory_run.rs` | bar chip, dock head, compact line | the only source of run state text |
+| `ExecutionStatus` (`label`, `detail`, `icon`, `tone`) | `in_memory_run.rs` | run view, Results | the only source of run state text |
 | `panel_header` | `studio.rs` | Library, Properties | one row; takes any element as the title, so tabs can name the panel |
 | `shell_bar`, `notice_view` | `shell_bar.rs` | workbench, run view | the one bar with its narrow levels; the latest notice over the canvas |
 | `shared_field_edit` | `file_form/` | Edit across steps | one typed field for several selected steps, one undo |
@@ -49,8 +49,8 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `library/families.rs` | `library/` | Actions panel | filter menu and folding; view state, never part of the workflow |
 | `library_key_stops` | `library.rs` | every Library key route | rows plus folded or focused headings, with their scroll slots |
 | `right_panel_tabs`, `variables_tab` | `variables_tab.rs` | right panel | rows open the Variables manager; any other selection returns to Properties |
-| `run_dock_tools.rs` | `in_memory_run.rs` | Run dock from 700 DIP high | Run, Problems, Data Lens; reads the draft and report, edits nothing |
-| `editor_body_above` | `studio.rs` | Run dock host | reserves the dock below the Canvas |
+| `run_questions.rs` | `in_memory_run.rs` | before a run | one dialog, one question for each value and each file; the answers of the last run stay in memory only |
+| `editor_body_above` | `studio.rs` | run view, questions, Results sheet | reserves room below the Canvas |
 
 GPUI Kit is mounted through `ui/mod.rs` (`init_studio_kit`), HeroGPUI supplies `Chip` and search input.
 Check both before writing a control. Extract a piece only when a second real consumer exists.
@@ -65,8 +65,8 @@ Check both before writing a control. Extract a piece only when a second real con
   `button_base`, not `button`.
 - `on_next_frame` runs before that frame paints, so `FocusHandle::is_rendered` is still false there.
   Verify the painted control in the handler itself, then act.
-- The Run dock is painted above the read-only scrim. Anything that must stay usable during a run belongs
-  in the dock or the one bar, not in the panels.
+- The questions and the run view are painted above the read-only scrim. Anything that must stay usable
+  during a run belongs there or in the one bar, not in the panels.
 - A Text input may read an earlier step's Output. `validate_reference` alone rejects that; the editor
   admits it (`prior_text.rs`). Use `binding_lens_query::readable_reference` when showing accepted uses.
 - Canvas keys such as Delete act on the selected step from anywhere in Studio. A new focusable surface

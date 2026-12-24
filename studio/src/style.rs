@@ -14,7 +14,7 @@ pub mod metrics {
     pub const CONTROL_RADIUS: f32 = 8.;
     pub const GLYPH: f32 = 16.;
     pub const RAIL_GLYPH: f32 = 20.;
-    /// Cards, and the sheets that lie on the ground: panels, Canvas, Run dock.
+    /// Cards, and the sheets that lie on the ground: panels, Canvas, Results.
     pub const CARD_RADIUS: f32 = 10.;
     /// What floats above the sheets: dialogs, menus, popups.
     pub const DIALOG_RADIUS: f32 = 12.;

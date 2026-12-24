@@ -119,7 +119,9 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
         test.run_until_parked();
         test.simulate_keystrokes("ctrl-f5");
         test.run_until_parked();
-        for invalid in ["maybe", "9223372036854775808", "2026-02-29"] {
+        // Yes and No are two buttons: neither is chosen yet.
+        test.simulate_keystrokes("tab tab");
+        for invalid in ["9223372036854775808", "2026-02-29"] {
             test.simulate_input(invalid);
             test.simulate_keystrokes("tab");
         }
@@ -138,13 +140,16 @@ fn typed_run_repairs_fields_and_scrolls_structured_outputs(app: &mut TestAppCont
         }
         test.update(|w, c| {
             let panel = studio.read(c).in_memory.as_ref().unwrap();
-            assert!(panel.active.is_none() && panel.inputs[0].field.focus_handle(c).is_focused(w));
+            assert!(panel.active.is_none() && panel.inputs[0].first_focus(c).is_focused(w));
         });
-        for value in [if flag { "true" } else { "false" }, "40", "2024-02-05"] {
+        test.simulate_keystrokes(if flag { "space tab tab" } else { "tab space tab" });
+        for value in ["40", "2024-02-05"] {
             test.simulate_keystrokes("ctrl-a");
             test.simulate_input(value);
             test.simulate_keystrokes("tab");
         }
+        // Past Today and the calendar.
+        test.simulate_keystrokes("tab tab");
         test.simulate_input(&format!("{}last_item", "Đơn|".repeat(48)));
         test.run_until_parked();
         assert!(test.debug_bounds("runtime-v1-error-day").is_none());

@@ -262,8 +262,8 @@ fn a_run_visit_keeps_its_frame_and_the_choices_return_after_it(app: &mut TestApp
                 assert!(s.in_memory.is_some());
             });
             frame(cx);
-            let bounds = ["designer-scroll", "runtime-v1-run-dock"]
-                .map(|part| cx.debug_bounds(part).unwrap());
+            let bounds =
+                ["designer-scroll", "runtime-v1-dialog"].map(|part| cx.debug_bounds(part).unwrap());
             let bar = cx.debug_bounds("disk-conflict").is_some();
             studio.update_in(cx, |s, w, c| {
                 s.in_memory = None;

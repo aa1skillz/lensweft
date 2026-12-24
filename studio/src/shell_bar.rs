@@ -725,7 +725,6 @@ impl Studio {
         let run = button_base(theme, paint)
             .debug_selector(|| "runtime-v1-run".into())
             .track_focus(&self.runtime_run_trigger)
-            .key_context("ActivateChoice")
             .h(px(shell.control()))
             .aria_label(label)
             .aria_keyshortcuts("Control+F5")
@@ -758,15 +757,12 @@ impl Studio {
             },
             cx,
         );
-        if self.bar_run_ready() {
-            return run
-                .on_click(cx.listener(|s, _, w, c| s.run_from_bar(w, c)))
-                .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.run_from_bar(w, c)));
-        }
         let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) else {
             return run
                 .tab_stop(false)
                 .cursor_default()
+                // The keyboard stays where it is.
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .when(self.in_memory.is_some(), |run| run.opacity(0.55));
         };
         let click = pin.clone();
@@ -781,9 +777,16 @@ impl Studio {
                 s.run_in_memory(Some(&click), w, c);
             }
         }))
-        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-            if !s.stop_was_just_here(c) {
-                s.run_in_memory(Some(&pin), w, c);
+        .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
+            let key = &e.keystroke;
+            if key.modifiers == gpui::Modifiers::default() && matches!(&*key.key, "enter" | "space")
+            {
+                w.prevent_default();
+                c.stop_propagation();
+                // A key held from the dialog that has just closed asks nothing.
+                if !e.is_held && !s.stop_was_just_here(c) {
+                    s.run_in_memory(Some(&pin), w, c);
+                }
             }
         }))
     }
@@ -935,7 +938,6 @@ impl Studio {
             .when(running, |tools| {
                 tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
             });
-        let chip = self.toolbar_runtime_chip(shell.wide_status, shell.control(), theme, cx);
         let stop = self.toolbar_stop_control(shell.control(), theme, cx);
         div()
             .id("studio-document-titlebar")
@@ -994,7 +996,6 @@ impl Studio {
                                 right.child(self.bar_exit_focus(shell, theme, cx))
                             })
                             .child(tools)
-                            .children(chip.map(|(element, _, _)| element))
                             // One slot: Run, or Stop while a run is going on.
                             .when(
                                 self.document.editable().is_some() && stop.is_none(),

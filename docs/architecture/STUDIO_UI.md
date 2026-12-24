@@ -44,7 +44,7 @@ Text on the canvas follows zoom but never falls below 11.
 
 **Space and density.** Compact controls start at 32 DIP and comfortable controls at 36. Allow 5 DIP from a field to its label or supporting line, 14 between groups, 12 at sheet edges and 16 to 24 inside dialogs. Keep hit targets at least 24 DIP.
 
-**Shape.** Use `CONTROL_RADIUS` 8 for controls, `CARD_RADIUS` 10 for cards and for the sheets that lie on the ground (panels, canvas, Run dock), and `DIALOG_RADIUS` 12 for what floats. A docked sheet has no shadow. Use light shadows for selected rows and cards, and stronger shadows for floating layers.
+**Shape.** Use `CONTROL_RADIUS` 8 for controls, `CARD_RADIUS` 10 for cards and for the sheets that lie on the ground (panels, canvas, Results), and `DIALOG_RADIUS` 12 for what floats. A docked sheet has no shadow. Use light shadows for selected rows and cards, and stronger shadows for floating layers.
 
 **Parts.** Build screens with `crate::parts::Parts` and a density; [the table below](#building-a-screen-from-the-parts) says which part to use. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
 

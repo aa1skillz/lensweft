@@ -13,7 +13,7 @@ pub(super) enum TabPlace {
     Steps = 1,
     /// The panel to the right of the canvas.
     Beside,
-    /// The Run dock and the messages under the canvas.
+    /// The view of a run and the messages under the canvas.
     Below,
 }
 
