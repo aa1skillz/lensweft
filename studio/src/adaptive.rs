@@ -115,6 +115,26 @@ impl Studio {
         }
     }
 
+    /// A narrow bar drops commands. Keys must keep working when the focused one
+    /// goes away, so focus moves to the workspace.
+    pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let bar = [
+            &self.search_trigger,
+            &self.test_trigger,
+            &self.focus_trigger,
+        ];
+        if window
+            .focused(cx)
+            .is_none_or(|focused| bar.contains(&&focused))
+            && self.picker.is_none()
+            && self.palette.is_none()
+            && self.settings.is_none()
+            && self.menu.is_none()
+        {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     pub(super) fn viewport_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (w, h) = viewport(window);
         let dimensions_changed = (w, h) != (self.last_width, self.last_height);
@@ -1290,7 +1310,7 @@ mod tests {
             let mut whole = [None; 2];
             let (mut shortest, mut dropped) = (f32::MAX, false);
             // An open run pane at 640x430 leaves about 110 DIP for the strips.
-            for height in [430., 300., 250., 230., 215., 200., 180., 160.] {
+            for height in [430., 300., 250., 200., 180., 160., 140., 120., 100.] {
                 test.simulate_resize(size(px(640.), px(height)));
                 draw_condition_designer(test);
                 for (at, (strip, label)) in [
@@ -1533,10 +1553,8 @@ mod tests {
             test.simulate_keystrokes("escape");
             draw_condition_designer(test);
 
-            let undo = test
-                .debug_bounds(palette::Command::Undo.id())
-                .expect("existing native Undo");
-            test.simulate_click(undo.center(), Default::default());
+            // The narrowest bar leaves Undo to its key and Search.
+            test.simulate_keystrokes("ctrl-z");
             draw_condition_designer(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -1850,7 +1868,7 @@ mod tests {
                         s.locale = locale;
                         let regular = s.measure_shell(w, 1., "Read-only");
                         let large = s.measure_shell(w, 2.25, "Read-only");
-                        assert!(large.layout.chrome.toolbar > regular.layout.chrome.toolbar);
+                        assert!(large.layout.chrome.tabs > regular.layout.chrome.tabs);
                         if width == 640 {
                             assert_ne!(regular.layout.toolbar, "full");
                             assert!(large.menu_width < (width - large.layout.rail) as f32);
@@ -1917,13 +1935,13 @@ mod tests {
                     s.measure_shell(w, c.text_scale_factor(), "").layout.toolbar,
                     "full"
                 );
-                assert!(s.focus_trigger.is_rendered(w) && s.view_trigger.is_rendered(w));
-                let focus = s.focus_trigger.clone();
+                assert!(!s.focus_trigger.is_rendered(w) && s.view_trigger.is_rendered(w));
+                let focus = s.view_trigger.clone();
                 let pinned = (Rc::clone(&s.document_session), snapshot(s));
                 w.focus(&focus, c);
                 pinned
             });
-            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes("ctrl-alt-f");
             draw(cx);
             if compact {
                 cx.simulate_resize(size(px(352.), px(320.)));
@@ -1952,8 +1970,8 @@ mod tests {
                     !compact
                 );
                 assert!(
-                    s.focus_trigger.is_rendered(w) && s.focus_trigger.is_focused(w),
-                    "R4 Focus restores its same title-bar control at both sizes"
+                    !s.focus_trigger.is_rendered(w) && s.view_trigger.is_focused(w),
+                    "Leaving Focus returns to the control it was entered from"
                 );
                 assert!(Rc::ptr_eq(&s.document_session, &session));
                 assert_eq!(snapshot(s), before);
@@ -2022,14 +2040,14 @@ mod tests {
     fn adaptive_drag_undock_and_backdrop(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         let pos = |x| point(px(x), px(200.));
-        cx.simulate_mouse_down(pos(324.), MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(pos(364.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_down(pos(266.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(pos(306.), MouseButton::Left, Default::default());
         assert_eq!(
             studio.read_with(cx, |s, _| s.workbench.drag.unwrap().live),
             288
         );
         resize(cx, 900);
-        cx.simulate_mouse_up(pos(364.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(pos(306.), MouseButton::Left, Default::default());
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 assert_eq!(s.workbench, State::default());

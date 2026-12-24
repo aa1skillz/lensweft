@@ -818,6 +818,7 @@ impl Studio {
             .detach();
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
             .detach();
+        cx.on_focus_lost(window, Self::keep_keys_alive).detach();
         // Initial activation is not a return from another application. Only
         // probe after a real loss of focus, once per inactive interval.
         let returning = Cell::new(false);

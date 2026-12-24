@@ -50,7 +50,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let state = s.workbench.clone();
         let layout = s.measure_shell(w, c.text_scale_factor(), "").layout;
         assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
-        assert_eq!(layout.panel(Side::Left).size, 202);
+        assert_eq!(layout.panel(Side::Left).size, 232);
         assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
         assert_eq!(layout.panel(Side::Right).size, 440);
         assert_eq!(layout.canvas.w, 360);
@@ -103,7 +103,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         assert_eq!(closed.panel(Side::Right), layout.panel(Side::Right));
         // R4 keeps a 32 DIP named edge strip where the closed panel was.
         assert_eq!(closed.side_strip_width(Side::Left), 32);
-        assert_eq!(closed.canvas.w, 562 - 32);
+        assert_eq!(closed.canvas.w, 616 - 32);
         assert!(s.scroll.bounds().size.width > shrunken_aperture);
         assert!(s.library_trigger.is_focused(w));
     });

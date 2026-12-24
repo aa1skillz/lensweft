@@ -736,7 +736,10 @@ fn whole_workflow_fit_can_return_to_the_exact_pre_fit_panned_view(cx: &mut TestA
         });
 
         if locale == Locale::Vi {
-            assert!(test.debug_bounds("view.return-from-local-fit").is_none());
+            // Without the rail even this window has room for the button. The
+            // command must work beside it.
+            let back = test.debug_bounds("view.return-from-local-fit").unwrap();
+            assert!(back.left() >= px(0.) && back.right() <= px(width));
             test.simulate_keystrokes("ctrl-k");
             test.simulate_input("Về góc nhìn trước");
             draw(test);
@@ -948,16 +951,16 @@ fn mount_far_horizontal_camera(
     (studio, test)
 }
 
-fn enter_focus_from_the_actual_toolbar(studio: &Entity<Studio>, test: &mut VisualTestContext) {
+fn enter_focus_from_the_actual_bar(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     test.update(|w, c| {
-        let handle = studio.read(c).focus_trigger.clone();
+        let handle = studio.read(c).view_trigger.clone();
         assert!(
             handle.is_rendered(w),
-            "SETUP: actual Focus trigger is mounted"
+            "SETUP: actual Panels and settings trigger is mounted"
         );
         w.focus(&handle, c);
     });
-    test.simulate_keystrokes("enter");
+    test.simulate_keystrokes("ctrl-alt-f");
     draw(test);
     test.update(|w, c| {
         let s = studio.read(c);
@@ -989,7 +992,7 @@ fn focus_mode_escape_recovers_the_exact_panned_camera_after_real_aperture_clamp(
             )
         });
 
-        enter_focus_from_the_actual_toolbar(&studio, test);
+        enter_focus_from_the_actual_bar(&studio, test);
         let clamped = studio.read_with(test, |s, _| {
             let expanded = s.flow_bounds().unwrap();
             let pose = s.camera_pose();
@@ -1011,7 +1014,7 @@ fn focus_mode_escape_recovers_the_exact_panned_camera_after_real_aperture_clamp(
         test.update(|w, c| {
             let s = studio.read(c);
             let draft = s.document.editable().unwrap();
-            assert!(!s.workbench.focus && s.focus_trigger.is_focused(w));
+            assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
             assert!(s.menu.is_none() && s.palette.is_none() && w.is_window_active());
             assert_eq!(s.flow_bounds(), Some(viewport));
             assert_eq!(s.navigation.extent.get(), extent);
@@ -1044,7 +1047,7 @@ fn camera_steering_during_focus_mode_wins_when_returning_to_normal_docks(cx: &mu
             draft.editor().history_state(),
         )
     });
-    enter_focus_from_the_actual_toolbar(&studio, test);
+    enter_focus_from_the_actual_bar(&studio, test);
     test.simulate_keystrokes("ctrl-k");
     test.simulate_input("Focus camera navigation");
     draw(test);
@@ -1066,7 +1069,7 @@ fn camera_steering_during_focus_mode_wins_when_returning_to_normal_docks(cx: &mu
     test.update(|w, c| {
         let s = studio.read(c);
         let draft = s.document.editable().unwrap();
-        assert!(!s.workbench.focus && s.focus_trigger.is_focused(w));
+        assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
         assert!(s.camera_pose() == steered);
         assert_eq!(draft.selected.as_ref().unwrap().as_str(), "outer-if");
         assert_eq!(draft.portable_test_wire().unwrap(), wire);
@@ -1118,11 +1121,11 @@ fn focus_mode_distinguishes_clamped_wheel_input_from_real_camera_steering(cx: &m
         });
         let enter_focus = |test: &mut VisualTestContext| {
             test.update(|w, c| {
-                let trigger = studio.read(c).focus_trigger.clone();
+                let trigger = studio.read(c).view_trigger.clone();
                 assert!(trigger.is_rendered(w));
                 w.focus(&trigger, c);
             });
-            test.simulate_keystrokes("enter");
+            test.simulate_keystrokes("ctrl-alt-f");
             draw(test);
             studio.read_with(test, |s, _| {
                 let pose = s.camera_pose();
@@ -1160,7 +1163,7 @@ fn focus_mode_distinguishes_clamped_wheel_input_from_real_camera_steering(cx: &m
         test.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            assert!(!s.workbench.focus && s.focus_trigger.is_focused(w));
+            assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
             assert_eq!(s.flow_bounds(), Some(viewport));
             assert!(s.camera_pose() == clamped);
             assert_eq!(d.selected.as_ref().unwrap().as_str(), "outer-if");
