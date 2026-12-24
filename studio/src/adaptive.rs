@@ -113,8 +113,9 @@ impl Studio {
         }
     }
 
-    /// A narrow bar drops commands. Keys must keep working when the focused one
-    /// goes away, so focus moves to the workspace.
+    /// A narrow bar drops commands, and another step has other fields. Keys must
+    /// keep working when the focused control goes away, so focus moves to the
+    /// workspace.
     pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // What had the keyboard went away, such as the button of a file that is
         // chosen now. The form goes on with its first control.
@@ -134,10 +135,24 @@ impl Studio {
             &self.test_trigger,
             &self.focus_trigger,
         ];
-        if window
-            .focused(cx)
-            .is_none_or(|focused| bar.contains(&&focused))
-            && self.picker.is_none()
+        let gone = window.focused(cx);
+        let Some(gone) = gone.filter(|focused| !bar.contains(&focused)) else {
+            self.give_keys_to_the_workspace(window, cx);
+            return;
+        };
+        // Many commands give the keyboard to the right control themselves, and
+        // need two frames for it because that control has to be drawn first.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |studio, window, cx| {
+                if gone.is_focused(window) && !gone.is_rendered(window) {
+                    studio.give_keys_to_the_workspace(window, cx);
+                }
+            });
+        });
+    }
+
+    fn give_keys_to_the_workspace(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_none()
             && self.palette.is_none()
             && self.settings.is_none()
             && self.menu.is_none()

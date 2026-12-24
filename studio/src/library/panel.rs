@@ -262,11 +262,7 @@ impl Studio {
             // click of the pointer, which only chooses the row. A press of the
             // pointer saves an open field first, so this one does too.
             .on_a11y_action(gpui::accesskit::Action::Click, move |_, w, c| {
-                let _ = pressed.update(c, |this, cx| {
-                    if this.leave_inline(w, cx) {
-                        add(this, w, cx);
-                    }
-                });
+                let _ = pressed.update(c, |s, cx| s.add_with_open_field(entry, revision, w, cx));
             })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, w, cx| {
                 // One press or tap chooses, two add.
@@ -291,6 +287,26 @@ impl Studio {
                 }
                 cx.new(|_| DragPreview(theme, title, drag.entry))
             })
+    }
+
+    /// Save the field that is open and add the action. `revision` is the one the
+    /// list was painted for: saving the field here makes a new one, which does
+    /// not put the list out of date.
+    pub(in crate::studio) fn add_with_open_field(
+        &mut self,
+        entry: &'static Entry,
+        revision: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = |s: &Self| Some(s.document.editable()?.document().revision());
+        let current = now(self) == Some(revision);
+        if self.leave_inline(window, cx) {
+            let saved = now(self).filter(|_| current).unwrap_or(revision);
+            self.library_aim = None;
+            self.library_selected = None;
+            self.add_library_entry(entry, saved, window, cx);
+        }
     }
 
     /// An action that can only be looked at, and why.

@@ -88,6 +88,20 @@ fn stray_point(compare: CellCompare, typed: &str) -> bool {
         && ExactNumber::parse(format, typed).is_none()
 }
 
+/// The words in a value field are missing, or no number or day as the column
+/// writes it.
+fn wrong_words(compare: CellCompare, typed: String) -> bool {
+    if stray_point(compare, &typed) {
+        return true;
+    }
+    let plain = plain_value(compare, typed);
+    match compare {
+        CellCompare::Text { .. } => plain.is_empty(),
+        CellCompare::Number(_) => ExactNumber::parse(NumberFormat::PLAIN, &plain).is_none(),
+        CellCompare::Date(_) => lensweft_editor::Date::from_wire(&plain).is_none(),
+    }
+}
+
 /// What the user typed, in the plain form that a rule is saved with. A number or
 /// a day can be typed as the column writes it.
 fn plain_value(compare: CellCompare, text: String) -> String {
@@ -472,14 +486,9 @@ impl RuleRow {
 
     /// The first value that is missing or no such number or day.
     pub(super) fn wrong_value(&self, cx: &App) -> Option<FocusHandle> {
-        let wrong = |value: &&ValueField| match self.typed(value, cx) {
+        let wrong = |value: &&ValueField| match value.value(cx) {
             RuleValue::Variable(_) => false,
-            RuleValue::Literal(text) if stray_point(self.compare, &text) => true,
-            RuleValue::Literal(text) => match self.compare {
-                CellCompare::Text { .. } => text.is_empty(),
-                CellCompare::Number(_) => ExactNumber::parse(NumberFormat::PLAIN, &text).is_none(),
-                CellCompare::Date(_) => lensweft_editor::Date::from_wire(&text).is_none(),
-            },
+            RuleValue::Literal(typed) => wrong_words(self.compare, typed),
         };
         let found = self.values.iter().find(wrong).or(self.values.first());
         found?.stops(cx).next()

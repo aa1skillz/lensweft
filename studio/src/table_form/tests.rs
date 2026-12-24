@@ -226,6 +226,34 @@ fn apply_says_what_is_missing_and_goes_there(cx: &mut TestAppContext) {
     assert_eq!(rules[0].values, [RuleValue::Literal("1234.5".into())]);
 }
 
+/// "10,5" is right where the column writes a comma, so the keyboard goes to the
+/// second number, which is missing or wrong.
+#[gpui::test]
+fn the_keyboard_goes_to_the_number_that_is_wrong(cx: &mut TestAppContext) {
+    let (studio, cx) = fixture(cx, Locale::En);
+    open(cx);
+    choose(&studio, cx, part(0, Part::Column), 0);
+    choose(&studio, cx, part(0, Part::Reading), 4);
+    let compare = form(&studio, cx, |form, _| {
+        form.filter().unwrap().rules[0].compare
+    });
+    let between = rules::operators(compare, RuleOperator::Is);
+    let between = between.iter().position(|one| *one == RuleOperator::Between);
+    choose(&studio, cx, part(0, Part::Operator), between.unwrap());
+    write(&studio, cx, 0, 0, "10,5");
+    for second in ["", "20.5"] {
+        write(&studio, cx, 0, 1, second);
+        click(cx, APPLY);
+        assert_eq!(problem(&studio, cx).unwrap().0, Some(0));
+        let inputs = form(&studio, cx, |form, c| {
+            let values = form.filter().unwrap().rules[0].values.iter();
+            let inputs = values.map(|value| value.input.focus_handle(c));
+            inputs.collect::<Vec<_>>()
+        });
+        cx.update(|w, _| assert!(inputs[1].is_focused(w), "{second:?}"));
+    }
+}
+
 #[gpui::test]
 fn a_question_has_as_many_values_as_it_needs_and_keeps_what_was_typed(cx: &mut TestAppContext) {
     let (studio, cx) = fixture(cx, Locale::En);

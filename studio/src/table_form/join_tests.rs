@@ -449,3 +449,30 @@ fn another_pair_leaves_out_the_column_with_a_name_that_is_taken(app: &mut TestAp
     assert_eq!(presses::apply(&studio, cx), None);
     assert_eq!(saved(&studio, cx).pairs.len(), 1);
 }
+
+/// Apply gives the keyboard back to a field of the step before, which is not
+/// drawn any more. The next key works all the same.
+#[gpui::test]
+fn the_keyboard_works_after_apply(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
+    let field = studio.read_with(cx, |s, _| s.file_focus[0].clone());
+    cx.update(|w, c| {
+        w.activate_window();
+        w.focus(&field, c);
+    });
+    settle(cx);
+    cx.update(|w, _| assert!(field.is_rendered(w)));
+    open_join(cx);
+    wait(cx);
+    choose(&studio, cx, pair(0, PairPart::Column(0)), 0);
+    assert_eq!(presses::apply(&studio, cx), None);
+    settle(cx);
+    cx.update(|w, c| {
+        assert!(!field.is_rendered(w), "the new step has other fields");
+        assert!(w.focused(c).is_some_and(|focused| focused.is_rendered(w)));
+    });
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+    picker(cx);
+    assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+}

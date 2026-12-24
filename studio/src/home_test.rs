@@ -684,7 +684,7 @@ fn home_waits_until_data_is_closed(app: &mut TestAppContext) {
     settle(cx);
     assert!(!at_home(&studio, cx));
     studio.read_with(cx, |s, _| assert!(s.variables.is_some()));
-    keys(cx, "alt-i");
+    keys(cx, "escape");
     studio.update_in(cx, |s, w, c| s.open_home(w, c));
     settle(cx);
     assert!(at_home(&studio, cx));
