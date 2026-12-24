@@ -375,7 +375,7 @@ fn a_docked_data_lens_lies_below_the_one_bar(app: &mut TestAppContext) {
         assert_eq!(bar.size.width, px(width), "{at}");
         let lens = bounds(cx, "binding-lens-side-dock");
         let workbench = bounds(cx, "binding-lens-authored-workbench");
-        let canvas = bounds(cx, "designer-canvas-header");
+        let canvas = bounds(cx, "designer-scroll");
         assert_eq!((lens.top(), workbench.top()), (bar.bottom(), bar.bottom()));
         assert_eq!((lens.right(), lens.bottom()), (px(width), px(height)));
         assert_eq!(workbench.right(), lens.left(), "{at}");
