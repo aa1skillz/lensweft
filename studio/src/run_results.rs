@@ -1393,6 +1393,16 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "A calculation in this step would divide by zero. Give the value another number, or let the step leave such cells empty.",
             "Một phép tính trong bước này sẽ chia cho 0. Hãy đổi giá trị đó, hoặc cho bước để trống các ô như vậy.",
         ),
+        Failure::NoRow => label(
+            locale,
+            "No row of the table fits the rules of this step. Check the value it looks for, or let the step give another text when there is no such row.",
+            "Không có dòng nào của bảng khớp quy tắc của bước này. Hãy kiểm tra giá trị cần tìm, hoặc cho bước trả về một văn bản khác khi không có dòng nào.",
+        ),
+        Failure::SeveralRows => label(
+            locale,
+            "More than one row of the table fits the rules of this step. Add a rule, or let the step take the first row.",
+            "Có nhiều hơn một dòng của bảng khớp quy tắc của bước này. Hãy thêm quy tắc, hoặc cho bước lấy dòng đầu tiên.",
+        ),
         Failure::UnfitValue => label(
             locale,
             "A rule of this If reads a value as a number or a date, and it is none. Correct the value or change how the rule reads it. If only an empty value is the reason, let an earlier rule catch it: \"is not empty\" where all rules must be true, \"is empty\" where any is enough.",
@@ -1603,6 +1613,11 @@ fn native_report_details(
             locale,
             "The waits in this workflow add up to 24 hours or more, and one run lasts at most 24 hours. Shorten or remove a Wait step.",
             "Các bước Chờ trong quy trình cộng lại từ 24 giờ trở lên, mà một lượt chạy kéo dài tối đa 24 giờ. Hãy rút ngắn hoặc xoá một bước Chờ.",
+        )),
+        NativeTerminal::Rejected(Failure::NoDate) => Some(label(
+            locale,
+            "Studio could not find out today's date here. Check the date, time and time zone in the settings of Windows, then run again.",
+            "Studio không xác định được ngày hôm nay trên máy này. Hãy kiểm tra ngày giờ và múi giờ trong cài đặt Windows rồi chạy lại.",
         )),
         NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
             locale,

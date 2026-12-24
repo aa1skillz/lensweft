@@ -367,12 +367,14 @@ fn project_node(
                         let allow_json = (action == "data.extract_json"
                             && matches!(version, 1 | 2)
                             && key == "value")
-                            || (request_input_v2 && key == "schema");
+                            || (request_input_v2 && key == "schema")
+                            || crate::recipe::find(action, version)
+                                .is_some_and(|recipe| recipe.composed().any(|one| one == key));
                         let allow_integer = (action, version, key.as_str())
                             == ("date.add", 1, "amount")
-                            || crate::text_index::Operation::resolve(action, version).is_some_and(
-                                |op| op.input_type(key) == Some(crate::Scalar::Integer),
-                            )
+                            || crate::recipe::find(action, version).is_some_and(|recipe| {
+                                recipe.input_type(key) == Some(crate::Scalar::Integer)
+                            })
                             || crate::scalar_ops::ScalarOperation::from_identity(action, version)
                                 .is_some_and(|operation| operation.integer_input(key))
                             || crate::list_text::ListTextOperation::from_identity(action, version)

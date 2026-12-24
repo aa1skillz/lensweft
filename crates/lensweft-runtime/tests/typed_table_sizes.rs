@@ -100,6 +100,7 @@ fn measure(csv: &[u8], step: Json, stop_after: Option<Duration>) -> Measured {
             Host {
                 columns: &[],
                 files: &files,
+                ..Host::default()
             },
             &deliver,
         )

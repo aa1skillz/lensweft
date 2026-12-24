@@ -189,6 +189,7 @@ impl Run<'_> {
             Host {
                 columns: self.columns,
                 files: self.files,
+                ..Host::default()
             },
             deliver,
         )

@@ -382,6 +382,70 @@ fn copied_columns_are_made_from_the_variable_of_a_copied_if() {
     undo_and_redo(&mut d, &before);
 }
 
+/// Text format of version 2 with a variable next to a typed text that is the
+/// name of that variable.
+fn letter(node: &str, word: &str, destination: &str) -> Value {
+    json!({
+        "kind": "action", "id": node, "action": "text.format", "version": 2,
+        "inputs": {"pieces": literal("JSON", json!({"pieces": [
+            {"kind": "typed", "text": "word"},
+            {"kind": "text", "id": word},
+            {"kind": "number", "id": "limit"}]}))},
+        "outputs": {"text": destination}
+    })
+}
+
+/// Lookup of version 2 with a variable next to a typed text that is the name of
+/// that variable.
+fn lookup(node: &str, word: &str, destination: &str) -> Value {
+    let column = json!({"table_id": "rows", "provider_id": "p", "schema_id": "s",
+        "schema_revision": "r", "column_id": "c"});
+    let rule = |value: Value| {
+        json!({"column": column, "compare": {"kind": "text", "ignore_case": false},
+            "op": "eq", "values": [value]})
+    };
+    json!({
+        "kind": "action", "id": node, "action": "data.lookup", "version": 2,
+        "inputs": {"table": table("rows"), "options": literal("JSON", json!({
+            "match": "any", "result": column, "no_row": {"kind": "refuse"}, "several": "first",
+            "rules": [rule(json!({"kind": "variable", "id": word})),
+                rule(json!({"kind": "literal", "value": "word"}))]}))},
+        "outputs": {"value": destination}
+    })
+}
+
+#[test]
+fn a_copied_text_or_lookup_is_made_from_the_item_of_the_copy() {
+    copies_with_its_item(letter);
+    copies_with_its_item(lookup);
+}
+
+fn copies_with_its_item(step: fn(&str, &str, &str) -> Value) {
+    let mut d = open(
+        json!([split(), {"kind": "for_each", "id": "each", "items": "parts", "item": "word",
+                "body": [step("keep", "word", "clean")]}]),
+        true,
+    );
+    let before = wire(&d);
+    let variables = d.editor().document().variables();
+    let item = variables.iter().find(|var| var.id == id("word")).unwrap();
+    let item = Variable {
+        id: id("word_2"),
+        name: "word 2".into(),
+        ..item.clone()
+    };
+    d.dispatch(Command::DuplicateForEach {
+        slot: slot(&d, Some("each"), None),
+        node_id: id("each"),
+        nodes: vec![(id("each"), id("each_2")), (id("keep"), id("keep_2"))],
+        items: vec![(id("word"), item)],
+    })
+    .unwrap();
+    let copy = &wire(&d)["body"][2]["body"][0];
+    assert_eq!(copy, &step("keep_2", "word_2", "clean"));
+    undo_and_redo(&mut d, &before);
+}
+
 #[test]
 fn a_copy_that_no_longer_fits_its_settings_is_refused() {
     let flow = |length: usize| {

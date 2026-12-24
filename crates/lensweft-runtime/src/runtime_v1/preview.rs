@@ -1,8 +1,8 @@
 //! The result of one step while its form is open. What the steps before it gave
 //! is kept, so a changed form runs only that step again.
 use super::{
-    execute, rounds, Branch, Budget, Columns, Failure, FileHost, Id, Node, Operation, Scalar, Step,
-    Trace, Value, WorkflowDocument,
+    execute, rounds, Branch, Budget, Date, Failure, FileHost, Host, Id, Node, Operation, Scalar,
+    Step, Trace, Value, WorkflowDocument,
 };
 use lensweft_editor::workflow::column_identity::ColumnRef;
 use std::{collections::HashMap, time::Duration};
@@ -173,6 +173,7 @@ pub(super) struct MadeFrom {
     before: Vec<Node>,
     inputs: HashMap<Id, (Scalar, String)>,
     columns: Vec<(ColumnRef, String)>,
+    today: Option<Date>,
 }
 
 impl MadeFrom {
@@ -182,7 +183,7 @@ impl MadeFrom {
         step: &Id,
         selection: u64,
         inputs: &HashMap<Id, Value>,
-        columns: &Columns,
+        host: &Host<'_>,
     ) -> Self {
         let mut before = cut.body().to_vec();
         remove_last(&mut before, step);
@@ -194,7 +195,8 @@ impl MadeFrom {
             inputs: inputs
                 .map(|(id, value)| (id.clone(), (value.kind(), spelled(value))))
                 .collect(),
-            columns: columns.to_vec(),
+            columns: host.columns.to_vec(),
+            today: host.today,
         }
     }
 
@@ -205,6 +207,7 @@ impl MadeFrom {
         self.step == now.step
             && self.selection == now.selection
             && self.before == now.before
+            && self.today == now.today
             && self
                 .inputs
                 .iter()

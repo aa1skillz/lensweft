@@ -1,4 +1,4 @@
-//! What a saved Sort, Filter, Group, Join or Map columns of version 2 does, in words. It is shown and not
+//! What a saved Sort, Filter, Group, Join, Map columns or Lookup of version 2 does, in words. It is shown and not
 //! changed here: the forms for version 2 do not exist yet.
 use super::saved;
 use crate::studio::*;
@@ -8,9 +8,9 @@ use lensweft_editor::workflow::{
     if_rules::IfRules,
     typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_typed_join},
     typed_table::{
-        Calculation, CellCompare, ColumnList, ColumnValue, EmptyKeys, MatchingRows, Operand,
-        Operator, OtherColumns, RuleMatch, RuleOperator, RuleValue, Separator, TextPart,
-        TypedGroup, TypedTableConfig, UnfitCells, UnfitResult, Work, saved_typed_table,
+        Calculation, CellCompare, ColumnList, ColumnValue, EmptyKeys, MatchingRows, NoRow, Operand,
+        Operator, OtherColumns, RuleMatch, RuleOperator, RuleValue, Separator, SeveralRows,
+        TextPart, TypedGroup, TypedTableConfig, UnfitCells, UnfitResult, Work, saved_typed_table,
     },
 };
 
@@ -398,6 +398,45 @@ fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> V
     match config {
         TypedTableConfig::Group(group) => group_lines(group, locale),
         TypedTableConfig::Columns(list) => column_lines(list, variables, locale),
+        TypedTableConfig::Lookup(lookup) => {
+            let result = column(&lookup.result);
+            let head = match (locale, lookup.rule_match) {
+                (Locale::En, RuleMatch::All) => {
+                    format!("Give {result} of the row for which all rules are true")
+                }
+                (Locale::En, RuleMatch::Any) => {
+                    format!("Give {result} of the row for which any rule is true")
+                }
+                (Locale::Vi, RuleMatch::All) => {
+                    format!("Lấy {result} của dòng mà mọi quy tắc đều đúng")
+                }
+                (Locale::Vi, RuleMatch::Any) => {
+                    format!("Lấy {result} của dòng có ít nhất một quy tắc đúng")
+                }
+            };
+            let mut lines = vec![head];
+            for (n, rule) in lookup.rules.iter().enumerate() {
+                let subject = column(&rule.column);
+                let rule = (rule.operator, &rule.values[..], rule.compare);
+                let line = rule_line(&subject, rule, variables, locale);
+                lines.push(format!("{}. {line}", n + 1));
+            }
+            lines.push(match &lookup.no_row {
+                NoRow::Refuse => say("No such row: stop", "Không có dòng nào: dừng").into(),
+                NoRow::Give(text) => {
+                    let none = say("No such row: give", "Không có dòng nào: trả về");
+                    format!("{none} \"{text}\"")
+                }
+            });
+            lines.push(match lookup.several {
+                SeveralRows::Refuse => say("Several rows: stop", "Nhiều dòng: dừng").into(),
+                SeveralRows::First => {
+                    say("Several rows: the first one", "Nhiều dòng: lấy dòng đầu").into()
+                }
+            });
+            lines.push(locale.label(WRONG_CELLS_FILTER).into());
+            lines
+        }
         TypedTableConfig::Sort(keys) => {
             let mut lines: Vec<_> = keys
                 .iter()
@@ -484,7 +523,7 @@ mod tests {
     use lensweft_editor::workflow::typed_join::JoinPair;
     use lensweft_editor::workflow::typed_table::{
         DatePattern, GroupKey, ListedColumn, NamedCalculation, NumberFormat, RowCalculation,
-        TypedCondition, TypedRule, TypedSortKey,
+        TypedCondition, TypedLookup, TypedRule, TypedSortKey,
     };
     use lensweft_editor::{Scalar, Scope};
 
@@ -644,6 +683,40 @@ mod tests {
         assert_eq!(
             join_lines(&join, Locale::Vi)[5],
             "Thêm mọi cột còn lại của bảng thứ hai."
+        );
+    }
+
+    #[test]
+    fn a_lookup_is_told_in_words() {
+        let mut lookup = TypedLookup {
+            rule_match: RuleMatch::All,
+            rules: vec![TypedRule {
+                column: column("Code"),
+                compare: CellCompare::Text { ignore_case: false },
+                operator: RuleOperator::Is,
+                values: vec![RuleValue::Literal("A1".into())],
+            }],
+            result: column("Price"),
+            no_row: NoRow::Refuse,
+            several: SeveralRows::Refuse,
+        };
+        let told = |lookup: &TypedLookup, locale| {
+            lines(&TypedTableConfig::Lookup(lookup.clone()), &[], locale)
+        };
+        let en = told(&lookup, Locale::En);
+        assert_eq!(en[0], "Give Price of the row for which all rules are true");
+        assert!(en[1].starts_with("1. Code"));
+        assert_eq!(en[2..4], ["No such row: stop", "Several rows: stop"]);
+        lookup.no_row = NoRow::Give("0".into());
+        lookup.several = SeveralRows::First;
+        let vi = told(&lookup, Locale::Vi);
+        assert_eq!(vi[0], "Lấy Price của dòng mà mọi quy tắc đều đúng");
+        assert_eq!(
+            vi[2..4],
+            [
+                "Không có dòng nào: trả về \"0\"",
+                "Nhiều dòng: lấy dòng đầu"
+            ]
         );
     }
 

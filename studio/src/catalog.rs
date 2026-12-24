@@ -254,6 +254,7 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
                         | "date.boundary"
                         | "date.parse"
                         | "date.difference"
+                        | lensweft_catalog::DATE_NOW_ID
                         | "date.compare"
                         | "date.weekday"
                         | "date.components"
@@ -342,7 +343,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 90]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 91]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -443,6 +444,11 @@ static ENTRIES: std::sync::LazyLock<[Entry; 90]> = std::sync::LazyLock::new(|| {
         form_entry("text.pad", Group::Text, true),
         form_entry("text.count", Group::Text, true),
         form_entry("date.difference", Group::Text, true),
+        pure::version(
+            lensweft_catalog::DATE_NOW_ID,
+            lensweft_catalog::DATE_TODAY_VERSION,
+            Group::Text,
+        ),
         form_entry("date.compare", Group::Text, true),
         form_entry("date.weekday", Group::Text, true),
         form_entry("date.components", Group::Text, true),
@@ -2810,6 +2816,7 @@ mod tests {
             "text.pad",
             "text.count",
             "date.difference",
+            lensweft_catalog::DATE_NOW_ID,
             "date.compare",
             "date.weekday",
             "date.components",
@@ -2864,6 +2871,7 @@ mod tests {
                 SYSTEM_WAIT_ID => SYSTEM_WAIT_MILLISECONDS_VERSION,
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
+                lensweft_catalog::DATE_NOW_ID => 2,
                 _ => 1,
             };
             assert_eq!((canonical.id, action.version), (entry.id, approved_version));
@@ -3058,6 +3066,7 @@ mod tests {
                     &[Input("duration")]
                 }
                 SYSTEM_SESSION_ID => &[Output("state")],
+                lensweft_catalog::DATE_NOW_ID => &[Output("date")],
                 SYSTEM_CHOOSE_FOLDER_ID => &[Output("folder")],
                 SYSTEM_CHOOSE_FILE_ID => &[Input("filter"), Output("file")],
                 // Other Wait, Log and Text have separate field tests.
@@ -3081,6 +3090,7 @@ mod tests {
                         | "text.pad"
                         | "text.count"
                         | "date.difference"
+                        | lensweft_catalog::DATE_NOW_ID
                         | "date.compare"
                         | "date.weekday"
                         | "date.components"

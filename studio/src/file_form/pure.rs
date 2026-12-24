@@ -270,16 +270,16 @@ impl BindingForm {
                 "Nhập con trỏ JSON hợp lệ, ví dụ /name.",
             )));
         }
-        if let Some(op) =
-            lensweft_editor::text_index::Operation::resolve(self.entry.id, self.entry.version)
-        {
-            use lensweft_editor::text_index::Argument;
+        if let Some(recipe) = lensweft_editor::recipe::find(self.entry.id, self.entry.version) {
+            use lensweft_editor::recipe::Argument;
             let argument = match value {
                 Input::Text(raw) => Argument::Text(raw),
                 Input::Integer(n) => Argument::Integer(*n),
+                Input::Boolean(value) => Argument::Boolean(*value),
+                Input::Date(date) => Argument::Date(*date),
                 _ => return Ok(change),
             };
-            op.validate_literal(key, argument).map_err(|_| {
+            recipe.check_value(key, argument).map_err(|_| {
                 locale.label(Msg::Source(
                     "Check this value and its allowed range.",
                     "Kiểm tra giá trị và phạm vi cho phép.",

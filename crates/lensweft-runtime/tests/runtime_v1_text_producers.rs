@@ -2,8 +2,10 @@
 //! The list comes from the Catalog and the Runtime registry, not from this file.
 use lensweft_catalog::{resolve, Choices, Field, FieldType, Kind, Role, ENTRIES};
 use lensweft_editor::{
-    workflow::WorkflowDraft, Action, Bindings, Date, EditorSession, Id, Input, Node, Scalar, Scope,
-    Variable, WorkflowDocument,
+    recipe::{Piece, Pieces},
+    workflow::WorkflowDraft,
+    Action, Bindings, Date, EditorSession, Id, Input, Node, Scalar, Scope, Variable,
+    WorkflowDocument,
 };
 use lensweft_runtime::runtime_v1::{is_supported, needs_host, run, Request, Terminal, Value};
 use lensweft_wait::{Deadline, StopSignal};
@@ -76,6 +78,10 @@ fn chain(action: &str, version: u32) -> (Vec<Node>, Vec<Variable>) {
                 (FieldType::Integer, _) => Input::Integer(1),
                 (FieldType::List, _) => Input::Variable(id("parts")),
                 (FieldType::Record, _) => Input::Variable(id("record")),
+                (FieldType::JSON, _) if action == "text.format" => {
+                    let pieces = Pieces::new(vec![Piece::Typed("a".into())]).unwrap();
+                    Input::Json(pieces.setting().unwrap())
+                }
                 _ => panic!("{action}@{version}: give this test a value for {name}"),
             };
             inputs.push((*name, input));
@@ -164,6 +170,7 @@ fn text_from_every_supported_step_feeds_a_later_text_step() {
         "date.format@1",
         "list.get@1",
         "text.case@1",
+        "text.format@2",
         "text.join@1",
         "text.pad@1",
         "text.repeat@1",

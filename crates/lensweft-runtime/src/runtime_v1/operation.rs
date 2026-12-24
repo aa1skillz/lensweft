@@ -6,13 +6,13 @@ use super::{
     join_text::JoinTextV1,
     list_text::ListTextV1,
     reads::{FileHost, FileRead, ReadOperation},
+    recipe::RecipeStep,
     registry::{self, Family},
     set_scalar::SetScalarV2,
     set_text::SetTextV1,
     structured::{MemoryStructured, StructuredOutput},
     table::TableOperation,
     text_compare::MemoryTextCompare,
-    text_index::TextIndexV1,
     text_transform::TextTransform,
     Budget, Columns, Failure, StepNotes, Value, MAX_LOG_ENTRY_BYTES,
 };
@@ -249,7 +249,7 @@ pub(super) enum Operation<'a> {
     ListText(ListTextV1<'a>),
     ParseDate(DateParseV1<'a>),
     FormatDate(DateFormatV1<'a>),
-    TextIndex(TextIndexV1<'a>),
+    Recipe(RecipeStep<'a>),
     SetText(SetTextV1<'a>),
     Date(DateOperation<'a>, &'a Id),
     Derived(DateDerivedV1<'a>),
@@ -267,6 +267,7 @@ impl<'a> Operation<'a> {
         action: &'a Action,
         variables: &HashMap<&Id, &'a Variable>,
         columns: &Columns,
+        today: Option<Date>,
     ) -> Result<Self, Failure> {
         if let Action::Log { message } = action {
             return Ok(Self::Log(Binding::Literal(message)));
@@ -321,7 +322,7 @@ impl<'a> Operation<'a> {
             Family::Extract => Self::Extract(ExtractJsonV2::admit(action)?),
             Family::Join => Self::Join(JoinTextV1::admit(action)?),
             Family::List => Self::ListText(ListTextV1::admit(action)?),
-            Family::TextIndex => Self::TextIndex(TextIndexV1::admit(action)?),
+            Family::Recipe => Self::Recipe(RecipeStep::admit(action, today)?),
             Family::DateParse => Self::ParseDate(DateParseV1::admit(action, variables)?),
             Family::DateFormat => Self::FormatDate(DateFormatV1::admit(action, variables)?),
             Family::DateDerived => Self::Derived(DateDerivedV1::admit(action)?),
@@ -430,7 +431,7 @@ impl<'a> Operation<'a> {
     /// Tables and file contents have a budget of their own in a run.
     pub(super) fn gives_data(&self) -> bool {
         match self {
-            Self::Table(_) => true,
+            Self::Table(step) => step.gives_table(),
             Self::Read(read) => read.gives_content(),
             _ => false,
         }
@@ -494,7 +495,7 @@ impl<'a> Operation<'a> {
                 refs.push((a.parts_id(), Scalar::List));
                 refs.extend(a.scalar_refs());
             }
-            Self::TextIndex(a) => refs.extend(a.references()),
+            Self::Recipe(a) => refs.extend(a.references()),
             Self::ParseDate(a) => refs.extend(a.workflow_inputs().map(|id| (id, Scalar::Text))),
             Self::FormatDate(a) => refs.extend(a.workflow_inputs().map(|id| (id, Scalar::Text))),
             Self::Date(a, _) => refs.extend(a.workflow_input().map(|id| (id, Scalar::Date))),
@@ -521,13 +522,13 @@ impl<'a> Operation<'a> {
         vec![match self {
             Self::Log(_) | Self::Wait(_) | Self::Business(..) => return Vec::new(),
             Self::Read(a) => a.output(),
-            Self::Table(a) => return a.outputs().map(|id| (id, Scalar::DataTable)).collect(),
+            Self::Table(a) => return a.outputs().collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
             Self::Set(a) => (a.destination(), a.kind()),
             Self::Extract(a) => (a.destination(), Scalar::Json),
             Self::Join(a) => (a.destination(), Scalar::Text),
             Self::ListText(a) => (a.destination(), a.output_type()),
-            Self::TextIndex(a) => (a.destination(), a.output_type()),
+            Self::Recipe(a) => a.output(),
             Self::ParseDate(a) => (a.destination(), Scalar::Date),
             Self::FormatDate(a) => (a.destination(), Scalar::Text),
             Self::Date(_, id) => (*id, Scalar::Date),
@@ -639,7 +640,7 @@ impl<'a> Operation<'a> {
             }
             Self::ParseDate(a) => Value::Date(a.evaluate(read_text, date_check)?),
             Self::FormatDate(a) => Value::Text(a.evaluate(read_text, date_check)?),
-            Self::TextIndex(a) => {
+            Self::Recipe(a) => {
                 budget.check()?;
                 a.evaluate(host, values)?
             }

@@ -146,7 +146,7 @@ A person receives `orders-december.csv` each month and has to list overdue order
 11. A calculated column (amount times rate; text from two columns). `data.map_columns` version 2 does it, one calculation for each new column; the form is still to come.
 12. Runs with time, file and counts after a restart; Run again.
 13. Run up to this step; skip a step.
-14. Choose, rename and order columns (`data.map_columns` version 2 runs; the form is still to come) and today's date (`date.now` is in the catalog and does not run).
+14. Choose, rename and order columns (`data.map_columns` version 2 runs; the form is still to come) and today's date (`date.now` version 2 gives the day on this computer when the run starts, and has its form). Text with variables inside (`text.format` version 2) and one value from a table (`data.lookup` version 2) run too; their forms are still to come.
 15. Drop a file on the window. No code receives dropped files today.
 16. Several files of the same shape as one table, for example every CSV of a folder.
 

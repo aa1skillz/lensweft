@@ -11,7 +11,8 @@ pub(super) enum Family {
     Extract,
     List,
     Join,
-    TextIndex,
+    /// See `lensweft_editor::recipe`.
+    Recipe,
     Text,
     Structured,
     Compare,
@@ -23,6 +24,7 @@ pub(super) enum Family {
     Business,
 }
 
+use lensweft_editor::recipe;
 use Family::*;
 
 const REGISTRY: &[(&str, u32, Family)] = &[
@@ -74,11 +76,6 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("text.compare", 1, Compare),
     ("text.case", 1, Transform),
     ("text.length", 1, Transform),
-    ("text.substring", 1, TextIndex),
-    ("text.index_of", 1, TextIndex),
-    ("text.repeat", 1, TextIndex),
-    ("text.pad", 1, TextIndex),
-    ("text.count", 1, TextIndex),
     ("data.filter", 1, Table),
     ("data.filter", 2, Table),
     ("data.validate", 1, Table),
@@ -87,6 +84,7 @@ const REGISTRY: &[(&str, u32, Family)] = &[
     ("data.group", 1, Table),
     ("data.group", 2, Table),
     ("data.map_columns", 2, Table),
+    ("data.lookup", 2, Table),
     ("data.deduplicate", 1, Table),
     ("data.join", 1, Table),
     ("data.join", 2, Table),
@@ -103,6 +101,7 @@ pub(super) fn resolve(id: &str, version: u32) -> Option<Family> {
         .iter()
         .find(|&&(key, v, _)| (key, v) == (id, version))
         .map(|&(_, _, family)| family)
+        .or_else(|| recipe::find(id, version).map(|_| Recipe))
 }
 
 /// Whether this version can run this exact action profile: the one answer for
@@ -113,9 +112,15 @@ pub fn is_supported(id: &str, version: u32) -> bool {
 }
 
 /// Whether a run of this profile also needs something only the host can give:
-/// a file or folder the user confirmed, or the column names behind saved identities. `run_with` accepts them.
+/// a file or folder the user confirmed, the column names behind saved
+/// identities, or the day of today. `run_with` accepts them.
 pub fn needs_host(id: &str, version: u32) -> bool {
-    matches!(resolve(id, version), Some(Table | Read))
+    match resolve(id, version) {
+        Some(Recipe) => {
+            recipe::find(id, version).is_some_and(|one| one.needs != recipe::Needs::Nothing)
+        }
+        family => matches!(family, Some(Table | Read)),
+    }
 }
 
 /// Whether some saved values of this profile are refused by name.
@@ -148,7 +153,8 @@ fn supported_controls_are_exact_catalog_controls_and_never_actions() {
 fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
     use lensweft_catalog::{Effect, Kind, ENTRIES};
     let mut profiles = std::collections::HashSet::new();
-    for &(id, version, family) in REGISTRY {
+    let recipes = recipe::all().map(|one| (one.id, one.version, Recipe));
+    for (id, version, family) in REGISTRY.iter().copied().chain(recipes) {
         assert!(profiles.insert((id, version)));
         let Kind::Action(action) = &lensweft_catalog::resolve(id, Some(version)).unwrap().kind
         else {
@@ -160,10 +166,10 @@ fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
         } else {
             assert_eq!(
                 action.effect,
-                if matches!(family, Log) {
-                    Effect::Conditional
-                } else {
-                    Effect::Pure
+                match family {
+                    Log => Effect::Conditional,
+                    Recipe if needs_host(id, version) => Effect::Read,
+                    _ => Effect::Pure,
                 }
             );
             assert!(action.capabilities.is_empty());

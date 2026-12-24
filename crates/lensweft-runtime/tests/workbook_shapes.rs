@@ -47,6 +47,7 @@ fn run(bytes: &[u8]) -> Terminal {
     let host = Host {
         columns: &Vec::new(),
         files: &review9::Keeping::new(vec![("a.xlsx", bytes)]),
+        ..Host::default()
     };
     run_with(request, host, &|_| {}).terminal
 }

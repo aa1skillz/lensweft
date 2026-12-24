@@ -187,3 +187,26 @@ pub fn typed_columns(
         json!({"table":to}),
     ))
 }
+
+/// `no_row` is None to refuse. `result` is the column of the cell to give.
+pub fn typed_lookup(
+    node: &str,
+    table: &str,
+    rule_match: &str,
+    rules: &[Json],
+    (result, no_row, several): (&str, Option<&str>, &str),
+    to: &str,
+) -> Json {
+    let no_row = match no_row {
+        Some(text) => json!({"kind":"give","text":text}),
+        None => json!({"kind":"refuse"}),
+    };
+    let options = json!({"match":rule_match,"rules":rules,"result":plain(table, result),
+        "no_row":no_row,"several":several});
+    version_2(step(
+        node,
+        "data.lookup",
+        json!({"table":from(table),"options":literal("JSON", options)}),
+        json!({"value":to}),
+    ))
+}

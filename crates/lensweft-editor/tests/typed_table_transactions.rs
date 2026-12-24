@@ -48,6 +48,7 @@ impl Form {
             ("most", Scalar::Integer, Scope::Input),
             ("name", Scalar::Text, Scope::Input),
             ("later", Scalar::Integer, Scope::Local),
+            ("found", Scalar::Text, Scope::Local),
         ]
         .map(|(name, ty, scope)| Variable {
             id: id(name),
@@ -1145,4 +1146,167 @@ fn two_columns_of_a_loop_can_take_each_others_name() {
     assert_eq!(names[names.len() - 2..], ["Money", "Day"]);
     form.draft.dispatch(Command::Undo).unwrap();
     assert_eq!(graph(&form.bytes()), graph(&before));
+}
+
+fn look_up(column: &ColumnRef, value: RuleValue, result: &ColumnRef) -> TypedLookup {
+    TypedLookup {
+        rule_match: RuleMatch::All,
+        rules: vec![TypedRule {
+            column: column.clone(),
+            compare: plain(),
+            operator: RuleOperator::Is,
+            values: vec![value],
+        }],
+        result: result.clone(),
+        no_row: NoRow::Refuse,
+        several: SeveralRows::Refuse,
+    }
+}
+
+#[test]
+fn a_lookup_is_one_edit_and_gives_a_text() {
+    let mut form = Form::new();
+    form.group();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let before = form.bytes();
+    let config = TypedTableConfig::Lookup(TypedLookup {
+        no_row: NoRow::Give(" none ".into()),
+        several: SeveralRows::First,
+        ..look_up(amount, RuleValue::Variable(id("most")), due)
+    });
+    form.put("rows", form.end(), "found", config.clone())
+        .unwrap();
+    assert_eq!(saved_typed_table(form.step(1)), Some(config));
+    assert_eq!(keeps_names(form.step(1)), Some(true));
+    assert_eq!(
+        form.step(1).rule_variables(),
+        [(id("most"), Scalar::Integer)]
+    );
+    let wire: Value = serde_json::from_slice(&form.bytes()).unwrap();
+    let step = &wire["body"][1];
+    assert_eq!(
+        (&step["action"], &step["version"]),
+        (&json!("data.lookup"), &json!(2))
+    );
+    assert_eq!(step["outputs"], json!({"value": "found"}));
+    let Ok(OpenedWorkflow::Editable(again)) = decode_for_run(&form.bytes()) else {
+        panic!("the step opens")
+    };
+    assert_eq!(graph(&again.to_bytes().unwrap()), graph(&form.bytes()));
+    // A text has no columns: nothing is left to work out for it.
+    let document = form.draft.editor().document();
+    form.columns
+        .add_recalled_columns(document, &form.session, None);
+    let again = form
+        .columns
+        .add_recalled_columns(document, &form.session, None);
+    assert!(!again);
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&before));
+
+    // The text can be a rule of the next lookup, but not of the step itself.
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let first = TypedTableConfig::Lookup(look_up(due, RuleValue::Literal("5".into()), amount));
+    form.put("rows", form.end(), "found", first).unwrap();
+    let text = CellCompare::Text { ignore_case: false };
+    let mut next = look_up(due, RuleValue::Variable(id("found")), amount);
+    next.rules[0].compare = text;
+    let filter = TypedTableConfig::Filter(TypedCondition {
+        rule_match: RuleMatch::All,
+        rows: MatchingRows::Keep,
+        rules: next.rules.clone(),
+    });
+    let own = form.put("rows", form.end(), "found", TypedTableConfig::Lookup(next));
+    let error = TypedTableError {
+        issue: TypedTableIssue::Variable,
+        at: None,
+    };
+    assert_eq!(own, Err(TypedTableApplyIssue::Config(error)));
+    form.put("rows", form.end(), "kept", filter).unwrap();
+}
+
+#[test]
+fn a_refused_lookup_changes_nothing() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let good = look_up(amount, RuleValue::Literal("5".into()), due);
+    let before = form.bytes();
+    let cases = [
+        (
+            TypedLookup {
+                rules: vec![],
+                ..good.clone()
+            },
+            TypedTableIssue::Count,
+            None,
+        ),
+        (
+            TypedLookup {
+                rules: vec![good.rules[0].clone(); 33],
+                ..good.clone()
+            },
+            TypedTableIssue::Count,
+            None,
+        ),
+        (
+            look_up(amount, RuleValue::Literal("five".into()), due),
+            TypedTableIssue::Value,
+            Some(0),
+        ),
+        (
+            look_up(amount, RuleValue::Variable(id("name")), due),
+            TypedTableIssue::Variable,
+            None,
+        ),
+        (
+            TypedLookup {
+                no_row: NoRow::Give("a".repeat(8193)),
+                ..good.clone()
+            },
+            TypedTableIssue::Value,
+            None,
+        ),
+    ];
+    for (lookup, issue, at) in cases {
+        let refused = form.put(
+            "rows",
+            form.end(),
+            "found",
+            TypedTableConfig::Lookup(lookup),
+        );
+        let error = TypedTableError { issue, at };
+        assert_eq!(refused, Err(TypedTableApplyIssue::Config(error)));
+    }
+    let good = TypedTableConfig::Lookup(good);
+    // A table, a number and an input take no text.
+    for wrong in ["kept", "later", "name"] {
+        assert!(form.put("rows", form.end(), wrong, good.clone()).is_err());
+    }
+    assert_eq!(form.bytes(), before);
+    form.put("rows", form.end(), "found", good).unwrap();
+
+    let wire: Value = serde_json::from_slice(&form.bytes()).unwrap();
+    let understood = |change: &dyn Fn(&mut Value)| {
+        let mut wire = wire.clone();
+        change(&mut wire["body"][0]["inputs"]["options"]["value"]["value"]);
+        let opened = decode_for_run(&serde_json::to_vec(&wire).unwrap());
+        matches!(opened, Ok(OpenedWorkflow::Editable(_)))
+    };
+    assert!(understood(&|_| {}));
+    assert!(understood(&|options| options["several"] = json!("first")));
+    let changes: [&dyn Fn(&mut Value); 6] = [
+        &|options| options["several"] = json!("last"),
+        &|options| options["more"] = json!(1),
+        &|options| options["rules"] = json!([]),
+        &|options| options["result"] = json!(null),
+        &|options| options["no_row"] = json!({"kind": "give"}),
+        &|options| options["no_row"] = json!({"kind": "refuse", "text": ""}),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        assert!(!understood(change), "{at}");
+    }
 }
