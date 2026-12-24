@@ -1,5 +1,5 @@
 // Workspace command search is distinct from the slot-bound action picker.
-use super::{DraftPin, SearchCommands, Studio, button};
+use super::{DraftPin, Studio};
 use crate::catalog::Msg;
 use crate::{
     catalog::fold_search,

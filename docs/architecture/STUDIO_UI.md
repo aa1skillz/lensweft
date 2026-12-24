@@ -22,7 +22,7 @@ Run both preparation scripts before Cargo reads the workspace. Distribution noti
 | GPUI core | The whole Studio shell, `studio/src/input.rs` (the native message and property input adapts GPUI's Apache-2.0 example input) and every view. | Official GPUI only. |
 | GPUI Kit (`gpui_component`) | `studio/src/ui/code_editor.rs` (JavaScript/Python code editor), `studio/src/ui/inspection.rs` (inspection table), `gpui_component::init` in `studio/src/main.rs`, and the standalone `lensweft-inspection` and `lensweft-authoring` binaries. | Used for the two specialized surfaces only. Studio does not launch the standalone binaries. No Kit umbrella crate or driver. |
 | HeroGPUI | `studio/src/ui/mod.rs`: the action-picker search field (`Input`, `InputState`) and the theme provider, kept in step with Studio's theme. | HeroGPUI edits the search query only. Studio owns picker commands, draft state, shortcuts, language, theme tokens and workflow history. The message form and property editor keep Studio's own input. |
-| Lensweft-owned UI | `style.rs`, `i18n.rs`, `locales/en.json` and `vi.json`, `assets/`, `adaptive.rs`, `workbench.rs`, `rail.rs`, `palette.rs`, `file_form.rs`, `ui/inspection.rs` wrappers. | Source of truth for tokens, localization, focus routing and layout. |
+| Lensweft-owned UI | `style.rs`, `i18n.rs`, `locales/en.json` and `vi.json`, `assets/`, `adaptive.rs`, `workbench.rs`, `shell_bar.rs`, `rail.rs` (tooltips), `palette.rs`, `file_form.rs`, `ui/inspection.rs` wrappers. | Source of truth for tokens, localization, focus routing and layout. |
 
 Reuse rule: reuse an existing component, token or command route before writing a new one; record the real consumer. A component that only appears in a mockup or lab is not reuse.
 
@@ -46,7 +46,7 @@ Text on the canvas follows zoom but never falls below 11.
 
 **Shape.** Use `CONTROL_RADIUS` 8, `CARD_RADIUS` 10 and `DIALOG_RADIUS` 12. Use light shadows for selected rows, panels and cards, and stronger shadows for floating layers.
 
-**Parts.** Build screens with `crate::parts::Parts` and a density. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
+**Parts.** Build screens with `crate::parts::Parts` and a density; [the table below](#building-a-screen-from-the-parts) says which part to use. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
 
 **Colour roles.**
 
@@ -72,6 +72,62 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 **Step cards.** Icon tile, name, then what goes in and what comes out: `Typed text → Trimmed order`. A card names the kind of a typed value and never shows the value.
 
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
+
+## Shell layout
+
+One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the `titlebar` ground, 12 DIP apart (`workbench::metrics::GUTTER`). There is no icon rail, second toolbar or status strip.
+
+- **Left of the bar:** workflow name with its saved state, File, Save and Undo.
+- **Centre:** Flowchart, Steps and Results. One of them is always selected.
+- **Right:** Search, Data, Panels and settings, Check, then the green Run button.
+- **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then the commands that the File and View menus or a shortcut also offer. Run, File and the way back never leave the bar.
+- **Notices** float above the lower edge of the canvas. News goes away after six seconds. An error stays until it is closed or replaced.
+- **Focus mode** hides the panels and shows one named button to leave.
+
+`workbench::Layout` owns every rectangle. A screen fills the sheet it is given and never offsets itself for the bar.
+
+## Building a screen from the parts
+
+`studio/src/ui/parts.rs` and `studio/src/ui/compositions.rs` draw every control. A screen supplies words, stable IDs, focus handles and commands. Start each view with one `Parts` value:
+
+```rust
+let parts = Parts::new(theme, Density::Compact); // Comfortable in dialogs and forms
+```
+
+`state(..)` returns a copy for one control: `parts.state(State::Error("Enter a number"))`. The part then sets colours, border, pointer states, tooltip and accessible description. With `Disabled(reason)` or `Busy(reason)`, leave out `on_click`.
+
+| You need | Use | Example |
+|---|---|---|
+| The one main action of a dialog or panel | `button`, `Button::Primary` | `parts.button("add", Button::Primary, "Add", Some(Icon::Plus)).on_click(..)` |
+| Any other action with an edge | `button`, `Button::Secondary` | `parts.button("cancel", Button::Secondary, "Cancel", None)` |
+| An action inside a row or header | `button`, `Button::Quiet` | `parts.button("change", Button::Quiet, "Change", None)` |
+| A symbol everyone knows | `button`, `Button::Icon`; the label is its accessible name | `parts.button("close", Button::Icon, "Close", Some(Icon::Close))` |
+| Start a run, nowhere else | `button`, `Button::Run` | `parts.button("run", Button::Run, "Run", Some(Icon::Play))` |
+| Two to four views of one thing | `segments` with `segment` or `counted_segment` | `parts.segments("views", "View").child(parts.segment("rows", "Rows", true))` |
+| Yes or no; one of a few | `toggle` with `Check`, `Switch` or `Radio` | `parts.toggle("header", Toggle::Check, "First row has names", true)` |
+| A field with its name and help | `labeled` around any field | `parts.labeled("name", "Name", None, field, Some("Shown on the card".into()))` |
+| Typing | `text_field`, `number_field`, `date_field` around the native editor | `parts.text_field("name-field", "Name", editor)` |
+| Choosing from a list; choosing a file | `choice_field`; `file_field` | `parts.choice_field("type", "Type", "Text", open)` |
+| Several fields | `fields` keeps 14 DIP between them | `parts.fields().child(name).child(kind)` |
+| A named group | `section` | `parts.section("saved", "Saved data").child(count)` |
+| An item with a tile, a name and one line | `list_item`; add `row_action` for a hover button | `parts.list_item("orders", ListItem { tile: Tile::new(Icon::Table, Family::Table), name: "Orders", detail: "4 columns", value: None, selected })` |
+| A line that opens or folds | `disclosure` | `parts.disclosure("more", "More options", open)` |
+| A menu entry | `menu_item` in a `Surface::Menu` | `parts.menu_item("save", Icon::Save, "Save", Some("Ctrl+S"), MenuMark::None)` |
+| Rows and columns | `table` with `table_row`; the screen keeps virtualization | `parts.table("rows", "Rows", header, body)` |
+| A short fact beside a name | `badge` | `parts.badge("kind", "Text")` |
+| Supporting words | `caption` | `parts.caption("Last saved today")` |
+| Nothing here yet | `empty`, with the action that fills it | `parts.empty("none", tile, "No data yet", add)` |
+| How far along | `progress` | `parts.progress("copy", "Copying", 40)` |
+| A floating or framed layer | `surface`, `split_dialog`, `dialog_header`, `dialog_footer`, `toast` | `parts.surface("options", Surface::Dialog, "Options")` |
+| A step in a list | `step` with a `StepStatus` and its word | `parts.step("s1", item, StepStatus::Failed, "Failed")` |
+
+The Data screen (`studio/src/variables.rs`) is the worked example: master list, detail form, empty states and footer.
+
+**Family colours.** `library::icons::family(id)` gives the family of an action and `node_family(node)` that of a step. Table, Text, Number, File and Logic each have one tone; use `theme.tone(family)` and never pick a tint by hand.
+
+**Moving an existing screen.** Keep its IDs, debug selectors, focus handles, key contexts and accessible names; only the drawing changes. Do not wrap a part to restyle it. If no part fits, extend `ui/` in its own commit and add a row above.
+
+**Check it.** Look at light and dark, at 1440x900 and 640x430, with a longer label in place of the English one. Walk through it once with only the keyboard.
 
 ## Finding a step (PROPOSED)
 

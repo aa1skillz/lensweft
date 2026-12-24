@@ -295,7 +295,9 @@ impl Studio {
         let shape =
             |id: &'static str, name: &'static str, icon: Icon, selected: bool, enabled: bool| {
                 let ink = if selected { theme.ink } else { theme.muted };
-                button(theme, id)
+                let over = if selected { theme.workspace } else { theme.hover };
+                button_base(theme, id)
+                    .hover(move |d| d.bg(rgb(over)))
                     .debug_selector(move || id.into())
                     .role(Role::Tab)
                     .aria_label(name)
@@ -314,7 +316,6 @@ impl Studio {
                     .when(!enabled && !selected && named, |d| d.opacity(0.7))
                     .when(selected, |d| {
                         d.bg(rgb(theme.workspace))
-                            .hover(move |d| d.bg(rgb(theme.workspace)))
                             .shadow_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                     })
