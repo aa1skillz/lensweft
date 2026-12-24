@@ -13,6 +13,8 @@ use super::{DraftPin, Studio};
 
 #[path = "tabular_authoring/define_columns.rs"]
 pub(super) mod define_columns;
+#[path = "tabular_authoring/given.rs"]
+pub(super) mod given;
 #[path = "tabular_authoring/saved.rs"]
 pub(super) mod saved;
 #[path = "tabular_authoring/typed.rs"]
@@ -85,7 +87,9 @@ impl Studio {
     /// Whether the columns of this table are known, or the steps of this
     /// workflow name at least one of them.
     fn table_is_known(&self, table: &Id) -> bool {
-        self.table_is_defined(table) || self.table_is_named(table)
+        self.table_is_defined(table)
+            || self.table_is_named(table)
+            || self.columns_were_given(table)
     }
 
     /// Make the columns that the saved steps name known for this session, if
@@ -93,6 +97,7 @@ impl Studio {
     /// and columns that are known already are kept.
     /// The names of the step being edited, if any, are never left out.
     pub(super) fn recall_columns(&mut self, table: &Id, edited: Option<&Id>) {
+        self.restore_columns();
         let short = edited
             .zip(self.tabular_metadata.as_ref())
             .zip(self.document.editable())
@@ -172,7 +177,7 @@ impl Studio {
             self.tabular_metadata
                 .as_ref()
                 .filter(|attached| attached.pin.matches(self))
-                .is_none_or(|attached| {
+                .map_or(!self.columns_were_given(table), |attached| {
                     attached.attachment.told_by_steps(table) || !self.table_is_defined(table)
                 })
         })

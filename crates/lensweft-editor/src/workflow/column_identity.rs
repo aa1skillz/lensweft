@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::{Action, Id, Node, Scalar, Scope, WorkflowDocument};
+use crate::{Action, Id, Node, Scalar, Scope, Variable, WorkflowDocument};
 
 pub mod authoring_provider;
 pub mod metadata_reference;
@@ -679,6 +679,12 @@ pub fn verify_distinct_writable_tables(
     Ok(())
 }
 
+/// A table that a step may write: a declared one, or one that is declared in
+/// the same edit and checked there.
+pub(super) fn writes_table(document: &WorkflowDocument, declare: &[Variable], id: &Id) -> bool {
+    writable_table(document, id) || declare.iter().any(|table| &table.id == id)
+}
+
 /// A declared table that a step may write.
 pub(super) fn writable_table(document: &WorkflowDocument, id: &Id) -> bool {
     declared_table(document, id, |scope| {
@@ -689,7 +695,6 @@ pub(super) fn writable_table(document: &WorkflowDocument, id: &Id) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Variable;
 
     fn id(value: &str) -> Id {
         Id::new(value).unwrap()

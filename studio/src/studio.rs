@@ -450,6 +450,7 @@ pub struct Studio {
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     known_columns: tabular_authoring::KnownColumns,
     named_tables: tabular_authoring::NamedTables,
+    given_columns: tabular_authoring::given::GivenColumns,
     /// The open form recalled columns. Closing it takes them back.
     looked: Option<tabular_authoring::Look>,
     /// The system dialog that asks for the file with column names, and then
@@ -885,6 +886,7 @@ impl Studio {
             tabular_metadata: None,
             known_columns: Default::default(),
             named_tables: Default::default(),
+            given_columns: Default::default(),
             looked: None,
             header_dialog: None,
             recent_workflows: Vec::new(),
@@ -1382,6 +1384,8 @@ impl Studio {
         }
         self.tabular_metadata = None;
         self.known_columns = Default::default();
+        self.looked = None;
+        self.given_columns = Default::default();
         self.disk_check = Rc::new(());
         self.disk_conflict = None;
         self.document = document;
@@ -1619,6 +1623,7 @@ impl Studio {
         }
         self.close_menu(window, cx);
         self.cancel_resize();
+        self.restore_columns();
         cx.stop_active_drag(window);
         let theme = self.theme();
         let phase = if search {
@@ -1949,6 +1954,7 @@ impl Studio {
                 return;
             };
             let locale = picker.filter.locale;
+            let file = form.chosen_table_file(cx);
             match form.apply(
                 draft,
                 &picker.target,
@@ -1958,6 +1964,7 @@ impl Studio {
                 cx,
             ) {
                 Ok(changed) => {
+                    let step = draft.selected.clone();
                     if changed {
                         if let Some(message) = form.batch_label(locale, true) {
                             self.set_status(message, false);
@@ -1966,6 +1973,9 @@ impl Studio {
                         }
                     }
                     self.close_picker(window, cx);
+                    if let Some(step) = step {
+                        self.learn_file_columns(&step, file, cx);
+                    }
                     if changed && let Some(anchor) = edit_point {
                         self.finish_insert_edit_point(anchor, window, cx);
                     }

@@ -2,7 +2,7 @@
 //! change a saved one of version 1 or 2, as one edit with one Undo.
 use super::*;
 use crate::workflow::typed_table::{TypedTableConfig, TypedTableError, TYPED_TABLE_VERSION};
-use crate::{Input, Node};
+use crate::{Input, Node, Variable};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedTableTarget {
@@ -14,9 +14,21 @@ pub enum TypedTableTarget {
     Saved(SavedTableTarget),
 }
 
+/// The bytes of a workflow with a staged step in it, to look at the result
+/// before the edit is made.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StagedWire {
+    pub bytes: Vec<u8>,
+    /// The revision that `bytes` has, one after that of the draft.
+    pub revision: u64,
+}
+
 pub struct TypedTableStage {
     pub target: TypedTableTarget,
     pub destination: Id,
+    /// New Local tables of an inserted step: each must be a destination. One
+    /// Undo takes the step and these tables back together.
+    pub declare: Vec<Variable>,
     pub config: TypedTableConfig,
 }
 
@@ -78,6 +90,7 @@ pub struct StagedTypedTable {
     /// The step that a saved target had when this was staged.
     incumbent: Option<Action>,
     destination: Id,
+    declare: Vec<Variable>,
     config: TypedTableConfig,
 }
 
@@ -159,20 +172,62 @@ impl NativeSortSchemaAttachment {
         lease: &TypedTableLease,
         request: TypedTableStage,
     ) -> Result<StagedTypedTable, TypedTableApplyIssue> {
-        let proof = self.typed_table_schema(draft, session, visit, lease)?;
-        let source = &visit.active.source;
-        let config = request.config;
-        let incumbent = incumbent(draft, &request.target, source, config.action_id())?;
-        let document = draft.editor.document();
-        config.action(document, source, &request.destination, &proof)?;
-        Ok(StagedTypedTable {
+        // A form that is no longer live says so first.
+        self.typed_table_schema(draft, session, visit, lease)?;
+        let (source, id) = (&visit.active.source, request.config.action_id());
+        let incumbent = incumbent(draft, &request.target, source, id)?;
+        let staged = StagedTypedTable {
             visit: Rc::downgrade(&visit.active.live),
             lease: Rc::downgrade(&lease.0.identity),
             target: request.target,
             incumbent,
             destination: request.destination,
-            config,
-        })
+            declare: request.declare,
+            config: request.config,
+        };
+        self.typed_table_action(draft, session, visit, lease, &staged)?;
+        Ok(staged)
+    }
+
+    /// Check everything again on the present workflow and columns.
+    fn typed_table_action(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &TypedTableVisit,
+        lease: &TypedTableLease,
+        staged: &StagedTypedTable,
+    ) -> Result<Action, TypedTableApplyIssue> {
+        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.active.live))
+            || !staged.lease.ptr_eq(&Rc::downgrade(&lease.0.identity))
+        {
+            return Err(MetadataError::ForeignSession.into());
+        }
+        let (source, config) = (&visit.active.source, &staged.config);
+        if incumbent(draft, &staged.target, source, config.action_id())? != staged.incumbent {
+            return Err(TypedTableApplyIssue::TargetChanged);
+        }
+        let proof = self.typed_table_schema(draft, session, visit, lease)?;
+        let (destination, declare) = (&staged.destination, &staged.declare);
+        check_new_tables(draft, &staged.target, &[destination], declare)?;
+        let document = draft.editor.document();
+        Ok(config.action(document, source, destination, declare, &proof)?)
+    }
+
+    /// The workflow with the staged step in it, for a preview. This changes
+    /// nothing and the staged edit can still be made.
+    pub fn typed_table_wire(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &TypedTableVisit,
+        lease: &TypedTableLease,
+        staged: &StagedTypedTable,
+    ) -> Result<StagedWire, TypedTableApplyIssue> {
+        let action = self.typed_table_action(draft, session, visit, lease, staged)?;
+        let (target, incumbent) = (staged.target.clone(), staged.incumbent.clone());
+        table_step_wire(draft, target, incumbent, action, &staged.declare)
+            .map_err(TypedTableApplyIssue::Edit)
     }
 
     /// Check everything again on the present workflow and columns, then make
@@ -186,44 +241,14 @@ impl NativeSortSchemaAttachment {
         expected_target: &TypedTableTarget,
         staged: StagedTypedTable,
     ) -> Result<(), TypedTableApplyIssue> {
-        use TypedTableApplyIssue as E;
-
-        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.active.live))
-            || !staged.lease.ptr_eq(&Rc::downgrade(&lease.0.identity))
+        let action = self.typed_table_action(draft, session, visit, lease, &staged)?;
+        if expected_target != &staged.target {
+            return Err(TypedTableApplyIssue::TargetChanged);
+        }
+        let (target, incumbent) = (staged.target, staged.incumbent);
+        if put_table_step(draft, target, incumbent, action, &staged.declare)
+            .map_err(TypedTableApplyIssue::Edit)?
         {
-            return Err(MetadataError::ForeignSession.into());
-        }
-        let source = &visit.active.source;
-        if expected_target != &staged.target
-            || incumbent(draft, &staged.target, source, staged.config.action_id())?
-                != staged.incumbent
-        {
-            return Err(E::TargetChanged);
-        }
-        let action = {
-            let proof = self.typed_table_schema(draft, session, visit, lease)?;
-            let document = draft.editor.document();
-            let destination = &staged.destination;
-            staged
-                .config
-                .action(document, source, destination, &proof)?
-        };
-        let changed = match (staged.target, staged.incumbent) {
-            (TypedTableTarget::Insert { slot, node_id }, _) => {
-                insert_table_action(draft, slot, node_id, action).map(|()| true)
-            }
-            (TypedTableTarget::Saved(target), Some(incumbent)) => replace_saved_action(
-                draft,
-                &target.workflow,
-                target.revision,
-                target.node_id,
-                incumbent,
-                action,
-            ),
-            (TypedTableTarget::Saved(_), None) => return Err(E::TargetChanged),
-        }
-        .map_err(E::Edit)?;
-        if changed {
             self.finish_tabular_edit(draft);
         }
         Ok(())

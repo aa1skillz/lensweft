@@ -13,17 +13,21 @@ pub(in crate::studio) enum RunSupport {
     ValueRefused,
 }
 
+/// Studio cannot show a question of a run yet, so it does not run such steps.
+pub(in crate::studio) fn runs_action(id: &str, version: u32) -> bool {
+    runtime_v1::is_supported(id, version) && !runtime_v1::needs_person(id, version)
+}
+
 impl RunSupport {
     fn when(runs: bool) -> Self {
         if runs { Self::Runs } else { Self::EditOnly }
     }
 
     pub(in crate::studio) fn of(entry: &Entry) -> Self {
-        Self::when(if entry.is_loop() {
-            runtime_v1::is_supported_control(entry.id)
-        } else {
-            runtime_v1::is_supported(entry.id, entry.version)
-        })
+        if entry.is_loop() {
+            return Self::when(runtime_v1::is_supported_control(entry.id));
+        }
+        Self::when(runs_action(entry.id, entry.version))
     }
 
     pub(in crate::studio) fn of_node(document: &WorkflowDocument, node: &Node) -> Self {
@@ -33,7 +37,7 @@ impl RunSupport {
             return Self::ValueRefused;
         }
         Self::when(match node {
-            Node::Action { action, .. } => runtime_v1::is_supported(action.id(), action.version()),
+            Node::Action { action, .. } => runs_action(action.id(), action.version()),
             Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
             Node::ForEach { .. } => runtime_v1::is_supported_control(crate::catalog::LOOP_ID),
         })

@@ -14,7 +14,7 @@ pub(super) mod icons;
 mod live_status;
 #[path = "library/run_support.rs"]
 mod run_support;
-pub(super) use run_support::RunSupport;
+pub(super) use run_support::{RunSupport, runs_action};
 
 #[path = "library/discovery.rs"]
 mod discovery;

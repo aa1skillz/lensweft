@@ -260,6 +260,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             waits_until: None,
             bytes: 0,
             data: 0,
+            person: None,
         };
         let mut events = Vec::new();
         let mut trace = Trace {

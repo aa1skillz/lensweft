@@ -1478,6 +1478,7 @@ impl Studio {
                     columns: &columns,
                     files: &grants,
                     today: crate::today::today(),
+                    person: None,
                 },
                 &|update| {
                     #[cfg(test)]

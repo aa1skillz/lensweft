@@ -69,6 +69,7 @@ fn error(failure: Failure) -> Error {
         | Failure::MissingValue
         | Failure::EmptyPattern
         | Failure::NoDate
+        | Failure::NoPerson
         | Failure::NoRow
         | Failure::SeveralRows
         | Failure::BusinessException

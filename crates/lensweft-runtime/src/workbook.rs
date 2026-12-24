@@ -23,11 +23,11 @@ const MAX_PARTS: usize = 512;
 /// calamine keeps the content of these parts in memory, many times larger.
 const MAX_UNPACKED: usize = 8 * 1024 * 1024;
 /// Sheets are read cell by cell. Shared strings take no more than they do there.
-const MAX_UNPACKED_CELLS: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_UNPACKED_CELLS: usize = 128 * 1024 * 1024;
 /// Each short style element becomes a much larger value in memory.
 const MAX_STYLES: usize = 1024 * 1024;
-const MAX_ROW: u32 = 1_048_576;
-const MAX_COLUMN: u32 = 16_384;
+pub(crate) const MAX_ROW: u32 = 1_048_576;
+pub(crate) const MAX_COLUMN: u32 = 16_384;
 
 type Check<'a> = dyn Fn() -> Result<(), ReadError> + 'a;
 

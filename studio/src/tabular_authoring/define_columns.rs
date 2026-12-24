@@ -266,6 +266,7 @@ impl Studio {
                 },
             });
         }
+        self.keep_definition(&request.table);
         self.remember_columns();
         cx.notify();
         Ok(())
@@ -286,6 +287,7 @@ impl Studio {
                 .accept_recalled(draft.document(), &request.table);
             attached.lease = Rc::new(());
         }
+        self.keep_definition(&request.table);
     }
 
     /// Undo the most recent schema edit for this current table/session.
@@ -363,6 +365,7 @@ impl Studio {
         if let Some(active) = self.tabular_metadata.as_mut().filter(|_| told) {
             active.attachment.restore_recalled(document, &request.table);
         }
+        self.keep_definition(&request.table);
         self.remember_columns();
         cx.notify();
         Ok(())
@@ -567,20 +570,17 @@ mod native_lease_tests {
                 let rotated = draft.workflow_bytes();
                 assert_ne!(rotated, before);
                 s.open_variables(w, app);
+                // The layout changed, and the user does not define them again.
+                let given = s.begin_define_columns(&table).unwrap().columns;
+                let specs = |all: &Columns| all.iter().map(|c| c.1.clone()).collect::<Vec<_>>();
+                assert_eq!(specs(&given), specs(&columns));
+                let attached = s.tabular_metadata.as_ref().unwrap();
+                assert!(attached.pin.matches(s) && !Rc::ptr_eq(&restored, &attached.lease));
                 rotated
             });
             test.simulate_keystrokes("alt-i");
             settle(test);
             click(test, "define-columns-table");
-            click(test, "schema-add");
-            click(test, "schema-apply"); // Refused while stale owner still exists.
-            assert!(test.debug_bounds("define-columns-dialog").is_some());
-            studio.read_with(test, |s, _| {
-                assert!(Rc::ptr_eq(
-                    &restored,
-                    &s.tabular_metadata.as_ref().unwrap().lease
-                ));
-            });
             click(test, "schema-column-0");
             test.simulate_keystrokes("enter");
             test.simulate_keystrokes("ctrl-a backspace");

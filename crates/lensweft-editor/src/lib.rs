@@ -755,6 +755,7 @@ impl EditorSession {
                 || list_text::ListTextOperation::from_identity(id, version).is_some()
                 || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
                 || recipe::find(id, version).is_some()
+                || action::is_confirm_insert_profile(id, version)
         };
         let check_binding_edit = |id: &str, version| {
             typed_profile(id, version)
@@ -823,8 +824,7 @@ impl EditorSession {
                     || wait_milliseconds(action.id(), action.version())
                     || request_input_v2(action.id(), action.version())
                     || (persisted_draft
-                        && (action::is_confirm_insert_profile(action.id(), action.version())
-                            || action::is_rename_insert_profile(action.id(), action.version())
+                        && (action::is_rename_insert_profile(action.id(), action.version())
                             || action::PdfPagesInsert::for_action(action.id(), action.version())
                                 .is_some()
                             || action::FileCollectionInsert::for_action(
@@ -1056,6 +1056,16 @@ impl EditorSession {
         }
     }
 
+    /// A copy to try an edit on, without the history.
+    fn detached(&self) -> Self {
+        Self {
+            document: self.document.clone(),
+            orientation: self.orientation,
+            last_issued: self.last_issued,
+            undo: Vec::new(),
+        }
+    }
+
     fn preflight_authoring_edit(
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
@@ -1072,12 +1082,7 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         // Run the real command and current validation once on a bounded
         // candidate, without copying or changing existing undo history.
-        let mut candidate = Self {
-            document: self.document.clone(),
-            orientation: self.orientation,
-            last_issued: self.last_issued,
-            undo: Vec::new(),
-        };
+        let mut candidate = self.detached();
         edit(&mut candidate)?;
         if candidate.undo.is_empty() {
             return Ok(());
@@ -1446,6 +1451,37 @@ impl EditorSession {
                 added_locals,
             },
         );
+        Ok(())
+    }
+
+    /// Declare new tables. Only for a detached copy: a refused table leaves
+    /// the ones before it, and nothing is recorded.
+    fn declare_tables(&mut self, tables: &[Variable]) -> Result<(), EditError> {
+        for table in tables {
+            if table.ty != Scalar::DataTable {
+                return Err(EditError::InvalidBinding);
+            }
+            self.validate_new_local(table)?;
+            self.push_local(table.clone());
+        }
+        Ok(())
+    }
+
+    /// Insert a step and declare the new tables it writes, with one Undo for
+    /// all. Only for a detached copy, as `declare_tables`; the caller has
+    /// checked that the step writes them.
+    fn insert_with_tables(
+        &mut self,
+        slot: InsertionSlot,
+        node_id: Id,
+        action: Action,
+        tables: &[Variable],
+    ) -> Result<(), EditError> {
+        self.declare_tables(tables)?;
+        self.insert(slot, node_id, action, None)?;
+        if let Some((_, UndoEntry::Insertion { added_locals, .. })) = self.undo.last_mut() {
+            *added_locals = tables.len();
+        }
         Ok(())
     }
 

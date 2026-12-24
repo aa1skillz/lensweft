@@ -883,3 +883,61 @@ fn a_name_keeps_its_place_whichever_table_of_a_loop_it_is_learned_for() {
     assert_eq!(now.find(2), ["found Note"]);
     assert_eq!(issued(&now, &tables), first);
 }
+
+/// Definitions of the user can be given again after any edit. A step that was
+/// saved with older identities finds its columns by name.
+#[test]
+fn given_columns_are_issued_anew_and_saved_steps_find_them() {
+    let session = Rc::new(());
+    let mut draft = open(
+        &["input", "sorted"],
+        vec![sort("sort", "input", "sorted", &[(3, "Amount")])],
+    );
+    let before = draft.to_bytes().unwrap();
+    let text = |caption: &str| ColumnSpec {
+        caption: caption.into(),
+        kind: Scalar::Text,
+        nullable: false,
+        available: true,
+    };
+    let columns = [text("Order"), text("Amount"), text("Khách hàng")];
+    let (input, gone) = (id("input"), id("gone"));
+
+    // A table that is not there any more gives nothing.
+    let nothing = draft.define_columns_again(&session, [(&gone, &columns[..])]);
+    assert!(nothing.is_none());
+    let live = draft
+        .define_columns_again(&session, [(&gone, &columns[..]), (&input, &columns[..])])
+        .unwrap();
+    let captions = |table: &Id| {
+        let document = draft.editor().document();
+        let schema = live.describe_schema(document, &session, table).unwrap();
+        let columns = schema.columns().iter();
+        columns
+            .map(|c| c.spec().caption.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(captions(&input), ["Order", "Amount", "Khách hàng"]);
+    assert_eq!(captions(&id("sorted")), captions(&input));
+    assert!(!live.told_by_steps(&input));
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = &draft.editor().document().body()[0]
+    else {
+        panic!("the Sort step");
+    };
+    let keys = saved_sort_keys(step).unwrap();
+    let saved: Vec<_> = keys.into_iter().map(|key| key.column).collect();
+    assert!(matches!(
+        live.find_saved_columns(&saved)[..],
+        [SavedColumn::Found(_)]
+    ));
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    // One owner at a time.
+    let second = draft.define_columns_again(&session, [(&input, &columns[..])]);
+    assert!(second.is_none());
+    drop(live);
+    let again = draft.define_columns_again(&session, [(&input, &columns[..])]);
+    assert!(again.is_some());
+}

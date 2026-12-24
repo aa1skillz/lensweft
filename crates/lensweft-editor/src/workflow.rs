@@ -305,6 +305,18 @@ impl WorkflowDraft {
         &self.editor
     }
 
+    /// A copy to try an edit on: the same workflow with no file, no history
+    /// and no live columns.
+    fn detached(&self) -> Self {
+        Self {
+            editor: self.editor.detached(),
+            metadata: self.metadata.clone(),
+            source: None,
+            history: Box::default(),
+            native_sort_define: Default::default(),
+        }
+    }
+
     /// Report open symbolic authoring resources. This never opens a workbook
     /// and does not block serialization or reopening of a valid draft.
     pub fn excel_session_summary(

@@ -6,14 +6,14 @@ use super::{JoinConsumerVisit, JoinSourceLease, NativeSortSchemaAttachment};
 use crate::{
     workflow::{
         column_identity::authoring_provider::{
-            predicate_visit::{check_gap, insert_table_action, replace_saved_action},
-            MetadataError, TypedTableTarget,
+            predicate_visit::{check_gap, check_new_tables, put_table_step, table_step_wire},
+            MetadataError, StagedWire, TypedTableTarget,
         },
         group_join::join::ID,
         typed_join::{TypedJoin, TypedJoinError, TYPED_JOIN_VERSION},
         DraftEditError, WorkflowDraft,
     },
-    Action, EditError, Id, Input, Node,
+    Action, EditError, Id, Input, Node, Variable,
 };
 
 pub struct TypedJoinStage {
@@ -21,6 +21,9 @@ pub struct TypedJoinStage {
     pub target: TypedTableTarget,
     /// The result, then the rows of the left table without a partner.
     pub destinations: [Id; 2],
+    /// New Local tables of an inserted step: each must be a destination. One
+    /// Undo takes the step and these tables back together.
+    pub declare: Vec<Variable>,
     pub join: TypedJoin,
 }
 
@@ -59,6 +62,7 @@ pub struct StagedTypedJoin {
     /// The step that a saved target had when this was staged.
     incumbent: Option<Action>,
     destinations: [Id; 2],
+    declare: Vec<Variable>,
     join: TypedJoin,
 }
 
@@ -116,12 +120,14 @@ impl NativeSortSchemaAttachment {
             target: request.target,
             incumbent,
             destinations: request.destinations,
+            declare: request.declare,
             join: request.join,
         };
         self.typed_join_action(draft, session, visit, lease, &staged)?;
         Ok(staged)
     }
 
+    /// Check everything again on the present workflow and columns.
     fn typed_join_action(
         &self,
         draft: &WorkflowDraft,
@@ -130,13 +136,40 @@ impl NativeSortSchemaAttachment {
         lease: &JoinSourceLease,
         staged: &StagedTypedJoin,
     ) -> Result<Action, TypedJoinApplyIssue> {
+        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.live))
+            || !staged.lease.ptr_eq(&Rc::downgrade(&lease.identity))
+        {
+            return Err(MetadataError::ForeignSession.into());
+        }
+        if incumbent(draft, &staged.target, &visit.sources)? != staged.incumbent {
+            return Err(TypedJoinApplyIssue::TargetChanged);
+        }
         let [left, right] = self.join_schemas(draft, session, visit, lease)?;
+        let (destinations, declare) = (staged.destinations.each_ref(), &staged.declare);
+        check_new_tables(draft, &staged.target, &destinations, declare)?;
         Ok(staged.join.action(
             draft.editor.document(),
             visit.sources.each_ref(),
-            staged.destinations.each_ref(),
+            destinations,
+            declare,
             [&left, &right],
         )?)
+    }
+
+    /// The workflow with the staged step in it, for a preview. This changes
+    /// nothing and the staged edit can still be made.
+    pub fn typed_join_wire(
+        &self,
+        draft: &WorkflowDraft,
+        session: &Rc<()>,
+        visit: &JoinConsumerVisit,
+        lease: &JoinSourceLease,
+        staged: &StagedTypedJoin,
+    ) -> Result<StagedWire, TypedJoinApplyIssue> {
+        let action = self.typed_join_action(draft, session, visit, lease, staged)?;
+        let (target, incumbent) = (staged.target.clone(), staged.incumbent.clone());
+        table_step_wire(draft, target, incumbent, action, &staged.declare)
+            .map_err(TypedJoinApplyIssue::Edit)
     }
 
     /// Check everything again on the present workflow and columns, then make
@@ -150,35 +183,14 @@ impl NativeSortSchemaAttachment {
         expected_target: &TypedTableTarget,
         staged: StagedTypedJoin,
     ) -> Result<(), TypedJoinApplyIssue> {
-        use TypedJoinApplyIssue as E;
-
-        if !staged.visit.ptr_eq(&Rc::downgrade(&visit.live))
-            || !staged.lease.ptr_eq(&Rc::downgrade(&lease.identity))
-        {
-            return Err(MetadataError::ForeignSession.into());
-        }
-        if expected_target != &staged.target
-            || incumbent(draft, &staged.target, &visit.sources)? != staged.incumbent
-        {
-            return Err(E::TargetChanged);
-        }
         let action = self.typed_join_action(draft, session, visit, lease, &staged)?;
-        let changed = match (staged.target, staged.incumbent) {
-            (TypedTableTarget::Insert { slot, node_id }, _) => {
-                insert_table_action(draft, slot, node_id, action).map(|()| true)
-            }
-            (TypedTableTarget::Saved(target), Some(incumbent)) => replace_saved_action(
-                draft,
-                &target.workflow,
-                target.revision,
-                target.node_id,
-                incumbent,
-                action,
-            ),
-            (TypedTableTarget::Saved(_), None) => return Err(E::TargetChanged),
+        if expected_target != &staged.target {
+            return Err(TypedJoinApplyIssue::TargetChanged);
         }
-        .map_err(E::Edit)?;
-        if changed {
+        let (target, incumbent) = (staged.target, staged.incumbent);
+        if put_table_step(draft, target, incumbent, action, &staged.declare)
+            .map_err(TypedJoinApplyIssue::Edit)?
+        {
             self.finish_tabular_edit(draft);
         }
         Ok(())

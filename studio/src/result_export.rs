@@ -10,10 +10,11 @@ use gpui::{
 };
 use lensweft_publication::{Mode, PublicationError, publish};
 use lensweft_runtime::{
-    csv::DataTable,
+    csv::{DataTable, Delimiter},
     limits::MAX_TABLE_FILE_BYTES,
     run_control::RunIdentity,
     runtime_v1::{RunReport, Value},
+    table_file::{self, write_record},
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -351,93 +352,8 @@ fn save_with(
     Ok(stats)
 }
 
-fn formula_like(text: &str) -> bool {
-    match text.strip_prefix(['+', '-']) {
-        Some(rest) => !plain_number(rest),
-        None => text.starts_with(['=', '@', '\t', '\r']),
-    }
-}
-
-/// Digits with decimal or group marks and an optional exponent. No spreadsheet
-/// can run that. A second sign or any other character makes it an expression.
-fn plain_number(unsigned: &str) -> bool {
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
-        None => (unsigned, None),
-    };
-    mantissa.bytes().any(|byte| byte.is_ascii_digit())
-        && mantissa
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b','))
-        && exponent.is_none_or(|text| digits(text.strip_prefix(['+', '-']).unwrap_or(text)))
-}
-
-fn record<'a>(
-    out: &mut impl Write,
-    fields: impl IntoIterator<Item = &'a str>,
-    separator: u8,
-    check: impl Fn() -> io::Result<()>,
-) -> io::Result<usize> {
-    let mut formulas = 0;
-    for (index, text) in fields.into_iter().enumerate() {
-        check()?;
-        formulas += usize::from(formula_like(text));
-        if index > 0 {
-            out.write_all(&[separator])?;
-        }
-        let bytes = text.as_bytes();
-        // Quote empty fields too, so that a one-column empty row is not skipped
-        // as a blank record by the CSV reader.
-        let mut quoted = bytes.is_empty();
-        for chunk in bytes.chunks(16 * 1024) {
-            check()?;
-            if chunk
-                .iter()
-                .any(|&byte| matches!(byte, b'"' | b'\r' | b'\n') || byte == separator)
-            {
-                quoted = true;
-                break;
-            }
-        }
-        if quoted {
-            out.write_all(b"\"")?;
-        }
-        for chunk in bytes.chunks(16 * 1024) {
-            check()?;
-            if quoted {
-                let mut parts = chunk.split(|byte| *byte == b'"');
-                out.write_all(parts.next().expect("split always yields a part"))?;
-                for part in parts {
-                    out.write_all(b"\"\"")?;
-                    out.write_all(part)?;
-                }
-            } else {
-                out.write_all(chunk)?;
-            }
-        }
-        if quoted {
-            out.write_all(b"\"")?;
-        }
-    }
-    out.write_all(b"\r\n")?;
-    Ok(formulas)
-}
-
 fn write_csv(table: &DataTable, mut out: impl Write, cancel: &Cancellation) -> io::Result<usize> {
-    out.write_all(b"\xef\xbb\xbf")?;
-    let check = || cancel.check();
-    let mut formulas = record(&mut out, table.columns().map(|col| col.name), b',', check)?;
-    for row in table.rows() {
-        formulas += record(
-            &mut out,
-            row.cells().iter().map(String::as_str),
-            b',',
-            check,
-        )?;
-    }
-    out.flush()?;
-    Ok(formulas)
+    table_file::write_csv(table, Delimiter::Comma, &mut out, &|| cancel.check())
 }
 
 #[derive(Default)]
@@ -473,14 +389,11 @@ fn copy_page(table: &DataTable, page: &Page) -> io::Result<(String, usize)> {
     if raw_bytes > COPY_LIMIT {
         return Err(io::Error::from(io::ErrorKind::FileTooLarge));
     }
-    let mut formulas = record(&mut out, header().map(|col| col.name), b'\t', || Ok(()))?;
+    let names = header().map(|col| col.name);
+    let mut formulas = write_record(names, Delimiter::Tab, &mut out, &|| Ok(()))?;
     for row in &table.rows()[page.rows.clone()] {
-        formulas += record(
-            &mut out,
-            row.cells()[columns.clone()].iter().map(String::as_str),
-            b'\t',
-            || Ok(()),
-        )?;
+        let cells = row.cells()[columns.clone()].iter().map(String::as_str);
+        formulas += write_record(cells, Delimiter::Tab, &mut out, &|| Ok(()))?;
     }
     Ok((
         String::from_utf8(out.0).expect("exported UTF-8 text"),

@@ -611,9 +611,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
     match (action, version, key) {
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
-        ("system.log", 1, "message") | ("queue.raise_business", 1, "code" | "message") => {
-            Some(Scalar::Text)
-        }
+        (catalog::SYSTEM_CONFIRM_ID, catalog::SYSTEM_CONFIRM_AUTHORING_VERSION, "message")
+        | ("system.log", 1, "message")
+        | ("queue.raise_business", 1, "code" | "message") => Some(Scalar::Text),
         // A computed path is Text. The run refuses it outside a granted folder.
         (
             "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",
@@ -670,7 +670,8 @@ pub(super) fn structured_producer_type(
         ("text.split", 1, "parts") | ("text.regex", 1, "matches") | ("file.list", 1, "files") => {
             Some(Scalar::List)
         }
-        ("file.exists", 1, "exists") => Some(Scalar::Boolean),
+        (catalog::SYSTEM_CONFIRM_ID, catalog::SYSTEM_CONFIRM_AUTHORING_VERSION, "approved")
+        | ("file.exists", 1, "exists") => Some(Scalar::Boolean),
         (catalog::TEXT_COMPARE_ID, 1, "result") => Some(Scalar::Boolean),
         ("text.length", 1, "length") => Some(Scalar::Integer),
         (

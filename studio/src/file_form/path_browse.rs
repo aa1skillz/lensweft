@@ -104,6 +104,8 @@ pub(super) struct PathBrowse {
     rows: Vec<Option<Browse>>,
     note: Option<(usize, SharedString)>,
     request: Option<Rc<()>>,
+    /// The file that the last dialog gave, and its row.
+    chosen: Option<(usize, String)>,
 }
 
 impl PathBrowse {
@@ -121,6 +123,7 @@ impl PathBrowse {
                 .collect(),
             note: None,
             request: None,
+            chosen: None,
         }
     }
 
@@ -128,6 +131,13 @@ impl PathBrowse {
     pub(super) fn focus(&self, index: usize, row: &Row) -> Option<&FocusHandle> {
         row.literal()?;
         Some(&self.rows.get(index)?.as_ref()?.focus)
+    }
+
+    /// The file of a row, only while the row still says what the dialog gave.
+    fn chosen_file(&self, rows: &[Row], cx: &App) -> Option<String> {
+        let (index, path) = self.chosen.as_ref()?;
+        let text = rows.get(*index)?.literal()?.read(cx);
+        (!text.is_composing() && text.value() == path).then(|| path.clone())
     }
 
     pub(super) fn note(&self, index: usize, theme: Theme) -> Option<impl IntoElement + use<>> {
@@ -197,6 +207,21 @@ fn unexpected_extension(pick: Pick, chosen: &[PathBuf], locale: Locale) -> Optio
             }
             .into()
         })
+}
+
+impl BindingForm {
+    /// The file that the user chose in this form for a step that reads a
+    /// table: in the system dialog, or with Check file. A typed path alone is
+    /// no choice, so nothing opens it.
+    pub(in crate::studio) fn chosen_table_file(&self, cx: &App) -> Option<String> {
+        if !matches!(self.entry.id, "csv.read" | "excel.read_file") {
+            return None;
+        }
+        let checked = self.csv_check.as_ref();
+        self.path_browse
+            .chosen_file(&self.rows, cx)
+            .or_else(|| checked?.checked_file(&self.rows, cx))
+    }
 }
 
 impl Studio {
@@ -385,6 +410,8 @@ impl Studio {
             Ok((text, chosen)) => {
                 form.path_browse.note =
                     unexpected_extension(pick, &chosen, locale).map(|note| (index, note));
+                form.path_browse.chosen =
+                    matches!(pick, Pick::Open(_)).then(|| (index, text.clone()));
                 input.update(cx, |input, cx| input.restore_value(&text, window, cx));
                 window.focus(&input.focus_handle(cx), cx);
                 if let Some(form) = self.open_binding_form() {

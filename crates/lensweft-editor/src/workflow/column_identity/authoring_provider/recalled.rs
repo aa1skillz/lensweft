@@ -12,11 +12,11 @@ use std::{
 
 use super::{
     derived::{is_table_step, reference, steps, variable, Column, Follows, Step},
-    AuthoringMetadataProvider, ColumnMetadata, NativeSortDefineState, NativeSortSchemaAttachment,
-    TableMetadata, MAX_COLUMNS,
+    validate_schema_definition, AuthoringMetadataProvider, ColumnMetadata, ColumnSpec,
+    NativeSortDefineState, NativeSortSchemaAttachment, TableMetadata, MAX_COLUMNS,
 };
 use crate::workflow::{
-    column_identity::{readable_table, saved, ColumnRef},
+    column_identity::{definable_table, readable_table, saved, ColumnRef},
     deduplicate_binding as dedup, predicate, sort_binding, WorkflowDraft,
 };
 use crate::{CatalogAction, Id, Scope, WorkflowDocument};
@@ -322,6 +322,48 @@ impl WorkflowDraft {
         session: &Rc<()>,
         edited: Option<&Id>,
     ) -> Option<NativeSortSchemaAttachment> {
+        self.install_columns(session, |attachment, document| {
+            attachment.add_recalled_columns(document, session, edited)
+        })
+    }
+
+    /// Make columns known that the user gave earlier in this session, by hand
+    /// or by choosing a file, after an edit that the live columns did not
+    /// follow. Every column is issued anew. A saved step finds its own ones by
+    /// name, as after a reopening. A table that needs no definition any more
+    /// is left out. `None` if nothing is left, or if this draft has live
+    /// columns already.
+    pub fn define_columns_again<'c>(
+        &mut self,
+        session: &Rc<()>,
+        definitions: impl IntoIterator<Item = (&'c Id, &'c [ColumnSpec])>,
+    ) -> Option<NativeSortSchemaAttachment> {
+        self.install_columns(session, |attachment, document| {
+            for (table, columns) in definitions {
+                let given = definable_table(document, table)
+                    && validate_schema_definition(columns).is_ok()
+                    && attachment
+                        .authority
+                        .issuer
+                        .register_schema(document, session, table, columns.to_vec())
+                        .is_ok();
+                if given && attachment.original.is_none() {
+                    attachment.original = Some(table.clone());
+                }
+            }
+            if attachment.original.is_some() {
+                attachment.settle(document);
+            }
+            attachment.original.is_some()
+        })
+    }
+
+    /// `fill` gives a new attachment its columns, and says whether it did.
+    fn install_columns(
+        &mut self,
+        session: &Rc<()>,
+        fill: impl FnOnce(&mut NativeSortSchemaAttachment, &WorkflowDocument) -> bool,
+    ) -> Option<NativeSortSchemaAttachment> {
         let document = self.editor.document();
         if self.native_sort_define.occupied_at(document) {
             return None;
@@ -334,7 +376,7 @@ impl WorkflowDraft {
             None,
             Arc::clone(&installation),
         );
-        if !attachment.add_recalled_columns(document, session, edited) {
+        if !fill(&mut attachment, document) {
             return None;
         }
         self.native_sort_define = NativeSortDefineState {

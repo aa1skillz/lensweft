@@ -78,6 +78,11 @@ impl Visit {
         (!text.is_composing() && text.value() == request.path).then_some(request)
     }
 
+    /// The path that the user asked to check, while the form still has it.
+    pub(super) fn checked_file(&self, rows: &[Row], cx: &App) -> Option<String> {
+        Some(self.current_request(rows, cx)?.path.clone())
+    }
+
     pub(super) fn override_choice(&mut self, option: CsvReadOption) {
         self.chosen[option_index(option)] = true;
     }

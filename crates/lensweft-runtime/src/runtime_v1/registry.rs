@@ -21,6 +21,8 @@ pub(super) enum Family {
     Read,
     Log,
     Wait,
+    /// Asks the person. See `ask`.
+    Confirm,
     Business,
 }
 
@@ -34,6 +36,11 @@ const REGISTRY: &[(&str, u32, Family)] = &[
         "system.wait",
         lensweft_catalog::SYSTEM_WAIT_MILLISECONDS_VERSION,
         Wait,
+    ),
+    (
+        "system.confirm",
+        lensweft_catalog::SYSTEM_CONFIRM_AUTHORING_VERSION,
+        Confirm,
     ),
     ("queue.raise_business", 1, Business),
     ("var.set", 1, SetText),
@@ -113,14 +120,20 @@ pub fn is_supported(id: &str, version: u32) -> bool {
 
 /// Whether a run of this profile also needs something only the host can give:
 /// a file or folder the user confirmed, the column names behind saved
-/// identities, or the day of today. `run_with` accepts them.
+/// identities, the day of today, or a person to ask. `run_with` accepts them.
 pub fn needs_host(id: &str, version: u32) -> bool {
     match resolve(id, version) {
         Some(Recipe) => {
             recipe::find(id, version).is_some_and(|one| one.needs != recipe::Needs::Nothing)
         }
-        family => matches!(family, Some(Table | Read)),
+        family => matches!(family, Some(Table | Read | Confirm)),
     }
+}
+
+/// Whether this step asks the person. A host without `Host::person` must not
+/// offer it as a step that runs.
+pub fn needs_person(id: &str, version: u32) -> bool {
+    matches!(resolve(id, version), Some(Confirm))
 }
 
 /// Whether some saved values of this profile are refused by name.
@@ -163,6 +176,9 @@ fn support_is_exact_unique_and_reads_need_only_the_file_read_capability() {
         if matches!(family, Read) {
             assert_eq!(action.effect, Effect::Read);
             assert_eq!(action.capabilities, ["file.read"]);
+        } else if matches!(family, Confirm) {
+            assert_eq!(action.effect, Effect::Conditional);
+            assert_eq!(action.capabilities, ["user.prompt"]);
         } else {
             assert_eq!(
                 action.effect,

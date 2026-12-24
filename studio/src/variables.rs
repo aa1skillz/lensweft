@@ -496,6 +496,7 @@ impl Studio {
         {
             return;
         }
+        self.restore_columns();
         let Some(draft) = self.document.editable() else {
             return;
         };
@@ -702,7 +703,7 @@ impl Studio {
         cx.notify();
     }
 
-    fn close_variables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_variables(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .variables
             .as_ref()

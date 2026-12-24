@@ -15,7 +15,7 @@ use crate::workflow::{
     },
     v1, DraftEditError, WorkflowDraft, WorkflowError,
 };
-use crate::{Action, Bindings, CatalogAction, EditError, Id, InsertionSlot, UndoEntry};
+use crate::{Action, Bindings, CatalogAction, EditError, Id, InsertionSlot, UndoEntry, Variable};
 mod grouping;
 pub use grouping::{
     GroupingApplyIssue, GroupingConsumerVisit, GroupingFormStage, GroupingFormTargets,
@@ -25,8 +25,8 @@ pub use grouping::{
 
 mod typed;
 pub use typed::{
-    StagedTypedTable, TypedTableApplyIssue, TypedTableLease, TypedTableStage, TypedTableTarget,
-    TypedTableVisit,
+    StagedTypedTable, StagedWire, TypedTableApplyIssue, TypedTableLease, TypedTableStage,
+    TypedTableTarget, TypedTableVisit,
 };
 
 mod rows;
@@ -331,7 +331,7 @@ pub(super) fn apply_tabular_stage(
         bindings,
         sort_columns: None,
     }));
-    insert_table_action(draft, slot, node_id, action)
+    insert_table_action(draft, slot, node_id, action, &[])
 }
 
 pub(super) fn insert_table_action(
@@ -339,13 +339,14 @@ pub(super) fn insert_table_action(
     slot: InsertionSlot,
     node_id: Id,
     action: Action,
+    tables: &[Variable],
 ) -> Result<(), DraftEditError> {
     let mut wire_too_large = false;
     let metadata = &draft.metadata;
     draft
         .editor
         .preflight_authoring_edit(
-            |candidate| candidate.insert(slot, node_id, action, None),
+            |candidate| candidate.insert_with_tables(slot, node_id, action, tables),
             |candidate| {
                 v1::encode(candidate, metadata)
                     .map(|_| ())
@@ -362,6 +363,74 @@ pub(super) fn insert_table_action(
                 DraftEditError::Edit(error)
             }
         })
+}
+
+/// Whether an inserted step can declare these tables: it writes each of them,
+/// and the workflow has no such place yet.
+pub(super) fn check_new_tables(
+    draft: &WorkflowDraft,
+    target: &TypedTableTarget,
+    destinations: &[&Id],
+    declare: &[Variable],
+) -> Result<(), EditError> {
+    if declare.is_empty() {
+        return Ok(());
+    }
+    let allowed = |table: &Variable| {
+        destinations.contains(&&table.id)
+            && matches!(target, TypedTableTarget::Insert { node_id, .. } if node_id != &table.id)
+    };
+    if !declare.iter().all(allowed) {
+        return Err(EditError::InvalidBinding);
+    }
+    draft.editor.detached().declare_tables(declare)
+}
+
+/// Make the edit of a checked step. False when a saved step stays the same.
+pub(super) fn put_table_step(
+    draft: &mut WorkflowDraft,
+    target: TypedTableTarget,
+    incumbent: Option<Action>,
+    action: Action,
+    tables: &[Variable],
+) -> Result<bool, DraftEditError> {
+    match (target, incumbent) {
+        (TypedTableTarget::Insert { slot, node_id }, None) => {
+            insert_table_action(draft, slot, node_id, action, tables).map(|()| true)
+        }
+        (TypedTableTarget::Saved(target), Some(incumbent)) if tables.is_empty() => {
+            replace_saved_action(
+                draft,
+                &target.workflow,
+                target.revision,
+                target.node_id,
+                incumbent,
+                action,
+            )
+        }
+        _ => Err(DraftEditError::Edit(EditError::InvalidBinding)),
+    }
+}
+
+/// The workflow with a checked step in it, as Save would write it. The draft
+/// stays as it is.
+pub(super) fn table_step_wire(
+    draft: &WorkflowDraft,
+    target: TypedTableTarget,
+    incumbent: Option<Action>,
+    action: Action,
+    tables: &[Variable],
+) -> Result<StagedWire, DraftEditError> {
+    let mut copy = draft.detached();
+    put_table_step(&mut copy, target, incumbent, action, tables)?;
+    let bytes = v1::encode(&copy.editor, &copy.metadata).map_err(|error| match error {
+        WorkflowError::TooLarge => DraftEditError::WireTooLarge,
+        _ => DraftEditError::Edit(EditError::InvalidBinding),
+    })?;
+    Ok(StagedWire {
+        bytes,
+        revision: copy.editor.document().revision(),
+    })
 }
 
 fn prepare_predicate(

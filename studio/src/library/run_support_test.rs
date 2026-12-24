@@ -87,7 +87,8 @@ fn listed(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (usize, usize)
         let runs = rows
             .iter()
             .filter(|entry| {
-                runtime_v1::is_supported(entry.id, entry.version)
+                (runtime_v1::is_supported(entry.id, entry.version)
+                    && !runtime_v1::needs_person(entry.id, entry.version))
                     || runtime_v1::is_supported_control(entry.id)
             })
             .count();

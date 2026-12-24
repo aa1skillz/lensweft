@@ -544,11 +544,7 @@ impl TableHeader {
 /// The reader for the columns of `table`. None unless exactly one step reads a
 /// file into it, with options that this version runs.
 pub fn table_header(document: &WorkflowDocument, table: &Id) -> Option<TableHeader> {
-    let mut readers = read_steps(document)
-        .into_iter()
-        .filter(|(_, _, read)| read.destination == table)
-        .map(|(_, _, read)| read.reader);
-    let reader = match readers.next()? {
+    let reader = match only_read(document, table)?.reader {
         Reader::Csv {
             delimiter,
             encoding,
@@ -562,7 +558,26 @@ pub fn table_header(document: &WorkflowDocument, table: &Id) -> Option<TableHead
         },
         _ => return None,
     };
-    readers.next().is_none().then_some(TableHeader(reader))
+    Some(TableHeader(reader))
+}
+
+/// The path that the step behind `table_header` names itself. It is workflow
+/// data: compare it, never open it because it is there.
+pub fn table_path<'a>(document: &'a WorkflowDocument, table: &Id) -> Option<&'a str> {
+    match only_read(document, table)?.path {
+        PathSource::Literal(path) => Some(path),
+        _ => None,
+    }
+}
+
+/// The step that reads a file into `table`, if there is exactly one.
+fn only_read<'a>(document: &'a WorkflowDocument, table: &Id) -> Option<ReadOperation<'a>> {
+    let mut reads = read_steps(document)
+        .into_iter()
+        .filter(|(_, _, read)| read.destination == table)
+        .map(|(_, _, read)| read);
+    let read = reads.next()?;
+    reads.next().is_none().then_some(read)
 }
 
 /// Every read step that this version can run, in document order.

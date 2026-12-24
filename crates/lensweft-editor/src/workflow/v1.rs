@@ -22,6 +22,7 @@ pub(super) enum ProjectionError {
     Unsupported(&'static str),
 }
 
+#[derive(Clone)]
 pub(super) struct Metadata {
     pub name: String,
     pub layout: Value,
@@ -31,16 +32,19 @@ pub(super) struct Metadata {
 
 // Match deletion to the editor's Undo by identity
 // so intervening binding edits, ID reuse and divergent histories stay safe.
+#[derive(Clone)]
 struct DeletedMetadata {
     state: HistoryStateId,
     removed: RemovedNodeMetadata,
 }
 
+#[derive(Clone)]
 struct RemovedNodeMetadata {
     nodes: Vec<DeletedNodeMetadata>,
     memberships: Vec<(usize, usize, Value)>,
 }
 
+#[derive(Clone)]
 struct DeletedNodeMetadata {
     id: Id,
     fields: Option<Object>,
