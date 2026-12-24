@@ -1,5 +1,5 @@
-//! What a saved Sort, Filter, Group, Join, Map columns or Lookup of version 2 does, in words. It is shown and not
-//! changed here: the forms for version 2 do not exist yet.
+//! What a saved Sort, Filter, Group, Join, Map columns or Lookup of version 2 does, in words.
+//! Filter has a form (`table_form`); the others are shown and not changed yet.
 use super::saved;
 use crate::studio::*;
 use lensweft_editor::Variable;
@@ -67,25 +67,6 @@ fn compare_label(compare: CellCompare, locale: Locale) -> String {
             format!("{} {}", say("date", "ngày"), pattern.as_str())
         }
     }
-}
-
-fn operator_label(operator: RuleOperator, locale: Locale) -> &'static str {
-    use RuleOperator as O;
-    locale.label(match operator {
-        O::Is => Msg::Source("is", "là"),
-        O::IsNot => Msg::Source("is not", "không là"),
-        O::Less => Msg::Source("is less than", "nhỏ hơn"),
-        O::AtMost => Msg::Source("is at most", "không quá"),
-        O::Greater => Msg::Source("is greater than", "lớn hơn"),
-        O::AtLeast => Msg::Source("is at least", "ít nhất là"),
-        O::Between => Msg::Source("is between", "nằm trong khoảng"),
-        O::Contains => Msg::Source("contains", "chứa"),
-        O::StartsWith => Msg::Source("starts with", "bắt đầu bằng"),
-        O::EndsWith => Msg::Source("ends with", "kết thúc bằng"),
-        O::OneOf => Msg::Source("is one of", "là một trong"),
-        O::IsEmpty => Msg::Source("is empty", "trống"),
-        O::IsNotEmpty => Msg::Source("is not empty", "không trống"),
-    })
 }
 
 /// Longer lists of values end with a count, so that one rule stays readable.
@@ -344,7 +325,8 @@ fn rule_line(
             format!("{} {}", say("variable", "biến"), name(id, variables))
         }
     };
-    let mut line = format!("{subject} {}", operator_label(operator, locale));
+    let asked = table_form::operator_words(operator, compare, locale);
+    let mut line = format!("{subject} {asked}");
     let shown: Vec<_> = values.iter().take(SHOWN_VALUES).map(value).collect();
     if !shown.is_empty() {
         let and = if operator == RuleOperator::Between {
@@ -512,7 +494,9 @@ impl Studio {
             .min_w_0()
             .gap_2()
             .children(lines.into_iter().map(line))
-            .child(line(self.locale.label(READ_ONLY).into()));
+            .when(!saved::has_typed_form(node), |panel| {
+                panel.child(line(self.locale.label(READ_ONLY).into()))
+            });
         Some(panel.into_any_element())
     }
 }

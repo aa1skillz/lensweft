@@ -68,10 +68,15 @@ fn each_kind_names_every_lost_column_and_stages_nothing(app: &mut TestAppContext
                 let told = format!("{}: {name}", locale.label(MISSING));
                 assert!(says(cx, &told), "{kind}: {told}");
             }
-            assert!(says(cx, locale.label(RESELECT)), "{kind}");
-            for _ in 0..2 {
-                click(cx, submit);
-                assert!(says(cx, locale.label(RESELECT)), "{kind}: Stage refuses");
+            if has_rows_beside(kind) {
+                let choose = locale.label(Msg::Source("Choose a column", "Chọn cột"));
+                assert_eq!(presses::apply(&studio, cx), Some(choose), "{kind}");
+            } else {
+                assert!(says(cx, locale.label(RESELECT)), "{kind}");
+                for _ in 0..2 {
+                    click(cx, submit);
+                    assert!(says(cx, locale.label(RESELECT)), "{kind}: Stage refuses");
+                }
             }
             assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
             assert_eq!(bytes(&studio, cx), before, "{kind}");
@@ -485,7 +490,7 @@ fn every_kind_opens_and_can_be_followed_after_accepting_the_names(app: &mut Test
             if kind == "data.join" {
                 click(cx, edit.submit);
             }
-            assert!(says(cx, edit.shows[0]), "{kind}");
+            assert!(shows(&studio, cx, kind, false), "{kind}");
             assert!(!says(cx, Locale::En.label(MISSING)), "{kind}");
             let form = says(cx, Locale::En.label(NOT_A_FILE));
             keys(cx, "escape");

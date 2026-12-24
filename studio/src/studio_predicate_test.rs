@@ -14,7 +14,7 @@ use lensweft_editor::{
 };
 use serde_json::{Value, json};
 
-const INPUT: &[u8] = br#"{
+pub(super) const INPUT: &[u8] = br#"{
     "schema_version":1,"workflow_id":"predicate_studio_fixture","name":"Predicate fixture",
     "revision":7,"resources":[],"subflows":[],"layout":{"positions":{}},
     "body":[],"variables":[
@@ -39,14 +39,14 @@ fn offer(operation: NativePredicateOperation) -> &'static str {
     }
 }
 
-fn fresh_document(wire: &[u8]) -> Document {
+pub(super) fn fresh_document(wire: &[u8]) -> Document {
     let OpenedWorkflow::Editable(draft) = decode(wire).unwrap() else {
         panic!("Synthetic input must be editable before authenticated Predicate authoring");
     };
     Document::Editable(Box::new(Draft::new(draft)))
 }
 
-fn settle(cx: &mut VisualTestContext) {
+pub(super) fn settle(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.run_until_parked();
         cx.update(|w, c| {
@@ -57,7 +57,7 @@ fn settle(cx: &mut VisualTestContext) {
     }
 }
 
-fn click(cx: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let bounds = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("expected mounted Predicate control: {selector}"));
@@ -76,7 +76,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
     settle(cx);
 }
 
-fn snapshot(studio: &Studio) -> (Vec<u8>, HistoryStateId, usize, Option<Id>) {
+pub(super) fn snapshot(studio: &Studio) -> (Vec<u8>, HistoryStateId, usize, Option<Id>) {
     let draft = studio.document.editable().unwrap();
     (
         draft.workflow_bytes(),
@@ -86,7 +86,10 @@ fn snapshot(studio: &Studio) -> (Vec<u8>, HistoryStateId, usize, Option<Id>) {
     )
 }
 
-fn fixture(cx: &mut TestAppContext, locale: Locale) -> (Entity<Studio>, &mut VisualTestContext) {
+pub(super) fn fixture(
+    cx: &mut TestAppContext,
+    locale: Locale,
+) -> (Entity<Studio>, &mut VisualTestContext) {
     cx.update(|app| {
         bind_keys(app);
         crate::input::bind_keys(app);
@@ -115,7 +118,7 @@ fn saved_token((id, spec): &(ColumnId, ColumnSpec)) -> String {
     format!("{}:{}", id.as_str(), spec.caption)
 }
 
-fn define(cx: &mut VisualTestContext) {
+pub(super) fn define(cx: &mut VisualTestContext) {
     click(cx, "define-columns-source");
     for caption in ["Alpha", "Beta"] {
         click(cx, "schema-add");
@@ -126,12 +129,12 @@ fn define(cx: &mut VisualTestContext) {
     assert!(cx.debug_bounds("define-columns-dialog").is_none());
 }
 
-fn picker(cx: &mut VisualTestContext) {
+pub(super) fn picker(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("a");
     settle(cx);
 }
 
-fn exit(cx: &mut VisualTestContext) {
+pub(super) fn exit(cx: &mut VisualTestContext) {
     cx.simulate_keystrokes("escape");
     settle(cx);
 }
@@ -201,11 +204,10 @@ fn stage(
 }
 
 #[gpui::test]
-fn native_filter_and_validate_define_stage_save_undo_and_cold_open_exact_wire(
-    cx: &mut TestAppContext,
-) {
+fn native_validate_define_stage_save_undo_and_cold_open_exact_wire(cx: &mut TestAppContext) {
     for locale in [Locale::En, Locale::Vi] {
-        for operation in [FILTER, VALIDATE] {
+        {
+            let operation = VALIDATE;
             let (studio, cx) = fixture(cx, locale);
             let before = studio.read_with(cx, |s, _| snapshot(s));
             define(cx);
@@ -340,10 +342,8 @@ fn native_filter_and_validate_define_stage_save_undo_and_cold_open_exact_wire(
 }
 
 #[gpui::test]
-fn native_filter_and_validate_cancel_and_revoked_apply_cannot_change_the_draft(
-    cx: &mut TestAppContext,
-) {
-    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+fn native_validate_cancel_and_revoked_apply_cannot_change_the_draft(cx: &mut TestAppContext) {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(cx, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -380,8 +380,8 @@ fn native_filter_and_validate_cancel_and_revoked_apply_cannot_change_the_draft(
 }
 
 #[gpui::test]
-fn native_filter_and_validate_same_wire_replacement_retires_painted_apply(cx: &mut TestAppContext) {
-    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, FILTER)] {
+fn native_validate_same_wire_replacement_retires_painted_apply(cx: &mut TestAppContext) {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(cx, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -457,9 +457,14 @@ fn native_predicate_exact_version_search_requires_the_authored_schema(cx: &mut T
             "exact lookup must not match the other operation"
         );
         click(cx, offer(op));
-        assert!(cx.debug_bounds(FORM).is_some());
-        assert!(cx.debug_bounds(STAGED).is_none());
-        click(cx, "cancel-insert");
+        if op == FILTER {
+            assert!(cx.debug_bounds("table-form").is_some());
+            click(cx, "table-form-close");
+        } else {
+            assert!(cx.debug_bounds(FORM).is_some());
+            assert!(cx.debug_bounds(STAGED).is_none());
+            click(cx, "cancel-insert");
+        }
         assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
     }
 }
@@ -470,7 +475,7 @@ fn predicate_author_can_remove_one_middle_rule_and_restage_exact_remaining_order
 ) {
     const DELETE_MIDDLE: &str = "native-predicate-delete-rule-1";
     let retained = [FIRST_TEXT, SECOND_TEXT];
-    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(app, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);
@@ -607,7 +612,7 @@ fn native_validate_can_swap_occupied_outputs_without_restarting_rules(cx: &mut T
 fn native_predicate_destination_keys_restage_exact_output_without_reentering_rules(
     app: &mut TestAppContext,
 ) {
-    for (locale, operation) in [(Locale::En, FILTER), (Locale::Vi, VALIDATE)] {
+    for (locale, operation) in [(Locale::En, VALIDATE), (Locale::Vi, VALIDATE)] {
         let (studio, cx) = fixture(app, locale);
         let before = studio.read_with(cx, |s, _| snapshot(s));
         define(cx);

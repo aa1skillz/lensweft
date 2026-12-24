@@ -80,7 +80,7 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
         assert_eq!(names(&defined(&studio, cx)), ["Region", "Item"]);
         keys(cx, "escape");
         resize(cx, (1024., 768.));
-        author_filter_and_sort(cx);
+        author_filter_and_sort(&studio, cx);
 
         let file = folder.path().join(format!("orders-{index}.lwflow"));
         keys(cx, "ctrl-shift-s");

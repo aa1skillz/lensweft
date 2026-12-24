@@ -1,5 +1,6 @@
 //! Mounted producer journeys through the actual Properties and Picker controls.
 use super::*;
+use crate::studio::table_form::presses;
 
 fn properties(cx: &mut VisualTestContext) {
     if cx.debug_bounds("properties-scroll").is_none() {
@@ -58,20 +59,13 @@ fn insert(
             }
         }
         _ => {
-            let op = if id == "data.filter" {
-                FILTER
-            } else {
-                VALIDATE
-            };
-            click(cx, offer(op));
+            click(cx, offer(VALIDATE));
             click(cx, "native-predicate-column");
             add_rule(studio, cx, FIRST_TEXT);
             click(cx, "native-predicate-column");
             add_rule(studio, cx, SECOND_TEXT);
             click(cx, "native-predicate-destination");
-            if op == VALIDATE {
-                click(cx, "native-predicate-errors");
-            }
+            click(cx, "native-predicate-errors");
             (SUBMIT, "native-predicate-remove-rule")
         }
     }
@@ -184,13 +178,10 @@ fn journey(app: &mut TestAppContext, id: &str) {
         assert_eq!(node["action"], id);
         let inputs = &node["inputs"];
         let key = match id {
-            "data.filter" | "data.validate" => {
-                let input = if id == "data.filter" {
-                    "condition"
-                } else {
-                    "schema"
-                };
-                let rules = inputs[input]["value"]["value"]["all"].as_array().unwrap();
+            "data.validate" => {
+                let rules = inputs["schema"]["value"]["value"]["all"]
+                    .as_array()
+                    .unwrap();
                 assert_eq!(rules.len(), 1);
                 assert_eq!(rules[0]["text"], FIRST_TEXT);
                 &rules[0]["column"]["column_id"]
@@ -234,10 +225,6 @@ fn journey(app: &mut TestAppContext, id: &str) {
     }
 }
 
-#[gpui::test]
-fn filter(app: &mut TestAppContext) {
-    journey(app, "data.filter");
-}
 #[gpui::test]
 fn validate(app: &mut TestAppContext) {
     journey(app, "data.validate");
@@ -425,30 +412,31 @@ fn cold_saved_steps_use_the_bound_input_even_when_its_namesake_was_defined_first
         });
         exit(cx);
         properties(cx);
-        studio.read_with(cx, |s, _| {
-            assert_eq!(
-                s.picker.as_ref().unwrap().error,
-                Some(s.locale.label(tabular_authoring::saved::RESELECT))
-            )
-        });
-        let submit = if filter {
-            click(cx, "native-predicate-remove-rule");
-            add_rule(&studio, cx, FIRST_TEXT);
-            SUBMIT
+        if filter {
+            // The form names the old column and offers those of this table.
+            assert_eq!(presses::columns(&studio, cx), ["Unresolved column"]);
+            assert_eq!(presses::apply(&studio, cx), Some("Choose a column"));
+            presses::first_rule(&studio, cx, (0, 0), FIRST_TEXT);
+            assert_eq!(presses::apply(&studio, cx), None);
         } else {
+            studio.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.picker.as_ref().unwrap().error,
+                    Some(s.locale.label(tabular_authoring::saved::RESELECT))
+                )
+            });
             click(cx, "native-grouping-remove-key");
             click(cx, "native-grouping-add-key");
-            "native-grouping-submit"
-        };
-        click(cx, submit);
-        click(cx, submit);
+            click(cx, "native-grouping-submit");
+            click(cx, "native-grouping-submit");
+        }
         let after = studio.read_with(cx, |s, _| snapshot(s));
         assert_eq!(after.2, 1);
         let updated: Value = serde_json::from_slice(&after.0).unwrap();
         let inputs = &updated["body"][0]["inputs"];
         assert_eq!(inputs["table"]["id"], "right");
         let id = if filter {
-            &inputs["condition"]["value"]["value"]["all"][0]["column"]["column_id"]
+            &inputs["condition"]["value"]["value"]["rules"][0]["column"]["column_id"]
         } else {
             &inputs["keys"]["value"]["value"][0]["value"]["column_id"]["value"]
         };

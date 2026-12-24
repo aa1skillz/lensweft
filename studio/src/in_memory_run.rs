@@ -23,7 +23,7 @@ pub(super) mod run_summary;
 mod tools;
 
 #[path = "run_files.rs"]
-mod files;
+pub(super) mod files;
 
 #[path = "run_pause.rs"]
 mod pause;
@@ -474,6 +474,37 @@ struct LiveReveal {
 /// Longer than a double click and the reaction to a button that changed.
 const RUN_AFTER_STOP: Duration = Duration::from_millis(700);
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
+
+/// Every variable that a step in here reads.
+pub(super) fn referenced(nodes: &[Node]) -> std::collections::HashSet<Id> {
+    let mut references = std::collections::HashSet::new();
+    let mut pending: Vec<_> = nodes.iter().collect();
+    while let Some(node) = pending.pop() {
+        match node {
+            lensweft_editor::Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } => {
+                for value in action.bindings().inputs.values() {
+                    if let lensweft_editor::Input::Variable(id) = value {
+                        references.insert(id.clone());
+                    }
+                }
+                let rules = action.rule_variables().into_iter();
+                references.extend(rules.map(|(id, _)| id));
+            }
+            Node::IfV2 { condition, .. } => {
+                references.extend(condition.variables().into_iter().cloned());
+            }
+            Node::ForEach { items, .. } => {
+                references.insert(items.clone());
+            }
+            _ => {}
+        }
+        pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
+    }
+    references
+}
 
 impl Studio {
     pub(super) fn toolbar_stop_available(&self) -> bool {
@@ -948,33 +979,8 @@ impl Studio {
         // Discover the actual referenced declarations, not every declared input.
         // This is a presentation hint only: the coordinator still exclusively
         // admits the operation, its bindings, limits and both syntactic arms.
-        let mut references = std::collections::HashSet::new();
-        let mut pending: Vec<_> = draft.document().body().iter().collect();
-        while let Some(node) = pending.pop() {
-            match node {
-                lensweft_editor::Node::Action {
-                    action: Action::Catalog(action),
-                    ..
-                } => {
-                    for value in action.bindings().inputs.values() {
-                        if let lensweft_editor::Input::Variable(id) = value {
-                            references.insert(id.clone());
-                        }
-                    }
-                    let rules = action.rule_variables().into_iter();
-                    references.extend(rules.map(|(id, _)| id));
-                }
-                Node::IfV2 { condition, .. } => {
-                    references.extend(condition.variables().into_iter().cloned());
-                }
-                Node::ForEach { items, .. } => {
-                    references.insert(items.clone());
-                }
-                _ => {}
-            }
-            pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
-        }
-        let files = files::Files::of(draft, self.locale, c);
+        let references = referenced(draft.document().body());
+        let files = files::Files::of(draft, draft.document(), self.locale, c);
         let referenced: Vec<_> = draft
             .document()
             .variables()

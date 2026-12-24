@@ -44,10 +44,17 @@ pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named>
     else {
         return None;
     };
-    let entry = crate::catalog::binding_entry(action)?;
     let bindings = step.bindings();
     let variables = draft.document().variables();
     let counts = file_form::name_counts(variables);
+    let Some(entry) = crate::catalog::binding_entry(action) else {
+        return table_step(bindings, |id| {
+            let mut matches = variables.iter().filter(|v| &v.id == id);
+            let v = matches.next()?;
+            (matches.next().is_none() && v.ty == lensweft_editor::Scalar::DataTable)
+                .then(|| file_form::variable_label(v, &counts))
+        });
+    };
     let mut destinations = Vec::new();
     for field in entry
         .fields()
@@ -104,6 +111,30 @@ pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named>
     Some(Named {
         sources: (!sources.is_empty()).then(|| sources.join(" · ")),
         results: destinations,
+    })
+}
+
+/// A step with a form of its own, such as Filter: the tables it reads and those
+/// it gives, in the order of the form.
+fn table_step(
+    bindings: &lensweft_editor::Bindings,
+    name: impl Fn(&lensweft_editor::Id) -> Option<String>,
+) -> Option<Named> {
+    let sources = ["table", "left", "right"].iter().filter_map(|key| {
+        let lensweft_editor::Input::Variable(id) = bindings.inputs.get(*key)? else {
+            return None;
+        };
+        name(id)
+    });
+    let sources: Vec<_> = sources.collect();
+    let results = ["table", "valid", "errors", "duplicates", "unmatched"].iter();
+    let results = results.filter_map(|key| name(bindings.outputs.get(*key)?));
+    let results: Vec<_> = results
+        .map(|name| (name, lensweft_editor::Scalar::DataTable))
+        .collect();
+    (!sources.is_empty() && !results.is_empty()).then(|| Named {
+        sources: Some(sources.join(" · ")),
+        results,
     })
 }
 

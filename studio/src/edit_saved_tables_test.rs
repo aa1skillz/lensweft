@@ -193,7 +193,7 @@ fn open_form(studio: &Entity<Studio>, cx: &mut VisualTestContext, mouse: bool) {
 /// The control of a table form by its test name.
 fn form_control(s: &Studio, c: &App, name: &str) -> FocusHandle {
     let picker = s.picker.as_ref().expect("the form is open");
-    if name.ends_with("-submit") {
+    if name.ends_with("-submit") || name == "table-form-apply" {
         return picker.submit.clone();
     }
     let at = |names: &[&str]| names.iter().position(|known| *known == name).unwrap();
@@ -247,7 +247,14 @@ fn edit_of(kind: &str) -> Edit {
         rows,
     };
     match kind {
-        "data.filter" | "data.validate" => predicate(&["North,Tea"]),
+        // Its form has no steps before Apply; see `edit_rules`.
+        "data.filter" => Edit {
+            controls: &[],
+            submit: "table-form-apply",
+            shows: ["Region", "Item"],
+            rows: &["North,Tea"],
+        },
+        "data.validate" => predicate(&["North,Tea"]),
         "data.sort" => Edit {
             // The first press turns the saved key around.
             controls: &[
@@ -269,6 +276,28 @@ fn edit_of(kind: &str) -> Edit {
             rows: &["North,Tea,9", "East,Cup,7"],
         },
     }
+}
+
+/// The form with rows beside it. It changes the workflow with one Apply.
+fn has_rows_beside(kind: &str) -> bool {
+    kind == "data.filter"
+}
+
+/// Whether the form shows the saved choice, and both once there are two.
+fn shows(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str, both: bool) -> bool {
+    let shows = edit_of(kind).shows;
+    if has_rows_beside(kind) {
+        presses::columns(studio, cx) == shows[..1 + usize::from(both)]
+    } else {
+        says(cx, shows[usize::from(both)])
+    }
+}
+
+/// One more rule: Item is Tea.
+fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    presses::press(cx, "filter-add-rule");
+    presses::choose(studio, cx, table_form::Open::Rule(1, table_form::Part::Column), 1);
+    presses::write(studio, cx, 1, 0, "Tea");
 }
 
 fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
@@ -320,7 +349,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
             if kind == "data.join" {
                 submit(cx); // Check with two empty tables.
             }
-            assert!(says(cx, edit.shows[0]), "the saved choice is shown");
+            assert!(shows(&studio, cx, kind, false), "the saved choice is shown");
             assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
             for control in edit.controls {
                 if *control == "native-predicate-text" {
@@ -338,8 +367,13 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
                     press(&studio, cx, control, |s, c| form_control(s, c, control));
                 }
             }
-            assert!(says(cx, edit.shows[1]), "both choices are shown");
-            submit(cx);
+            if has_rows_beside(kind) {
+                edit_rules(&studio, cx);
+            }
+            assert!(shows(&studio, cx, kind, true), "both choices are shown");
+            if !has_rows_beside(kind) {
+                submit(cx);
+            }
             assert_eq!(bytes(&studio, cx), before, "nothing changes before Apply");
             submit(cx);
             studio.read_with(cx, |s, _| {
@@ -373,7 +407,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         if kind == "data.join" {
             click(cx, edit.submit);
         }
-        assert!(says(cx, edit.shows[1]));
+        assert!(shows(&studio, cx, kind, true));
         assert!(!says(cx, locale.label(tabular_authoring::saved::MISSING)));
         keys(cx, "escape");
         setup(cx);

@@ -1367,7 +1367,7 @@ fn excess_message(excess: Excess, locale: Locale) -> String {
 }
 
 /// What to change after a file or table step refused its data.
-fn data_message(failure: Failure, locale: Locale) -> Option<String> {
+pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
         Failure::File(error) => return Some(file_message(error, locale)),
         Failure::OverLimit(excess) => return Some(excess_message(excess, locale)),

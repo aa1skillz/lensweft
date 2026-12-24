@@ -1,0 +1,433 @@
+//! One rule of a table form: a column, how its cells are read, what is asked and
+//! the values to ask with. The words here are the ones that Properties and the
+//! step cards use too.
+use super::*;
+use lensweft_editor::workflow::typed_table::{
+    CellCompare, DATE_PATTERNS, DatePattern, ExactNumber, NumberFormat, RuleOperator, RuleValue,
+    Separator, TypedRule,
+};
+
+/// The room for the small button in a field.
+const BESIDE: f32 = 36.;
+
+/// The ways to read a column of this kind, the usual one first.
+pub(super) fn readings(kind: Scalar) -> Vec<CellCompare> {
+    use Separator::{Comma, Dot};
+
+    if kind == Scalar::Integer {
+        return vec![CellCompare::Number(NumberFormat::PLAIN)];
+    }
+    let numbers = [
+        (Dot, None),
+        (Dot, Some(Comma)),
+        (Comma, None),
+        (Comma, Some(Dot)),
+    ];
+    let numbers = numbers
+        .into_iter()
+        .filter_map(|(decimal, group)| NumberFormat::new(decimal, group));
+    let dates = DATE_PATTERNS.into_iter().filter_map(DatePattern::new);
+    [false, true]
+        .map(|ignore_case| CellCompare::Text { ignore_case })
+        .into_iter()
+        .chain(numbers.map(CellCompare::Number))
+        .chain(dates.map(CellCompare::Date))
+        .collect()
+}
+
+/// "as number, 1,234.5". The example shows the signs, so no word for them is
+/// needed.
+pub(super) fn reading_words(compare: CellCompare, locale: Locale) -> String {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    match compare {
+        CellCompare::Text { ignore_case: false } => say("as text", "dạng văn bản").into(),
+        CellCompare::Text { ignore_case: true } => {
+            say("as text, any case", "văn bản, không phân biệt hoa thường").into()
+        }
+        CellCompare::Number(format) => {
+            format!(
+                "{} {}",
+                say("as number,", "dạng số,"),
+                number_example(format)
+            )
+        }
+        CellCompare::Date(pattern) => {
+            let example = match pattern.as_str() {
+                "dd/MM/yyyy" => "31/12/2026",
+                "MM/dd/yyyy" => "12/31/2026",
+                _ => "2026-12-31",
+            };
+            format!("{} {example}", say("as date,", "dạng ngày,"))
+        }
+    }
+}
+
+fn number_example(format: NumberFormat) -> String {
+    let sign = |sign| match sign {
+        Separator::Dot => ".",
+        Separator::Comma => ",",
+    };
+    format!(
+        "1{}234{}5",
+        format.group().map_or("", sign),
+        sign(format.decimal())
+    )
+}
+
+/// What the user typed, in the plain form that a rule is saved with. A number or
+/// a day can be typed as the column writes it.
+fn plain_value(compare: CellCompare, text: String) -> String {
+    let typed = text.trim();
+    match compare {
+        CellCompare::Text { .. } => text,
+        CellCompare::Number(format) if ExactNumber::parse(format, typed).is_some() => {
+            let sign = |sign: Separator| match sign {
+                Separator::Dot => '.',
+                Separator::Comma => ',',
+            };
+            let group = format.group().map(sign);
+            let decimal = sign(format.decimal());
+            let digits = typed.chars().filter(|c| Some(*c) != group);
+            digits.map(|c| if c == decimal { '.' } else { c }).collect()
+        }
+        CellCompare::Date(pattern) => {
+            let parts = |text: &'static str| text.split(['-', '/']);
+            let typed_parts: Vec<_> = typed.split(['-', '/']).collect();
+            let part = |name: &str| {
+                let at = parts(pattern.as_str()).position(|part| part == name)?;
+                let digits = typed_parts.get(at)?;
+                let fits = digits.len() == name.len() && digits.bytes().all(|b| b.is_ascii_digit());
+                fits.then_some(*digits)
+            };
+            let day = part("yyyy").zip(part("MM")).zip(part("dd"));
+            let day = day.filter(|_| typed_parts.len() == 3);
+            day.map_or_else(
+                || typed.to_owned(),
+                |((year, month), day)| format!("{year}-{month}-{day}"),
+            )
+        }
+        CellCompare::Number(_) => typed.to_owned(),
+    }
+}
+
+/// What can be asked of cells that are read like this. A text has an order as
+/// well, but nobody looks for it here; a saved step that uses it still shows it.
+pub(super) fn operators(compare: CellCompare, now: RuleOperator) -> Vec<RuleOperator> {
+    use RuleOperator as O;
+
+    let is_text = matches!(compare, CellCompare::Text { .. });
+    let ordered = |operator| {
+        matches!(
+            operator,
+            O::Less | O::AtMost | O::Greater | O::AtLeast | O::Between
+        )
+    };
+    let fits = |operator: &O| {
+        *operator == now && !(now.searches() && !is_text)
+            || if is_text {
+                !ordered(*operator)
+            } else {
+                !operator.searches()
+            }
+    };
+    O::ALL.into_iter().filter(fits).collect()
+}
+
+/// Days come before and after each other, numbers are less and greater.
+pub(in crate::studio) fn operator_words(
+    operator: RuleOperator,
+    compare: CellCompare,
+    locale: Locale,
+) -> &'static str {
+    use RuleOperator as O;
+
+    let date = matches!(compare, CellCompare::Date(_));
+    locale.label(match operator {
+        O::Is => Msg::Source("is", "là"),
+        O::IsNot => Msg::Source("is not", "không là"),
+        O::Less if date => Msg::Source("is before", "trước"),
+        O::AtMost if date => Msg::Source("is on or before", "không sau"),
+        O::Greater if date => Msg::Source("is after", "sau"),
+        O::AtLeast if date => Msg::Source("is on or after", "không trước"),
+        O::Less => Msg::Source("is less than", "nhỏ hơn"),
+        O::AtMost => Msg::Source("is at most", "không quá"),
+        O::Greater => Msg::Source("is greater than", "lớn hơn"),
+        O::AtLeast => Msg::Source("is at least", "ít nhất là"),
+        O::Between => Msg::Source("is between", "nằm trong khoảng"),
+        O::Contains => Msg::Source("contains", "chứa"),
+        O::StartsWith => Msg::Source("starts with", "bắt đầu bằng"),
+        O::EndsWith => Msg::Source("ends with", "kết thúc bằng"),
+        O::OneOf => Msg::Source("is one of", "là một trong"),
+        O::IsEmpty => Msg::Source("is empty", "trống"),
+        O::IsNotEmpty => Msg::Source("is not empty", "không trống"),
+    })
+}
+
+/// A column that a form can offer.
+pub(super) struct Column {
+    pub(super) reference: ColumnRef,
+    pub(super) caption: String,
+    pub(super) kind: Scalar,
+}
+
+/// A value of a rule: typed here, or taken from a variable during the run.
+pub(super) struct ValueField {
+    pub(super) input: Entity<TextInput>,
+    pub(super) variable: Option<Id>,
+    pub(super) focus: FocusHandle,
+    _watch: Subscription,
+}
+
+impl ValueField {
+    fn new(
+        value: Option<RuleValue>,
+        hint: &'static str,
+        name: &'static str,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let (text, variable) = match value {
+            Some(RuleValue::Literal(text)) => (text, None),
+            Some(RuleValue::Variable(id)) => (String::new(), Some(id)),
+            None => (String::new(), None),
+        };
+        let theme = ui::shown_theme(cx).unwrap_or(Theme::LIGHT);
+        let input = cx.new(|cx| {
+            let input = TextInput::new(theme, hint, name, cx);
+            input.with_value(&text).for_a_form(BESIDE)
+        });
+        let watch = TextInput::observe_committed_changes(&input, cx, |studio, cx| {
+            studio.table_form_changed(cx);
+        });
+        Self {
+            input,
+            variable,
+            focus: cx.focus_handle().tab_stop(true),
+            _watch: watch,
+        }
+    }
+
+    fn value(&self, cx: &App) -> RuleValue {
+        match &self.variable {
+            Some(id) => RuleValue::Variable(id.clone()),
+            None => RuleValue::Literal(self.input.read(cx).value().to_owned()),
+        }
+    }
+
+    /// The name for a new table, or one of the tables that are there.
+    pub(super) fn result(table: Option<Id>, name: &str, cx: &mut Context<Studio>) -> Self {
+        let field = match table {
+            Some(id) => Some(RuleValue::Variable(id)),
+            None => Some(RuleValue::Literal(name.to_owned())),
+        };
+        Self::new(field, "", "", cx)
+    }
+
+    pub(super) fn stops(&self, cx: &App) -> impl Iterator<Item = FocusHandle> + use<> {
+        let typed = self.variable.is_none();
+        let input = typed.then(|| self.input.focus_handle(cx));
+        input.into_iter().chain([self.focus.clone()])
+    }
+
+    fn is_untouched(&self, cx: &App) -> bool {
+        self.variable.is_none() && self.input.read(cx).value().is_empty()
+    }
+}
+
+/// The controls of a rule that open a list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::studio) enum Part {
+    Column,
+    Reading,
+    Operator,
+    /// The variables for one value.
+    Value(usize),
+}
+
+pub(super) struct RuleRow {
+    /// Stays the same when other rules go, for the ids of the controls.
+    pub(super) key: usize,
+    /// None until the user chose one.
+    pub(super) column: Option<ColumnRef>,
+    /// Said of a column that is not among those of the table.
+    pub(super) missing: Option<String>,
+    pub(super) compare: CellCompare,
+    pub(super) operator: RuleOperator,
+    pub(super) values: Vec<ValueField>,
+    /// The column, the reading, the operator and Remove.
+    pub(super) focus: [FocusHandle; 4],
+}
+
+impl RuleRow {
+    pub(super) fn new(key: usize, locale: Locale, cx: &mut Context<Studio>) -> Self {
+        let mut row = Self {
+            key,
+            column: None,
+            missing: None,
+            compare: CellCompare::Text { ignore_case: false },
+            operator: RuleOperator::Is,
+            values: Vec::new(),
+            focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+        };
+        row.fit_values(Vec::new(), locale, cx);
+        row
+    }
+
+    pub(super) fn saved(
+        key: usize,
+        rule: TypedRule,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let mut row = Self::new(key, locale, cx);
+        row.column = Some(rule.column);
+        row.compare = rule.compare;
+        row.operator = rule.operator;
+        row.fit_values(rule.values, locale, cx);
+        row
+    }
+
+    /// As many fields as the question needs. What was typed stays.
+    fn fit_values(&mut self, values: Vec<RuleValue>, locale: Locale, cx: &mut Context<Studio>) {
+        let range = self.operator.values();
+        let count = values.len().clamp(*range.start(), *range.end());
+        let hint = self.hint(locale);
+        let name = locale.label(Msg::Source("Value", "Giá trị"));
+        let mut values = values.into_iter();
+        self.values = (0..count)
+            .map(|_| ValueField::new(values.next(), hint, name, cx))
+            .collect();
+    }
+
+    /// How a value is typed, whatever the column looks like.
+    fn hint(&self, locale: Locale) -> &'static str {
+        match self.compare {
+            CellCompare::Text { .. } => locale.label(Msg::Source("Text", "Văn bản")),
+            CellCompare::Number(_) => "1234.5",
+            CellCompare::Date(_) => "2026-12-31",
+        }
+    }
+
+    fn typed_values(&self, cx: &App) -> Vec<RuleValue> {
+        let values = self.values.iter().filter(|value| !value.is_untouched(cx));
+        values.map(|value| value.value(cx)).collect()
+    }
+
+    pub(super) fn ask(&mut self, operator: RuleOperator, locale: Locale, cx: &mut Context<Studio>) {
+        if self.operator == operator {
+            return;
+        }
+        let values = self.typed_values(cx);
+        self.operator = operator;
+        self.fit_values(values, locale, cx);
+    }
+
+    /// A variable has the type of what it is compared with, so it cannot stay
+    /// when the reading changes its kind. What was typed can.
+    pub(super) fn read(&mut self, compare: CellCompare, locale: Locale, cx: &mut Context<Studio>) {
+        if self.compare == compare {
+            return;
+        }
+        let same = self.compare.variable_type() == compare.variable_type();
+        let mut values = self.typed_values(cx);
+        values.retain(|value| same || matches!(value, RuleValue::Literal(_)));
+        self.compare = compare;
+        if !operators(compare, self.operator).contains(&self.operator) {
+            self.operator = RuleOperator::Is;
+        }
+        self.fit_values(values, locale, cx);
+    }
+
+    pub(super) fn choose_column(
+        &mut self,
+        column: &Column,
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) {
+        self.column = Some(column.reference.clone());
+        self.missing = None;
+        let readings = readings(column.kind);
+        if !readings.contains(&self.compare) {
+            self.read(readings[0], locale, cx);
+        }
+    }
+
+    /// One more value for "is one of".
+    pub(super) fn add_value(&mut self, locale: Locale, cx: &mut Context<Studio>) -> bool {
+        let more = self.values.len() < *self.operator.values().end();
+        if more {
+            let hint = self.hint(locale);
+            let name = locale.label(Msg::Source("Value", "Giá trị"));
+            self.values.push(ValueField::new(None, hint, name, cx));
+        }
+        more
+    }
+
+    pub(super) fn takes_more_values(&self) -> bool {
+        self.operator == RuleOperator::OneOf && self.values.len() < *self.operator.values().end()
+    }
+
+    pub(super) fn rule(&self, cx: &App) -> Option<TypedRule> {
+        Some(TypedRule {
+            column: self.column.clone()?,
+            compare: self.compare,
+            operator: self.operator,
+            values: self
+                .values
+                .iter()
+                .map(|value| self.typed(value, cx))
+                .collect(),
+        })
+    }
+
+    fn typed(&self, value: &ValueField, cx: &App) -> RuleValue {
+        match value.value(cx) {
+            RuleValue::Literal(text) => RuleValue::Literal(plain_value(self.compare, text)),
+            variable => variable,
+        }
+    }
+
+    /// Everything of this rule that takes the keyboard, in the order it shows.
+    pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
+        let values = self.values.iter().flat_map(|value| value.stops(cx));
+        let [column, reading, operator, remove] = self.focus.clone();
+        [column, reading, remove, operator]
+            .into_iter()
+            .chain(values)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod typed_tests {
+    use super::*;
+
+    #[test]
+    fn a_value_can_be_typed_as_the_column_writes_it() {
+        let number =
+            |decimal, group| CellCompare::Number(NumberFormat::new(decimal, group).unwrap());
+        let date = |pattern| CellCompare::Date(DatePattern::new(pattern).unwrap());
+        let (dot, comma) = (Separator::Dot, Separator::Comma);
+        for (compare, typed, saved) in [
+            (number(dot, None), "1234.5", "1234.5"),
+            (number(dot, Some(comma)), "1,000,000", "1000000"),
+            (number(dot, Some(comma)), " -1,234.5 ", "-1234.5"),
+            (number(comma, Some(dot)), "1.234,5", "1234.5"),
+            // Plain, whatever the column looks like.
+            (number(comma, Some(dot)), "1234.5", "1234.5"),
+            (number(comma, None), "2,5", "2.5"),
+            // No number stays as it is, for the program to refuse.
+            (number(dot, Some(comma)), "1,00", "1,00"),
+            (date("dd/MM/yyyy"), "31/12/2026", "2026-12-31"),
+            (date("MM/dd/yyyy"), "12/31/2026", "2026-12-31"),
+            (date("dd/MM/yyyy"), "2026-12-31", "2026-12-31"),
+            (date("dd/MM/yyyy"), "31/12", "31/12"),
+            (
+                CellCompare::Text { ignore_case: false },
+                " 1,000 ",
+                " 1,000 ",
+            ),
+        ] {
+            assert_eq!(plain_value(compare, typed.to_owned()), saved, "{typed}");
+        }
+    }
+}

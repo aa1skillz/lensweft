@@ -76,16 +76,16 @@ fn offer_selector(operation: NativePredicateOperation) -> &'static str {
 }
 
 pub(super) struct Offer {
-    pin: DraftPin,
-    slot: InsertionSlot,
-    lease: Rc<()>,
-    table: Id,
+    pub(super) pin: DraftPin,
+    pub(super) slot: InsertionSlot,
+    pub(super) lease: Rc<()>,
+    pub(super) table: Id,
     operation: NativePredicateOperation,
     picker: FocusHandle,
     search: FocusHandle,
     query: String,
     group: Option<Group>,
-    locale: Locale,
+    pub(super) locale: Locale,
 }
 
 impl Offer {
@@ -263,7 +263,13 @@ fn eligible_destinations(
     }
 }
 
-fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
+/// The tables that can take the result of a Filter that reads `source`.
+pub(super) fn result_tables(draft: &Draft, source: &Id) -> Vec<(Id, String)> {
+    let filter = eligible_destinations(draft, source, NativePredicateOperation::Filter);
+    filter.map(|[tables, _]| tables).unwrap_or_default()
+}
+
+pub(super) fn source_caption(draft: &Draft, source: &Id) -> Option<String> {
     let variables = draft.document().variables();
     let mut matching = variables.iter().filter(|variable| &variable.id == source);
     let variable = matching.next()?;
@@ -345,11 +351,17 @@ impl Studio {
             .ok()?;
         if !schema.columns().iter().any(|column| {
             let spec = column.spec();
-            spec.kind == Scalar::Text && spec.available && !spec.nullable
+            // Filter reads whole numbers as well, such as the count of a Group.
+            let read = spec.kind == Scalar::Text
+                || operation == NativePredicateOperation::Filter && spec.kind == Scalar::Integer;
+            read && spec.available && !spec.nullable
         }) {
             return None;
         }
-        eligible_destinations(draft, source, operation)?;
+        // Filter can make the table for its result.
+        if operation != NativePredicateOperation::Filter {
+            eligible_destinations(draft, source, operation)?;
+        }
         Some(Rc::new(Offer {
             pin: DraftPin::current(self)?,
             slot: picker.target.slot.clone(),
@@ -439,6 +451,10 @@ impl Studio {
         {
             return;
         }
+        if offer.operation == NativePredicateOperation::Filter {
+            self.open_table_form(offer, None, w, cx);
+            return;
+        }
         self.start_predicate_form(offer, w, cx);
     }
 
@@ -457,10 +473,11 @@ impl Studio {
         let Some(offer) = self.predicate_offer(operation, self.picker.as_ref().unwrap(), cx) else {
             return;
         };
-        let (input, outputs) = match operation {
-            NativePredicateOperation::Filter => ("condition", &["table"][..]),
-            NativePredicateOperation::Validate => ("schema", &["valid", "errors"][..]),
-        };
+        if operation == NativePredicateOperation::Filter {
+            self.open_table_form(&offer, Some(node), w, cx);
+            return;
+        }
+        let (input, outputs) = ("schema", ["valid", "errors"]);
         let Some(lensweft_editor::Input::Json(literal)) = node.bindings().inputs.get(input) else {
             return;
         };

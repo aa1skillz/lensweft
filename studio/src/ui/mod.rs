@@ -2,6 +2,7 @@
 pub(crate) mod dialog;
 pub mod parts;
 pub(crate) mod prompt;
+pub(crate) mod rows;
 use crate::catalog::Msg;
 use crate::{
     catalog::Locale,

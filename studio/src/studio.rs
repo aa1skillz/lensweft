@@ -138,6 +138,8 @@ mod sort_picker;
 mod sort_test;
 #[path = "step_selection.rs"]
 mod step_selection;
+#[path = "table_form.rs"]
+mod table_form;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "draft_test.rs"]
@@ -707,6 +709,8 @@ struct Picker {
     sort_offer_focus: FocusHandle,
     typed_if: picker_typed_if::IfOffer,
     predicate: Option<predicate_picker::PredicatePicker>,
+    /// The form of a step on a table, in place of the popup.
+    table_form: Option<table_form::TableForm>,
     grouping: Option<grouping_picker::GroupingPicker>,
     join: Option<join_picker::JoinPicker>,
     grouping_offer_focus: [FocusHandle; 2],
@@ -747,6 +751,7 @@ impl Picker {
     fn authorizing_tabular_insert(&self) -> bool {
         self.sort.is_some()
             || self.predicate.is_some()
+            || self.table_form.is_some()
             || self.grouping.is_some()
             || self.join.is_some()
     }
@@ -762,6 +767,9 @@ impl Picker {
     fn is_composing(&self, cx: &App) -> bool {
         if let Some(grouping) = &self.grouping {
             return grouping.is_composing(cx);
+        }
+        if let Some(form) = &self.table_form {
+            return form.is_composing(cx);
         }
         if let Some(predicate) = &self.predicate {
             return predicate.is_composing(cx);
@@ -1112,6 +1120,7 @@ impl Studio {
                 || picker.predicate.is_some()
                 || picker.grouping.is_some()
                 || picker.join.is_some()
+                || picker.table_form.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())
         });
         // An empty search or an untouched form holds nothing, and would only
@@ -1412,6 +1421,9 @@ impl Studio {
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
             }
+            if let Some(form) = &picker.table_form {
+                self.retire_table_form(form);
+            }
             if let Some(grouping) = &picker.grouping {
                 self.retire_native_grouping(grouping);
             }
@@ -1697,6 +1709,7 @@ impl Studio {
                 cx,
             ),
             predicate: None,
+            table_form: None,
             grouping: None,
             join: None,
             grouping_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -1736,6 +1749,9 @@ impl Studio {
             }
             if let Some(predicate) = &picker.predicate {
                 self.retire_native_predicate(predicate);
+            }
+            if let Some(form) = &picker.table_form {
+                self.retire_table_form(form);
             }
             if let Some(grouping) = &picker.grouping {
                 self.retire_native_grouping(grouping);
@@ -2174,6 +2190,17 @@ impl Studio {
                 let controls: Vec<_> = owned.iter().collect();
                 cycle(&controls, window, cx);
                 grouping.reveal_focus(window, cx);
+                cx.notify();
+                return;
+            }
+            if let Some(form) = &picker.table_form {
+                let mut owned = form.stops(cx);
+                // A value has a button for variables only when there are some.
+                owned.retain(|stop| stop.is_rendered(window));
+                owned.extend([picker.cancel.clone(), picker.submit.clone()]);
+                let controls: Vec<_> = owned.iter().collect();
+                cycle(&controls, window, cx);
+                form.reveal_focus(window, cx);
                 cx.notify();
                 return;
             }
@@ -4706,7 +4733,10 @@ impl Studio {
         theme: Theme,
         window: &Window,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        if let Some(form) = &picker.table_form {
+            return self.table_form_sheet(picker, form, window, cx);
+        }
         let preview = picker.action_preview.as_ref();
         let searching = picker.searching() && preview.is_none();
         let locale = picker.filter.locale;
@@ -5127,6 +5157,7 @@ impl Studio {
                 // its Picker parent at the same priority, not behind it.
                 .with_priority(usize::from(!picker.family_menu_open)),
             )
+            .into_any_element()
     }
 }
 

@@ -9,6 +9,7 @@ use lensweft_editor::{
         authoring_provider::{SavedColumn, SavedTableTarget},
         saved::keeps_names,
     },
+    workflow::typed_table::{TypedTableConfig, saved_typed_table},
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
@@ -42,12 +43,18 @@ const TABLE_STEPS: [&str; 6] = [
     "data.join",
 ];
 
+/// Whether this step of version 2 has a form. The others only show what they do.
+pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
+    matches!(saved_typed_table(node), Some(TypedTableConfig::Filter(_)))
+}
+
 /// A saved table step and the names of the inputs that hold its tables.
 fn table_sources(action: &Action) -> Option<(&CatalogAction, &'static [&'static str])> {
     let Action::Catalog(node) = action else {
         return None;
     };
-    (action.version() == 1 && TABLE_STEPS.contains(&action.id())).then(|| {
+    let formed = action.version() == 1 || has_typed_form(node);
+    (formed && TABLE_STEPS.contains(&action.id())).then(|| {
         let sources: &[&str] = if action.id() == "data.join" {
             &["left", "right"]
         } else {
@@ -282,15 +289,18 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if let Some(summary) = self.typed_table_summary(draft, action) {
-            return Some(summary);
-        }
-        let (node, sources) = table_sources(action)?;
+        let summary = self.typed_table_summary(draft, action);
+        let Some((node, sources)) = table_sources(action) else {
+            return summary;
+        };
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;
-        let label = self
-            .locale
-            .label(Msg::Source("Edit table step", "Sửa bước bảng"));
+        let label = self.locale.label(if action.id() == "data.filter" {
+            Msg::Source("Edit rules", "Sửa quy tắc")
+        } else {
+            Msg::Source("Edit table step", "Sửa bước bảng")
+        });
+        let runs = summary.is_some();
         let hint = self.locale.label(Msg::Source(
             "Authoring only. No rows will run.",
             "Chỉ soạn thảo. Không chạy dữ liệu.",
@@ -303,7 +313,12 @@ impl Studio {
                 .whitespace_normal()
                 .child(self.locale.label(WITHOUT_NAMES))
         });
-        let mut panel = div().flex().flex_col().min_w_0().gap_2().child(hint);
+        // What a step that runs does is told by its rules, not by a hint.
+        let mut panel = div().flex().flex_col().min_w_0().gap_2();
+        panel = match summary {
+            Some(summary) => panel.child(summary),
+            None => panel.child(hint),
+        };
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut tables = Vec::new();
@@ -312,7 +327,9 @@ impl Studio {
                 return None;
             };
             let var = vars.iter().find(|v| &v.id == id)?;
-            panel = panel.child(file_form::variable_label(var, &names));
+            if !runs {
+                panel = panel.child(file_form::variable_label(var, &names));
+            }
             tables.push(id.clone());
         }
         if !tables.iter().all(|table| self.table_is_known(table)) {
@@ -401,8 +418,11 @@ impl Studio {
                     .inset_0(),
                 )
                 .aria_label(label)
-                .aria_description(hint)
+                .when(!runs, |button| button.aria_description(hint))
                 .px_2()
+                .justify_center()
+                .bg(rgb(theme.workspace))
+                .border_color(rgb(theme.control_outline))
                 .child(label)
                 .on_click(cx.listener(move |s, _, w, c| open(s, w, c)))
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c))),
@@ -436,7 +456,7 @@ impl Studio {
         if self
             .picker
             .as_ref()
-            .is_some_and(|p| p.saved_table.is_some())
+            .is_some_and(|p| p.saved_table.is_some() && p.table_form.is_none())
         {
             self.set_notice(
                 Msg::Source(
