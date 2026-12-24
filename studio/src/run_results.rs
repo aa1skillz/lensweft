@@ -1235,6 +1235,11 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
             "The file is not an .xlsx or .xls workbook that this version can read. It may be damaged or have a password.",
             "Tệp không phải sổ tính .xlsx hoặc .xls mà phiên bản này đọc được. Tệp có thể bị hỏng hoặc có mật khẩu.",
         ),
+        ReadError::UnknownStructure => label(
+            locale,
+            "This workbook has a structure Excel does not write, so none of it was used. Open it in Excel, save it as a new .xlsx file, then choose that file.",
+            "Sổ tính này có cấu trúc mà Excel không ghi ra nên không dùng nội dung nào. Hãy mở bằng Excel, lưu thành tệp .xlsx mới rồi chọn tệp đó.",
+        ),
         ReadError::MissingSheet => label(
             locale,
             "The workbook has no sheet with this exact name. Compare Sheet in the step with the tabs in the file, including upper and lower case.",

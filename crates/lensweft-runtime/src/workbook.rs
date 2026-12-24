@@ -1,21 +1,21 @@
-//! One sheet of an .xlsx or .xls workbook as a table, without Excel. Only
-//! calamine interprets the content. The bounds here come first, because a
-//! small workbook can unpack into, or describe, any amount of data.
-mod texts;
+//! One sheet of an .xlsx or .xls workbook as a table, without Excel. The bounds
+//! here come first, because a small workbook can unpack into, or describe, any
+//! amount of data.
 mod xls;
+mod xlsx;
 
 use crate::{
     csv::{DataTable, Row},
     limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES, MAX_TABLE_TEXT},
     ReadError,
 };
-use calamine::{Data, DataRef, ExcelDateTime, Reader, Xlsx};
+use calamine::{Data, ExcelDateTime};
 use lensweft_editor::Scalar;
 use std::{
     borrow::Cow,
     cell::Cell,
     collections::HashSet,
-    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
+    io::{self, Cursor, Read, Seek, SeekFrom},
     panic::{catch_unwind, AssertUnwindSafe},
 };
 use zip::ZipArchive;
@@ -23,11 +23,8 @@ use zip::ZipArchive;
 const MAX_PARTS: usize = 512;
 /// calamine keeps the content of these parts in memory, many times larger.
 const MAX_UNPACKED: usize = 8 * 1024 * 1024;
-/// Sheets are read cell by cell, and shared strings are little more than text.
+/// Sheets are read cell by cell. Shared strings take no more than they do there.
 const MAX_UNPACKED_CELLS: usize = 128 * 1024 * 1024;
-/// What calamine may hold of texts while it reads: all shared strings, and up
-/// to four copies of the text that it is at.
-const MAX_TEXTS_HELD: usize = 196 * 1024 * 1024;
 /// Each short style element becomes a much larger value in memory.
 const MAX_STYLES: usize = 1024 * 1024;
 const MAX_ROW: u32 = 1_048_576;
@@ -140,7 +137,7 @@ pub(crate) fn sheet(
         let mut grid = Grid::new(area);
         if bytes.starts_with(b"PK\x03\x04") {
             unpacks_within_limits(checked())?;
-            read_xlsx(checked(), name, &mut grid, check)?;
+            xlsx::read(checked(), name, &mut grid, check)?;
         } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
             xls::read(checked(), name, &mut grid, check)?;
         } else {
@@ -165,7 +162,6 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
     }
     let large = !hides_a_workbook(&mut archive)?;
     let (mut left, mut left_cells) = (MAX_UNPACKED, MAX_UNPACKED_CELLS);
-    let mut texts = Vec::new();
     let mut buffer = [0; 4096];
     for index in 0..archive.len() {
         let mut part = archive.by_index(index).map_err(invalid)?;
@@ -190,42 +186,6 @@ fn unpacks_within_limits(reader: Checked<'_>) -> Result<(), ReadError> {
             }
         }
         *left -= size;
-        if matches!(kind, PartKind::Sheet | PartKind::Strings) {
-            texts.push((index, kind, size));
-        }
-    }
-    texts_within_limits(&mut archive, &texts)
-}
-
-/// Refuse a text that is larger than a whole table may be, on any sheet, and
-/// texts that take too much memory together, before calamine reads them.
-fn texts_within_limits(
-    archive: &mut ZipArchive<Checked<'_>>,
-    parts: &[(usize, PartKind, usize)],
-) -> Result<(), ReadError> {
-    let largest = |of: PartKind| {
-        let sizes = parts.iter().filter(|(_, kind, _)| *kind == of);
-        sizes.map(|(_, _, size)| *size).max().unwrap_or(0)
-    };
-    let (strings, sheet) = (largest(PartKind::Strings), largest(PartKind::Sheet));
-    // `<si/>` is five bytes there and 24 in memory. Most files are small enough
-    // whatever they contain, and are not read once more.
-    if strings.max(sheet) <= MAX_TABLE_TEXT && 5 * strings + 4 * sheet <= MAX_TEXTS_HELD {
-        return Ok(());
-    }
-    let (mut kept, mut strings, mut sheet) = (0, 0, 0);
-    for (index, kind, _) in parts {
-        let part = BufReader::new(archive.by_index(*index).map_err(invalid)?);
-        if *kind == PartKind::Strings {
-            let need = texts::need(part, "sst")?;
-            kept = need.kept.max(kept);
-            strings = need.peak.max(strings);
-        } else {
-            sheet = texts::need(part, "sheetData")?.peak.max(sheet);
-        }
-    }
-    if strings.max(kept + sheet) > MAX_TEXTS_HELD {
-        return Err(ReadError::TooLarge);
     }
     Ok(())
 }
@@ -291,31 +251,6 @@ fn hides_a_workbook(archive: &mut ZipArchive<Checked<'_>>) -> Result<bool, ReadE
     Ok(false)
 }
 
-fn read_xlsx(
-    reader: Checked<'_>,
-    name: &str,
-    grid: &mut Grid,
-    check: &Check<'_>,
-) -> Result<(), ReadError> {
-    let mut book = Xlsx::new(reader).map_err(invalid)?;
-    if !book.sheet_names().iter().any(|sheet| sheet == name) {
-        return Err(ReadError::MissingSheet);
-    }
-    let mut cells = book.worksheet_cells_reader(name).map_err(invalid)?;
-    while let Some(cell) = cells.next_cell().map_err(invalid)? {
-        check()?;
-        if grid.wants(cell.get_position()) {
-            let value = match cell.get_value() {
-                // Not copied before it is known to fit.
-                DataRef::SharedString(text) => Cow::Borrowed(*text),
-                value => text(value.clone().into()).into(),
-            };
-            grid.add(cell.get_position(), value);
-        }
-    }
-    Ok(())
-}
-
 struct Grid {
     area: Option<Area>,
     /// Only while the sheet is within the limits.
@@ -325,6 +260,10 @@ struct Grid {
     /// The first and last row and column with a value.
     rows: Option<(u32, u32)>,
     columns: Option<(u32, u32)>,
+    /// The last place with a value, by rows.
+    last: Option<(u32, u32)>,
+    /// Empty texts in `cells`.
+    cleared: usize,
 }
 
 impl Grid {
@@ -336,6 +275,8 @@ impl Grid {
             text: 0,
             rows: None,
             columns: None,
+            last: None,
+            cleared: 0,
         }
     }
 
@@ -368,15 +309,25 @@ impl Grid {
         };
         self.rows = widen(self.rows, at.0);
         self.columns = widen(self.columns, at.1);
+        self.last = self.last.max(Some(at));
         self.text = self.text.saturating_add(length);
         self.count += 1;
     }
 
     /// An empty text that replaces a value from before, if there is one.
-    fn clear(&mut self, at: (u32, u32)) {
-        if self.text <= MAX_TABLE_TEXT && self.count <= MAX_TABLE_CELLS {
-            self.cells.push((at, String::new()));
+    fn clear(&mut self, at: (u32, u32), check: &Check<'_>) -> Result<(), ReadError> {
+        let counting = self.text > MAX_TABLE_TEXT || self.count > MAX_TABLE_CELLS;
+        if counting || self.last < Some(at) {
+            return Ok(());
         }
+        self.cells.push((at, String::new()));
+        self.cleared += 1;
+        if self.cleared > MAX_TABLE_CELLS / 4 {
+            self.settle(check)?;
+            self.cells.retain(|cell| !cell.1.is_empty());
+            self.cleared = 0;
+        }
+        Ok(())
     }
 
     /// Of two texts for one cell, the last counts.

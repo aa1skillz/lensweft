@@ -91,7 +91,7 @@ pub(super) fn read(
                 },
             };
             if value.is_empty() {
-                grid.clear(at);
+                grid.clear(at, check)?;
             } else {
                 grid.add(at, value.into());
             }

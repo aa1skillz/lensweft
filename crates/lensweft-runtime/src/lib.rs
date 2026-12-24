@@ -68,6 +68,9 @@ pub enum ReadError {
     InvalidCsv,
     /// Not an .xlsx or .xls workbook that can be read, or one with a password.
     InvalidWorkbook,
+    /// An .xlsx workbook with XML in places where Excel writes none. How it was
+    /// meant cannot be known.
+    UnknownStructure,
     /// The workbook has no sheet with this name.
     MissingSheet,
     /// The first row of the range does not name every column once.

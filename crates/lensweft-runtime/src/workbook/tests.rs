@@ -1,4 +1,5 @@
 use super::*;
+use calamine::{DataRef, Reader as _};
 use lensweft_wait::WaitError;
 
 #[path = "../../tests/support/old_workbook.rs"]
@@ -223,11 +224,6 @@ fn an_archive_that_unpacks_into_too_much_is_refused() {
     let names: Vec<_> = (0..=MAX_PARTS).map(|n| n.to_string()).collect();
     let parts: Vec<_> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
     assert_eq!(refused(&archive(&parts), "Data", ""), ReadError::TooLarge);
-    // Each empty string takes 24 bytes in memory.
-    let strings = "<si/>".repeat(MAX_TEXTS_HELD / 24 + 1);
-    let strings = format!("<sst>{strings}</sst>");
-    let bomb = archive(&[("xl/sharedStrings.xml", strings.as_bytes())]);
-    assert_eq!(refused(&bomb, "Data", ""), ReadError::TooLarge);
 }
 
 /// The archive check alone, on parts with these names and sizes.
@@ -286,8 +282,8 @@ fn sheets_that_unpack_into_too_much_together_are_refused() {
     assert_eq!(parts(b" "), Err(ReadError::TooLarge));
 }
 
-/// Wherever the text begins and whatever is around it, it is counted as the
-/// library would decode it.
+/// Wherever the text begins and whatever is around it. Escapes count as they are
+/// written.
 #[test]
 fn the_length_of_a_long_text_is_that_of_its_letters() {
     let long = "y".repeat(MAX_TABLE_TEXT - 10);
@@ -303,9 +299,7 @@ fn the_length_of_a_long_text_is_that_of_its_letters() {
         ),
         (
             "comments",
-            format!(
-                "<!--><si><t>-->no text<!-- > <t> --><si><t>{left}<!-- </t> -->{right}</t></si>"
-            ),
+            format!("<!--><si><t>--><!-- > <t> --><si><t>{left}<!-- </t> -->{right}</t></si>"),
             0,
         ),
         (
@@ -331,22 +325,18 @@ fn the_length_of_a_long_text_is_that_of_its_letters() {
         (
             "escapes",
             format!("<si><t>_x0041_{long}_xD83D__xDCF7__x1EBF__x00G1_</t></si>"),
-            15,
+            35,
         ),
         (
             "phonetic",
             format!("<si><t>{long}</t><rPh><t>{long}{long}</t></rPh></si>"),
             0,
         ),
-        (
-            "other prefix",
-            format!("<p:si><p:t>{long}</t></p:t></p:si>"),
-            0,
-        ),
+        ("other prefix", format!("<p:si><p:t>{long}</p:t></p:si>"), 0),
     ] {
         let count = |more: usize| {
             let text = text.replacen("yy", &"y".repeat(2 + more), 1);
-            texts::need(format!("<sst>{text}</sst>").as_bytes(), "sst").map(|_| ())
+            strings_of(&format!("<sst>{text}</sst>")).map(|_| ())
         };
         let real = MAX_TABLE_TEXT - 10 + length;
         let room = MAX_TABLE_TEXT.saturating_sub(real);
@@ -660,8 +650,9 @@ fn a_cell_keeps_no_more_memory_than_its_text() {
     }
 }
 
-/// Review: tags in any order, also where they make no sense. The count keeps at
-/// least what the library keeps.
+/// Review: tags in any order, also where they make no sense. A part is refused,
+/// or its strings are those of the library. (Until they were read here, the
+/// memory that the library needs for them was counted instead.)
 #[test]
 fn the_count_of_strings_is_never_below_the_library() {
     const TAGS: [&str; 22] = [
@@ -688,53 +679,430 @@ fn the_count_of_strings_is_never_below_the_library() {
         "_x0041_",
         "<![CDATA[<t>]]>",
     ];
-    let mut random = 0x5EED_0004_5EED_0004_u64;
-    let mut below = |limit: usize| {
-        random ^= random << 13;
-        random ^= random >> 7;
-        random ^= random << 17;
-        usize::try_from(random >> 11).unwrap() % limit
-    };
-    let (mut read, mut missed) = (0, Vec::new());
+    let mut random = Random(0x5EED_0004_5EED_0004);
+    let (mut read, mut same) = (0, 0);
     for _ in 0..10_000 {
-        let strings: String = (0..=below(14)).map(|_| TAGS[below(TAGS.len())]).collect();
+        let strings: String = (0..=random.below(14))
+            .map(|_| TAGS[random.below(TAGS.len())])
+            .collect();
         let inside = format!("a</t></si>{strings}</t></si><si><t>b");
         let part = format!("<sst><si><t>{inside}</t></si></sst>");
         let held = |index: usize| {
             let cell = format!(r#"<row><c t="s"><v>{index}</v></c></row>"#);
             let bytes = xlsx(&[("Data", &cell)], &[&inside]);
-            let mut book = Xlsx::new(Cursor::new(bytes)).ok()?;
+            let mut book = calamine::Xlsx::new(Cursor::new(bytes)).ok()?;
             let mut cells = book.worksheet_cells_reader("Data").ok()?;
             match cells.next_cell().ok()??.get_value() {
-                DataRef::SharedString(text) => Some(24 + text.len()),
+                DataRef::SharedString(text) => Some((*text).to_owned()),
                 _ => None,
             }
         };
-        let library: usize = (0..).map_while(held).sum();
-        read += usize::from(library > 0);
-        let ours = texts::need(part.as_bytes(), "sst").unwrap().kept;
-        if ours < library {
-            missed.push((strings, ours, library));
+        let library: Vec<String> = (0..).map_while(held).collect();
+        read += usize::from(!library.is_empty());
+        if let Ok(ours) = strings_of(&part) {
+            assert_eq!(ours, library, "{strings}");
+            same += 1;
         }
     }
-    missed.sort_by_key(|(strings, ..)| strings.len());
-    println!(
-        "{read} parts with strings, {} counted too low",
-        missed.len()
-    );
-    // Tags that the count can take for the start or the end of a text.
-    let ours_only = ["<v>", "<is>", "<p:t>", "<t>", "</sst>"];
-    let other = missed
-        .iter()
-        .filter(|(strings, ..)| !ours_only.iter().any(|tag| strings.contains(tag)));
-    println!(
-        "{} for another reason: {:?}",
-        other.clone().count(),
-        other.clone().next()
-    );
-    for (strings, ours, library) in missed.iter().take(12) {
-        println!("{strings}: counted {ours}, the library keeps {library}");
+    println!("{read} parts that the library reads, {same} read here, all the same");
+    assert!(read > 1000 && same > 0);
+}
+
+fn strings_of(part: &str) -> Result<Vec<String>, ReadError> {
+    let strings = xlsx::Strings::read(part.as_bytes(), part.len(), &|| Ok(()))?;
+    let texts = (0..).map_while(|index| strings.get(index));
+    Ok(texts.map(str::to_owned).collect())
+}
+
+/// The same sequence every time.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 >> 11).unwrap() % limit
     }
-    assert!(read > 1000);
-    assert!(missed.is_empty(), "{} counted too low", missed.len());
+
+    fn of<'a>(&mut self, some: &[&'a str]) -> &'a str {
+        some[self.below(some.len())]
+    }
+}
+
+type Cells = Vec<((u32, u32), String)>;
+
+/// Of two texts for one place the last counts, and empty ones are not there.
+fn settled(mut grid: Grid) -> Cells {
+    grid.settle(&|| Ok(())).unwrap();
+    grid.cells.retain(|cell| !cell.1.is_empty());
+    grid.cells
+}
+
+/// The sheet Data as calamine alone reads it.
+fn by_library(bytes: &[u8], sheet: &str) -> Result<Cells, String> {
+    let read = || {
+        let mut book = calamine::Xlsx::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        let mut cells = book
+            .worksheet_cells_reader(sheet)
+            .map_err(|e| e.to_string())?;
+        let mut grid = Grid::new(None);
+        grid.last = Some((u32::MAX, u32::MAX));
+        while let Some(cell) = cells.next_cell().map_err(|e| e.to_string())? {
+            if !matches!(cell.get_value(), DataRef::Empty) {
+                let text = text(cell.get_value().clone().into());
+                grid.cells.push((cell.get_position(), text));
+            }
+        }
+        Ok(settled(grid))
+    };
+    catch_unwind(read).unwrap_or(Err("the library ended".into()))
+}
+
+fn by_us(bytes: &[u8], sheet: &str) -> Result<Cells, ReadError> {
+    let refused = Cell::new(None);
+    let mut grid = Grid::new(None);
+    let reader = Checked {
+        bytes: Cursor::new(bytes),
+        check: &|| Ok(()),
+        refused: &refused,
+    };
+    xlsx::read(reader, sheet, &mut grid, &|| Ok(()))?;
+    Ok(settled(grid))
+}
+
+/// Letters as a file can have them between two tags.
+fn letters(random: &mut Random) -> String {
+    const PARTS: [&str; 16] = [
+        "a",
+        "Tên",
+        " ",
+        "\n",
+        "\r\n",
+        "&amp;",
+        "&#x1EBF;",
+        "&#10;",
+        "_x0041_",
+        "_xD83D__xDCF7_",
+        "_xD83D_",
+        "_x00G1_",
+        "<!-- > -->",
+        "<?a b?>",
+        "<![CDATA[ <t> ]]>",
+        "7",
+    ];
+    (0..random.below(4)).map(|_| random.of(&PARTS)).collect()
+}
+
+/// Tags and letters of one string, as the schema allows them.
+fn string(random: &mut Random, name: &str, out: &mut Vec<String>) {
+    let prefix = random.of(&["", "", "", "x:"]);
+    let words = |random: &mut Random, out: &mut Vec<String>| {
+        let space = random.of(&["", "", " xml:space=\"preserve\"", " a='>'"]);
+        out.push(format!("<{prefix}t{space}>"));
+        out.push(letters(random));
+        out.push(format!("</{prefix}t>"));
+    };
+    out.push(format!("<{prefix}{name}>"));
+    for _ in 0..random.below(4) {
+        match random.below(6) {
+            0 | 1 => words(random, out),
+            2 => {
+                out.push(format!("<{prefix}r>"));
+                if random.below(2) == 0 {
+                    out.push("<rPr><b/><rFont val=\"A\"/></rPr>".into());
+                }
+                words(random, out);
+                out.push(format!("</{prefix}r>"));
+            }
+            3 => {
+                out.push(format!("<{prefix}rPh sb=\"0\" eb=\"1\">"));
+                words(random, out);
+                out.push(format!("</{prefix}rPh>"));
+            }
+            4 => out.push("<phoneticPr fontId=\"1\"/>".into()),
+            _ => out.push(format!("<{prefix}t/>")),
+        }
+    }
+    out.push(format!("</{prefix}{name}>"));
+}
+
+fn sheet_data(random: &mut Random, out: &mut Vec<String>) {
+    for row in 0..=random.below(3) {
+        let place = random.below(3) > 0;
+        out.push(if place {
+            format!("<row r=\"{}\">", row + 1)
+        } else {
+            "<row>".into()
+        });
+        for _ in 0..random.below(4) {
+            let kind = random.of(&["", "n", "s", "str", "b", "e", "d", "inlineStr"]);
+            let mut cell = "<c".to_owned();
+            if random.below(2) == 0 {
+                cell += &format!(" r=\"{}{}\"", random.of(&["A", "B", "c", "AA"]), row + 1);
+            }
+            if random.below(3) == 0 {
+                cell += &format!(" s=\"{}\"", random.below(7));
+            }
+            if !kind.is_empty() {
+                cell += &format!(" t=\"{kind}\"");
+            }
+            out.push(cell + ">");
+            if random.below(4) == 0 {
+                out.extend(["<f>".into(), "A1&amp;B1".into(), "</f>".into()]);
+            }
+            let value = match kind {
+                "s" => random.of(&["0", "1", " 1 "]).to_owned(),
+                "b" => random.of(&["0", "1", "true", ""]).to_owned(),
+                "" | "n" => random.of(&["1", "0.1", "45000.5", "1e3", " 7 ", ""]).into(),
+                "e" => random.of(&["#N/A", "#DIV/0!", "#ODD!"]).to_owned(),
+                _ => letters(random).replace("<![CDATA[ <t> ]]>", ""),
+            };
+            if kind == "inlineStr" {
+                string(random, "is", out);
+            } else if random.below(8) > 0 {
+                out.extend(["<v>".into(), value, "</v>".into()]);
+            }
+            out.push("</c>".into());
+        }
+        out.push("</row>".into());
+    }
+}
+
+/// Take a piece away, write it twice, put it elsewhere, or add another one.
+fn damage(random: &mut Random, pieces: &mut Vec<String>) {
+    const MORE: [&str; 44] = [
+        "<si>",
+        "</si>",
+        "<si/>",
+        "<t>",
+        "</t>",
+        "<t/>",
+        "<r>",
+        "</r>",
+        "<rPh>",
+        "</rPh>",
+        "<rPr>",
+        "</rPr>",
+        "<v>",
+        "</v>",
+        "<v/>",
+        "<f>",
+        "</f>",
+        "<f/>",
+        "<is>",
+        "</is>",
+        "<is/>",
+        "<c>",
+        "</c>",
+        "<c/>",
+        "<row>",
+        "</row>",
+        "<row/>",
+        "<sst>",
+        "</sst>",
+        "<sheetData>",
+        "</sheetData>",
+        "<x:t>",
+        "</x:v>",
+        "<extLst>",
+        "</extLst>",
+        "<!-->",
+        "-->",
+        "<![CDATA[",
+        "]]>",
+        "&",
+        "<c r=\"A1\" r=\"B1\">",
+        "<t a b=\"\">",
+        "9",
+        "<c t=\"x\">",
+    ];
+    let at = random.below(pieces.len() + 1);
+    match random.below(4) {
+        0 if at < pieces.len() => drop(pieces.remove(at)),
+        1 if at < pieces.len() => pieces.insert(at, pieces[at].clone()),
+        2 if at < pieces.len() => {
+            let piece = pieces.remove(at);
+            pieces.insert(random.below(pieces.len() + 1), piece);
+        }
+        _ => pieces.insert(at, random.of(&MORE).to_owned()),
+    }
+}
+
+/// Files made from the schema, most of them with random damage. Each is refused
+/// or gives the cells that the library alone gives. None without damage is
+/// refused.
+#[test]
+fn every_workbook_is_refused_or_read_as_by_the_library() {
+    const FILES: usize = 32_000;
+    const THREADS: usize = 8;
+    let round = |thread: usize| {
+        let mut random = Random(0x5EED_0005_5EED_0005 + thread as u64);
+        let (mut same, mut refused, mut more) = (0, 0, Vec::new());
+        for _ in 0..FILES / THREADS {
+            let (mut strings, mut data) = (Vec::new(), Vec::new());
+            string(&mut random, "si", &mut strings);
+            string(&mut random, "si", &mut strings);
+            sheet_data(&mut random, &mut data);
+            let harm = random.below(4);
+            for _ in 0..harm {
+                let part = if random.below(2) == 0 {
+                    &mut strings
+                } else {
+                    &mut data
+                };
+                damage(&mut random, part);
+            }
+            let (strings, data) = (strings.concat(), data.concat());
+            // The sample puts each string into `<si><t>`.
+            let bytes = xlsx(&[("Data", &data)], &[&format!("</t></si>{strings}<si><t>")]);
+            let what = format!("{strings}\n{data}");
+            match (by_us(&bytes, "Data"), by_library(&bytes, "Data")) {
+                (Ok(ours), Ok(library)) => {
+                    assert_eq!(ours, library, "{what}");
+                    same += 1;
+                }
+                (Ok(_), Err(reason)) => more.push((reason, what)),
+                (Err(reason), library) => {
+                    assert!(harm > 0, "{reason:?}, {library:?}: {what}");
+                    refused += 1;
+                }
+            }
+        }
+        (same, refused, more)
+    };
+    let all: Vec<_> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..THREADS)
+            .map(|thread| scope.spawn(move || round(thread)))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let same: usize = all.iter().map(|part| part.0).sum();
+    let refused: usize = all.iter().map(|part| part.1).sum();
+    let more: Vec<_> = all.iter().flat_map(|part| &part.2).collect();
+    println!(
+        "{same} the same, {refused} refused, {} only read here",
+        more.len()
+    );
+    for (reason, what) in more.iter().take(5) {
+        println!("the library: {reason}\n{what}");
+    }
+    assert!(same > FILES / 4 && refused > FILES / 4);
+    // The schema allows an extension in a cell, which the library does not know.
+    let odd = more
+        .iter()
+        .find(|(reason, _)| !reason.contains("v, f, or is"));
+    assert_eq!(odd, None);
+}
+
+/// Each of these once let a text past the count that ran before the library.
+#[test]
+fn letters_in_other_places_refuse_the_workbook() {
+    let cell = r#"<row><c t="s"><v>0</v></c></row>"#;
+    let good = xlsx(&[("Data", cell)], &["Name"]);
+    assert!(read(&good, "Data", "").is_ok());
+    let long = "y".repeat(1000);
+    for strings in [
+        format!("<si><v></v></si><si><t>{long}</t></si>"),
+        format!("<si><a></a></si><si><t>{long}</t></si>"),
+        format!("<si><t>a<t>{long}</t></t></si>"),
+        format!("<si><rPr><t>{long}</t></rPr></si>"),
+        format!("<si><extLst><ext><t>{long}</t></ext></extLst></si>"),
+        format!("<si>{long}</si>"),
+        format!("<t>{long}</t>"),
+        "<si><t a b=\"\">a</t></si>".into(),
+        "<si><t a='1' a='2'>a</t></si>".into(),
+        "<sst><si/></sst>".into(),
+        "</sst><sst>".into(),
+        "</sst>a<sst>".into(),
+    ] {
+        let injected = format!("Name</t></si>{strings}<si><t>");
+        let book = xlsx(&[("Data", cell)], &[&injected]);
+        assert_eq!(
+            refused(&book, "Data", ""),
+            ReadError::UnknownStructure,
+            "{strings}"
+        );
+    }
+    for data in [
+        format!("<c t=\"inlineStr\"><f><v></v></f><is><t>{long}</t></is></c>"),
+        format!("<c t=\"inlineStr\"><is><t>{long}</t></is><is><t>a</t></is></c>"),
+        format!("<c t=\"str\"><v>{long}</v><f>1</f></c>"),
+        format!("<c t=\"str\"><v>a<v>{long}</v></v></c>"),
+        format!("<c>{long}</c>"),
+        format!("<c><t>{long}</t></c>"),
+        "<c><v>4<![CDATA[2]]></v></c>".into(),
+        "<c><v>4<!-- -->2</v></c>".into(),
+        "<c><v>&#52;</v></c>".into(),
+        "<c t=\"odd\"><v>4</v></c>".into(),
+        "<c r=\"A1\" r=\"B1\"><v>4</v></c>".into(),
+        "<c r=\"1\"><v>4</v></c>".into(),
+        "<c s=\"a\"><v>4</v></c>".into(),
+        "<row><c/></row>".into(),
+        format!("<is><t>{long}</t></is>"),
+        long.clone(),
+    ] {
+        let book = xlsx(&[("Data", &format!("<row>{data}</row>"))], &["Name"]);
+        assert_eq!(
+            refused(&book, "Data", ""),
+            ReadError::UnknownStructure,
+            "{data}"
+        );
+    }
+}
+
+/// The library says which parts are the sheet and the strings, whatever they
+/// are called.
+#[test]
+fn the_parts_of_a_workbook_can_have_other_names() {
+    let good = xlsx(
+        &[
+            ("Other", r#"<row><c t="s"><v>1</v></c></row>"#),
+            (
+                "Data",
+                r#"<row><c t="s"><v>0</v></c></row><row><c s="1"><v>45000</v></c></row>"#,
+            ),
+        ],
+        &["Day", "x"],
+    );
+    let mut old = ZipArchive::new(Cursor::new(&good[..])).unwrap();
+    let mut parts = Vec::new();
+    for index in 0..old.len() {
+        let mut part = old.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        part.read_to_end(&mut bytes).unwrap();
+        let name = String::from_utf8(part.name_raw().to_vec()).unwrap();
+        let name = match name.as_str() {
+            "xl/worksheets/sheet2.xml" => "XL\\Second.xml".to_owned(),
+            "xl/sharedStrings.xml" => "xl/SharedStrings.XML".to_owned(),
+            _ => name,
+        };
+        let text = String::from_utf8(bytes).unwrap();
+        parts.push((name, text.replace("worksheets/sheet2.xml", "second.xml")));
+    }
+    parts.push((
+        "old/sharedStrings.xml".into(),
+        "<sst><si><t>wrong</t></si></sst>".into(),
+    ));
+    let parts: Vec<_> = parts
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_bytes()))
+        .collect();
+    let table = read(&archive(&parts), "Data", "").unwrap();
+    assert_eq!(shown(&table), [["Day"], ["2023-03-15"]]);
+}
+
+/// Empty texts take the place of values, without any bound on their number.
+#[test]
+fn many_empty_texts_do_not_grow_the_memory() {
+    let mut grid = Grid::new(None);
+    grid.add((9, 9), "last".into());
+    grid.add((0, 0), "gone".into());
+    for _ in 0..3 {
+        for row in 0..MAX_TABLE_CELLS as u32 / 5 {
+            grid.clear((row % 9, row), &|| Ok(())).unwrap();
+        }
+        assert!(grid.cells.len() < MAX_TABLE_CELLS / 2);
+    }
+    assert_eq!(settled(grid), [((9, 9), "last".to_owned())]);
 }
