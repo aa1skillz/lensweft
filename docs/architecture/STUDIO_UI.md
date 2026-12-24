@@ -55,7 +55,7 @@ Text on the canvas follows zoom but never falls below 11.
 | `workspace`, `panel`, `titlebar`, `canvas` | Content, header rows, outer frame, work area. Neighbouring surfaces differ by tone, so most need no line. |
 | `ink`, `muted` | What to read first; what supports it. |
 | `ink`, `selection` | Choice, keyboard focus and insertion point. |
-| `run`, `on_run` | Green Run button and its label. Reserve green for Run and success. Stop is a secondary button. |
+| `run`, `on_run` | Emerald Run button and its white label, the same in both themes. Reserve green for Run and success. Stop is a secondary button. |
 | `LOGO` | Vermilion brand mark only. |
 | `success`, `warning`, `danger` | Outcome. Always with an icon or a word, never colour alone. |
 | `border` | A hairline between regions. |
@@ -79,7 +79,7 @@ One 52 DIP bar runs across the top. Below it, the panels and the canvas are roun
 
 - **Left of the bar:** workflow name with its saved state, File, Save and Undo.
 - **Centre:** Flowchart, Steps and Results. One of them is always selected.
-- **Right:** Search, Data, Panels and settings, Check, then the green Run button.
+- **Right:** Search, Data, Panels and settings, Check, then the green Run button. It becomes Stop while a run is going on, and Run again after it. The state of the last run is quiet text beside it.
 - **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then Data, Save, Undo and Results, which menus, Search or a key also reach. File, Search, Check and Run stay down to 340 DIP.
 - **Notices** float above the lower edge of the canvas. News goes away after six seconds. An error stays until it is closed or replaced.
 - **Focus mode** hides the panels and shows one named button to leave.

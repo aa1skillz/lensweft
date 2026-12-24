@@ -502,8 +502,8 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .border_1()
-                    .border_color(rgb(theme.border))
+                    .rounded(px(metrics::CONTROL_RADIUS))
+                    .bg(rgb(theme.selection))
                     .text_color(rgb(theme.muted))
                     .child(label)
                     .into_any_element(),
@@ -552,6 +552,33 @@ impl Studio {
             }))
             .into_any_element(),
         )
+    }
+
+    /// Run keeps its place on the bar through a visit. It starts what Run setup
+    /// shows, or runs the draft again once there is a report.
+    pub(super) fn bar_run_ready(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            panel.current(self)
+                && match &panel.active {
+                    Some(active) => active.report.is_some() || active.disconnected,
+                    None => panel.authored_check.is_none() && !panel.unsupported_inputs,
+                }
+        })
+    }
+
+    pub(super) fn run_from_bar(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if !w.is_window_active()
+            || !self.runtime_run_trigger.is_rendered(w)
+            || !self.bar_run_ready()
+        {
+            return;
+        }
+        if self.in_memory.as_ref().is_some_and(|p| p.active.is_none()) {
+            self.start_in_memory(w, c);
+        } else {
+            self.close_in_memory(w, c);
+            self.run_in_memory(None, w, c);
+        }
     }
 
     fn toolbar_can_expand_dock(&self) -> bool {
@@ -606,12 +633,13 @@ impl Studio {
                 .items_center()
                 .justify_center()
                 .min_w_0()
-                .gap_1()
+                .gap(px(6.))
                 .child(div().flex_none().child(phase.mark()))
                 .when(wide, |row| {
                     row.child(
                         div()
                             .debug_selector(|| "designer-runtime-caption".into())
+                            .text_color(rgb(theme.muted))
                             .min_w_0()
                             .truncate()
                             .child(title),
@@ -636,10 +664,7 @@ impl Studio {
                     .w(px(width))
                     .flex_none()
                     .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(theme.control_outline))
-                    .bg(rgb(theme.workspace))
+                    .when(wide, |d| d.justify_end().px_2())
                     .text_color(rgb(phase.tone(theme)))
                     .child(contents())
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -675,10 +700,7 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(theme.control_outline))
-                    .bg(rgb(theme.workspace))
+                    .when(wide, |d| d.justify_end().px_2())
                     .tooltip(super::commands::tip(theme, title))
                     .child(contents())
                     .into_any_element(),
@@ -2014,6 +2036,9 @@ impl Studio {
         }
         if self.toolbar_can_expand_dock() {
             order.push(panel.dock_chip.clone());
+        }
+        if self.bar_run_ready() {
+            order.push(self.runtime_run_trigger.clone());
         }
         if !compact && self.live_reveal_receipt(panel).is_some() {
             order.push(panel.reveal_observation.clone());
@@ -3834,7 +3859,7 @@ mod tests {
                 });
                 assert!(test.debug_bounds("runtime-v1-run-dock").is_some());
                 assert!(test.debug_bounds("designer-runtime-status").is_some());
-                assert!(test.debug_bounds("runtime-v1-run").is_none());
+                assert!(test.debug_bounds("runtime-v1-run").is_some());
                 hold.set(true);
                 let limit = studio.read_with(test, |s, _| {
                     s.in_memory
@@ -3996,7 +4021,7 @@ mod tests {
                     Some(ExecutionStatus::Withheld)
                 );
                 assert!(test.debug_bounds("designer-runtime-status").is_some());
-                assert!(test.debug_bounds("runtime-v1-run").is_none());
+                assert!(test.debug_bounds("runtime-v1-run").is_some());
                 if marks {
                     assert!(
                         test.debug_bounds("r4-run-node-mark-replace_order")
@@ -4152,7 +4177,7 @@ mod tests {
                     .expect("actual Return to editing");
                 // One way back: the toolbar offers no second button for it.
                 assert!(test.debug_bounds("runtime-v1-toolbar-return").is_none());
-                assert!(test.debug_bounds("runtime-v1-run").is_none());
+                assert!(test.debug_bounds("runtime-v1-run").is_some());
                 assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
                 let retired_back = studio.read_with(test, |s, _| {
                     s.in_memory.as_ref().unwrap().controls.back.clone()
@@ -4719,6 +4744,21 @@ mod tests {
                 s.invoke_run_again(fresh, &retired, w, c);
                 assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
                 assert!(s.in_memory.as_ref().unwrap().active.is_some());
+            });
+            // Run on the bar is still Run, and does the same.
+            let run = test.debug_bounds("runtime-v1-run").unwrap().center();
+            test.simulate_click(run, Modifiers::default());
+            for _ in 0..12 {
+                test.executor().advance_clock(Duration::from_millis(20));
+                draw(test);
+                if test.debug_bounds("run-results-reading").is_some() {
+                    break;
+                }
+            }
+            studio.read_with(test, |s, _| {
+                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                assert_eq!(active.identity.run.get(), fresh.run.get() + 2);
+                assert!(active.report.is_some());
             });
             test.simulate_keystrokes("escape");
             draw(test);

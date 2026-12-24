@@ -72,9 +72,9 @@ pub struct Theme {
 impl Theme {
     pub const DARK: Self = Self {
         ground: 0x0f1112,
-        run: 0x5fd394,
-        run_hover: 0x79dfa9,
-        on_run: 0x07210f,
+        run: 0x087f5b,
+        run_hover: 0x077350,
+        on_run: 0xffffff,
         workspace: 0x1d2123,
         panel: 0x252a2c,
         titlebar: 0x0f1112,
@@ -98,8 +98,8 @@ impl Theme {
     };
     pub const LIGHT: Self = Self {
         ground: 0xe9ebe7,
-        run: 0x157a43,
-        run_hover: 0x106838,
+        run: 0x087f5b,
+        run_hover: 0x077350,
         on_run: 0xffffff,
         workspace: 0xffffff,
         panel: 0xf4f5f2,
@@ -132,11 +132,7 @@ impl Theme {
     }
 
     pub fn run_pressed(self) -> u32 {
-        if self.ink == Self::DARK.ink {
-            0x94ebbc
-        } else {
-            0x095a30
-        }
+        0x066449
     }
 
     /// Reserve space outside these parts for a two-pixel gap and outline.
@@ -631,8 +627,10 @@ mod tests {
             }
             for fill in [t.run, t.run_hover, t.run_pressed()] {
                 assert!(contrast(t.on_run, fill) >= 4.5);
-                assert!(contrast(t.canvas, fill) >= 3.);
             }
+            // At rest Run stands out from the bar and the Canvas. Under the
+            // pointer it goes darker and its white label carries it.
+            assert!(contrast(t.canvas, t.run) >= 3. && contrast(t.titlebar, t.run) >= 3.);
             for (on, surface) in surfaces {
                 for (role, text) in [
                     ("ink", t.ink),

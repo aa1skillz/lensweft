@@ -13,7 +13,8 @@ const EDGE: f32 = 12.;
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;
 const MARK: f32 = 20.;
-const TITLE_MIN: f32 = 132.;
+/// Holds every saved state, so the controls beside it stay where they are.
+const TITLE_MIN: f32 = 160.;
 
 /// How much of the bar is spelled out. Every step keeps the same commands or
 /// leaves them one key or one menu away.
@@ -214,26 +215,25 @@ impl Studio {
         } else {
             (&self.view_trigger, "ViewTrigger")
         };
+        let trigger = button(theme, id)
+            .debug_selector(move || id.into())
+            .h(px(shell.control()))
+            .key_context(context)
+            .track_focus(focus)
+            .aria_label(label)
+            .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
+            .aria_expanded(open)
+            .when(open, |d| d.bg(rgb(theme.selection)))
+            .active(move |d| d.bg(rgb(theme.selection)))
+            .when(named, |d| d.px(px(10.)).child(label))
+            .when(!named, |d| {
+                d.w(px(ICON)).justify_center().child(icon.glyph(theme.ink))
+            })
+            .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c)));
         div()
             .relative()
             .flex_none()
-            .child(
-                button(theme, id)
-                    .debug_selector(move || id.into())
-                    .h(px(shell.control()))
-                    .key_context(context)
-                    .track_focus(focus)
-                    .aria_label(label)
-                    .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
-                    .aria_expanded(open)
-                    .when(open, |d| d.bg(rgb(theme.selection)))
-                    .active(move |d| d.bg(rgb(theme.selection)))
-                    .when(named, |d| d.px(px(10.)).child(label))
-                    .when(!named, |d| {
-                        d.w(px(ICON)).justify_center().child(icon.glyph(theme.ink))
-                    })
-                    .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c))),
-            )
+            .child(self.follow_inline_press(trigger, move |s, w, c| s.open_menu(menu, w, c), cx))
             .when(open, |d| d.child(self.choice_menu(menu, shell, theme, cx)))
     }
 
@@ -443,6 +443,10 @@ impl Studio {
             .flex_col()
             .min_w_0()
             .max_w(px(280.))
+            // Saving and editing change the words, never the place of File.
+            .when(shell.detail > Detail::Icons, |name| {
+                name.min_w(px(TITLE_MIN))
+            })
             .px_2()
             .child(
                 div()
@@ -468,7 +472,8 @@ impl Studio {
                                 .rounded_full()
                                 .bg(rgb(theme.muted)),
                         )
-                    }),
+                    })
+                    .when(!dirty, |row| row.child(div().flex_none().size(px(6.)))),
             )
             .child(
                 div()
@@ -546,8 +551,16 @@ impl Studio {
             },
             cx,
         );
+        if self.bar_run_ready() {
+            return run
+                .on_click(cx.listener(|s, _, w, c| s.run_from_bar(w, c)))
+                .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.run_from_bar(w, c)));
+        }
         let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) else {
-            return run.tab_stop(false).cursor_default();
+            return run
+                .tab_stop(false)
+                .cursor_default()
+                .when(self.in_memory.is_some(), |run| run.opacity(0.55));
         };
         let click = pin.clone();
         run.on_click(cx.listener(move |s, _, w, c| {
@@ -762,9 +775,11 @@ impl Studio {
                     })
                     .child(tools)
                     .children(chip.map(|(element, _, _)| element))
-                    .when(self.document.editable().is_some() && !running, |right| {
-                        right.child(self.bar_run(shell, theme, cx).ml(px(4.)))
-                    })
+                    // One slot: Run, or Stop while a run is going on.
+                    .when(
+                        self.document.editable().is_some() && stop.is_none(),
+                        |right| right.child(self.bar_run(shell, theme, cx).ml(px(4.))),
+                    )
                     .children(stop),
             )
     }
