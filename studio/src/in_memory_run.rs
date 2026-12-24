@@ -31,6 +31,9 @@ mod pause;
 #[path = "in_memory_run_observer.rs"]
 mod observer;
 
+#[path = "in_memory_run_entry.rs"]
+mod entry;
+
 #[path = "in_memory_run_field_check.rs"]
 mod field_check;
 pub(super) use field_check::{RecheckNotice, RepairOrigin};
@@ -404,6 +407,7 @@ struct Active {
     /// The wait on screen and its whole seconds left.
     waiting: Option<(Id, u64)>,
     sent_inputs: Vec<run_results::SentInput>,
+    entry: entry::Entry,
     /// The setup asked for nothing, so Run again starts at once.
     direct: bool,
     summary: Option<run_summary::Summary>,
@@ -811,7 +815,7 @@ impl Studio {
         let Some(bounds) = bounds.filter(|b| !b.is_empty()) else {
             return;
         };
-        let aperture = self.scroll.bounds();
+        let aperture = self.clear_view();
         if aperture.is_empty()
             || [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
                 .iter()
@@ -1364,6 +1368,7 @@ impl Studio {
         let direct = panel.inputs.is_empty() && panel.files.is_empty();
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
+        let entry = entry::Entry::begin(&self.document, &panel.files);
         let (grants, chosen) = match panel.files.grant(RunKey {
             workflow_id: workflow.clone(),
             revision,
@@ -1427,6 +1432,7 @@ impl Studio {
             pause,
             waiting: None,
             sent_inputs,
+            entry: entry.listed(self.run_log.as_ref()),
             direct,
             summary: None,
             requested_stop: false,
@@ -1592,6 +1598,9 @@ impl Studio {
                 &finished,
                 active.requested_stop,
             );
+            active
+                .entry
+                .finish(self.document.editable(), &finished, self.locale);
             // A Stop request cannot be followed by newly presented results.
             // The log says what the run did until then, so it stays.
             if active.requested_stop {
@@ -1616,6 +1625,7 @@ impl Studio {
         }
         if disconnected && active.report.is_none() {
             active.disconnected = true;
+            active.entry.lost();
             active.sent_inputs.clear();
             w.focus(&panel.back, c);
             changed = true;
@@ -2557,11 +2567,13 @@ impl Studio {
                                     .child(designer)
                                     .child(scrim("runtime-v1-readonly-designer-scrim"))
                                     // Above the scrim: the only live surface.
-                                    .children(centre_dock),
+                                    .children(centre_dock.map(|dock| TabPlace::Below.wrap(dock))),
                             ),
                     ),
             )
-            .when_some(full_dock, |root, dock| root.child(dock))
+            .when_some(full_dock, |root, dock| {
+                root.child(TabPlace::Below.wrap(dock))
+            })
             .into_any_element()
     }
 
@@ -3353,6 +3365,24 @@ mod tests {
                     "already visible node needs no repeat pan"
                 );
             });
+            // A card behind the buttons of the canvas isn't visible.
+            studio.update_in(test, |s, w, _| {
+                let (node, _) = target(s);
+                let behind = s.clear_view().bottom() - node.bottom() + px(20.);
+                s.scroll.set_offset(moved + point(px(0.), behind));
+                w.refresh();
+            });
+            draw(test);
+            if studio.read_with(test, |s, _| s.clear_view() != s.scroll.bounds()) {
+                studio.update_in(test, |s, w, c| s.reveal_live_observation(&latest, w, c));
+                draw(test);
+                studio.read_with(test, |s, _| {
+                    let (node, clear) = (target(s).0, s.clear_view());
+                    assert!(node.bottom() <= clear.bottom(), "{node:?} {clear:?}");
+                });
+            } else {
+                assert_eq!(locale, Locale::Vi, "the flowchart has its buttons");
+            }
             hold.set(false);
             for _ in 0..12 {
                 test.executor().advance_clock(Duration::from_millis(20));

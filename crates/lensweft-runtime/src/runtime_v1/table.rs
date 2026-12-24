@@ -61,7 +61,7 @@ pub(super) struct TableOperation<'a> {
 /// Exactly one name per identity, saved with it or given by the host. Two
 /// different names for one identity are an error. Another step is never asked:
 /// each step reads the column that its own name says.
-fn caption(columns: &Columns, key: &ColumnRef) -> Result<String, Failure> {
+pub(super) fn caption(columns: &Columns, key: &ColumnRef) -> Result<String, Failure> {
     let given = columns.iter().filter(|(id, _)| id.same_identity(key));
     let mut found = key
         .saved_name()

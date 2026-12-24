@@ -30,11 +30,13 @@ fn cut(nodes: &[Node], target: &Id) -> Option<Vec<Node>> {
                 id,
                 items,
                 item,
+                cells,
                 body,
             } => Node::ForEach {
                 id: id.clone(),
                 items: items.clone(),
                 item: item.clone(),
+                cells: cells.clone(),
                 body: cut(body, target)?,
             },
             Node::If {

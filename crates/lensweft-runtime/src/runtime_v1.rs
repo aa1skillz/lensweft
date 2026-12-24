@@ -27,7 +27,7 @@ mod text_compare;
 mod text_index;
 mod text_transform;
 use crate::{
-    csv::DataTable,
+    csv::{DataTable, Row},
     limits::{Excess, Quantity, MAX_RUN_DATA},
     ReadError,
 };
@@ -462,6 +462,33 @@ impl Budget<'_> {
     }
 }
 
+/// What a loop goes through, as it was when the loop began.
+enum Rounds {
+    Items(Vec<String>),
+    /// The rows, and the places of the cells that the steps inside get.
+    Rows(Vec<Row>, Vec<usize>),
+}
+
+impl Rounds {
+    /// The texts of one round, counted before they are copied. Cells count as
+    /// data of the run, like the table they are from: only one round of them is
+    /// kept at a time.
+    fn texts(&self, index: usize, budget: &mut Budget<'_>) -> Result<Vec<String>, Failure> {
+        match self {
+            Self::Items(items) => {
+                budget.charge(items[index].len())?;
+                Ok(vec![items[index].clone()])
+            }
+            Self::Rows(rows, at) => {
+                let number = (index + 1).to_string();
+                let cells = at.iter().map(|at| &rows[index].cells[*at]);
+                budget.charge_data(number.len() + cells.clone().map(String::len).sum::<usize>())?;
+                Ok(std::iter::once(number).chain(cells.cloned()).collect())
+            }
+        }
+    }
+}
+
 enum Step<'a> {
     Action {
         id: &'a Id,
@@ -471,6 +498,8 @@ enum Step<'a> {
         id: &'a Id,
         items: &'a Id,
         item: &'a Id,
+        /// The name of each column that the rounds use, and its variable.
+        cells: Vec<(String, &'a Id)>,
         body: Vec<Step<'a>>,
     },
     If {
@@ -577,24 +606,38 @@ impl<'a> Planner<'a, '_> {
                     id,
                     items,
                     item,
+                    cells,
                     body,
                 } => {
-                    self.require_source(items, Scalar::List, known)?;
+                    let source = self.variables.get(items).map(|variable| variable.ty);
+                    let kind = match source {
+                        Some(Scalar::DataTable) => Scalar::DataTable,
+                        _ if cells.is_empty() => Scalar::List,
+                        _ => return Err(Failure::InvalidBinding),
+                    };
+                    self.require_source(items, kind, known)?;
                     let mut inside = known.clone();
-                    if !self
-                        .variables
-                        .get(item)
-                        .is_some_and(|v| v.scope == Scope::Local && v.ty == Scalar::Text)
-                        || !inside.insert(item.clone())
-                    {
-                        return Err(Failure::InvalidBinding);
+                    for local in node.loop_locals() {
+                        let variable = self.variables.get(local);
+                        if !variable
+                            .is_some_and(|v| v.scope == Scope::Local && v.ty == Scalar::Text)
+                            || !inside.insert(local.clone())
+                        {
+                            return Err(Failure::InvalidBinding);
+                        }
                     }
+                    let cells = cells.iter().map(|cell| {
+                        let name = table::caption(self.columns, &cell.column)?;
+                        Ok((name, &cell.item))
+                    });
+                    let cells = cells.collect::<Result<_, Failure>>()?;
                     // Admit even an empty list's body, but never export its facts.
                     let body = self.body(body, &mut inside, depth + 1)?;
                     plan.push(Step::ForEach {
                         id,
                         items,
                         item,
+                        cells,
                         body,
                     });
                 }
@@ -834,21 +877,43 @@ fn execute(
                 id,
                 items,
                 item,
+                cells,
                 body,
             } => {
                 trace.emit(id, Phase::Started);
-                // Snapshot once. Reassigning the source in the body cannot
-                // change the number, order or contents of these iterations.
-                let Some(Value::ListText(parts)) = values.get(*items) else {
-                    return Err(Failure::MissingValue);
+                let total = match values.get(*items) {
+                    Some(Value::ListText(parts)) => parts.len(),
+                    Some(Value::Table(table)) => table.rows().len(),
+                    _ => return Err(Failure::MissingValue),
                 };
-                let total = parts.len();
                 if total > MAX_LOOP_ITEMS {
                     trace.last_loop = Some((*id).clone());
                     return Err(Failure::LoopItemLimit);
                 }
+                // Snapshot once. Reassigning the source in the body cannot
+                // change the number, order or contents of these iterations.
+                // Rows are shared, so this copies no cell.
+                let rounds = match values.get(*items) {
+                    Some(Value::ListText(parts)) => Rounds::Items(parts.clone()),
+                    Some(Value::Table(table)) => {
+                        let at = cells.iter().map(|(name, _)| {
+                            let mut names = table.columns.iter();
+                            names.position(|column| column == name).ok_or_else(|| {
+                                trace.failed_step = Some((*id).clone());
+                                trace.refused_column = Some(name.clone());
+                                Failure::MissingColumn
+                            })
+                        });
+                        let at = at.collect::<Result<_, _>>()?;
+                        Rounds::Rows(table.rows.clone(), at)
+                    }
+                    _ => return Err(Failure::MissingValue),
+                };
+                let locals: Vec<&Id> = std::iter::once(*item)
+                    .chain(cells.iter().map(|(_, local)| *local))
+                    .collect();
                 let before = (trace.tables.len(), trace.first_rows.len());
-                for (index, text) in parts.clone().into_iter().enumerate() {
+                for index in 0..total {
                     budget.check()?;
                     trace.step(Some(id))?;
                     // The new round has begun. Everything after `before` comes
@@ -863,10 +928,11 @@ fn execute(
                         },
                     );
                     budget.check()?;
-                    budget
-                        .charge(text.len())
+                    let texts = rounds
+                        .texts(index, budget)
                         .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
-                    values.insert((*item).clone(), Value::Text(text));
+                    let texts = texts.into_iter().map(Value::Text);
+                    values.extend(locals.iter().map(|id| (*id).clone()).zip(texts));
                     let result = execute(
                         body,
                         host,
@@ -881,7 +947,9 @@ fn execute(
                         result?;
                         break;
                     }
-                    values.remove(*item);
+                    for local in &locals {
+                        values.remove(*local);
+                    }
                     result?;
                 }
                 budget.check()?;

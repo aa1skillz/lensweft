@@ -72,6 +72,10 @@ pub(super) enum Command {
     Steps,
     Vertical,
     Horizontal,
+    FitSelection,
+    FitBlock,
+    ActualSize,
+    LayoutPreview,
     Focus,
     Actions,
     Inspector,
@@ -154,7 +158,31 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "version build phiên bản bản dựng",
     ),
     (Flowchart, "view.flowchart", Msg::Flowchart, ""),
-    (Fit, "view.fit", Msg::FitWorkflow, "f"),
+    (Fit, "view.fit", Msg::FitWorkflow, "f zoom thu phóng"),
+    (
+        FitSelection,
+        "view.fit-selection",
+        Msg::Source("Fit selection", "Vừa bước đã chọn"),
+        "zoom selected step thu phóng bước đã chọn",
+    ),
+    (
+        FitBlock,
+        "view.fit-current-block",
+        Msg::Source("Fit current block", "Vừa nhánh hiện tại"),
+        "zoom branch loop thu phóng nhánh vòng lặp",
+    ),
+    (
+        ActualSize,
+        "view.actual-size",
+        Msg::Source("Zoom to 100%", "Thu phóng về 100%"),
+        "reset actual size đặt lại cỡ thật",
+    ),
+    (
+        LayoutPreview,
+        "view.layout-preview",
+        Msg::Source("Layout preview…", "Xem trước bố cục…"),
+        "smart arrange compact sắp xếp gọn",
+    ),
     (
         RevealSelected,
         "view.reveal-selected",
@@ -388,6 +416,7 @@ impl Command {
             Vertical => "Alt+1",
             Horizontal => "Alt+2",
             Fit => "F",
+            ActualSize => "Ctrl+0",
             ReturnBranchCaller => "Alt+Right",
             _ => "",
         }
@@ -539,8 +568,16 @@ impl Studio {
             .filter(|(command, _, _, _)| match command {
                 Open | Focus | Actions | Inspector | Appearance | About | Manager | Templates
                 | Welcome | Resources | ExecutionSettings | LiveExecution | Operations => true,
-                Fit => draft.is_some_and(|d| d.view == View::Flowchart),
-                RevealSelected | FocusSelected | FocusCameraNavigation => {
+                Fit | ActualSize => draft.is_some_and(|d| d.view == View::Flowchart),
+                LayoutPreview => {
+                    draft.is_some_and(|d| d.view == View::Flowchart)
+                        && self.layout_preview_reason().is_none()
+                }
+                FitBlock => palette
+                    .reveal
+                    .as_ref()
+                    .is_some_and(|paint| self.fits_a_block(paint)),
+                RevealSelected | FocusSelected | FocusCameraNavigation | FitSelection => {
                     palette.reveal.is_some() && draft.is_some_and(|d| d.view == View::Flowchart)
                 }
                 ReturnBranchCaller => palette.branch_return.as_ref().is_some_and(|paint| {
@@ -649,9 +686,11 @@ impl Studio {
                     self.return_to_branch_caller(&paint.caller, window, cx);
                 }
             }
-            RevealSelected | FocusSelected | FocusCameraNavigation => {
+            RevealSelected | FocusSelected | FocusCameraNavigation | FitSelection | FitBlock => {
                 if let Some(paint) = reveal {
                     match command {
+                        FitSelection => self.fit_selection(&paint, window, cx),
+                        FitBlock => self.fit_block(&paint, window, cx),
                         FocusSelected => self.focus_camera_selection(&paint, window, cx),
                         FocusCameraNavigation => self.focus_camera_navigation(&paint, window, cx),
                         _ => self.reveal_camera_selection(&paint, window, cx),
@@ -755,6 +794,17 @@ impl Studio {
                 }
             }
             Fit => self.change_zoom(None, window, cx),
+            ActualSize => self.reset_zoom(window, cx),
+            LayoutPreview => self.open_layout_preview(window, cx),
+            FitSelection | FitBlock => {
+                if let Some(paint) = self.fit_selection_paint(cx).map(Rc::new) {
+                    if command == FitBlock {
+                        self.fit_block(&paint, window, cx);
+                    } else {
+                        self.fit_selection(&paint, window, cx);
+                    }
+                }
+            }
             RevealSelected => {
                 if let Some(paint) = self.fit_selection_paint(cx) {
                     self.reveal_camera_selection(&paint, window, cx);

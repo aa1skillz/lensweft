@@ -115,7 +115,7 @@ impl Row {
 pub(super) fn loop_item(draft: &Draft, id: &Id) -> bool {
     fn declares(nodes: &[Node], id: &Id) -> bool {
         nodes.iter().any(|node| {
-            matches!(node, Node::ForEach { item, .. } if item == id)
+            node.loop_locals().any(|local| local == id)
                 || node.arms().any(|(_, nodes)| declares(nodes, id))
         })
     }

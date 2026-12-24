@@ -29,6 +29,8 @@ pub use typed::{
     TypedTableVisit,
 };
 
+mod rows;
+pub use rows::{RowColumn, RowLoopIssue, RowLoopStage, RowLoopTarget, StagedRowLoop};
 mod saved;
 pub use saved::{PredicateSavedStage, SavedTableTarget, StagedSavedPredicate};
 

@@ -71,10 +71,7 @@ impl EditorSession {
 impl Variables {
     fn take_loop_locals(&mut self, root: &Node) -> Vec<(usize, Variable)> {
         let items: std::collections::HashSet<_> = all_nodes(std::slice::from_ref(root))
-            .filter_map(|n| match n {
-                Node::ForEach { item, .. } => Some(item),
-                _ => None,
-            })
+            .flat_map(Node::loop_locals)
             .collect();
         let mut removed = Vec::new();
         if !items.is_empty() {
@@ -99,6 +96,13 @@ impl Variables {
         }
         self.ordered.extend(rest);
         self.reindex();
+    }
+
+    pub(super) fn remove(&mut self, ids: &std::collections::HashSet<&Id>) {
+        if !ids.is_empty() {
+            self.ordered.retain(|var| !ids.contains(&var.id));
+            self.reindex();
+        }
     }
 
     fn reindex(&mut self) {

@@ -24,6 +24,7 @@ pub(super) fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
         id: id(name),
         items: id("parts"),
         item: id(item),
+        cells: vec![],
         body,
     }
 }
@@ -247,6 +248,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
         id: &outer,
         items: &source,
         item: &item,
+        cells: vec![],
         body: vec![],
     }];
     for count in [MAX_LOOP_ITEMS, MAX_LOOP_ITEMS + 1] {

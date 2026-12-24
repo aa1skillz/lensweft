@@ -149,6 +149,27 @@ pub(super) fn references(node: &CatalogAction) -> Option<Vec<ColumnRef>> {
         .then_some(columns)
 }
 
+/// The columns that a loop gives to its steps.
+pub(super) fn loop_columns(node: &Node) -> impl Iterator<Item = &ColumnRef> {
+    let cells = match node {
+        Node::ForEach { cells, .. } => cells.as_slice(),
+        _ => &[],
+    };
+    cells.iter().map(|cell| &cell.column)
+}
+
+/// The columns of one step or loop.
+pub(super) fn columns_of(document: &WorkflowDocument, id: &Id) -> Option<Vec<ColumnRef>> {
+    let node = crate::all_nodes(document.body()).find(|node| node.id() == id)?;
+    match node {
+        Node::Action {
+            action: Action::Catalog(node),
+            ..
+        } => references(node),
+        _ => Some(loop_columns(node).cloned().collect()),
+    }
+}
+
 // Namespaces are process-local. Even on a fresh process the next deliberate
 // Define must never accidentally resolve an imported key by reusing its ID.
 pub(super) fn reserved_providers(doc: &WorkflowDocument) -> HashSet<String> {
@@ -168,6 +189,7 @@ pub(super) fn reserved_providers(doc: &WorkflowDocument) -> HashSet<String> {
             _ => None,
         })
         .flatten()
+        .chain(crate::all_nodes(doc.body()).flat_map(loop_columns).cloned())
         .map(|c| c.provider_id)
         .collect()
 }

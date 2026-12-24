@@ -394,7 +394,8 @@ fn r4_native_grid_is_clipped_to_actual_flowchart_aperture_and_absent_from_steps(
         let footer = test.debug_bounds("designer-camera-strip").unwrap();
         let card = studio.read_with(test, |s, _| {
             assert_eq!(grid, s.scroll.bounds());
-            assert!(grid.bottom() <= footer.top());
+            // The canvas goes on behind its buttons.
+            assert!(grid.contains(&footer.center()));
             s.canvas_controls.borrow()["node-replace"].bounds.get()
         });
         // Background does not intercept the actual card pointer target.

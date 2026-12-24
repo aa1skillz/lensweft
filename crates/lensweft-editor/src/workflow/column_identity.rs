@@ -165,6 +165,18 @@ impl ColumnRef {
             .map_or(self.column_id.as_str(), |(issued, _)| issued)
     }
 
+    pub(crate) fn table_id(&self) -> &Id {
+        &self.table_id
+    }
+
+    /// The same column of a copy of its table.
+    pub(crate) fn of_table(&self, table: &Id) -> Self {
+        Self {
+            table_id: table.clone(),
+            ..self.clone()
+        }
+    }
+
     fn without_name(&self) -> Self {
         Self {
             column_id: self.issued().into(),
@@ -428,7 +440,7 @@ fn declared_table(
 /// A table that a step may read: a workflow Input, or a declared table that a
 /// Catalog step of this document writes. This says nothing about order. The
 /// definite-assignment walk proves the write comes first before publication.
-pub(super) fn readable_table(document: &WorkflowDocument, id: &Id) -> bool {
+pub(crate) fn readable_table(document: &WorkflowDocument, id: &Id) -> bool {
     declared_table(document, id, |scope| scope == Scope::Input) || produced_table(document, id)
 }
 

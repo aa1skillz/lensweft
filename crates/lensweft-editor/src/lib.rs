@@ -107,11 +107,15 @@ pub enum Node {
         then_body: Vec<Node>,
         else_body: Vec<Node>,
     },
-    /// The loop owns the Local Text declaration identified by `item`.
+    /// The loop owns the Local Text declaration identified by `item`, and those
+    /// of its cells. Over a List `item` is the text of this round. Over a
+    /// DataTable it is the number of the row, from 1, and each cell is the text
+    /// of one column in that row.
     ForEach {
         id: Id,
         items: Id,
         item: Id,
+        cells: Vec<RowCell>,
         body: Vec<Node>,
     },
     IfV2 {
@@ -122,7 +126,27 @@ pub enum Node {
     },
 }
 
+/// The most columns of a table that one loop gives to its steps.
+pub const MAX_ROW_CELLS: usize = 32;
+
+/// One column of the table that a loop goes through, and the Local Text that has
+/// its cell inside the loop.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RowCell {
+    pub column: workflow::column_identity::ColumnRef,
+    pub item: Id,
+}
+
 impl Node {
+    /// The variables that a loop declares: none for every other node.
+    pub fn loop_locals(&self) -> impl Iterator<Item = &Id> {
+        let (item, cells) = match self {
+            Self::ForEach { item, cells, .. } => (Some(item), cells.as_slice()),
+            _ => (None, [].as_slice()),
+        };
+        item.into_iter().chain(cells.iter().map(|cell| &cell.item))
+    }
+
     pub fn id(&self) -> &Id {
         match self {
             Self::Action { id, .. }
@@ -600,6 +624,13 @@ enum UndoEntry {
     ForEachItems {
         node_id: Id,
         previous: Id,
+    },
+    /// What a loop goes through, with all declarations as they were before.
+    LoopRows {
+        node_id: Id,
+        items: Id,
+        cells: Vec<RowCell>,
+        variables: Box<Variables>,
     },
     VariableName {
         index: usize,
@@ -1102,7 +1133,7 @@ impl EditorSession {
                     then_body: Vec::new(),
                     else_body: Vec::new(),
                 },
-                None,
+                Vec::new(),
             ),
             Command::InsertIfV2 {
                 slot,
@@ -1116,7 +1147,7 @@ impl EditorSession {
                     then_body: Vec::new(),
                     else_body: Vec::new(),
                 },
-                None,
+                Vec::new(),
             ),
             Command::InsertForEach {
                 slot,
@@ -1129,9 +1160,10 @@ impl EditorSession {
                     id: node_id,
                     items,
                     item: item.id.clone(),
+                    cells: Vec::new(),
                     body: Vec::new(),
                 },
-                Some(item),
+                vec![item],
             ),
             Command::InsertActionWithLocal {
                 slot,
@@ -1421,7 +1453,7 @@ impl EditorSession {
         &mut self,
         slot: InsertionSlot,
         node: Node,
-        local: Option<Variable>,
+        locals: Vec<Variable>,
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if !slot.scope.is_empty()
@@ -1431,8 +1463,14 @@ impl EditorSession {
         {
             return Err(EditError::InvalidScope);
         }
-        if let Some(item) = &local {
+        for (index, item) in locals.iter().enumerate() {
             self.validate_new_local(item)?;
+            let same = |other: &Variable| {
+                other.id == item.id || other.name.to_lowercase() == item.name.to_lowercase()
+            };
+            if locals[..index].iter().any(same) {
+                return Err(EditError::InvalidVariableName);
+            }
         }
         if all_nodes(&self.document.body).any(|existing| existing.id() == node.id()) {
             return Err(EditError::DuplicateNode(node.id().clone()));
@@ -1442,8 +1480,8 @@ impl EditorSession {
         let index = slot.index_in(body)?;
         let state = self.last_issued.next()?;
         body.insert(index, node);
-        let added_locals = usize::from(local.is_some());
-        if let Some(item) = local {
+        let added_locals = locals.len();
+        for item in locals {
             self.push_local(item);
         }
         self.record_edit(
@@ -1608,6 +1646,17 @@ impl EditorSession {
             UndoEntry::ForEachItems { node_id, previous } => {
                 loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
                     .clone_from(previous);
+            }
+            UndoEntry::LoopRows {
+                node_id,
+                items,
+                cells,
+                variables,
+            } => {
+                let (now_items, now_cells) = loop_edit::rows_mut(&mut self.document.body, node_id)?;
+                now_items.clone_from(items);
+                now_cells.clone_from(cells);
+                self.document.variables.clone_from(variables);
             }
             UndoEntry::VariableName { index, previous } => {
                 self.document

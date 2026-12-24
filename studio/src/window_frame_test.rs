@@ -192,7 +192,7 @@ fn a_screen_without_the_bar_gets_its_own_row(app: &mut TestAppContext) {
     let (studio, cx) = open(app);
     show(cx, 1280., 720.);
     cx.update(|w, _| w.activate_window());
-    let eye = bounds(cx, "smart-layout-preview").center();
+    let eye = super::super::smart_layout_preview::preview_row(cx);
     cx.simulate_click(eye, Default::default());
     draw(cx);
     assert!(studio.read_with(cx, |s, _| s.smart_layout_preview.is_some()));
@@ -375,7 +375,7 @@ fn a_docked_data_lens_lies_below_the_one_bar(app: &mut TestAppContext) {
         assert_eq!(bar.size.width, px(width), "{at}");
         let lens = bounds(cx, "binding-lens-side-dock");
         let workbench = bounds(cx, "binding-lens-authored-workbench");
-        let canvas = bounds(cx, "designer-canvas-header");
+        let canvas = bounds(cx, "designer-scroll");
         assert_eq!((lens.top(), workbench.top()), (bar.bottom(), bar.bottom()));
         assert_eq!((lens.right(), lens.bottom()), (px(width), px(height)));
         assert_eq!(workbench.right(), lens.left(), "{at}");

@@ -832,7 +832,7 @@ fn contextual_field_lens_preserves_real_workbench_without_granting_background_in
             "CONTEXTUAL_LENS_MISSING: field inspection must preserve the mounted workbench",
         );
         let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
-        let canvas = test.debug_bounds("designer-canvas-header").unwrap();
+        let canvas = test.debug_bounds("designer-scroll").unwrap();
         assert!(overlay.contains(&dialog.center()) && canvas.left() < dialog.left());
         assert!(
             test.debug_bounds("binding-lens-contextual-origin")
@@ -856,7 +856,7 @@ fn contextual_field_lens_preserves_real_workbench_without_granting_background_in
         test.simulate_resize(size(px(640.), px(430.)));
         settle(test);
         assert!(test.debug_bounds("binding-lens-contextual").is_none());
-        assert!(test.debug_bounds("designer-canvas-header").is_none());
+        assert!(test.debug_bounds("designer-scroll").is_none());
         assert!(test.debug_bounds("binding-lens-dialog").is_some());
         test.simulate_resize(size(px(wide), px(820.)));
         settle(test);
@@ -958,7 +958,7 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
         let full = test.debug_bounds("binding-lens-dialog").unwrap();
         assert!(full.size.width > contextual.size.width);
         assert!(test.debug_bounds("binding-lens-contextual").is_none());
-        assert!(test.debug_bounds("designer-canvas-header").is_none());
+        assert!(test.debug_bounds("designer-scroll").is_none());
         let same_usage = |test: &mut VisualTestContext| {
             test.update(|w, app| {
                 let s = studio.read(app);
@@ -976,7 +976,7 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
             .unwrap();
         test.simulate_click(dock.center(), gpui::Modifiers::default());
         settle(test);
-        assert!(test.debug_bounds("designer-canvas-header").is_some());
+        assert!(test.debug_bounds("designer-scroll").is_some());
         same_usage(test);
         test.simulate_resize(size(px(640.), px(430.)));
         settle(test);
@@ -1106,7 +1106,7 @@ fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
         let full = test.debug_bounds("binding-lens-dialog").unwrap();
         assert!(full.size.width > contextual.size.width);
         assert!(test.debug_bounds("binding-lens-contextual").is_none());
-        assert!(test.debug_bounds("designer-canvas-header").is_none());
+        assert!(test.debug_bounds("designer-scroll").is_none());
         let same_usage = |test: &mut VisualTestContext, require_visible: bool| {
             let late = test
                 .debug_bounds("binding-use-20")
@@ -1131,7 +1131,7 @@ fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
             .unwrap();
         test.simulate_click(dock.center(), gpui::Modifiers::default());
         settle(test);
-        assert!(test.debug_bounds("designer-canvas-header").is_some());
+        assert!(test.debug_bounds("designer-scroll").is_some());
         same_usage(test, true);
         test.simulate_resize(size(px(640.), px(430.)));
         settle(test);
@@ -1736,7 +1736,7 @@ fn r4_contextual_lens_is_measured_nonoverlapping_sibling_with_current_readonly_w
                 .debug_bounds("binding-lens-authored-workbench")
                 .unwrap();
             let dock = test.debug_bounds("binding-lens-side-dock").unwrap();
-            let canvas = test.debug_bounds("designer-canvas-header").unwrap();
+            let canvas = test.debug_bounds("designer-scroll").unwrap();
             let dialog = test.debug_bounds("binding-lens-dialog").unwrap();
             let list = test.debug_bounds("binding-lens-uses-list").unwrap();
             let close = test.debug_bounds("binding-lens-close").unwrap();

@@ -9,7 +9,7 @@ use crate::{
         is_request_input_v2_profile, FileCollectionInsert, PdfPagesInsert,
     },
     all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input,
-    Node, Orientation, Scalar, Scope, Variable, WorkflowDocument,
+    Node, Orientation, RowCell, Scalar, Scope, Variable, WorkflowDocument,
 };
 
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
@@ -418,10 +418,37 @@ fn project_node(
         "for_each" => {
             only(
                 node,
-                &["kind", "id", "label", "disabled", "items", "item", "body"],
+                &[
+                    "kind", "id", "label", "disabled", "version", "items", "item", "cells", "body",
+                ],
             )?;
+            // Version 2 has the cells of the rows it goes through.
+            let cells = match (node.get("version"), node.get("cells")) {
+                (None, None) => Vec::new(),
+                (Some(version), Some(cells))
+                    if table_forms && version == 2 && cells != &json!([]) =>
+                {
+                    array(cells)?
+                        .iter()
+                        .map(|cell| {
+                            let cell = cell
+                                .as_object()
+                                .ok_or(ProjectionError::Unsupported("loop cells"))?;
+                            only(cell, &["column", "item"])?;
+                            let column =
+                                super::typed_table::column_from_json(required(cell, "column")?);
+                            Ok(RowCell {
+                                column: column.ok_or(ProjectionError::Unsupported("loop cells"))?,
+                                item: self::id(required(cell, "item")?)?,
+                            })
+                        })
+                        .collect::<Projection<_>>()?
+                }
+                _ => return Err(ProjectionError::Unsupported("loop version")),
+            };
             Ok(Node::ForEach {
                 id,
+                cells,
                 items: self::id(required(node, "items")?)?,
                 item: self::id(required(node, "item")?)?,
                 body: project_body(array(required(node, "body")?)?, metadata, table_forms)?,
@@ -796,8 +823,17 @@ fn encode_body(
                     }
                     (levels, bytes)
                 }
-                Node::ForEach { items, item, .. } => {
-                    (1, items.as_str().len() + item.as_str().len())
+                Node::ForEach {
+                    items, item, cells, ..
+                } => {
+                    let cells_len = cells.iter().map(|cell| {
+                        let identity = cell.column.identity_fields();
+                        let identity = identity.iter().map(|(_, value)| value.len());
+                        identity.sum::<usize>() + cell.item.as_str().len()
+                    });
+                    let bytes = items.as_str().len() + item.as_str().len();
+                    let levels = if cells.is_empty() { 1 } else { 4 };
+                    (levels, bytes + cells_len.sum::<usize>())
                 }
                 Node::If { .. }
                 | Node::IfV2 {
@@ -835,9 +871,22 @@ fn encode_body(
                     wire.insert("outputs".into(), outputs);
                 }
                 Node::ForEach {
-                    items, item, body, ..
+                    items,
+                    item,
+                    cells,
+                    body,
+                    ..
                 } => {
                     wire.insert("kind".into(), json!("for_each"));
+                    // A loop over a table without cells is told by its table.
+                    if !cells.is_empty() {
+                        let cells = cells.iter().map(|cell| {
+                            let column = super::typed_table::column_json(&cell.column);
+                            json!({"column": column, "item": cell.item.as_str()})
+                        });
+                        wire.insert("version".into(), json!(2));
+                        wire.insert("cells".into(), cells.collect());
+                    }
                     wire.insert("items".into(), json!(items.as_str()));
                     wire.insert("item".into(), json!(item.as_str()));
                     wire.insert(
