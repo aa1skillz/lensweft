@@ -1,0 +1,13 @@
+[package]
+name = "lensweft-web"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+lensweft-connections = { path = "../lensweft-connections" }
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Networking_WinHttp"] }
+zeroize = "=1.9.2"
