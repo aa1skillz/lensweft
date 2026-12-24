@@ -86,6 +86,8 @@ mod file_form;
 mod file_info_properties;
 #[path = "floating_window.rs"]
 mod floating_window;
+#[path = "flowchart_card.rs"]
+mod flowchart_card;
 #[path = "flowchart_node_output.rs"]
 mod flowchart_node_output;
 #[path = "flowchart_paint.rs"]
@@ -2322,6 +2324,16 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> (Stateful<Div>, CanvasControl) {
+        self.canvas_control_on(button(theme, key.clone()), key, node, cx)
+    }
+
+    fn canvas_control_on(
+        &self,
+        element: Stateful<Div>,
+        key: String,
+        node: Option<&lensweft_editor::Id>,
+        cx: &Context<Self>,
+    ) -> (Stateful<Div>, CanvasControl) {
         let mut controls = self.canvas_controls.borrow_mut();
         let control = controls
             .entry(key.clone())
@@ -2329,14 +2341,11 @@ impl Studio {
         control.drawn = true;
         let control = control.clone();
         let bounds = control.bounds.clone();
-        let element = button(theme, key)
-            .track_focus(&control.focus)
-            .relative()
-            .child(
-                canvas(move |current, _, _| bounds.set(current), |_, (), _, _| {})
-                    .absolute()
-                    .inset_0(),
-            );
+        let element = element.track_focus(&control.focus).relative().child(
+            canvas(move |current, _, _| bounds.set(current), |_, (), _, _| {})
+                .absolute()
+                .inset_0(),
+        );
         (element, control)
     }
 
@@ -3623,28 +3632,48 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (element, control) = self.canvas_control(target.key(), None, theme, cx);
+        let key = target.key();
+        let pill = on_line.is_some_and(|(_, zoom)| flowchart_paint::show_detail(zoom))
+            && target.ends_workflow();
+        // The mark on a line answers the pointer itself. The empty style asks
+        // for a new frame when the pointer comes or goes.
+        let element = if on_line.is_some() && !pill {
+            button_base(theme, key.clone()).hover(|style| style)
+        } else {
+            button(theme, key.clone())
+        };
+        let (element, control) = self.canvas_control_on(element, key, None, cx);
         // Both typed drop handlers share the rendered hitbox, including pan,
         // zoom and clipping. Only the matching payload can consume a release.
         let element = self.reorder_gap(element, &target, theme, cx);
         let description = target.description(self.locale);
         let click_target = target.clone();
         let palette_target = target.clone();
+        let last = target.ends_workflow();
+        let focus = control.focus.clone();
+        let add = Msg::Source("Add a step", "Thêm bước");
         let element = self.library_gap(element, target, theme, cx);
         element
             .aria_label(format!(
                 "{}. {description}",
-                self.locale.label(Msg::AddAction)
+                self.locale.label(if pill { add } else { Msg::AddAction })
             ))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
                 this.open_palette(Some(palette_target.clone()), window, cx)
             }))
             .h(px(32.))
             .when_some(on_line, |slot, (ink, zoom)| {
-                slot.w(px(24.))
-                    .justify_center()
-                    .rounded_full()
-                    .child(flowchart_paint::plus(ink, zoom, theme))
+                let slot = slot.justify_center().rounded_full();
+                if !pill {
+                    return slot.child(flowchart_paint::gap(focus, ink, zoom, last, theme));
+                }
+                slot.gap(px(4. * zoom))
+                    .bg(rgb(theme.node))
+                    .border_color(rgb(theme.control_outline))
+                    .text_size(px(flowchart_paint::caption_size(metrics::CAPTION, zoom)))
+                    .whitespace_nowrap()
+                    .child(Icon::Plus.glyph(theme.ink).size(px(14. * zoom.max(0.85))))
+                    .child(self.locale.label(add))
             })
             .when(on_line.is_none(), |slot| {
                 slot.px_2()
@@ -3688,24 +3717,23 @@ impl Studio {
         } else {
             28.
         };
-        let loop_detail;
+        let words;
         let detail = match node {
             Node::Action { action, .. } if binding_entry(action).is_some() => self
                 .locale
                 .label(library::RunSupport::of_node(draft.document(), node).short()),
-            Node::If { condition, .. } => self.locale.label(if *condition {
-                Msg::FlowConditionTrue
-            } else {
-                Msg::FlowConditionFalse
-            }),
-            Node::IfV2 { condition, .. } => self.locale.label(typed_condition_caption(condition)),
+            Node::If { condition, .. } => self.locale.label(flowchart_card::always(*condition)),
+            Node::IfV2 { condition, .. } => {
+                words = flowchart_card::condition_words(draft, condition, self.locale);
+                &words
+            }
             Node::ForEach { items, item, .. } => {
                 let caption = loop_form::caption(draft, items, item, self.locale);
-                loop_detail = match self.run_loop_progress(&id) {
+                words = match self.run_loop_progress(&id) {
                     Some(progress) => format!("{caption} · {progress}"),
                     None => caption,
                 };
-                &loop_detail
+                &words
             }
             _ => node_detail(node),
         };
@@ -3718,8 +3746,23 @@ impl Studio {
         let view = draft.view;
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
-        let run_mark = self.run_observation_mark(&id);
-        let terminal_mark = self.run_terminal_mark(&id);
+        let mark = self
+            .run_observation_mark(&id)
+            .map(|mark| flowchart_card::RunMark {
+                kind: "node",
+                label: mark.label(self.locale),
+                glyph: mark.glyph(theme),
+                ended: false,
+            })
+            .or_else(|| {
+                let mark = self.run_terminal_mark(&id)?;
+                Some(flowchart_card::RunMark {
+                    kind: "terminal",
+                    label: mark.label(self.locale),
+                    glyph: mark.glyph(theme),
+                    ended: mark.ended(),
+                })
+            });
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
             format!("{step}. {title}. {detail}. {scope}")
@@ -3729,23 +3772,21 @@ impl Studio {
         } else {
             format!("{title}. {detail}. {scope}")
         };
-        if let Some(mark) = run_mark {
+        if let Some(mark) = mark {
             accessible_label.push_str(". ");
-            accessible_label.push_str(mark.label(self.locale));
-        }
-        if let Some(mark) = terminal_mark {
-            accessible_label.push_str(". ");
-            accessible_label.push_str(mark.label(self.locale));
+            accessible_label.push_str(mark.label);
         }
         if let Some(output) = &output {
             accessible_label.push_str(". ");
             accessible_label.push_str(output);
         }
-        let tooltip_label = accessible_label.clone();
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
-        let mark = run_mark
-            .map(|m| ("node", m.label(self.locale), m.glyph(theme)))
-            .or_else(|| terminal_mark.map(|m| ("terminal", m.label(self.locale), m.glyph(theme))));
+        // The whole text of a card that shortens it, and the word for its mark.
+        let tooltip_label = [title.as_str(), &output_detail]
+            .into_iter()
+            .chain(mark.map(|mark| mark.label))
+            .collect::<Vec<_>>()
+            .join("\n");
         let visual_title = div()
             .font_weight(if row.is_some() {
                 FontWeight::MEDIUM
@@ -3783,11 +3824,9 @@ impl Studio {
         };
         element
             .aria_label(accessible_label)
-            .when(output.is_some(), |element| {
-                element.tooltip(move |_, cx| {
-                    cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
-                        .into()
-                })
+            .tooltip(move |_, cx| {
+                cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
+                    .into()
             })
             .aria_description(self.locale.label(Msg::Source(
                 "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
@@ -3808,28 +3847,20 @@ impl Studio {
             .when(row.is_some(), |step| step.pr(px(26.)).gap(px(6.)))
             .when(row.is_none(), |card| {
                 card.when(mark.is_some(), |card| card.pr(px(30. * zoom.max(0.75))))
-                    .rounded(px(flowchart_paint::CARD_RADIUS * zoom))
                     .gap(px(10. * zoom))
-                    .shadow(flowchart_paint::card_shadow(zoom))
             })
             .text_size(px(if row.is_some() { metrics::BODY } else {
                 flowchart_paint::title_size(metrics::BODY, zoom)
             }))
             .line_height(px(18. * zoom.max(0.85)))
             .min_w_0()
-            .bg(rgb(if row.is_some() {
-                theme.workspace
-            } else {
-                theme.node
-            }))
-            .border_color(rgb(theme.border))
-            .when(row.is_some(), |step| step.border_color(gpui::transparent_black()))
-            .when(selected, |element| {
-                element.border_color(rgb(theme.accent))
-                    .when(row.is_some(), |step| step.bg(rgb(theme.selection)))
-                    .when(row.is_none(), |card| {
-                        card.child(flowchart_paint::selection_ring(theme, id.as_str(), zoom))
-                    })
+            .map(|element| {
+                if row.is_none() {
+                    return flowchart_card::base(element, zoom, theme);
+                }
+                element
+                    .bg(rgb(if selected { theme.selection } else { theme.workspace }))
+                    .when(selected, |step| step.border_color(rgb(theme.accent)))
             })
             .when_some(row, |element, (_, depth)| element.aria_level(depth + 1))
             .child({
@@ -3889,17 +3920,11 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(ordinal.to_string()))
             })
-            .when_some(mark, |element, (kind, label, (icon, tone))| {
-                let selector = format!("r4-run-{kind}-mark-{}", id.as_str());
-                let scale = zoom.clamp(0.75, 1.);
-                element.when(row.is_none(), |card| card.border_color(rgb(tone)))
-                    .child(div().id(selector.clone()).debug_selector(move || selector)
-                        .role(Role::Label).aria_label(label)
-                        .absolute().right(px(8.*scale))
-                        .when(detailed_flow, |disc| disc.bottom(px(8. * zoom)))
-                        .flex().items_center().justify_center().rounded_full()
-                        .size(px(16.*scale)).bg(gpui::rgba((tone << 8) | 0x18))
-                        .child(icon.glyph(tone).size(px(12.*scale))))
+            .map(|element| {
+                if row.is_none() {
+                    return flowchart_card::state(element, id.as_str(), selected, mark, zoom, theme);
+                }
+                element.children(mark.map(|mark| mark.view(id.as_str(), 1.)))
             })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 this.select_painted_card(event.modifiers(),
@@ -4013,21 +4038,13 @@ impl Studio {
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
             match item.kind {
-                Kind::Slot(_) => {
-                    // On the line while a 24 DIP target fits between two
-                    // cards. Farther out it stands beside the line, so a card
-                    // stays selectable along its centre at minimum zoom.
-                    let side = w.max(24.);
-                    x -= (side - w) / 2.;
-                    y -= (side - h) / 2.;
-                    if !flowchart_paint::slot_on_line(z) {
-                        match orientation {
-                            Orientation::Vertical => x += side / 2. + 2.,
-                            Orientation::Horizontal => y += side / 2. + 2.,
-                        }
-                    }
-                    w = side;
-                    h = side;
+                Kind::Slot(ref target) => {
+                    // On the line while the target fits between two cards.
+                    // Farther out it stands beside the line, so a card stays
+                    // selectable along its centre at minimum zoom.
+                    let last = target.ends_workflow();
+                    let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
+                    (x, y, w, h) = (place.x, place.y, place.width, place.height);
                 }
                 Kind::Join => {
                     let visible = flowchart_paint::join_port(x, y, w, h);
@@ -5508,16 +5525,6 @@ fn execution_status(action: &Action, locale: Locale) -> &'static str {
         Availability::Unsupported => locale.label(Msg::Unsupported),
         Availability::UnknownId | Availability::UnknownVersion | Availability::Structural => {
             locale.label(Msg::Unavailable)
-        }
-    }
-}
-
-fn typed_condition_caption(condition: &lensweft_editor::IfV2Condition) -> Msg {
-    match condition {
-        lensweft_editor::IfV2Condition::Literal(true) => Msg::FlowConditionTrue,
-        lensweft_editor::IfV2Condition::Literal(false) => Msg::FlowConditionFalse,
-        lensweft_editor::IfV2Condition::Variable(_) => {
-            Msg::Source("Boolean variable condition", "Điều kiện biến Boolean")
         }
     }
 }

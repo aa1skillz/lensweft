@@ -17,7 +17,7 @@ use std::{
 };
 
 #[path = "run_summary.rs"]
-mod run_summary;
+pub(super) mod run_summary;
 
 #[path = "run_dock_tools.rs"]
 mod tools;
@@ -3576,6 +3576,25 @@ mod tests {
                 test.debug_bounds("r4-run-terminal-mark-after").is_some(),
                 !fail
             );
+            let show = |test: &mut VisualTestContext, view| {
+                studio.update(test, |s, c| {
+                    s.document.editable_mut().unwrap().view = view;
+                    c.notify();
+                });
+                draw(test);
+            };
+            let shown = studio.read_with(test, |s, _| s.document.editable().unwrap().view);
+            show(test, View::Flowchart);
+            // Only the card where the run ended has a frame.
+            for (step, framed) in [
+                ("flowchart-ended-first", false),
+                ("flowchart-ended-last", fail),
+                ("flowchart-ended-never", false),
+                ("flowchart-ended-after", false),
+            ] {
+                assert_eq!(test.debug_bounds(step).is_some(), framed, "{step}");
+            }
+            show(test, shown);
             test.update(|w, _| {
                 let ax = w.debug_a11y_tree_json().unwrap();
                 assert!(ax.contains(Mark::Completed.label(locale)));

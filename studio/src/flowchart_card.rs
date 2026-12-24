@@ -1,0 +1,139 @@
+//! What a step card on the canvas says about its state, in two channels that
+//! never borrow from each other. The outline and the ground say what the user
+//! does: selected, pointed at, focused. One small mark says what a run did,
+//! with its word on hover. Only the step where a run ended badly has a frame,
+//! and that one lies inside the card, so the selection stays readable.
+use super::*;
+
+const RING: f32 = 2.;
+/// How far the soft edge of the selection reaches.
+const SOFT: f32 = 3.;
+const MARK: f32 = 16.;
+
+/// What a run says about one step.
+#[derive(Clone, Copy)]
+pub(super) struct RunMark {
+    /// Part of the stable id: a live observation, or the end of the run.
+    pub(super) kind: &'static str,
+    pub(super) label: &'static str,
+    pub(super) glyph: (Icon, u32),
+    /// The run ended here, and not well.
+    pub(super) ended: bool,
+}
+
+impl RunMark {
+    /// The same mark on a card and on a row of Steps.
+    pub(super) fn view(self, step: &str, scale: f32) -> Stateful<Div> {
+        let selector = format!("r4-run-{}-mark-{step}", self.kind);
+        let (icon, tone) = self.glyph;
+        div()
+            .id(selector.clone())
+            .debug_selector(move || selector)
+            .role(Role::Label)
+            .aria_label(self.label)
+            .absolute()
+            .right(px(metrics::SPACE_8 * scale))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .size(px(MARK * scale))
+            .bg(gpui::rgba((tone << 8) | 0x18))
+            .child(icon.glyph(tone).size(px(12. * scale)))
+    }
+}
+
+/// The body of a card without its state.
+pub(super) fn base(card: Stateful<Div>, zoom: f32, theme: Theme) -> Stateful<Div> {
+    card.rounded(px(flowchart_paint::CARD_RADIUS * zoom))
+        .shadow(flowchart_paint::card_shadow(zoom))
+        .bg(rgb(theme.node))
+        .border_color(rgb(theme.border))
+}
+
+pub(super) fn state(
+    card: Stateful<Div>,
+    step: &str,
+    selected: bool,
+    mark: Option<RunMark>,
+    zoom: f32,
+    theme: Theme,
+) -> Stateful<Div> {
+    let detailed = flowchart_paint::show_detail(zoom);
+    card.when(selected, |card| card.child(selection(step, zoom, theme)))
+        .when_some(mark, |card, mark| {
+            card.when(mark.ended, |card| {
+                card.child(ended(step, mark.glyph.1, zoom))
+            })
+            .child(
+                mark.view(step, zoom.clamp(0.75, 1.))
+                    // Below the number of the step.
+                    .when(detailed, |mark| mark.bottom(px(8. * zoom))),
+            )
+        })
+}
+
+/// Over the border and one DIP outside it, so nothing inside the card moves
+/// and the focus ring still shows as a second line.
+fn selection(step: &str, zoom: f32, theme: Theme) -> Div {
+    let selector = format!("flowchart-selection-{step}");
+    div()
+        .debug_selector(move || selector)
+        .absolute()
+        .inset(px(-RING))
+        .rounded(px(flowchart_paint::CARD_RADIUS * zoom + 1.))
+        .border(px(RING))
+        .border_color(rgb(theme.accent))
+        .shadow(vec![
+            gpui::BoxShadow::new(
+                px(0.),
+                px(0.),
+                gpui::rgba((theme.accent << 8) | 0x24).into(),
+            )
+            .spread_radius(px(SOFT)),
+        ])
+}
+
+fn ended(step: &str, tone: u32, zoom: f32) -> Div {
+    let selector = format!("flowchart-ended-{step}");
+    div()
+        .debug_selector(move || selector)
+        .absolute()
+        .inset_0()
+        .rounded(px((flowchart_paint::CARD_RADIUS * zoom - 1.).max(0.)))
+        .border(px(RING))
+        .border_color(rgb(tone))
+}
+
+/// A condition the way people say it.
+pub(super) fn condition_words(
+    draft: &Draft,
+    condition: &lensweft_editor::IfV2Condition,
+    locale: Locale,
+) -> String {
+    match condition {
+        lensweft_editor::IfV2Condition::Literal(value) => locale.label(always(*value)).into(),
+        lensweft_editor::IfV2Condition::Variable(id) => {
+            let variables = draft.document().variables();
+            let Some(variable) = variables.iter().find(|variable| variable.id == *id) else {
+                return locale
+                    .label(Msg::Source("Choose a condition", "Chọn điều kiện"))
+                    .into();
+            };
+            let name = file_form::variable_label(variable, &file_form::name_counts(variables));
+            format!("{name} {}", locale.label(Msg::Source("is true", "là đúng")))
+        }
+    }
+}
+
+pub(super) fn always(value: bool) -> Msg {
+    if value {
+        Msg::Source("Always true", "Luôn đúng")
+    } else {
+        Msg::Source("Always false", "Luôn sai")
+    }
+}
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "flowchart_card_test.rs"]
+mod tests;

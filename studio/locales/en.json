@@ -181,8 +181,6 @@
   ["FirstAction", "First action"],
   ["FitShortcut", "Fit workflow (F)"],
   ["FitWorkflow", "Fit workflow"],
-  ["FlowConditionFalse", "Condition · False"],
-  ["FlowConditionTrue", "Condition · True"],
   ["FlowElse", "Else"],
   ["FlowEnd", "End"],
   ["FlowHorizontal", "Flowchart · Horizontal"],

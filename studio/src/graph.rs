@@ -57,8 +57,8 @@ enum Widths {
 }
 
 impl<'a> Graph<'a> {
-    // A plus button on the line, with line showing above it and an arrow below.
-    const GAP: f32 = 36.;
+    // The place for a new step on the line, with the arrow below it.
+    pub const GAP: f32 = 36.;
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {
@@ -90,6 +90,7 @@ impl<'a> Graph<'a> {
             Kind::Start,
         );
         let end = graph.sequence(&root, Self::PAD + terminal_length, center, &mut widths);
+        let end = graph.last_gap(end);
         graph.arrow(end, center);
         graph.push(end, center, terminal_length, terminal_width, Kind::End);
         graph.size = graph.xy(
@@ -190,8 +191,29 @@ impl<'a> Graph<'a> {
 
     fn gap(&mut self, slot: Target, p: f32, c: f32) -> f32 {
         self.line(p, c, p + Self::GAP, c);
-        self.push(p + 5., c, 24., 24., Kind::Slot(slot));
+        self.push(p + 4., c, 28., 28., Kind::Slot(slot));
         p + Self::GAP
+    }
+
+    /// The gap before End says "Add a step", so it needs room for the words.
+    fn last_gap(&mut self, end: f32) -> f32 {
+        let (length, width) = match self.orientation {
+            Orientation::Vertical => (28., 112.),
+            Orientation::Horizontal => (112., 28.),
+        };
+        let start = end - Self::GAP;
+        let Some(slot) = self.items.pop() else {
+            return end;
+        };
+        let (_, c) = self.xy(
+            slot.origin.0 + slot.size.0 / 2.,
+            slot.origin.1 + slot.size.1 / 2.,
+        );
+        self.push(start + 12., c, length, width, slot.kind);
+        let end = start + 12. + length + 16.;
+        self.segments.pop();
+        self.line(start, c, end, c);
+        end
     }
 
     // Reverse the layout traversal so each fork can pop its pair before
