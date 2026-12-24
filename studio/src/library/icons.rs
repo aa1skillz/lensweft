@@ -1,0 +1,34 @@
+//! What an action looks like: the glyph names the action, the family names the
+//! kind of value it works on. Presentation only.
+use crate::style::{Family, Icon};
+
+/// Actions the catalog gives a general or an unbundled icon name.
+pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
+    Some(match id {
+        "data.filter" => Icon::Filter,
+        "data.sort" => Icon::Sort,
+        "data.group" => Icon::Group,
+        "data.join" => Icon::Combine,
+        "data.deduplicate" => Icon::Deduplicate,
+        "number.compare" | "text.compare" => Icon::Equal,
+        "text.sanitize_filename" => Icon::RenameFile,
+        "control.if" => Icon::Branch,
+        _ if id.starts_with("number.") => Icon::Calculator,
+        _ if id.starts_with("list.") => Icon::List,
+        _ if id.starts_with("boolean.") => Icon::Toggle,
+        _ => return None,
+    })
+}
+
+pub(in crate::studio) fn family(id: &str) -> Family {
+    match id.split_once('.').map_or(id, |(family, _)| family) {
+        _ if matches!(id, "data.parse_json" | "data.extract_json") => Family::Text,
+        "excel" | "csv" | "data" => Family::Table,
+        "text" | "clipboard" => Family::Text,
+        "number" | "date" => Family::Number,
+        "control" | "boolean" | "list" => Family::Logic,
+        "file" | "pdf" => Family::File,
+        _ if id == "system.log" => Family::Text,
+        _ => Family::Neutral,
+    }
+}

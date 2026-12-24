@@ -13,8 +13,8 @@ pub(super) fn tile(ty: Scalar) -> Tile {
         Scalar::Integer => Tile::new(Icon::Hash, Family::Number),
         Scalar::Date => Tile::new(Icon::Calendar, Family::Number),
         Scalar::FilePath | Scalar::FolderPath => Tile::new(Icon::File, Family::File),
-        Scalar::Text => Tile::new(Icon::Trim, Family::Text),
-        Scalar::List => Tile::new(Icon::Steps, Family::Logic),
+        Scalar::Text => Tile::new(Icon::FormatText, Family::Text),
+        Scalar::List => Tile::new(Icon::List, Family::Logic),
         Scalar::Json | Scalar::Record => Tile::new(Icon::Json, Family::Text),
         Scalar::ExcelSession | Scalar::WordSession => Tile::new(Icon::Workflow, Family::Neutral),
     }

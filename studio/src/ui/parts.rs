@@ -79,6 +79,14 @@ impl<'a> Parts<'a> {
         }
     }
 
+    /// Space between an edge and the words inside a control.
+    pub fn inset(self) -> f32 {
+        match self.density {
+            Density::Compact => 9.,
+            Density::Comfortable => metrics::SPACE_12,
+        }
+    }
+
     fn focus(self, mut item: Stateful<Div>) -> Stateful<Div> {
         let t = self.theme;
         if self.state == State::Focus {
@@ -165,7 +173,7 @@ impl<'a> Parts<'a> {
             .min_w_0()
             .justify_center()
             .when(kind == Button::Icon, |item| item.w(px(self.height())))
-            .when(kind != Button::Icon, |item| item.px_2())
+            .when(kind != Button::Icon, |item| item.px(px(self.inset())))
             .when(kind == Button::Secondary, |item| {
                 item.border_color(rgb(t.control_outline))
             })
@@ -248,7 +256,7 @@ impl<'a> Parts<'a> {
             .flex()
             .items_center()
             .gap_2()
-            .px_2()
+            .px(px(self.inset()))
             .border_1()
             .border_color(rgb(t.control_outline))
             .rounded(px(metrics::CONTROL_RADIUS))

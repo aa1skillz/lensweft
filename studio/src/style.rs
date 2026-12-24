@@ -304,6 +304,16 @@ pub enum Icon {
     CannotRun,
     Plus,
     Close,
+    Filter,
+    Sort,
+    Group,
+    Combine,
+    Deduplicate,
+    Calculator,
+    Equal,
+    List,
+    Toggle,
+    More,
 }
 
 impl Icon {
@@ -389,6 +399,16 @@ impl Icon {
             Self::CannotRun => "play-off.svg",
             Self::Plus => "plus.svg",
             Self::Close => "close.svg",
+            Self::Filter => "filter.svg",
+            Self::Sort => "sort.svg",
+            Self::Group => "group.svg",
+            Self::Combine => "combine.svg",
+            Self::Deduplicate => "deduplicate.svg",
+            Self::Calculator => "calculator.svg",
+            Self::Equal => "equal.svg",
+            Self::List => "list.svg",
+            Self::Toggle => "toggle.svg",
+            Self::More => "ellipsis.svg",
         }
     }
 
@@ -512,6 +532,16 @@ assets!(
     "play-off.svg",
     "plus.svg",
     "close.svg",
+    "filter.svg",
+    "sort.svg",
+    "group.svg",
+    "combine.svg",
+    "deduplicate.svg",
+    "calculator.svg",
+    "equal.svg",
+    "list.svg",
+    "toggle.svg",
+    "ellipsis.svg",
 );
 
 #[cfg(test)]

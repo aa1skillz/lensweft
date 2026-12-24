@@ -112,16 +112,25 @@ impl Parts<'_> {
             Toggle::Switch => Role::Switch,
             Toggle::Radio => Role::RadioButton,
         };
+        // An unavailable mark keeps its shape and loses its weight.
+        let on = if self.state.available() { t.ink } else { t.muted };
+        let edge = if self.state.available() {
+            t.control_outline
+        } else {
+            t.muted
+        };
+        let faint = !self.state.available();
         let mark = div()
             .flex_none()
+            .when(faint, |d| d.opacity(0.55))
             .size(px(18.))
             .flex()
             .items_center()
             .justify_center()
             .border_1()
-            .border_color(rgb(t.control_outline))
+            .border_color(rgb(edge))
             .bg(rgb(t.workspace))
-            .when(checked, |d| d.border_color(rgb(t.ink)).bg(rgb(t.ink)))
+            .when(checked, |d| d.border_color(rgb(on)).bg(rgb(on)))
             .when_else(
                 kind == Toggle::Check,
                 |d| {

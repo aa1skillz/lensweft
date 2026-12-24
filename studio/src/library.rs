@@ -8,6 +8,8 @@ use std::hash::{Hash, Hasher};
 mod families;
 #[path = "library/family_navigation.rs"]
 mod family_navigation;
+#[path = "library/icons.rs"]
+pub(super) mod icons;
 #[path = "library/live_status.rs"]
 mod live_status;
 #[path = "library/run_support.rs"]
@@ -32,6 +34,9 @@ pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
 pub(super) fn library_icon(entry: &Entry) -> Icon {
     if entry.is_loop() {
         return Icon::Refresh;
+    }
+    if let Some(icon) = icons::glyph(entry.id) {
+        return icon;
     }
     lensweft_catalog::resolve(entry.id, Some(entry.version))
         .ok()
@@ -1984,6 +1989,10 @@ mod tests {
             let path = super::library_icon(row).asset();
             if row.is_loop() {
                 assert_eq!(path, "refresh.svg");
+            } else if let Some(own) = super::icons::glyph(row.id) {
+                // The catalog names "validate" for sums, lists and comparisons.
+                assert_eq!(path, own.asset(), "{}", row.id);
+                assert_ne!(path, "validate.svg", "{}", row.id);
             } else {
                 let entry = lensweft_catalog::resolve(row.id, Some(row.version)).unwrap();
                 assert_eq!(path, format!("{}.svg", entry.icon), "{}", row.id);
