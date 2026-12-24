@@ -3749,9 +3749,11 @@ mod tests {
                 });
             }
         };
-        for (locale, width, height, expected) in
-            [(Locale::En, 1320., 820., 2), (Locale::Vi, 352., 320., 1)]
-        {
+        for (locale, width, height, expected) in [
+            (Locale::En, 1320., 820., 10),
+            (Locale::En, 800., 600., 2),
+            (Locale::Vi, 352., 320., 1),
+        ] {
             let OpenedWorkflow::Editable(workflow) = decode(&bytes).unwrap() else {
                 panic!("SETUP: typed declarations");
             };
@@ -6510,12 +6512,15 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds(node), Some(behind));
         let dialog = cx.debug_bounds("local-variables").unwrap();
-        assert!(dialog.left() > px(200.) && dialog.right() < px(1120.));
+        assert_eq!(dialog.left(), px(120.));
+        assert_eq!(dialog.right(), px(1200.));
+        assert_eq!(dialog.size.height, px(700.));
         // Neither the pointer nor a workbench shortcut goes through.
         let search = studio.read_with(cx, |s, c| s.library_search.focus_handle(c));
         for at in [
             behind.center(),
-            gpui::point(px(150.), px(180.)),
+            gpui::point(px(60.), px(180.)),
+            gpui::point(px(1260.), px(180.)),
             gpui::point(px(400.), px(130.)),
         ] {
             cx.simulate_click(at, Modifiers::default());

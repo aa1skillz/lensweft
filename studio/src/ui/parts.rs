@@ -595,3 +595,119 @@ impl gpui::Render for Tip {
 #[path = "compositions.rs"]
 mod compositions;
 pub use compositions::*;
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, Window, size};
+
+    struct Specimen(Density);
+
+    impl Render for Specimen {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let theme = Theme::LIGHT;
+            let p = Parts::new(theme, self.0);
+            div()
+                .size_full()
+                .font(crate::style::interface_font())
+                .text_size(px(metrics::BODY))
+                .line_height(px(metrics::BODY_LINE))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .children(
+                    [
+                        State::Rest,
+                        State::Hover,
+                        State::Pressed,
+                        State::Focus,
+                        State::Disabled("Bitte zuerst eine Datei auswählen."),
+                        State::Busy("読み込んでいます"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, state)| {
+                        let x = p.state(state);
+                        div()
+                            .flex()
+                            .gap_4()
+                            .child(
+                                x.button(
+                                    ("run", i),
+                                    Button::Run,
+                                    "Ausführung starten",
+                                    Some(Icon::Start),
+                                )
+                                .debug_selector(move || format!("run-{i}")),
+                            )
+                            .child(
+                                x.button(
+                                    ("icon", i),
+                                    Button::Icon,
+                                    "設定を変更",
+                                    Some(Icon::Settings),
+                                )
+                                .debug_selector(move || format!("icon-{i}")),
+                            )
+                            .child(
+                                x.choice_field(("choice", i), "Encoding", "UTF-8", false)
+                                    .w(px(160.))
+                                    .debug_selector(move || format!("choice-{i}")),
+                            )
+                    }),
+                )
+                .child(
+                    p.segments("switch", "View")
+                        .w(px(420.))
+                        .debug_selector(|| "switch".into())
+                        .child(
+                            p.segment("chart", "Ausführungsdiagramm", true)
+                                .debug_selector(|| "chart".into()),
+                        )
+                        .child(
+                            p.segment("steps", "ワークフローのステップ", false)
+                                .debug_selector(|| "steps".into()),
+                        )
+                        .child(
+                            p.counted_segment("results", "Ausführungsergebnisse", 150, false)
+                                .debug_selector(|| "results".into()),
+                        ),
+                )
+        }
+    }
+    #[gpui::test]
+    fn stable_control_geometry_and_segment_widths(cx: &mut TestAppContext) {
+        for density in [Density::Compact, Density::Comfortable] {
+            let (_, test) = cx.add_window_view(|_, _| Specimen(density));
+            test.simulate_resize(size(px(820.), px(540.)));
+            test.run_until_parked();
+            test.update(|w, a| {
+                w.refresh();
+                w.draw(a).clear(a);
+            });
+            for names in [
+                ["run-0", "run-1", "run-2", "run-3", "run-4", "run-5"],
+                ["icon-0", "icon-1", "icon-2", "icon-3", "icon-4", "icon-5"],
+                [
+                    "choice-0", "choice-1", "choice-2", "choice-3", "choice-4", "choice-5",
+                ],
+            ] {
+                let first = test.debug_bounds(names[0]).unwrap();
+                assert!(first.size.height >= px(metrics::BUTTON));
+                for name in &names[1..] {
+                    let next = test.debug_bounds(name).unwrap();
+                    assert_eq!(first.size, next.size, "{name}");
+                    assert_eq!(first.origin.x, next.origin.x, "{name}");
+                }
+            }
+            let bar = test.debug_bounds("switch").unwrap();
+            let first = test.debug_bounds("chart").unwrap();
+            for id in ["steps", "results"] {
+                let other = test.debug_bounds(id).unwrap();
+                assert!(f32::from(other.size.width - first.size.width).abs() <= 1.);
+                assert!(bar.contains(&other.center()) && other.right() <= bar.right());
+            }
+        }
+    }
+}

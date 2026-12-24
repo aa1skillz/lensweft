@@ -30,21 +30,23 @@ Reuse rule: reuse an existing component, token or command route before writing a
 
 Studio is a tool people keep open all day. It should read as calm and finished: the work is prominent, the chrome is quiet, and every sentence is one a person would say. Tokens live in `studio/src/style.rs` (`metrics`, `Theme`); use them instead of new numbers or colours. The earlier R3 and R4 drawings no longer bind the look. Their behaviour rules (shared model, typed commands, stable IDs, one undo per change, previews that change nothing) still do.
 
-**Type.** One family, three sizes, three weights.
+**Type.** Segoe UI Variable Text and Display use Windows fallback fonts for each script. The app ships no fonts. Allow a longer label to wrap at the same line height before reducing its size. Keep shortcuts in menus, tooltips and accessible descriptions.
 
 | Use | Token | Weight |
 |---|---|---|
-| The one thing a panel is about (selected step) | `TITLE` 15 | Semibold |
-| Dialog title | `HEADING` 16 | Semibold |
-| Step names on cards, active tabs, group names | `BODY` 13 | Semibold |
-| Values, rows, buttons, field names | `BODY` 13 | Regular; field names Medium |
-| Help, counts, types, status | `CAPTION` 12, muted | Regular |
+| The one thing a panel is about (selected step) | `TITLE` 16/22 | Semibold |
+| Dialog title | `HEADING` 20/28 | Semibold |
+| Step names on cards, active tabs, group names | `BODY` 13/20 | Semibold |
+| Values, rows, buttons, field names | `BODY` 13/20 | Regular; field names Medium |
+| Help, counts, types, status | `CAPTION` 12/16, muted | Regular |
 
 Text on the canvas follows zoom but never falls below 11.
 
-**Space and density.** Steps of 4: 4 inside a pair, 8 between related items, 12 at panel edges. Controls are 32 high, list rows 30 (compact) or 36 (comfortable), hit targets at least 24. Two chrome rows at most above the work area. Never add a row that only repeats what the screen already shows.
+**Space and density.** Compact controls start at 32 DIP and comfortable controls at 36. Allow 5 DIP from a field to its label or supporting line, 14 between groups, 12 at sheet edges and 16 to 24 inside dialogs. Keep hit targets at least 24 DIP.
 
-**Shape.** Controls `CONTROL_RADIUS` 6, cards and rail tiles `CARD_RADIUS` 8, dialogs `DIALOG_RADIUS` 10. Only cards, menus and dialogs cast a shadow.
+**Shape.** Use `CONTROL_RADIUS` 8, `CARD_RADIUS` 10 and `DIALOG_RADIUS` 12. Use light shadows for selected rows, panels and cards, and stronger shadows for floating layers.
+
+**Parts.** Build screens with `crate::parts::Parts` and a density. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
 
 **Colour roles.**
 
@@ -52,7 +54,9 @@ Text on the canvas follows zoom but never falls below 11.
 |---|---|
 | `workspace`, `panel`, `titlebar`, `canvas` | Content, header rows, outer frame, work area. Neighbouring surfaces differ by tone, so most need no line. |
 | `ink`, `muted` | What to read first; what supports it. |
-| `accent`, `selection` | Something to press, or the selected thing. Not decoration. |
+| `ink`, `selection` | Choice, keyboard focus and insertion point. |
+| `run`, `on_run` | Green Run button and its label. Reserve green for Run and success. Stop is a secondary button. |
+| `LOGO` | Vermilion brand mark only. |
 | `success`, `warning`, `danger` | Outcome. Always with an icon or a word, never colour alone. |
 | `border` | A hairline between regions. |
 | `control_outline` | The edge of a field or secondary button; at least 3:1. |
@@ -61,7 +65,7 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 **Borders.** A line separates regions or marks something editable. Rows, badges and tabs use tone or space instead. No box inside a box.
 
-**States.** Hover changes tone. Focus draws the 2 DIP focus ring. Selection is accent plus tint; a selected step card has a ring outside its border, so the border stays free for the run state and nothing moves. Disabled controls say why in their tooltip and description.
+**States.** Hover changes the tone of clickable controls and darkens field outlines. Keyboard focus draws a 2 DIP ink outline with a 2 DIP surface gap. Leave clearance so the ring stays visible without changing the layout. Disabled controls explain why in their tooltip and accessible description. Static tiles, sheets and captions have no pointer states.
 
 **Marks on values.** A pencil means "type here", a down chevron means "choose from a list". An arrow to the right is kept for controls that open another view.
 
