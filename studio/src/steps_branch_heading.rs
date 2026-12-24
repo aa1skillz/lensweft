@@ -37,6 +37,8 @@ impl Studio {
             .label(match sequence.scope.last().map(|step| step.branch) {
                 Some(Branch::Then) => Msg::FlowThen,
                 Some(Branch::Else) => Msg::FlowElse,
+                Some(Branch::Try) => Msg::Source("Try", "Thử"),
+                Some(Branch::Catch) => Msg::Source("On error", "Khi lỗi"),
                 _ => Msg::Source("Each item", "Từng mục"),
             });
         let summary = branch_summary(self.locale, sequence.nodes.len());
@@ -53,7 +55,7 @@ impl Studio {
             .slot
             .scope
             .last_mut()
-            .filter(|step| step.branch != Branch::Body)
+            .filter(|step| matches!(step.branch, Branch::Then | Branch::Else))
             .map(|step| {
                 let then_arm = step.branch == Branch::Then;
                 step.branch = if then_arm { Branch::Else } else { Branch::Then };

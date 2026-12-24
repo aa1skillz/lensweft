@@ -39,6 +39,22 @@ fn cut(nodes: &[Node], target: &Id) -> Option<Vec<Node>> {
                 cells: cells.clone(),
                 body: cut(body, target)?,
             },
+            // With a step of the catch as the last one the body is empty. Then
+            // nothing fails, and the run says that it did not come to the step.
+            Node::Try {
+                id,
+                retry,
+                body,
+                catch_body,
+            } => {
+                let (body, catch_body) = cut_arms(body, catch_body, target)?;
+                Node::Try {
+                    id: id.clone(),
+                    retry: *retry,
+                    body,
+                    catch_body,
+                }
+            }
             Node::If {
                 id,
                 condition,

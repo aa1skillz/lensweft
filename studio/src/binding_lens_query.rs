@@ -25,6 +25,8 @@ pub(super) enum BranchArm {
     Body,
     Then,
     Else,
+    Try,
+    Catch,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -576,6 +578,15 @@ fn collect_with_find(
             } => {
                 pending.push(Walk::Enter(else_body, id, BranchArm::Else));
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
+            }
+            Node::Try {
+                id,
+                body,
+                catch_body,
+                ..
+            } => {
+                pending.push(Walk::Enter(catch_body, id, BranchArm::Catch));
+                pending.push(Walk::Enter(body, id, BranchArm::Try));
             }
             Node::ForEach {
                 id, items, body, ..

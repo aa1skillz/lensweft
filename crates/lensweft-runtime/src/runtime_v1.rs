@@ -41,7 +41,7 @@ use lensweft_editor::{
         typed_table::{CellCompare, RuleValue},
         JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
-    Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
+    Branch, Date, Id, IfV2Condition, Node, Retry, Scalar, Scope, Variable, WorkflowDocument,
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 pub use reads::{
@@ -105,6 +105,30 @@ impl Value {
             Self::ListText(_) => Scalar::List,
             Self::Table(_) => Scalar::DataTable,
             Self::Record(_) => Scalar::Record,
+        }
+    }
+
+    /// The same value once more, for a Try that may have to put it back.
+    fn copy(&self) -> Self {
+        match self {
+            Self::Text(text) => Self::Text(text.clone()),
+            Self::FilePath(path) => Self::FilePath(path.clone()),
+            Self::FolderPath(path) => Self::FolderPath(path.clone()),
+            Self::Boolean(value) => Self::Boolean(*value),
+            Self::Integer(value) => Self::Integer(*value),
+            Self::Date(value) => Self::Date(*value),
+            Self::Json(value) => Self::Json(value.clone()),
+            Self::ListText(parts) => Self::ListText(parts.clone()),
+            // The rows are shared, so this copies no cell.
+            Self::Table(table) => Self::Table(DataTable {
+                columns: table.columns.clone(),
+                kinds: table.kinds.clone(),
+                rows: table.rows.clone(),
+            }),
+            Self::Record(facts) => {
+                let facts = facts.iter().map(|(name, value)| (*name, value.copy()));
+                Self::Record(facts.collect())
+            }
         }
     }
 
@@ -211,6 +235,9 @@ pub enum Failure {
     /// A Join found a key twice: version 1 on any side, version 2 in the right
     /// table where a row of the left one needs it.
     DuplicateKey,
+    /// A Try has this step in its body and would run it more than once. It may
+    /// only do that with steps that change nothing and ask nobody.
+    NotRepeatable,
     /// An authored business exception ended the workflow without outputs.
     BusinessException,
     /// The waits that every run must pass leave no time under `MAX_RUN_TIME`.
@@ -249,6 +276,47 @@ impl From<DateError> for Failure {
     }
 }
 
+impl Failure {
+    /// Whether a Try can go on after it: a step could not do its work with what
+    /// it was given. The end of the whole run, a permission that nobody gave, and
+    /// a workflow that is wrong itself are never passed over.
+    fn can_be_caught(self) -> bool {
+        match self {
+            Self::File(error) => !matches!(
+                error,
+                ReadError::Denied | ReadError::OutsideFolder | ReadError::Wait(_)
+            ),
+            Self::InvalidBinding
+            | Self::Limit
+            | Self::OverLimit(_)
+            | Self::LoopItemLimit
+            | Self::EmptyPattern
+            | Self::MissingColumn
+            | Self::ColumnCollision
+            | Self::UnfitCell
+            | Self::UnfitValue
+            | Self::ZeroDivisor
+            | Self::OutOfRange
+            | Self::NoRow
+            | Self::SeveralRows
+            | Self::DuplicateKey => true,
+            Self::StaleRevision
+            | Self::InvalidWorkflow
+            | Self::UnsupportedAction
+            | Self::UnsupportedOption(_)
+            | Self::MissingValue
+            | Self::ExecutedStepLimit
+            | Self::UnknownColumn
+            | Self::NoDate
+            | Self::NoPerson
+            | Self::NotRepeatable
+            | Self::BusinessException
+            | Self::WaitsTooLong
+            | Self::Wait(_) => false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Terminal {
     Succeeded,
@@ -266,6 +334,11 @@ pub enum Phase {
     Selected(Branch),
     /// One-based position in the loop's entry snapshot. No item payload.
     Iteration {
+        number: usize,
+        total: usize,
+    },
+    /// A Try begins its body, this time of at most `total`.
+    Attempt {
         number: usize,
         total: usize,
     },
@@ -336,6 +409,25 @@ impl StepCells {
             total.unfit += key.unfit;
         }
     }
+}
+
+/// The failures that one Try went on after. A run with one of these did not do
+/// all of its work, even when it succeeded.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Caught {
+    /// The Try.
+    pub node: Id,
+    /// Attempts that failed, in all rounds of the loops around it.
+    pub failed: usize,
+    /// How often its last attempt failed, so that its catch ran.
+    pub gave_up: usize,
+    /// The step of the last failure, and what `RunReport` says about a failure
+    /// that ends a run.
+    pub step: Id,
+    pub failure: Failure,
+    pub refused_file: Option<String>,
+    pub refused_column: Option<String>,
+    pub refused_variable: Option<Id>,
 }
 
 /// The size of a table that a step gave. Never a cell or a column name.
@@ -438,6 +530,9 @@ pub struct RunReport {
     /// The first rows of `tables`, for the eye only. Workflow data: the host
     /// must not log or store them, and says how the run ended beside them.
     pub first_rows: FirstRows,
+    /// One for each Try whose body failed, in the order of their first failures.
+    /// Kept however the run ended. The host must show it beside a success.
+    pub caught: Vec<Caught>,
     /// Run-owned workflow data. The host applies its usual publication fence.
     pub log: RunLog,
     pub business_reason: Option<BusinessReason>,
@@ -465,6 +560,8 @@ struct Budget<'a> {
     waits_until: Option<Instant>,
     bytes: usize,
     data: usize,
+    /// A failure after this ends the run, also inside a Try.
+    last: bool,
     person: Option<&'a dyn Person>,
 }
 
@@ -487,8 +584,9 @@ impl Budget<'_> {
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), Failure> {
-        self.bytes = self.bytes.checked_add(bytes).ok_or(Failure::Limit)?;
+        self.bytes = self.bytes.saturating_add(bytes);
         if self.bytes > MAX_RUN_BYTES {
+            self.last = true;
             return Err(Failure::Limit);
         }
         Ok(())
@@ -497,7 +595,9 @@ impl Budget<'_> {
     /// `bytes` is the estimated memory for a table or for a file.
     fn charge_data(&mut self, bytes: usize) -> Result<(), Failure> {
         self.data = self.data.saturating_add(bytes);
-        Quantity::RunData.within(self.data as u64, MAX_RUN_DATA)?;
+        let within = Quantity::RunData.within(self.data as u64, MAX_RUN_DATA);
+        self.last |= within.is_err();
+        within?;
         Ok(())
     }
 }
@@ -548,6 +648,61 @@ enum Step<'a> {
         then_steps: Vec<Step<'a>>,
         else_steps: Vec<Step<'a>>,
     },
+    Try {
+        id: &'a Id,
+        retry: Retry,
+        body: Vec<Step<'a>>,
+        catch_steps: Vec<Step<'a>>,
+        /// Every variable that a step in the body gives a value.
+        made: HashSet<&'a Id>,
+    },
+}
+
+/// The first step that must not run again only because a later one failed.
+fn unrepeatable(nodes: &[Node]) -> Option<&Id> {
+    nodes.iter().find_map(|node| match node {
+        Node::Action { id, action } => {
+            let entry = lensweft_catalog::resolve(action.id(), Some(action.version()));
+            let effect = entry.ok().and_then(|entry| match &entry.kind {
+                lensweft_catalog::Kind::Action(action) => Some(&action.effect),
+                _ => None,
+            });
+            // A question to a person has no effect outside, but nobody wants to
+            // be asked again.
+            let again = action.id() != lensweft_catalog::SYSTEM_CONFIRM_ID
+                && matches!(
+                    effect,
+                    Some(lensweft_catalog::Effect::Pure | lensweft_catalog::Effect::Read)
+                );
+            (!again).then_some(id)
+        }
+        node => node.arms().find_map(|(_, nodes)| unrepeatable(nodes)),
+    })
+}
+
+/// Every variable that these steps give a value.
+fn made<'a>(steps: &[Step<'a>], into: &mut HashSet<&'a Id>) {
+    for step in steps {
+        match step {
+            Step::Action { operation, .. } => {
+                into.extend(operation.outputs().into_iter().map(|(id, _)| id));
+            }
+            Step::ForEach { body, .. } => made(body, into),
+            Step::If {
+                then_steps: one,
+                else_steps: other,
+                ..
+            }
+            | Step::Try {
+                body: one,
+                catch_steps: other,
+                ..
+            } => {
+                made(one, into);
+                made(other, into);
+            }
+        }
+    }
 }
 
 /// The field whose saved value makes every run refuse this step, whatever its
@@ -689,6 +844,32 @@ impl<'a> Planner<'a, '_> {
                         body,
                     });
                 }
+                Node::Try {
+                    id,
+                    retry,
+                    body,
+                    catch_body,
+                } => {
+                    if retry.attempts() > 1 {
+                        if let Some(step) = unrepeatable(body) {
+                            self.last_node = Some(step);
+                            return Err(Failure::NotRepeatable);
+                        }
+                    }
+                    let mut caught = known.clone();
+                    let body = self.body(body, known, depth + 1)?;
+                    let catch_steps = self.body(catch_body, &mut caught, depth + 1)?;
+                    known.retain(|id| caught.contains(id));
+                    let mut written = HashSet::new();
+                    made(&body, &mut written);
+                    plan.push(Step::Try {
+                        id,
+                        retry: *retry,
+                        body,
+                        catch_steps,
+                        made: written,
+                    });
+                }
                 Node::If {
                     id,
                     then_body,
@@ -704,7 +885,9 @@ impl<'a> Planner<'a, '_> {
                     let condition = match node {
                         Node::If { condition, .. } => IfV2Condition::Literal(*condition),
                         Node::IfV2 { condition, .. } => condition.clone(),
-                        Node::Action { .. } | Node::ForEach { .. } => unreachable!(),
+                        Node::Action { .. } | Node::ForEach { .. } | Node::Try { .. } => {
+                            unreachable!()
+                        }
                     };
                     match &condition {
                         IfV2Condition::Literal(_) => {}
@@ -771,9 +954,51 @@ struct Trace<'a> {
     refused_file: Option<String>,
     refused_column: Option<String>,
     refused_variable: Option<Id>,
+    caught: &'a mut Vec<Caught>,
+}
+
+/// How much a run had told before an attempt that can be taken back.
+struct Mark {
+    cells: Vec<StepCells>,
+    tables: usize,
+    first_rows: usize,
 }
 
 impl Trace<'_> {
+    fn mark(&self) -> Mark {
+        Mark {
+            cells: self.cells.clone(),
+            tables: self.tables.len(),
+            first_rows: self.first_rows.len(),
+        }
+    }
+
+    /// An attempt failed. What its steps made is gone, and the failure is noted
+    /// where the host finds it after a run that went on.
+    fn catch(&mut self, node: &Id, failure: Failure, before: &Mark) {
+        self.cells.clone_from(&before.cells);
+        self.tables.truncate(before.tables);
+        self.first_rows.truncate(before.first_rows);
+        let last = self.events.iter().rev();
+        let step = last.clone().find(|event| event.phase == Phase::Started);
+        let step = step.map_or(node, |event| &event.node).clone();
+        let known = self.caught.iter().position(|caught| caught.node == *node);
+        let old = known.map(|at| self.caught.remove(at));
+        let caught = Caught {
+            node: node.clone(),
+            failed: old.as_ref().map_or(0, |old| old.failed) + 1,
+            gave_up: old.map_or(0, |old| old.gave_up),
+            step: self.failed_step.take().unwrap_or(step),
+            failure,
+            refused_file: self.refused_file.take(),
+            refused_column: self.refused_column.take(),
+            refused_variable: self.refused_variable.take(),
+        };
+        self.caught
+            .insert(known.unwrap_or(self.caught.len()), caught);
+        self.size_loop = None;
+    }
+
     fn step(&mut self, active_loop: Option<&Id>) -> Result<(), Failure> {
         if let Some(id) = active_loop {
             if self.last_loop.as_ref() != Some(id) {
@@ -802,6 +1027,7 @@ impl Trace<'_> {
                 && match event.phase {
                     Phase::Selected(branch) => branch == arm,
                     Phase::Iteration { .. } => arm == Branch::Body,
+                    Phase::Attempt { .. } => arm == Branch::Try,
                     Phase::Started | Phase::Completed => false,
                 }
         })
@@ -854,6 +1080,9 @@ fn execute(
                     }
                     Operation::Business(code, message) => {
                         trace.failed_step = Some((*id).clone());
+                        // Its author wants the run to end here, also when the
+                        // reason cannot be told.
+                        budget.last = true;
                         let code = code.resolve(host, values)?;
                         let message = message
                             .as_ref()
@@ -1063,9 +1292,73 @@ fn execute(
                 budget.check()?;
                 trace.completed(id);
             }
+            Step::Try {
+                id,
+                retry,
+                body,
+                catch_steps,
+                made,
+            } => {
+                trace.emit(id, Phase::Started);
+                let total = usize::from(retry.attempts());
+                // What the body writes over has its old value again after a
+                // failure, and what it made new is gone.
+                let old: Vec<_> = made
+                    .iter()
+                    .filter_map(|id| Some(((*id).clone(), values.get(*id)?.copy())))
+                    .collect();
+                let (bytes, data) = (budget.bytes, budget.data);
+                let before = trace.mark();
+                let mut number = 1;
+                let caught = loop {
+                    budget.check()?;
+                    trace.step(active_loop)?;
+                    // Before the pause, so that nobody sees the failed step as
+                    // one that still runs.
+                    trace.emit(id, Phase::Attempt { number, total });
+                    if number > 1 {
+                        pause(Duration::from_secs(retry.wait_seconds().into()), budget)?;
+                    }
+                    let result = execute(body, host, files, values, trace, budget, iteration);
+                    let Err(failure) = result else { break false };
+                    // A run that ends at a step inside shows how that step fails.
+                    if budget.last || !failure.can_be_caught() || trace.around.contains(id) {
+                        return Err(failure);
+                    }
+                    // A Stop during the step comes before its failure.
+                    budget.check()?;
+                    trace.catch(id, failure, &before);
+                    values.retain(|id, _| !made.contains(id));
+                    values.extend(old.iter().map(|(id, value)| (id.clone(), value.copy())));
+                    (budget.bytes, budget.data) = (bytes, data);
+                    if number == total {
+                        break true;
+                    }
+                    number += 1;
+                };
+                if caught {
+                    if let Some(caught) = trace.caught.iter_mut().find(|one| one.node == **id) {
+                        caught.gave_up += 1;
+                    }
+                    trace.emit(id, Phase::Selected(Branch::Catch));
+                    execute(catch_steps, host, files, values, trace, budget, iteration)?;
+                }
+                budget.check()?;
+                trace.completed(id);
+            }
         }
     }
     Ok(())
+}
+
+/// Time between two attempts, in which a run can be stopped at once.
+fn pause(length: Duration, budget: &mut Budget<'_>) -> Result<(), Failure> {
+    if length.is_zero() {
+        return Ok(());
+    }
+    budget.start_wait(length);
+    let waited = budget.control.delay(length, budget.deadline);
+    waited.map_err(Failure::Wait)
 }
 
 /// The waits that every run of these steps must pass, added to `before`, or the
@@ -1082,7 +1375,8 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
                 total if total < MAX_RUN_TIME => total,
                 _ => return Err(id),
             },
-            Step::Action { .. } | Step::ForEach { .. } => total,
+            // The body of a Try can fail before it comes to a wait.
+            Step::Action { .. } | Step::ForEach { .. } | Step::Try { .. } => total,
             Step::If {
                 condition,
                 then_steps,
@@ -1130,6 +1424,11 @@ fn ungranted<'a>(
             Step::If {
                 then_steps,
                 else_steps,
+                ..
+            }
+            | Step::Try {
+                body: then_steps,
+                catch_steps: else_steps,
                 ..
             } => [then_steps, else_steps],
         };
@@ -1423,12 +1722,20 @@ fn last_outputs<'a>(plan: &[Step<'a>], until: &Id) -> Vec<&'a Id> {
             operation.outputs().into_iter().map(|(id, _)| id).collect()
         }
         Some(Step::ForEach { id, body, .. }) if *id != until => last_outputs(body, until),
-        Some(Step::If {
-            id,
-            then_steps,
-            else_steps,
-            ..
-        }) if *id != until => {
+        Some(
+            Step::If {
+                id,
+                then_steps,
+                else_steps,
+                ..
+            }
+            | Step::Try {
+                id,
+                body: then_steps,
+                catch_steps: else_steps,
+                ..
+            },
+        ) if *id != until => {
             let way = if then_steps.is_empty() {
                 else_steps
             } else {
@@ -1465,6 +1772,11 @@ fn unread_tables<'a>(plan: &'a [Step<'a>]) -> HashSet<&'a Id> {
                 Step::If {
                     then_steps,
                     else_steps,
+                    ..
+                }
+                | Step::Try {
+                    body: then_steps,
+                    catch_steps: else_steps,
                     ..
                 } => {
                     walk(then_steps, looped, made, used);
@@ -1512,6 +1824,7 @@ fn run_inner(
         tables: Vec::new(),
         first_rows: FirstRows::default(),
         log: RunLog::default(),
+        caught: Vec::new(),
         business_reason: None,
         outputs: Vec::new(),
     };
@@ -1530,6 +1843,7 @@ fn run_inner(
                 .flatten(),
             bytes: 0,
             data: 0,
+            last: false,
             person: host.person,
         };
         let draft = decode_pinned(&request, &budget)?;
@@ -1593,6 +1907,7 @@ fn run_inner(
             refused_file: None,
             refused_column: None,
             refused_variable: None,
+            caught: &mut report.caught,
         };
         let ran = if let Extent::Preview {
             step,
@@ -1763,6 +2078,7 @@ mod tests {
             waits_until: None,
             bytes: 0,
             data: 0,
+            last: false,
             person: None,
         };
         let mut planner = Planner {
@@ -1798,6 +2114,7 @@ mod tests {
             refused_file: None,
             refused_column: None,
             refused_variable: None,
+            caught: &mut Vec::new(),
         };
         execute(
             &plan,
@@ -1882,6 +2199,7 @@ mod tests {
             waits_until: None,
             bytes: 0,
             data: 0,
+            last: false,
             person: None,
         };
         let mut planner = Planner {

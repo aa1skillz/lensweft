@@ -25,6 +25,9 @@ fn counts(draft: &Draft) -> SummaryCounts {
         match node {
             Node::Action { .. } => result.actions += 1,
             Node::ForEach { body, .. } => pending.extend(body),
+            Node::Try {
+                body, catch_body, ..
+            } => pending.extend(body.iter().chain(catch_body)),
             Node::If {
                 then_body,
                 else_body,

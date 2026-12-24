@@ -26,6 +26,7 @@ impl Review10<'_> {
                 refused_variable: None,
                 log: Default::default(),
                 business_reason: None,
+                caught: Vec::new(),
                 cells: Vec::new(),
                 tables: Vec::new(),
                 first_rows: Default::default(),
@@ -110,6 +111,8 @@ fn review10_a_new_run_does_not_show_the_last_save_as_its_own(app: &mut TestAppCo
     assert!(path.exists());
     assert!(r.test.debug_bounds("run-export-status").is_some());
 
+    // A run right after another one waits: Stop was in that place.
+    r.test.executor().advance_clock(Duration::from_secs(1));
     r.studio
         .update_in(r.test, |s, w, c| s.run_in_memory(None, w, c));
     r.test.run_until_parked();

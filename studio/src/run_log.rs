@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -25,7 +25,7 @@ const LOCK: &str = "run-log.lock";
 const STAGE: &str = ".run-log-";
 const VERSION: u64 = 1;
 const KEEP_MS: u64 = 90 * 24 * 60 * 60 * 1000;
-const MAX_RUNS: usize = 1000;
+pub(crate) const MAX_RUNS: usize = 1000;
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_NAME: usize = 120;
 const MAX_FILES: usize = 8;
@@ -183,6 +183,16 @@ pub(crate) struct Snapshot {
     /// None until the file was read, and while its content is unknown.
     pub(crate) recording: Option<bool>,
     pub(crate) problem: Option<Problem>,
+    /// What the user asked for and the file does not hold yet.
+    pub(crate) unsaved: Unsaved,
+    /// The requests of the user that this already shows, saved or not.
+    handled: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unsaved {
+    pub(crate) clear: bool,
+    pub(crate) recording: Option<bool>,
 }
 
 /// Requests of the user carry the time at which they were made.
@@ -198,6 +208,8 @@ pub(crate) struct RunLog {
     commands: mpsc::Sender<Command>,
     /// A request to read is on its way, so another one would change nothing.
     asked: Arc<AtomicBool>,
+    /// How often the user asked for something in this window.
+    requests: AtomicU64,
     shared: Arc<Mutex<Snapshot>>,
 }
 
@@ -213,6 +225,7 @@ impl RunLog {
             asked: asked.clone(),
             saved: None,
             pending: Pending::default(),
+            handled: 0,
             shared: shared.clone(),
         };
         if thread::Builder::new()
@@ -225,6 +238,7 @@ impl RunLog {
         Self {
             commands,
             asked,
+            requests: AtomicU64::new(0),
             shared,
         }
     }
@@ -236,14 +250,14 @@ impl RunLog {
 
     /// Off keeps the entries there are. They still go after 90 days.
     pub(crate) fn set_recording(&self, on: bool) {
-        self.send(Command::Recording(on, millis(SystemTime::now())));
+        self.request(Command::Recording(on, millis(SystemTime::now())));
     }
 
     /// Removes every entry, those of other windows too, and replaces a file
     /// that cannot be read. After that case recording stays off unless this
     /// window saw it on: the user may have turned it off in the lost file.
     pub(crate) fn clear(&self) {
-        self.send(Command::Clear(millis(SystemTime::now())));
+        self.request(Command::Clear(millis(SystemTime::now())));
     }
 
     /// Reads what other windows saved.
@@ -286,6 +300,18 @@ impl RunLog {
         let (done, answer) = mpsc::channel();
         self.send(Command::Flush(done));
         answer.recv_timeout(limit).unwrap_or(false)
+    }
+
+    /// False while the snapshot is older than what the user last asked for here.
+    pub(crate) fn is_current(&self) -> bool {
+        hold(&self.shared).handled >= self.requests.load(Ordering::Acquire)
+    }
+
+    /// Without the thread nothing ever handles it, so it does not count.
+    fn request(&self, command: Command) {
+        if self.commands.send(command).is_ok() {
+            self.requests.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     fn send(&self, command: Command) {
@@ -337,6 +363,16 @@ pub(crate) fn name_of(workflow: &str) -> String {
     tidy(workflow)
 }
 
+/// The start and the name with which this run is in the list.
+pub(crate) fn key_of(started: SystemTime, workflow: &str) -> (SystemTime, String) {
+    (stored_time(started), tidy(workflow))
+}
+
+/// The file has whole milliseconds.
+fn stored_time(time: SystemTime) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(millis(time))
+}
+
 /// One bounded line. The caller passes a name. If a full path arrives anyway,
 /// only its last part is kept.
 fn tidy(text: &str) -> String {
@@ -374,7 +410,7 @@ impl Run {
     fn stored(self) -> Self {
         Self {
             workflow: tidy(&self.workflow),
-            started: UNIX_EPOCH + Duration::from_millis(millis(self.started)),
+            started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
             end: self.end,
             step: self.step.map(|step| Step {
@@ -598,6 +634,7 @@ struct Writer {
     /// The last content that could be read.
     saved: Option<Log>,
     pending: Pending,
+    handled: u64,
     shared: Arc<Mutex<Snapshot>>,
 }
 
@@ -622,12 +659,14 @@ impl Writer {
                     }
                 }
                 Ok(Command::Recording(on, at)) => {
+                    self.handled += 1;
                     self.pending.recording = Some((on, at));
                     if !on {
                         self.pending.runs.clear();
                     }
                 }
                 Ok(Command::Clear(at)) => {
+                    self.handled += 1;
                     self.pending.clear = Some(at);
                     self.pending.runs.clear();
                 }
@@ -677,6 +716,11 @@ impl Writer {
             runs: log.runs,
             recording,
             problem,
+            unsaved: Unsaved {
+                clear: self.pending.clear.is_some(),
+                recording: self.pending.recording.map(|(on, _)| on),
+            },
+            handled: self.handled,
         };
         problem
     }

@@ -66,6 +66,7 @@ pub const MAX_JSON_DEPTH: usize = 64;
 
 /// Bounded data value, not another workflow. Reuse the duplicate-aware
 /// decoder and arbitrary-precision numbers, without exposing parser errors.
+#[derive(Clone)]
 pub struct JsonValue(Value);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -393,6 +394,12 @@ impl WorkflowDraft {
                 revision,
                 scope,
                 node_id,
+            }
+            | Command::DeleteTry {
+                workflow,
+                revision,
+                scope,
+                node_id,
             } => {
                 let ids = self
                     .editor
@@ -417,7 +424,9 @@ impl WorkflowDraft {
             Command::InsertAction { action, slot, .. }
                 if crate::text_insert_preflights_capacity_only(action)
                     // Loops have no such older contract: refuse what Save would refuse.
-                    && slot.scope.iter().all(|step| step.branch != crate::Branch::Body)
+                    && slot.scope.iter().all(|step| {
+                        matches!(step.branch, crate::Branch::Then | crate::Branch::Else)
+                    })
         );
         let mut wire_too_large = false;
         self.editor
