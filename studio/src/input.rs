@@ -62,6 +62,7 @@ pub struct TextInput {
     placeholder: SharedString,
     label: &'static str,
     accessible_name: Option<SharedString>,
+    path_focus: Option<[gpui::Subscription; 2]>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -111,6 +112,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             label,
             accessible_name: None,
+            path_focus: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -131,6 +133,27 @@ impl TextInput {
         let mut input = Self::new(theme, label, label, cx);
         input.content = value.to_owned().into();
         input.selected_range = value.len()..value.len();
+        input
+    }
+
+    /// Edit the exact path on focus and show its file name first at rest.
+    pub(crate) fn file_path(
+        theme: Theme,
+        value: &str,
+        label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input =
+            Self::multiline(theme, value, label, label, cx).with_initial_caret(value.len());
+        let focus = &input.focus_handle;
+        input.path_focus = Some([
+            cx.on_focus_in(focus, window, |_, _, cx| cx.notify()),
+            cx.on_focus_out(focus, window, |this, _, _, cx| {
+                this.last_layout.clear();
+                cx.notify();
+            }),
+        ]);
         input
     }
 
@@ -169,6 +192,9 @@ impl TextInput {
     }
 
     fn visible_lines(&self) -> usize {
+        if self.path_focus.is_some() {
+            return 1;
+        }
         match (self.multiline, self.fit_lines) {
             (false, _) => 1,
             (true, false) => 3,
@@ -828,7 +854,7 @@ impl Element for TextElement {
         let first = if input.multiline {
             content[..cursor]
                 .rmatch_indices('\n')
-                .nth(2)
+                .nth(input.visible_lines() - 1)
                 .map_or(0, |(i, _)| i + 1)
         } else {
             0
@@ -837,7 +863,7 @@ impl Element for TextElement {
         let mut rows = Vec::new();
         for (index, raw) in content[first..]
             .split('\n')
-            .take(if input.multiline { 3 } else { 1 })
+            .take(input.visible_lines())
             .enumerate()
         {
             let text = raw.strip_suffix('\r').unwrap_or(raw);
@@ -979,8 +1005,12 @@ impl Element for TextElement {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
+        let summary = (self.path_focus.is_some()
+            && !self.focus_handle.is_focused(window)
+            && !self.content.is_empty())
+        .then(|| path_summary(&self.content));
         div()
             .id("picker-input")
             .role(Role::TextInput)
@@ -992,11 +1022,13 @@ impl Render for TextInput {
             .aria_value(self.content.clone())
             .flex()
             .items_center()
-            .h(px(match (self.fit_lines, self.multiline) {
-                (true, _) => metrics::BUTTON + 20. * (self.visible_lines() - 1) as f32,
-                (false, true) => 76.,
-                (false, false) => 36.,
-            }))
+            .h(px(
+                match (self.fit_lines, self.multiline, self.path_focus.is_some()) {
+                    (true, _, _) => metrics::BUTTON + 20. * (self.visible_lines() - 1) as f32,
+                    (false, true, false) => 76.,
+                    _ => 36.,
+                },
+            ))
             .w_full()
             .px_2()
             .overflow_hidden()
@@ -1040,8 +1072,36 @@ impl Render for TextInput {
             .focus(move |style| theme.focus_ring(style))
             .bg(rgb(theme.canvas))
             .line_height(px(20.))
-            .child(TextElement { input: cx.entity() })
+            .when_else(
+                summary.is_some(),
+                |input| {
+                    input.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .child(summary.unwrap_or_default()),
+                    )
+                },
+                |input| input.child(TextElement { input: cx.entity() }),
+            )
     }
+}
+
+/// Display a native or authored Windows path without letting its folder hide the file.
+pub(crate) fn path_summary(path: &str) -> String {
+    let text = match path.rsplit_once(['/', '\\']) {
+        Some((folder, file)) if !file.is_empty() => {
+            let folder = if folder.is_empty() {
+                &path[..1]
+            } else {
+                folder
+            };
+            format!("{file} · {folder}")
+        }
+        _ => path.to_owned(),
+    };
+    text.replace(['\r', '\n', '\t'], " ")
 }
 
 impl Focusable for TextInput {

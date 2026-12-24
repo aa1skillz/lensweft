@@ -1,4 +1,4 @@
-//! UTF-8 CSV with optional leading BOM and comma separators. No schema or I/O.
+//! CSV records in decoded text. No schema or I/O.
 //! Stop on a syntax error because subsequent record boundaries are uncertain.
 
 use lensweft_editor::Scalar;
@@ -28,19 +28,24 @@ pub(crate) enum Failure<E> {
     Check(E),
 }
 
+/// Whether the last record can end at the last byte of the supplied text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Extent {
+    Whole,
+    Prefix,
+}
+
 // Strict quoted fields, preserving embedded newlines. Locations use the last
 // physical line of each record, including an unfinished record at EOF.
 // A record keeps at most `most` cells in memory; a wider one ends the input.
-pub(crate) fn checked_records<'a, E: 'a>(
+pub(super) fn checked_records<'a, E: 'a>(
     input: &'a str,
+    delimiter: char,
+    extent: Extent,
     most: usize,
     mut check: impl FnMut() -> Result<(), E> + 'a,
 ) -> impl Iterator<Item = (usize, Result<Vec<String>, Failure<E>>)> + 'a {
-    let mut chars = input
-        .strip_prefix('\u{feff}')
-        .unwrap_or(input)
-        .chars()
-        .peekable();
+    let mut chars = input.chars().peekable();
     let mut line = 1;
     let mut failed = false;
     // Used for every cell, so that a cell keeps no more memory than its text.
@@ -75,6 +80,7 @@ pub(crate) fn checked_records<'a, E: 'a>(
                 chars.next();
             }
             match ch {
+                None if extent == Extent::Prefix => return None,
                 None if quoted => return Some((line, Err(Failure::Syntax))),
                 Some('"') if escaped_quote => field.push('"'),
                 Some('"') if quoted => {
@@ -90,7 +96,7 @@ pub(crate) fn checked_records<'a, E: 'a>(
                         line += 1;
                     }
                 }
-                Some(',') => {
+                Some(c) if c == delimiter => {
                     count += 1;
                     if count <= most {
                         row.push(field.as_str().to_owned());
@@ -124,8 +130,14 @@ pub(crate) fn checked_records<'a, E: 'a>(
 #[cfg(test)]
 mod tests {
     fn records(input: &str) -> impl Iterator<Item = (usize, Result<Vec<String>, ()>)> + '_ {
-        super::checked_records(input, usize::MAX, || Ok::<_, ()>(()))
-            .map(|(line, record)| (line, record.map_err(|_| ())))
+        super::checked_records(
+            input.strip_prefix('\u{feff}').unwrap_or(input),
+            ',',
+            super::Extent::Whole,
+            usize::MAX,
+            || Ok::<_, ()>(()),
+        )
+        .map(|(line, record)| (line, record.map_err(|_| ())))
     }
 
     #[test]
@@ -152,13 +164,14 @@ mod tests {
             let input = format!("\"{}\"", encoded.repeat(count));
             assert_eq!(input.len(), 258);
             let mut polls = 0;
-            let mut rows = super::checked_records(&input, usize::MAX, || {
-                polls += 1;
-                if polls == 2 {
-                    return Err("cancelled");
-                }
-                Ok(())
-            });
+            let mut rows =
+                super::checked_records(&input, ',', super::Extent::Whole, usize::MAX, || {
+                    polls += 1;
+                    if polls == 2 {
+                        return Err("cancelled");
+                    }
+                    Ok(())
+                });
             assert_eq!(
                 rows.next(),
                 Some((interrupted_line, Err(super::Failure::Check("cancelled"))))
@@ -178,7 +191,8 @@ mod tests {
             ("a,b,c,", Err(super::Failure::Wide(4))),
             ("a,\"b,b\",c,d,e\nf", Err(super::Failure::Wide(5))),
         ] {
-            let mut rows = super::checked_records(input, 3, || Ok::<_, ()>(()));
+            let mut rows =
+                super::checked_records(input, ',', super::Extent::Whole, 3, || Ok::<_, ()>(()));
             let wide = expected.is_err();
             assert_eq!(rows.next(), Some((1, expected)));
             assert_eq!(rows.next().is_none(), wide || input.len() == 5);
