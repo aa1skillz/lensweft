@@ -4356,7 +4356,10 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let under = if draft.view == View::Flowchart {
+        // The buttons stand in the lower right corner, whatever opens beside or
+        // under the graph: a second press finds them where the first did.
+        let strip = self.overview_bottom_height(shell);
+        let under = if draft.view == View::Flowchart && strip == 0. {
             shell.canvas_bar()
         } else {
             0.
@@ -4501,15 +4504,19 @@ impl Studio {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
             .children(self.canvas_tools(draft, shell, theme, cx))
-            .when(self.overview_bottom_height(shell) > 0., |designer| {
+            .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
-                designer.child(self.overview_bottom_strip(theme, cx).unwrap_or_else(|| {
-                    div()
-                        .id("overview-strip-reserved")
-                        .flex_none()
-                        .h(px(self.overview_bottom_height(shell)))
-                }))
+                let bar = shell.canvas_bar();
+                designer.child(
+                    self.overview_bottom_strip(bar, theme, cx)
+                        .unwrap_or_else(|| {
+                            div()
+                                .id("overview-strip-reserved")
+                                .flex_none()
+                                .h(px(strip + bar))
+                        }),
+                )
             })
             .child(TabPlace::Steps.wrap(if side_width > 0. {
                 div()
@@ -4535,8 +4542,8 @@ impl Studio {
                         .id("designer-camera-strip")
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
-                        .bottom(px(self.overview_bottom_height(shell) + metrics::SPACE_8))
-                        .right(px(side_width + metrics::SPACE_8))
+                        .bottom(px(metrics::SPACE_8))
+                        .right(px(metrics::SPACE_8))
                         .child(self.canvas_layout(zoom, shell, theme, cx)),
                 )
             })
@@ -5334,7 +5341,8 @@ impl Studio {
                 if this.cancel_contextual_search(window, cx) {
                     return;
                 }
-                if this.cancel_navigation() {
+                // Escape closes a menu and leaves the map beside it open.
+                if this.menu.is_none() && this.cancel_navigation() {
                     cx.notify();
                     return;
                 }
