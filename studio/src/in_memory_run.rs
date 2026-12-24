@@ -276,6 +276,11 @@ impl ExecutionStatus {
 }
 
 impl Panel {
+    #[cfg(test)]
+    pub(super) fn report(&self) -> Option<&RunReport> {
+        self.active.as_ref()?.report.as_deref()
+    }
+
     pub(super) fn execution_status(&self, studio: &Studio) -> Option<ExecutionStatus> {
         use ExecutionStatus::*;
         if !self.current(studio) {
@@ -1472,6 +1477,7 @@ impl Studio {
                 Host {
                     columns: &columns,
                     files: &grants,
+                    today: crate::today::today(),
                 },
                 &|update| {
                     #[cfg(test)]

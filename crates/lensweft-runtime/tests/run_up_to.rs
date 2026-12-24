@@ -44,6 +44,7 @@ fn partial(wire: &[u8], inputs: Vec<(&str, Value)>, stop: &StopSignal, until: &s
         Host {
             columns: &[],
             files: &Files,
+            ..Host::default()
         },
         &id(until),
         &|_| {},

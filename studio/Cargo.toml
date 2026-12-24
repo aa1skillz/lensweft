@@ -16,6 +16,7 @@ herogpui-components = "=0.16.0"
 herogpui-theme = "=0.16.0"
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false }
+jiff = "=0.2.46"
 lensweft-catalog = { path = "../crates/lensweft-catalog" }
 lensweft-flow-layout = { path = "../crates/lensweft-flow-layout" }
 lensweft-reconciliation = { path = "../crates/lensweft-reconciliation" }

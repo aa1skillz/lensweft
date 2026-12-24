@@ -208,7 +208,11 @@ fn run_it(
             control: &stop.control(),
             deadline: Deadline::after(Duration::from_secs(30)).unwrap(),
         },
-        Host { columns, files },
+        Host {
+            columns,
+            files,
+            ..Host::default()
+        },
         deliver,
     )
 }

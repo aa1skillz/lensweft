@@ -85,6 +85,7 @@ impl Form {
         let host = Host {
             columns: &[],
             files: &self.files,
+            ..Host::default()
         };
         if preview {
             let selection = self.files.selection.get();

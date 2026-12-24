@@ -46,6 +46,15 @@ Portable adapters execute a single, revision-pinned, bounded step without granti
 3. Probe it with the evidence matrix (`cargo run --locked --offline -p lensweft-runtime --example action_matrix`). A positive column proves only that column; `native_executable` and `production_accepted` stay unverified.
 4. Exposing the adapter in Studio (F5 or a Test command) is a separate change with its own evidence and refusal tests. A portable adapter existing does not make an Action runnable.
 
+## Recipe for a simple action: one declaration
+
+Use this when the action takes typed values and gives one typed value, with no effect outside the run. See [the contract](../architecture/ACTION_FACTORY.md#one-declaration-for-a-simple-action-main).
+
+1. The catalog has the action with its exact fields. A later version goes beside version 1, which stays as it is.
+2. Write one `Recipe` in `crates/lensweft-editor/src/recipe/`, with a sample for each rule and each limit, and add it to `all()`.
+3. Add the entry to the Studio list, and a label in `studio/src/catalog/pure.rs` for a field key that has none.
+4. Run the common tests of the editor, the runtime and Studio. Write a test of its own only for what the samples cannot say.
+
 ## Recipe 5: hand off an Action change
 
 Use the [Definition of Done](../governance/QUALITY_GATES.md#definition-of-done): record base SHA, exact command, environment, observed result and the evidence level you actually reached. If you produced the change you can claim producer PASS only; independent QA, mounted GPUI, hosted CI and any native claim are separate and need a different qualified party or environment.

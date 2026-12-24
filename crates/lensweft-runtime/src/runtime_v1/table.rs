@@ -116,11 +116,12 @@ impl<'a> TableOperation<'a> {
         let (kind, sources, outputs) = match id {
             id if is_typed_table(id, version) => {
                 let config = saved_typed_table(node).ok_or(Failure::InvalidBinding)?;
-                (
-                    Kind::Typed(Typed::admit(config, columns)?),
-                    &["table"][..],
-                    &["table"][..],
-                )
+                let step = Typed::admit(config, columns)?;
+                let output = match step.lookup() {
+                    Some(_) => &["value"][..],
+                    None => &["table"][..],
+                };
+                (Kind::Typed(step), &["table"][..], output)
             }
             id if is_typed_join(id, version) => {
                 let step = saved_typed_join(node).ok_or(Failure::InvalidBinding)?;
@@ -201,8 +202,18 @@ impl<'a> TableOperation<'a> {
         }
     }
 
-    pub(super) fn outputs(&self) -> impl Iterator<Item = &'a Id> + '_ {
-        self.outputs.iter().copied()
+    pub(super) fn outputs(&self) -> impl Iterator<Item = (&'a Id, Scalar)> + '_ {
+        let kind = if self.gives_table() {
+            Scalar::DataTable
+        } else {
+            Scalar::Text
+        };
+        self.outputs.iter().map(move |id| (*id, kind))
+    }
+
+    /// Whether it gives tables, or else one text.
+    pub(super) fn gives_table(&self) -> bool {
+        !matches!(&self.kind, Kind::Typed(step) if step.lookup().is_some())
     }
 
     /// The first column this step uses that its table does not have. The name
@@ -251,6 +262,11 @@ impl<'a> TableOperation<'a> {
         let tables = match &self.kind {
             Kind::Typed(step) => {
                 let given = |id: &Id| values.get(id).or_else(|| host.get(id));
+                if let Some(lookup) = step.lookup() {
+                    let text = step.look_up(lookup, source, given, notes, &check)?;
+                    let bytes = text.len();
+                    return Ok((vec![Value::Text(text)], bytes));
+                }
                 vec![step.evaluate(source, given, notes, &check)?]
             }
             Kind::TypedJoin(step) => {

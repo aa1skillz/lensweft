@@ -12,7 +12,7 @@ impl Entry {
                     1
                 ) | (SET_VARIABLE_ID | EXTRACT_JSON_ID, 2)
             ) || lensweft_editor::scalar_ops::ScalarOperation::from_identity(id, v).is_some()
-                || lensweft_catalog::v37_text_fields(id, v).is_some()
+                || lensweft_editor::recipe::find(id, v).is_some()
                 || lensweft_catalog::v37_list_fields(id, v).is_some()
                 || lensweft_catalog::v37_date_fields(id, v).is_some())
             && registered_entry(id, v).is_some_and(|live| std::ptr::eq(live, self))
@@ -24,6 +24,17 @@ pub(super) fn v2(id: &'static str, title: Msg) -> Entry {
         version: 2,
         title,
         ..form_entry(id, Group::Data, true)
+    }
+}
+
+/// A later version with its own name, from its catalog entry.
+pub(super) fn version(id: &'static str, version: u32, group: Group) -> Entry {
+    let canonical = resolve(id, Some(version)).expect("built-in version");
+    Entry {
+        version,
+        title: Msg::Source(canonical.title.en, canonical.title.vi),
+        terms: canonical.aliases,
+        ..form_entry(id, group, true)
     }
 }
 
@@ -67,6 +78,7 @@ pub(super) fn label(field: &Field) -> Option<Msg> {
         "index" => ("Index", "Chỉ số"),
         "start" => ("Start index", "Chỉ số bắt đầu"),
         "count" => ("Count", "Số lượng"),
+        "date" => ("Date", "Ngày"),
         "days" => ("Number of days", "Số ngày"),
         "year" => ("Year", "Năm"),
         "month" => ("Month", "Tháng"),

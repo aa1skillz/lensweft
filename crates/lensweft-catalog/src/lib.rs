@@ -201,12 +201,20 @@ fn typed_table(id: &str) -> Entry {
 pub const DATA_JOIN_ID: &str = "data.join";
 pub const DATA_GROUP_ID: &str = "data.group";
 pub const DATA_MAP_COLUMNS_ID: &str = "data.map_columns";
+pub const DATA_LOOKUP_ID: &str = "data.lookup";
 /// V2 has one setting: the keys and calculations of a Group, or the list of
 /// columns.
 pub static TYPED_GROUP_FIELDS: [Field; 3] = [
     typed_field("table", Role::Input, FieldType::DataTable),
     typed_field("options", Role::Input, FieldType::JSON),
     typed_field("table", Role::Output, FieldType::DataTable),
+];
+
+/// V2 finds a row with rules and gives the text of one of its cells.
+pub static TYPED_LOOKUP_FIELDS: [Field; 3] = [
+    typed_field("table", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("value", Role::Output, FieldType::Text),
 ];
 
 const fn typed_field(key: &'static str, role: Role, ty: FieldType) -> Field {
@@ -231,9 +239,9 @@ pub static TYPED_JOIN_FIELDS: [Field; 5] = [
     typed_field("unmatched", Role::Output, FieldType::DataTable),
 ];
 
-/// A later version of a table step: only its number and its fields differ.
+/// A later version of a pure step: only its number and its fields differ.
 fn typed_profile(id: &str, version: u32, fields: impl Fn(&Action) -> &'static [Field]) -> Entry {
-    let original = lookup(id).expect("table step v1 catalog row");
+    let original = lookup(id).expect("v1 catalog row");
     let Kind::Action(action) = &original.kind else {
         unreachable!("only Actions have a versioned profile");
     };
@@ -269,8 +277,57 @@ static DATA_MAP_COLUMNS_V2: LazyLock<Entry> = LazyLock::new(|| {
         &TYPED_GROUP_FIELDS
     })
 });
+static DATA_LOOKUP_V2: LazyLock<Entry> = LazyLock::new(|| {
+    typed_profile(DATA_LOOKUP_ID, TYPED_TABLE_VERSION, |_| {
+        &TYPED_LOOKUP_FIELDS
+    })
+});
 static DATA_JOIN_V2: LazyLock<Entry> =
     LazyLock::new(|| typed_profile(DATA_JOIN_ID, TYPED_JOIN_VERSION, |_| &TYPED_JOIN_FIELDS));
+
+pub const TEXT_FORMAT_ID: &str = "text.format";
+/// One setting holds typed text and variables in their order. V1 has a template
+/// and a Record instead.
+pub const TEXT_FORMAT_PIECES_VERSION: u32 = 2;
+static TEXT_FORMAT_FIELDS: [Field; 2] = [
+    typed_field("pieces", Role::Input, FieldType::JSON),
+    typed_field("text", Role::Output, FieldType::Text),
+];
+static TEXT_FORMAT_V2: LazyLock<Entry> = LazyLock::new(|| {
+    typed_profile(TEXT_FORMAT_ID, TEXT_FORMAT_PIECES_VERSION, |_| {
+        &TEXT_FORMAT_FIELDS
+    })
+});
+
+pub const DATE_NOW_ID: &str = "date.now";
+/// The day of today and nothing else, in the time zone of the computer.
+pub const DATE_TODAY_VERSION: u32 = 2;
+static DATE_TODAY: LazyLock<Entry> = LazyLock::new(|| Entry {
+    title: Titles {
+        en: "Get today's date",
+        vi: "Lấy ngày hôm nay",
+    },
+    aliases: &[
+        "date.now",
+        "Get today's date",
+        "Lấy ngày hôm nay",
+        "today",
+        "hôm nay",
+    ],
+    kind: Kind::Action(Action {
+        version: DATE_TODAY_VERSION,
+        effect: Effect::Read,
+        capabilities: &[],
+        fields: &[Field {
+            key: "date",
+            role: Role::Output,
+            ty: FieldType::Date,
+            required: true,
+            choices: Choices::Unspecified,
+        }],
+    }),
+    ..*lookup(DATE_NOW_ID).expect("date.now v1 catalog row")
+});
 
 pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
 /// Authoring profile only, not permission to prompt or execute.
@@ -668,8 +725,17 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     if id == DATA_MAP_COLUMNS_ID && version == Some(TYPED_TABLE_VERSION) {
         return Ok(&DATA_MAP_COLUMNS_V2);
     }
+    if id == DATA_LOOKUP_ID && version == Some(TYPED_TABLE_VERSION) {
+        return Ok(&DATA_LOOKUP_V2);
+    }
     if id == DATA_JOIN_ID && version == Some(TYPED_JOIN_VERSION) {
         return Ok(&DATA_JOIN_V2);
+    }
+    if id == TEXT_FORMAT_ID && version == Some(TEXT_FORMAT_PIECES_VERSION) {
+        return Ok(&TEXT_FORMAT_V2);
+    }
+    if id == DATE_NOW_ID && version == Some(DATE_TODAY_VERSION) {
+        return Ok(&DATE_TODAY);
     }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);

@@ -59,6 +59,7 @@ pub fn fill(name: &str, make: &dyn Fn(&str) -> Json) {
         Host {
             columns: &columns,
             files: &host,
+            ..Host::default()
         },
         &|update| {
             if update.event.phase == Phase::Started {

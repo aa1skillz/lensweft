@@ -29,14 +29,15 @@ use crate::workflow::{
     },
 };
 use crate::{Action, CatalogAction, Id, Input, Node, Scalar, WorkflowDocument};
-use lensweft_catalog::DATA_MAP_COLUMNS_ID;
+use lensweft_catalog::{DATA_LOOKUP_ID, DATA_MAP_COLUMNS_ID};
 
 /// What an unmatched Join row says about itself.
 const DIAGNOSTIC: [&str; 3] = ["side", "row_id", "reason"];
 
 /// Whether this step's results take their columns from its source tables.
 pub(in crate::workflow::column_identity) fn is_table_step(node: &CatalogAction) -> bool {
-    is_typed_table(node.id, node.version)
+    // Lookup gives a text, so its result has no columns.
+    (is_typed_table(node.id, node.version) && node.id != DATA_LOOKUP_ID)
         || is_typed_join(node.id, node.version)
         || matches!(
             (node.id, node.version),

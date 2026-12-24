@@ -1837,8 +1837,8 @@ impl Action {
         {
             return Err(InvalidBinding);
         }
-        if let Some(operation) = crate::text_index::Operation::resolve(id, version) {
-            operation.validate_bindings(id, version, &bindings)?;
+        if let Some(recipe) = crate::recipe::find(id, version) {
+            recipe.check_bindings(&bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,
@@ -2468,10 +2468,6 @@ impl Action {
                 1
             )
         ) && local.is_some()
-        {
-            return Err(EditError::InvalidScope);
-        }
-        if local.is_some() && crate::text_index::Operation::resolve(node.id, node.version).is_some()
         {
             return Err(EditError::InvalidScope);
         }

@@ -2006,7 +2006,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 90); // 84 insertable and 6 view-only.
+        assert_eq!(checked, 91); // 85 insertable and 6 view-only.
     }
 
     #[test]
@@ -2129,7 +2129,7 @@ mod tests {
                     (Group::File, 12),
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
-                    (Group::Text, 23),
+                    (Group::Text, 24),
                     (Group::Data, 27),
                     (Group::Clipboard, 2),
                 ]
@@ -2137,7 +2137,7 @@ mod tests {
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                90
+                91
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -2214,7 +2214,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 84);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 85);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

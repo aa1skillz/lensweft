@@ -21,10 +21,10 @@ pub use regex_sample::{
     MAX_REGEX_SAMPLE_TEXT_BYTES,
 };
 mod reads;
+mod recipe;
 mod registry;
 mod table;
 mod text_compare;
-mod text_index;
 mod text_transform;
 use crate::{
     csv::{DataTable, Row},
@@ -138,6 +138,9 @@ pub struct Host<'a> {
     pub columns: &'a Columns,
     /// The files the user confirmed for this very run.
     pub files: &'a dyn FileHost,
+    /// The day of today where the user is, for the whole run. A run that needs
+    /// it and has none is refused before any step.
+    pub today: Option<Date>,
 }
 
 impl Default for Host<'_> {
@@ -145,6 +148,7 @@ impl Default for Host<'_> {
         Self {
             columns: &[],
             files: &NoFiles,
+            today: None,
         }
     }
 }
@@ -184,6 +188,12 @@ pub enum Failure {
     /// A calculation would divide by a variable that is 0.
     /// `RunReport::refused_variable` names it.
     ZeroDivisor,
+    /// No row fits the rules of a Lookup that needs one.
+    NoRow,
+    /// More than one row fits the rules of a Lookup that takes only one.
+    SeveralRows,
+    /// A step needs the day of today and the host did not say it.
+    NoDate,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
     /// A Join found a key twice: version 1 on any side, version 2 in the right
@@ -535,7 +545,7 @@ pub fn refused_option(
         return None;
     }
     let variables = document.variables().iter().map(|v| (&v.id, v)).collect();
-    match Operation::admit(action, &variables, &[]) {
+    match Operation::admit(action, &variables, &[], None) {
         Err(Failure::UnsupportedOption(field)) => Some(field),
         _ => None,
     }
@@ -548,6 +558,7 @@ struct Planner<'a, 'b> {
     last_node: Option<&'a Id>,
     budget: &'b Budget<'b>,
     columns: &'b Columns,
+    today: Option<Date>,
 }
 
 impl<'a> Planner<'a, '_> {
@@ -595,7 +606,8 @@ impl<'a> Planner<'a, '_> {
             }
             match node {
                 Node::Action { id, action } => {
-                    let operation = Operation::admit(action, &self.variables, self.columns)?;
+                    let operation =
+                        Operation::admit(action, &self.variables, self.columns, self.today)?;
                     let outputs = operation.outputs();
                     for &(destination, kind) in &outputs {
                         let variable = self
@@ -1174,6 +1186,7 @@ fn preflight<'a>(
         last_node: None,
         budget,
         columns: host.columns,
+        today: host.today,
     };
     let plan = match planner.body(document.body(), &mut known, 0) {
         Ok(plan) => plan,
@@ -1513,7 +1526,7 @@ fn run_inner(
         {
             kept.execute(
                 plan,
-                preview::MadeFrom::new(document, step, *selection, request.inputs, host.columns),
+                preview::MadeFrom::new(document, step, *selection, request.inputs, &host),
                 request.inputs,
                 host.files,
                 &mut trace,
@@ -1677,6 +1690,7 @@ mod tests {
             last_node: None,
             budget: &budget,
             columns: &[],
+            today: None,
         };
         let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
         let mut values = HashMap::new();
@@ -1735,6 +1749,7 @@ mod tests {
             last_node: None,
             budget: &budget,
             columns: &[],
+            today: None,
         };
         let reversed = [body[1].clone(), body[0].clone()];
         assert!(matches!(
@@ -1791,6 +1806,7 @@ mod tests {
             last_node: None,
             budget: &budget,
             columns: &[],
+            today: None,
         };
         assert!(matches!(
             planner.body(&nodes, &mut HashSet::new(), 0),

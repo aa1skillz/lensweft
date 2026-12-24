@@ -53,7 +53,7 @@ pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) ->
             "data.filter" | "data.validate" | "data.group" | "data.join" | "data.deduplicate",
             1
         ) | (
-            "data.filter" | "data.group" | "data.map_columns",
+            "data.filter" | "data.group" | "data.map_columns" | "data.lookup",
             typed_table::TYPED_TABLE_VERSION
         ) | ("data.join", typed_join::TYPED_JOIN_VERSION)
     )
@@ -172,7 +172,7 @@ impl JsonLiteral {
     }
 
     // Import has already used the action-specific duplicate-aware decoder.
-    fn from_projected(value: Value) -> Result<Self, JsonError> {
+    pub(crate) fn from_projected(value: Value) -> Result<Self, JsonError> {
         fn depth(value: &Value) -> usize {
             match value {
                 Value::Array(items) => items.iter().map(depth).max().map_or(0, |n| n + 1),

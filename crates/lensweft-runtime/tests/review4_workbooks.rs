@@ -84,6 +84,7 @@ fn read_data(bytes: Vec<u8>, allowed: Duration) -> (Terminal, Duration) {
         Host {
             columns: &[],
             files: &Bytes(bytes),
+            ..Host::default()
         },
         &|_| {},
     );

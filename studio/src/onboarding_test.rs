@@ -202,6 +202,7 @@ fn shipped_workflows_pass_run_preflight_with_their_documented_inputs() {
             Host {
                 columns: &[],
                 files: &SampleCsv,
+                ..Host::default()
             },
             &|_| {},
         )

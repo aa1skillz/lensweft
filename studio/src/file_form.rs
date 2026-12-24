@@ -317,6 +317,10 @@ mod action_factory_wiring_test;
 #[path = "file_form/lookup_test.rs"]
 mod lookup_test;
 
+#[cfg(all(test, debug_assertions))]
+#[path = "file_form/recipe_test.rs"]
+mod recipe_test;
+
 #[cfg(test)]
 #[path = "file_form/date_test.rs"]
 mod date_test;
@@ -1680,6 +1684,11 @@ struct NewLocal {
 }
 
 fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<Scalar> {
+    if field.role == FieldRole::Output
+        && let Some(recipe) = lensweft_editor::recipe::find(entry.id, entry.version)
+    {
+        return recipe.output().map(|(_, ty)| ty);
+    }
     if entry.typed_pure_form()
         && field.role == FieldRole::Output
         // Other pure profiles require a predeclared destination in Editor.

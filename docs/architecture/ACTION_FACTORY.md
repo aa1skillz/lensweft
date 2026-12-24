@@ -42,6 +42,24 @@ The projection is not a check of document state and not permission to apply a ch
 
 Studio's binding-form entries today are `file.checksum`, `file.read_text`, `file.exists`, `csv.read`, `text.replace`, `text.sanitize_filename`, `text.split`, `text.trim`, `date.boundary` and `data.lookup` (`form_entry` in `studio/src/catalog.rs`). Only the six named above are Factory-routed.
 
+## One declaration for a simple action (MAIN)
+
+An action that takes typed values and gives one typed value is written once, as a `Recipe` in [`crates/lensweft-editor/src/recipe.rs`](../../crates/lensweft-editor/src/recipe.rs). This is internal: it is not a plugin interface, and nothing outside this repository can add one.
+
+| Part | Where it comes from |
+|---|---|
+| Names, fields, types, choices, effect | The catalog entry. A recipe repeats none of them. |
+| Limits of a field (`Count`, `NotEmpty`, `OneCharacter`) and `early`, a check over more than one field | The recipe. The editor refuses a typed value that breaks them; a run checks them again, because a value can come from a variable. |
+| `needs`: what the run has to be given, today only the date of today | The recipe. A run without it is refused before its first step. |
+| `work`: the calculation | The recipe. It cannot fail other than with `Invalid` or `Limit`. |
+| `samples`: values with their answer or their problem | The recipe. The common tests run all of them. |
+
+The editor, the runtime and the Studio form all read this one declaration, and there are three common tests: `every_recipe_fits_its_catalog_entry_and_gives_its_samples` in the editor, `tests/recipes.rs` in the runtime (whole runs with typed values and with variables, a variable of the wrong type) and `file_form/recipe_test.rs` in Studio (from the picker into the workflow, one Undo). A recipe that needs nothing must be `Pure` in the catalog; one that needs the date must be `Read` without capabilities. An action with another effect is not a recipe: it needs its own runtime family and its own review.
+
+A field of the type JSON is a text of `Pieces`: typed text, Text and whole-number variables, and dates in one of three orders, up to 64 pieces and 8192 bytes. The work of the recipe gets the finished text. `text.format` version 2 is the first with one, and has no form yet, so the picker does not offer it. The variables inside the setting count as variables of the step everywhere: they must be there before the step runs, and a copied step takes the copied ones.
+
+A recipe adds no action to the catalog and gives no permission. The hold on file writes is not affected.
+
 ## Invariants every consumer keeps
 
 1. **Describe, never grant.** Adding a form adds no capability, binding mode, validation rule, insertable action or execution.

@@ -88,6 +88,7 @@ fn a_hostile_old_workbook_adds_at_most_one_table_to_the_budget() {
         Host {
             columns: &[],
             files: &files,
+            ..Host::default()
         },
         &|update| {
             if update.event.node.as_str() == "book" && update.event.phase == Phase::Started {

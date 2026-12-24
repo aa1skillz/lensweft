@@ -531,6 +531,7 @@ mod tests {
             ("text.pad", 1),
             ("text.count", 1),
             ("date.difference", 1),
+            (lensweft_catalog::DATE_NOW_ID, 2),
             ("date.compare", 1),
             ("date.weekday", 1),
             ("date.components", 1),

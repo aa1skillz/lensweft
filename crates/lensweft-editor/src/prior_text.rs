@@ -118,8 +118,8 @@ impl EditorSession {
             } else {
                 Scalar::Boolean
             }
-        } else if let Some(operation) = crate::text_index::Operation::resolve(action, version) {
-            operation.output().1
+        } else if let Some(recipe) = crate::recipe::find(action, version) {
+            recipe.output().ok_or(EditError::InvalidBinding)?.1
         } else {
             return Err(EditError::InvalidBinding);
         };
@@ -596,8 +596,8 @@ pub(super) fn consumer_field(action: &str, version: u32, key: &str) -> bool {
 /// Shared definite-assignment types. Text remains exact and structured
 /// values can only be consumed by the specifically approved directed fields.
 pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Option<Scalar> {
-    if let Some(operation) = crate::text_index::Operation::resolve(action, version) {
-        return operation.input_type(key);
+    if let Some(recipe) = crate::recipe::find(action, version) {
+        return recipe.input_type(key);
     }
     if consumer_field(action, version, key) {
         return Some(Scalar::Text);
@@ -626,7 +626,7 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             "table",
         )
         | (
-            "data.filter" | "data.sort" | "data.group" | "data.map_columns",
+            "data.filter" | "data.sort" | "data.group" | "data.map_columns" | "data.lookup",
             TYPED_TABLE_VERSION,
             "table",
         )
@@ -656,8 +656,8 @@ pub(super) fn structured_producer_type(
             .iter()
             .find_map(|(key, ty)| (*key == output_key).then_some(*ty));
     }
-    if let Some(operation) = crate::text_index::Operation::resolve(action, version) {
-        let (key, ty) = operation.output();
+    if let Some(recipe) = crate::recipe::find(action, version) {
+        let (key, ty) = recipe.output()?;
         return (key == output_key).then_some(ty);
     }
     if let Some(operation) = crate::list_text::ListTextOperation::from_identity(action, version) {

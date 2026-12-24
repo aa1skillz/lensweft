@@ -68,6 +68,9 @@ fn error(failure: Failure) -> Error {
         | Failure::InvalidBinding
         | Failure::MissingValue
         | Failure::EmptyPattern
+        | Failure::NoDate
+        | Failure::NoRow
+        | Failure::SeveralRows
         | Failure::BusinessException
         | Failure::Wait(_) => Error::Step,
     }

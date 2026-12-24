@@ -11,11 +11,11 @@ use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
     if_rules::IfRules,
     typed_table::{
-        CellCompare, DatePattern, ExactNumber, MatchingRows, NumberFormat, RuleMatch, RuleOperator,
-        RuleValue, TypedTableConfig,
+        CellCompare, DatePattern, ExactNumber, MatchingRows, NoRow, NumberFormat, RuleMatch,
+        RuleOperator, RuleValue, SeveralRows, TypedLookup, TypedRule, TypedTableConfig,
     },
 };
-use lensweft_editor::{Date, Id, Scalar};
+use lensweft_editor::{recipe::MAX_BYTES, Date, Id, Scalar};
 use lensweft_wait::WaitError;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -446,7 +446,7 @@ impl Typed {
         // first.
         if matches!(
             config,
-            TypedTableConfig::Group(_) | TypedTableConfig::Columns(_)
+            TypedTableConfig::Group(_) | TypedTableConfig::Columns(_) | TypedTableConfig::Lookup(_)
         ) {
             let mut known: HashMap<&str, &ColumnRef> = HashMap::new();
             for (name, (column, _)) in names.iter().zip(config.columns()) {
@@ -471,14 +471,14 @@ impl Typed {
     }
 
     pub(super) fn missing_column(&self, table: &DataTable) -> Option<&str> {
-        let mut columns = self.names.iter().zip(self.config.columns());
-        let missing = columns.find(|(name, (_, by))| {
+        let columns = self.names.iter().zip(self.config.columns());
+        let missing = columns.enumerate().find(|(at, (name, (_, by)))| {
             super::position_of(table, name, |kind| {
-                self.config.takes_any(*by) || reads(*by, kind)
+                self.config.takes_any(*at) || reads(*by, kind)
             })
             .is_err()
         });
-        missing.map(|(name, _)| name.as_str())
+        missing.map(|(_, (name, _))| name.as_str())
     }
 
     pub(super) fn evaluate<'v>(
@@ -504,8 +504,10 @@ impl Typed {
             });
         }
         let table = match &self.config {
-            // Done above.
-            TypedTableConfig::Columns(_) => return Err(Failure::InvalidBinding),
+            // The first is done above, the other gives no table.
+            TypedTableConfig::Columns(_) | TypedTableConfig::Lookup(_) => {
+                return Err(Failure::InvalidBinding)
+            }
             TypedTableConfig::Group(step) => group(table, step, &self.names, cells, check)?,
             TypedTableConfig::Sort(keys) => {
                 let keys = keys
@@ -522,42 +524,116 @@ impl Typed {
                 )
             }
             TypedTableConfig::Filter(condition) => {
-                let values = condition.rules.iter().map(|rule| {
-                    let values = rule.values.iter().map(|given| match given {
-                        RuleValue::Literal(text) => Ok(text.clone()),
-                        RuleValue::Variable(id) => plain(value(id)).map(Cow::into_owned),
-                    });
-                    values.collect::<Result<Vec<_>, _>>()
-                });
-                let values = values.collect::<Result<Vec<_>, _>>()?;
-                let rules = condition.rules.iter().zip(places).zip(&values);
-                let rules = rules
-                    .map(|((rule, at), values)| Rule::new(at, rule.compare, rule.operator, values))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let values = values_of(&condition.rules, value)?;
+                let rules = rules_of(&condition.rules, &places, &values)?;
                 let keep = condition.rows == MatchingRows::Keep;
                 let counts = RefCell::new(cells);
                 let kept = |row: &Row| {
                     let mut counts = counts.borrow_mut();
-                    let (mut all, mut any) = (true, false);
-                    // Every rule sees every row, so that the counts are of
-                    // whole columns.
-                    for (rule, count) in rules.iter().zip(counts.iter_mut()) {
-                        let cell = &row.cells[rule.column];
-                        let holds = rule.holds(cell);
-                        count.add(cell, holds.is_some());
-                        all &= holds == Some(true);
-                        any |= holds == Some(true);
-                    }
-                    let matches = match condition.rule_match {
-                        RuleMatch::All => all,
-                        RuleMatch::Any => any,
-                    };
-                    matches == keep
+                    meets(&rules, condition.rule_match, row, &mut counts) == keep
                 };
                 split(table, &kept, check)?.0
             }
         };
         Ok(table)
+    }
+
+    /// The step when it gives the text of one cell and no table.
+    pub(super) fn lookup(&self) -> Option<&TypedLookup> {
+        match &self.config {
+            TypedTableConfig::Lookup(lookup) => Some(lookup),
+            _ => None,
+        }
+    }
+
+    pub(super) fn look_up<'v>(
+        &'v self,
+        lookup: &TypedLookup,
+        table: &DataTable,
+        value: impl Fn(&Id) -> Option<&'v Value>,
+        notes: &mut StepNotes,
+        check: &dyn Fn() -> Result<(), Failure>,
+    ) -> Result<String, Failure> {
+        let (result, names) = self.names.split_last().ok_or(Failure::InvalidBinding)?;
+        let mut places = Vec::with_capacity(names.len());
+        for (name, rule) in names.iter().zip(&lookup.rules) {
+            places.push(position(table, name, rule.compare)?);
+            notes.cells.push(KeyCells {
+                column: name.clone(),
+                compare: rule.compare,
+                empty: 0,
+                unfit: 0,
+            });
+        }
+        let result = super::position_of(table, result, |_| true)?;
+        let values = values_of(&lookup.rules, value)?;
+        let rules = rules_of(&lookup.rules, &places, &values)?;
+        let mut found = None;
+        let mut several = false;
+        // Every row is read, so that the counts are of whole columns.
+        for row in &table.rows {
+            check()?;
+            if meets(&rules, lookup.rule_match, row, &mut notes.cells) {
+                several |= found.is_some();
+                found.get_or_insert(&row.cells[result]);
+            }
+        }
+        let text = match (found, &lookup.no_row) {
+            (Some(_), _) if several && lookup.several == SeveralRows::Refuse => {
+                return Err(Failure::SeveralRows)
+            }
+            (Some(cell), _) => cell,
+            (None, NoRow::Give(text)) => text,
+            (None, NoRow::Refuse) => return Err(Failure::NoRow),
+        };
+        // As every other text between steps.
+        if text.len() > MAX_BYTES {
+            return Err(Failure::Limit);
+        }
+        Ok(text.clone())
+    }
+}
+
+/// The values of each rule in the plain form.
+fn values_of<'v>(
+    rules: &[TypedRule],
+    value: impl Fn(&Id) -> Option<&'v Value>,
+) -> Result<Vec<Vec<String>>, Failure> {
+    let of_rule = |rule: &TypedRule| {
+        let values = rule.values.iter().map(|given| match given {
+            RuleValue::Literal(text) => Ok(text.clone()),
+            RuleValue::Variable(id) => plain(value(id)).map(Cow::into_owned),
+        });
+        values.collect()
+    };
+    rules.iter().map(of_rule).collect()
+}
+
+fn rules_of<'v>(
+    rules: &[TypedRule],
+    places: &[usize],
+    values: &'v [Vec<String>],
+) -> Result<Vec<Rule<'v>>, Failure> {
+    let rules = rules.iter().zip(places).zip(values);
+    rules
+        .map(|((rule, &at), values)| Rule::new(at, rule.compare, rule.operator, values))
+        .collect()
+}
+
+/// Whether a row meets the rules. Every rule sees every row, so that the counts
+/// are of whole columns.
+fn meets(rules: &[Rule<'_>], by: RuleMatch, row: &Row, counts: &mut [KeyCells]) -> bool {
+    let (mut all, mut any) = (true, false);
+    for (rule, count) in rules.iter().zip(counts) {
+        let cell = &row.cells[rule.column];
+        let holds = rule.holds(cell);
+        count.add(cell, holds.is_some());
+        all &= holds == Some(true);
+        any |= holds == Some(true);
+    }
+    match by {
+        RuleMatch::All => all,
+        RuleMatch::Any => any,
     }
 }
 

@@ -30,8 +30,8 @@ pub use if_v2::{IfV2Condition, IfV2Target};
 pub mod date_ops;
 pub mod list_text;
 pub mod numeric_draft;
+pub mod recipe;
 pub mod scalar_ops;
-pub mod text_index;
 
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
@@ -754,7 +754,7 @@ impl EditorSession {
             ) || date_ops::DateOperation::from_identity(id, version).is_some()
                 || list_text::ListTextOperation::from_identity(id, version).is_some()
                 || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
-                || text_index::Operation::resolve(id, version).is_some()
+                || recipe::find(id, version).is_some()
         };
         let check_binding_edit = |id: &str, version| {
             typed_profile(id, version)

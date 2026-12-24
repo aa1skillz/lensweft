@@ -862,6 +862,7 @@ mod tests {
             ("date.components", 1),
             ("date.weekday", 1),
             ("date.compare", 1),
+            (lensweft_catalog::DATE_NOW_ID, 2),
             ("date.difference", 1),
             ("text.count", 1),
             ("text.pad", 1),
@@ -1134,6 +1135,13 @@ mod tests {
             ("date.components", "library-date.components"),
             ("date.weekday", "library-date.weekday"),
             ("date.compare", "library-date.compare"),
+        ] {
+            cx.simulate_keystrokes("up");
+            check(cx, id, selector);
+        }
+        cx.simulate_keystrokes("up");
+        check_versioned(cx, lensweft_catalog::DATE_NOW_ID, 2, "library-date.now");
+        for (id, selector) in [
             ("date.difference", "library-date.difference"),
             ("text.count", "library-text.count"),
             ("text.pad", "library-text.pad"),
