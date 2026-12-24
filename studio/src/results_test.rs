@@ -145,7 +145,7 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
     );
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
     studio.read_with(cx, |s, c| assert_eq!(s.open_rows_text(c).len(), 3));
-    assert!(says(cx, "3 rows, 2 columns") || cx.debug_bounds("result-size").is_some());
+    assert!(says(cx, "3 rows, 2 columns"));
     // The keyboard is on the open result.
     cx.simulate_keystrokes("down");
     settle(cx);
@@ -242,6 +242,57 @@ fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext
         assert!(s.results_open && s.last_report().is_some());
     });
     assert!(cx.debug_bounds("run-results-old").is_none());
+}
+
+/// Two presses, one after the other, are one run: its results stay.
+#[gpui::test]
+fn a_second_press_right_after_a_run_does_not_run_again(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let runs = |s: &Studio, _: &App| s.in_memory_generation;
+    let before = studio.read_with(cx, runs);
+    let report = studio.read_with(cx, |s, _| Arc::clone(&s.results.as_ref().unwrap().report));
+    for _ in 0..2 {
+        cx.simulate_keystrokes("ctrl-f5");
+        settle(cx);
+    }
+    studio.update_in(cx, |s, w, c| s.run_again(w, c));
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.in_memory_generation, before);
+        assert!(s.in_memory.is_none());
+        assert!(Arc::ptr_eq(&s.results.as_ref().unwrap().report, &report));
+    });
+    cx.executor().advance_clock(RUN_AFTER_STOP);
+    cx.simulate_keystrokes("ctrl-f5");
+    settle(cx);
+    assert_eq!(studio.read_with(cx, runs), before + 1);
+}
+
+#[gpui::test]
+fn a_text_is_copied_within_the_limits_of_a_table(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    let limit = 256 * 1024;
+    for (text, words) in [
+        ("x".repeat(limit), "Copied."),
+        ("x".repeat(limit + 1), "Too large to copy."),
+        (
+            "a\0b".into(),
+            "This value has a sign that cannot be copied.",
+        ),
+    ] {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("before".into()));
+        give(&studio, cx, vec![("first", Value::Text(text.clone()))]);
+        click(cx, "run-export-copy");
+        studio.read_with(cx, |s, _| {
+            assert_eq!(
+                (s.status_text().as_ref(), s.error),
+                (words, words != "Copied.")
+            );
+        });
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        let right = if words == "Copied." { &text } else { "before" };
+        assert!(copied.as_deref() == Some(right), "{words}");
+    }
 }
 
 /// The keys that change the chosen step belong to the flowchart.

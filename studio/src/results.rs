@@ -566,7 +566,7 @@ impl Studio {
     }
 
     fn run_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() && !self.stop_was_just_here(cx) {
+        if window.is_window_active() {
             self.run_in_memory(None, window, cx);
         }
     }
@@ -592,10 +592,14 @@ impl Studio {
         match &report.outputs[at].1 {
             Value::Table(table) => self.copy_result_table(table, (results.identity, at), cx),
             value => {
-                let text = view::plain_text(value);
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                let words = Msg::Source("Copied.", "Đã sao chép.");
-                self.set_status(self.locale.label(words), false);
+                let (words, refused) = match result_export::copy_value(view::plain_text(value)) {
+                    Ok(text) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        (Msg::Source("Copied.", "Đã sao chép."), false)
+                    }
+                    Err(words) => (words, true),
+                };
+                self.set_status(self.locale.label(words), refused);
                 cx.notify();
             }
         }

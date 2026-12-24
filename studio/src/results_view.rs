@@ -565,6 +565,16 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = self.locale;
         let (_, name, caption) = results.item_words(item, locale);
+        let caption = match results.open_table().map(|at| &results.report.outputs[at].1) {
+            Some(Value::Table(table)) => {
+                let columns = ["column", "columns", "cột"];
+                format!(
+                    "{caption}, {}",
+                    count(locale, table.columns().len(), columns)
+                )
+            }
+            _ => caption,
+        };
         let body = match item {
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
             Item::Output(_) => match &results.rows {
@@ -644,16 +654,6 @@ impl Studio {
         let saving = self.result_export.active.is_some();
         let note =
             table.and_then(|table| self.result_export.feedback_for((results.identity, table)));
-        let caption = match table.map(|table| &results.report.outputs[table].1) {
-            Some(Value::Table(table)) => {
-                let columns = ["column", "columns", "cột"];
-                format!(
-                    "{caption}, {}",
-                    count(locale, table.columns().len(), columns)
-                )
-            }
-            _ => caption,
-        };
         let save = table.map(|_| {
             let (id, words) = if saving {
                 ("run-export-cancel", say("Cancel CSV save", "Hủy lưu CSV"))

@@ -193,6 +193,12 @@ fn stop_in_the_middle_of_a_run_wins_over_late_observations(app: &mut TestAppCont
             studio.read_with(test, state),
             (ExecutionStatus::Running, Some(0))
         );
+        // Stop has its key from the head of the dock too, also where the dock
+        // goes over the whole width.
+        test.update(|w, c| {
+            let toggle = studio.read(c).in_memory.as_ref().unwrap();
+            w.focus(&toggle.dock_toggle.clone(), c);
+        });
         test.simulate_keystrokes("shift-f5");
         test.run_until_parked();
         assert_eq!(

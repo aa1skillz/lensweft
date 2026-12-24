@@ -1009,7 +1009,9 @@ impl Studio {
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
-        if self.in_memory.is_some() {
+        // Every way in waits after a run, or the second half of a double press
+        // would run a short workflow twice and lose its first results.
+        if self.in_memory.is_some() || self.stop_was_just_here(c) {
             return;
         }
         self.open_in_memory(view_pin, w, c);
@@ -2055,18 +2057,19 @@ impl Studio {
                     c.stop_propagation();
                 }
             }))
+            // Stop has its key wherever the keyboard is during a run, also in
+            // the dock that goes over the whole width.
+            .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
+                let key = &e.keystroke;
+                let stops = key.key == "f5" && key.modifiers == Modifiers::shift();
+                if stops && !e.is_held && w.is_window_active() {
+                    s.stop_in_memory(w, c);
+                    c.stop_propagation();
+                }
+            }))
             .child(
                 div()
                     .id("runtime-v1-run-designer")
-                    // Stop has its key wherever the keyboard is during a run.
-                    .on_key_down(c.listener(|s, e: &KeyDownEvent, w, c| {
-                        let key = &e.keystroke;
-                        let stops = key.key == "f5" && key.modifiers == Modifiers::shift();
-                        if stops && !e.is_held && w.is_window_active() {
-                            s.stop_in_memory(w, c);
-                            c.stop_propagation();
-                        }
-                    }))
                     .debug_selector(|| "runtime-v1-run-designer".into())
                     .relative()
                     .flex()
