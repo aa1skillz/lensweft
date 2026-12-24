@@ -150,8 +150,10 @@ fn if_editing_keyboard_copy_move_delete_undo_redo_save_and_run(app: &mut TestApp
         run(cx);
         let copied_id = Id::new(copy["id"].as_str().unwrap()).unwrap();
         assert_eq!(
-            studio.read_with(cx, |s, _| s.run_terminal_mark(&copied_id)),
-            Some(run_summary::TerminalMark::Completed),
+            studio.read_with(cx, |s, _| s
+                .run_terminal_mark(&copied_id)
+                .map(|mark| mark.label(Locale::En))),
+            Some("Completed"),
         );
     }
 }
