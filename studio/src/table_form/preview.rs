@@ -40,6 +40,10 @@ const ASKS: Msg = Msg::Source(
     "The steps before this one ask for a value when the workflow starts, so there are no rows to show yet.",
     "Các bước trước bước này cần một giá trị khi quy trình bắt đầu, nên chưa có hàng để xem.",
 );
+pub(super) const ALLOW_FILE: Msg = Msg::Source(
+    "Studio opens a file only when you say so.",
+    "Studio chỉ mở tệp khi bạn cho phép.",
+);
 const ASKED_LATER: Msg = Msg::Source(
     "A rule uses a value that is asked for when the workflow starts, so every row is shown.",
     "Một quy tắc dùng giá trị được hỏi khi quy trình bắt đầu, nên mọi hàng đều được hiện.",
@@ -113,7 +117,7 @@ pub(super) struct Preview {
     /// A rule takes a value that is asked for when the workflow starts.
     asked_later: bool,
     /// Another number after every new choice of a file.
-    selection: u64,
+    pub(super) selection: u64,
     /// Whole tables of the user. The work has it while it runs, and it goes
     /// with the form.
     kept: Option<StepPreview>,
@@ -138,7 +142,7 @@ struct Job {
     step: Id,
     /// The tables that the step gives.
     outputs: Vec<Id>,
-    selection: u64,
+    pub(super) selection: u64,
     inputs: HashMap<Id, Value>,
     columns: Vec<(ColumnRef, String)>,
     /// The name of the column of each rule and how it is read.
@@ -333,6 +337,13 @@ impl Kind {
                 Err(problem) if problem.at == Spot::Columns => Err(problem.words),
                 Err(_) => Err(say(join::CHOOSE_PAIR)),
             },
+            Self::Read(read) => match read.waits(cx) {
+                Some(words) => Err(say(words)),
+                None => read
+                    .config(locale, cx)
+                    .map(|now| vec![Config::Read(now)])
+                    .map_err(|p| p.words),
+            },
         }
     }
 
@@ -346,6 +357,7 @@ impl Kind {
             (Self::Join(_), Failure::ColumnCollision) if here => {
                 Some(locale.label(join::SAME_NAME).into())
             }
+            (Self::Read(_), Failure::File(error)) if here => Some(read::file_words(error, locale)),
             (Self::Group(_), Failure::UnfitCell) if here => Some(locale.label(group::UNFIT).into()),
             _ => run_results::data_message(failure, locale),
         }
@@ -359,6 +371,7 @@ impl Kind {
             Self::Sort(sort) => sorted_rows(sort, set, made, locale, view),
             Self::Group(group) => grouped_rows(group, set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
+            Self::Read(_) => read_rows(made, locale, view),
         }
     }
 }
@@ -532,6 +545,33 @@ fn grouped_rows(
     }
 }
 
+/// The rows of the file as the step reads them.
+fn read_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
+    let table = &made.tables[0][0];
+    let (rows, columns) = (table.rows().len(), table.columns().count());
+    let count = |n: usize, one: &str, many: &str| match n {
+        1 => format!("1 {one}"),
+        _ => format!("{} {many}", locale.quantity(n)),
+    };
+    Shown {
+        total: match locale {
+            Locale::En => format!(
+                "{}, {}",
+                count(rows, "row", "rows"),
+                count(columns, "column", "columns")
+            ),
+            Locale::Vi => format!(
+                "{}, {}",
+                count(rows, "hàng", "hàng"),
+                count(columns, "cột", "cột")
+            ),
+        },
+        piles: Vec::new(),
+        every: Some(view(table, None)),
+        notes: Vec::new(),
+    }
+}
+
 fn rows_in(count: usize, locale: Locale) -> String {
     match (locale, count) {
         (Locale::En, 1) => "1 row comes in".to_owned(),
@@ -615,6 +655,7 @@ impl Studio {
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
             form.preview.selection += 1;
         }
+        self.allow_read_file(cx);
         self.refresh_preview(cx);
     }
 
@@ -651,7 +692,9 @@ impl Studio {
         if !Rc::ptr_eq(&form.preview.visit, visit) || form.preview.kept.is_none() {
             return;
         }
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
+        self.name_read_table(window, cx);
+        let form = self.table_form().expect("the same form");
         let (mut wires, step, outputs) = match self.preview_wires(form, cx) {
             Ok(ready) => ready,
             Err(words) => {
@@ -678,7 +721,10 @@ impl Studio {
             return;
         };
         let draft = self.document.editable().expect("the form has a draft");
-        let files = Files::of(draft, &cut, locale, cx);
+        let mut files = Files::of(draft, &cut, locale, cx);
+        if matches!(&form.kind, Kind::Read(read) if read.typed_path(cx).is_some()) {
+            files.keep_paths();
+        }
         let asked = in_memory_run::referenced(cut.body());
         let mut variables = cut.variables().iter();
         let asks = variables.any(|variable| {
@@ -796,7 +842,7 @@ impl Studio {
     /// The workflow with the step in it, for each of the settings to try, and
     /// the tables that the step gives.
     fn preview_wires(&self, form: &TableForm, cx: &App) -> Result<Wires, SharedString> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let say = |words: Msg| SharedString::from(locale.label(words));
         let saved = self
             .picker
@@ -831,7 +877,12 @@ impl Studio {
                 TypedTableTarget::Insert { node_id, .. } => node_id,
                 TypedTableTarget::Saved(target) => target.node_id,
             });
-            let wire = self.table_form_wire(form, &staged);
+            let wire = match staged {
+                Staged::Read(action, table) => {
+                    self.read_form_wire(form, step.as_ref().expect("just set"), (action, table))
+                }
+                staged => self.table_form_wire(form, &staged),
+            };
             wires.push(wire.ok_or_else(|| say(NO_ROWS))?);
         }
         if wires.len() == 2 {
@@ -852,7 +903,7 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let preview = &mut form.preview;
         // Another form may be open by now. It has its own tables.
         if !Rc::ptr_eq(&preview.own, own) {

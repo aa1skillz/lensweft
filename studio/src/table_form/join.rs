@@ -561,7 +561,13 @@ impl Studio {
             return;
         };
         join.begin(cx);
-        self.show_table_form(offer, Kind::Join(Box::new(join)), None, window, cx);
+        self.show_table_form(
+            Place::of(offer),
+            Kind::Join(Box::new(join)),
+            None,
+            window,
+            cx,
+        );
     }
 
     /// Open the form for the saved step that the popup was opened for.
@@ -596,7 +602,13 @@ impl Studio {
         join.several = saved.several;
         self.show_saved_pairs(&mut join, saved.pairs, locale, cx);
         self.show_saved_columns(&mut join, saved.columns, locale, cx);
-        self.show_table_form(&offer, Kind::Join(Box::new(join)), Some(node), window, cx);
+        self.show_table_form(
+            Place::of(&offer),
+            Kind::Join(Box::new(join)),
+            Some(node),
+            window,
+            cx,
+        );
     }
 
     fn new_join(
@@ -763,7 +775,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let heading = div()
@@ -878,7 +890,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let labels = [
             Msg::Source("Rows of", "Các hàng của"),
             Msg::Source("Look for matches in", "Tìm hàng khớp trong"),
@@ -960,7 +972,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let key = pair.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -1102,7 +1114,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let [all, some] = &join.columns_focus;
         let chooses = |on| {

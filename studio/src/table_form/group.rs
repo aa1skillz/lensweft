@@ -532,7 +532,13 @@ impl Studio {
             form.add_key(cx);
             form.add_work(None, None, locale, cx);
         }
-        self.show_table_form(offer, Kind::Group(Box::new(form)), saved, window, cx);
+        self.show_table_form(
+            Place::of(offer),
+            Kind::Group(Box::new(form)),
+            saved,
+            window,
+            cx,
+        );
     }
 
     fn show_saved_group(
@@ -577,7 +583,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let heading = |words: &'static str| {
@@ -746,7 +752,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let key = row.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -857,7 +863,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let key = row.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -893,7 +899,7 @@ impl Studio {
                 .collect(),
         };
         let choose_work: Pick = Rc::new(move |form, choice, window, cx| {
-            let locale = form.offer.locale;
+            let locale = form.place.locale;
             let Some(group) = form.group_mut() else {
                 return;
             };
@@ -908,7 +914,7 @@ impl Studio {
 
         let work = row.work;
         let choose_column: Pick = Rc::new(move |form, choice, window, cx| {
-            let locale = form.offer.locale;
+            let locale = form.place.locale;
             let Some(group) = form.group_mut() else {
                 return;
             };

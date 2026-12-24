@@ -1398,85 +1398,92 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
     ] {
         let wire_before_insert = draft(studio, cx).workflow_bytes();
         let history_before_insert = draft(studio, cx).editor().history_state();
-        press(window, cx, &["a"]);
-        press(window, cx, query);
-        draw(window, cx);
-        let s = studio.read(cx);
-        assert_eq!(s.locale, super::Locale::Vi);
-        let picker = s.picker.as_ref().expect("live file action Search");
-        let super::Phase::Search(search) = &picker.phase else {
-            panic!("{action}: expected Search");
-        };
-        assert!(
-            search.focus_handle(cx).is_rendered(window)
-                && search.focus_handle(cx).is_focused(window)
-        );
-        assert_eq!(picker.value(cx), format!("{action}@1"));
-        let results = picker.search_results(cx);
-        let [exact] = results.as_slice() else {
-            panic!("{action}: exact versioned search has one row")
-        };
-        assert_eq!((exact.id, exact.version), (action, 1));
-        assert!(exact.can_insert());
-
-        press(window, cx, &["enter"]);
-        draw(window, cx);
-        let observe = |cx: &App, value, staged| {
+        // Read CSV has a form of its own, with tests of its own. The step that
+        // it makes is changed below like the others.
+        if action == "csv.read" {
+            insert_read_csv(studio, [("path", Input::FilePath("x".into()))], dest, cx);
+            window.focus(&studio.read(cx).focus.clone(), cx);
+        } else {
+            press(window, cx, &["a"]);
+            press(window, cx, query);
+            draw(window, cx);
             let s = studio.read(cx);
-            let p = s.picker.as_ref().expect("live File Read form");
-            let super::Phase::Bindings(form) = &p.phase else {
-                panic!("{action}: expected typed native form")
+            assert_eq!(s.locale, super::Locale::Vi);
+            let picker = s.picker.as_ref().expect("live file action Search");
+            let super::Phase::Search(search) = &picker.phase else {
+                panic!("{action}: expected Search");
             };
-            let path = form.assert_inert_file_read_path(cx, action, false, value);
-            let destination =
-                form.assert_inert_file_read_insert_destination(optional, key, &ty, dest, staged);
-            assert_eq!(draft(studio, cx).workflow_bytes(), wire_before_insert);
-            assert_eq!(
-                draft(studio, cx).editor().history_state(),
-                history_before_insert
+            assert!(
+                search.focus_handle(cx).is_rendered(window)
+                    && search.focus_handle(cx).is_focused(window)
             );
-            (
-                path,
-                destination,
-                form.controls(cx),
-                p.cancel.clone(),
-                p.submit.clone(),
-            )
-        };
-        let (path, _, _, _, _) = observe(cx, "", false);
-        assert!(path.is_rendered(window) && path.is_focused(window));
-        press(window, cx, &["x"]);
-        let (path, out, fields, cancel, add) = observe(cx, "x", false);
-        // Path, its file dialog, the optional fields and the destination.
-        assert_eq!(fields.len(), optional.len() + 3);
-        assert_eq!(fields.first(), Some(&path));
-        assert_eq!(fields.last(), Some(&out));
-        for focus in &fields[1..] {
-            tab_to(window, cx, focus, "optional File Read field or destination");
-        }
-        assert!(out.is_rendered(window) && out.is_focused(window));
-        press(window, cx, &["space"]);
-        let (_, staged, _, _, _) = observe(cx, "x", true);
-        assert_eq!(staged, out);
-        assert!(staged.is_focused(window));
+            assert_eq!(picker.value(cx), format!("{action}@1"));
+            let results = picker.search_results(cx);
+            let [exact] = results.as_slice() else {
+                panic!("{action}: exact versioned search has one row")
+            };
+            assert_eq!((exact.id, exact.version), (action, 1));
+            assert!(exact.can_insert());
 
-        draw(window, cx);
-        let back = studio
-            .read(cx)
-            .configuration_back_focus(window, cx)
-            .expect("the painted Search owns a real Back to results control");
-        for (focus, name) in [
-            (&back, "Back to results"),
-            (&cancel, "Cancel"),
-            (&add, "Add"),
-        ] {
-            tab_to(window, cx, focus, name);
+            press(window, cx, &["enter"]);
+            draw(window, cx);
+            let observe = |cx: &App, value, staged| {
+                let s = studio.read(cx);
+                let p = s.picker.as_ref().expect("live File Read form");
+                let super::Phase::Bindings(form) = &p.phase else {
+                    panic!("{action}: expected typed native form")
+                };
+                let path = form.assert_inert_file_read_path(cx, action, false, value);
+                let destination = form
+                    .assert_inert_file_read_insert_destination(optional, key, &ty, dest, staged);
+                assert_eq!(draft(studio, cx).workflow_bytes(), wire_before_insert);
+                assert_eq!(
+                    draft(studio, cx).editor().history_state(),
+                    history_before_insert
+                );
+                (
+                    path,
+                    destination,
+                    form.controls(cx),
+                    p.cancel.clone(),
+                    p.submit.clone(),
+                )
+            };
+            let (path, _, _, _, _) = observe(cx, "", false);
+            assert!(path.is_rendered(window) && path.is_focused(window));
+            press(window, cx, &["x"]);
+            let (path, out, fields, cancel, add) = observe(cx, "x", false);
+            // Path, its file dialog, the optional fields and the destination.
+            assert_eq!(fields.len(), optional.len() + 3);
+            assert_eq!(fields.first(), Some(&path));
+            assert_eq!(fields.last(), Some(&out));
+            for focus in &fields[1..] {
+                tab_to(window, cx, focus, "optional File Read field or destination");
+            }
+            assert!(out.is_rendered(window) && out.is_focused(window));
+            press(window, cx, &["space"]);
+            let (_, staged, _, _, _) = observe(cx, "x", true);
+            assert_eq!(staged, out);
+            assert!(staged.is_focused(window));
+
+            draw(window, cx);
+            let back = studio
+                .read(cx)
+                .configuration_back_focus(window, cx)
+                .expect("the painted Search owns a real Back to results control");
+            for (focus, name) in [
+                (&back, "Back to results"),
+                (&cancel, "Cancel"),
+                (&add, "Add"),
+            ] {
+                tab_to(window, cx, focus, name);
+            }
+            let (_, _, _, _, current_add) = observe(cx, "x", true);
+            assert_eq!(add, current_add);
+            assert!(add.is_focused(window));
+            press(window, cx, &["enter"]);
+            assert!(studio.read(cx).picker.is_none());
         }
-        let (_, _, _, _, current_add) = observe(cx, "x", true);
-        assert_eq!(add, current_add);
-        assert!(add.is_focused(window));
-        press(window, cx, &["enter"]);
-        assert!(studio.read(cx).picker.is_none());
         press(window, cx, &["alt-3"]);
         let d = draft(studio, cx);
         assert_eq!(d.editor().undo_depth(), 1);
@@ -1673,48 +1680,41 @@ fn exercise_file_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mu
     assert!(!draft(studio, cx).is_dirty());
 }
 
+/// The step that the form of Read CSV would make.
+fn insert_read_csv(
+    studio: &Entity<Studio>,
+    inputs: impl IntoIterator<Item = (&'static str, lensweft_editor::Input)>,
+    table: &str,
+    cx: &mut App,
+) {
+    use lensweft_editor::{Action, Bindings, Id};
+
+    let inputs = inputs.into_iter();
+    let bindings = Bindings {
+        inputs: inputs.map(|(key, value)| (key.into(), value)).collect(),
+        outputs: [("table".into(), Id::new(table).unwrap())].into(),
+    };
+    let action = Action::catalog("csv.read", 1, bindings).unwrap();
+    studio.update(cx, |s, cx| {
+        let draft = s.document.editable_mut().unwrap();
+        let target = draft.target_after_selection();
+        draft.insert_action(&target, action).unwrap();
+        cx.notify();
+    });
+}
+
 fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     use lensweft_editor::{Action, Id, Input, Node, Orientation};
 
     let before = draft(studio, cx).document().clone();
     window.focus(&studio.read(cx).library_search.focus_handle(cx), cx);
-    press(window, cx, &["ctrl-a", "c", "s", "v", "enter"]);
-    // The path has a literal, its file dialog and a variable control; the
-    // delimiter and the encoding are one choice each. Check both ends of the scroll area before changing any bindings.
-    for (key, field) in [("tab", 3), ("shift-tab", 0)] {
-        press(window, cx, &[key; 5]);
-        window.refresh();
-        window.draw(cx).clear(cx);
-        let super::Phase::Bindings(form) = &studio.read(cx).picker.as_ref().unwrap().phase else {
-            panic!()
-        };
-        assert!(form.controls(cx)[if field == 3 { 5 } else { 0 }].is_focused(window));
-        let viewport = form.scroll.bounds();
-        let bounds = form.scroll.bounds_for_item(field + 2).unwrap();
-        let y = form.scroll.offset().y;
-        assert!(
-            bounds.top() + y >= viewport.top() && bounds.bottom() + y <= viewport.bottom(),
-            "{field} {bounds:?} at {y:?} outside {viewport:?}"
-        );
-    }
-    // Choose the path input, then the semicolon and UTF-16.
-    press(
-        window,
-        cx,
-        &[
-            "tab", "tab", "space", "tab", "space", "space", "tab", "space", "space", "tab",
-        ],
-    );
-    // Skip the local table in favor of the identically named output.
-    press(window, cx, &["space", "space", "tab", "tab", "enter"]);
-    // The picker returns to LibraryQuery, which owns keyboard input until Tab.
-    assert!(
-        studio
-            .read(cx)
-            .library_search
-            .focus_handle(cx)
-            .is_focused(window)
-    );
+    let id = |id| Input::Variable(Id::new(id).unwrap());
+    let inputs = [
+        ("path", id("path_in")),
+        ("delimiter", Input::Text(";".into())),
+        ("encoding", Input::Text("utf-16".into())),
+    ];
+    insert_read_csv(studio, inputs, "output_rows", cx);
     press(window, cx, &["tab", "alt-3"]);
     let d = draft(studio, cx);
     assert!(d.view == View::Steps);

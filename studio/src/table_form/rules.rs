@@ -249,7 +249,7 @@ pub(super) struct ValueField {
 }
 
 impl ValueField {
-    fn new(
+    pub(super) fn new(
         value: Option<RuleValue>,
         hint: &'static str,
         name: &'static str,

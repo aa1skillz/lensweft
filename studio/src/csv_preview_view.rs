@@ -209,7 +209,9 @@ fn preview_widths_fit_short_columns_and_bound_long_values() {
 #[gpui::test]
 fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
     use crate::csv_preview::Preview;
+    use crate::studio::table_form::{self, presses};
     cx.update(|app| {
+        crate::ui::init_studio_kit(app);
         crate::studio::bind_keys(app);
         crate::input::bind_keys(app);
     });
@@ -235,70 +237,19 @@ fn csv_preview_is_read_only_and_expires_on_undo(cx: &mut gpui::TestAppContext) {
 
     cx.simulate_keystrokes("enter");
     draw(cx);
-    cx.update(|w, app| {
-        let picker = studio.read(app).picker.as_ref().expect("CSV form open");
-        let Phase::Bindings(form) = &picker.phase else {
-            panic!("expected CSV Read bindings");
-        };
-        assert_eq!((form.entry.id, form.entry.version), ("csv.read", 1));
-        assert!(!form.editing());
-        let path = form
-            .rows
-            .iter()
-            .find(|row| row.field.role == FieldRole::Input && row.field.key == "path")
-            .and_then(Row::literal)
-            .expect("required Path input")
-            .focus_handle(app);
-        assert!(path.is_focused(w) && path.is_rendered(w));
-    });
-    // Submitting the opaque Path must reveal and focus the still-required Table.
-    cx.simulate_keystrokes("x enter");
+    // The form of Read CSV starts in the path. The table goes into a variable
+    // that is there, and Enter on the button adds the step.
+    cx.simulate_input(presses::SOME_FILE);
     draw(cx);
-    let (back, cancel, add) = cx.update(|w, app| {
-        let s = studio.read(app);
-        let picker = s.picker.as_ref().expect("retain CSV form while staging");
-        let Phase::Bindings(form) = &picker.phase else {
-            panic!("expected the same CSV Read bindings");
-        };
-        assert_eq!(picker.error, Some(s.locale.label(Msg::SelectTable)));
-        let table = form
-            .rows
-            .iter()
-            .find(|row| {
-                row.field.role == FieldRole::Output
-                    && row.field.key == "table"
-                    && row.field.ty == FieldType::DataTable
-            })
-            .expect("existing Table destination");
-        assert_eq!(table.choices.len(), 1);
-        assert_eq!(table.choices[0].0.as_str(), "csv_rows");
-        assert!(table.selected().is_none());
-        assert!(table.focus.is_focused(w) && table.focus.is_rendered(w));
-        (
-            s.configuration_back_focus(w, app)
-                .expect("painted Back to results"),
-            picker.cancel.clone(),
-            picker.submit.clone(),
-        )
+    cx.update(|w, _| w.activate_window());
+    presses::choose(&studio, cx, table_form::Open::Result(0), 0);
+    let add = studio.read_with(cx, |s, _| {
+        let picker = s.picker.as_ref().expect("the form is open");
+        assert!(picker.table_form.is_some());
+        picker.submit.clone()
     });
-    // Search now owns a Back button before Cancel and Add. Prove which
-    // painted control gets Enter instead of silently canceling the insert.
-    for (keys, expected, label) in [
-        ("space tab", &back, "Back to results"),
-        ("tab", &cancel, "Cancel"),
-        ("tab", &add, "Add"),
-    ] {
-        cx.simulate_keystrokes(keys);
-        draw(cx);
-        cx.update(|w, app| {
-            let picker = studio.read(app).picker.as_ref().expect("same CSV visit");
-            assert!(picker.cancel == cancel && picker.submit == add);
-            assert!(
-                expected.is_focused(w) && expected.is_rendered(w),
-                "CSV Read keyboard traversal must reach the painted {label}"
-            );
-        });
-    }
+    cx.update(|w, app| w.focus(&add, app));
+    draw(cx);
     cx.simulate_keystrokes("enter");
     draw(cx);
     studio.read_with(cx, |s, _| assert!(s.picker.is_none()));
