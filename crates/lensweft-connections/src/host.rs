@@ -54,6 +54,17 @@ impl Host {
     }
 }
 
+impl Host {
+    /// In lowercase, without the port.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 /// `127.1`, `2130706433` and `0x7f.1` are other ways to write an address, which
 /// not everyone reads alike. A last part like a number needs the usual four.
 fn is_name_or_address(name: &str) -> bool {
