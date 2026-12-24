@@ -450,6 +450,18 @@ impl<'a> Operation<'a> {
         }
     }
 
+    /// The rows of each table that this step works on.
+    pub(super) fn source_rows(&self, values: &HashMap<Id, Value>) -> Vec<usize> {
+        let Self::Table(step) = self else {
+            return Vec::new();
+        };
+        let rows = |source| match values.get(source) {
+            Some(Value::Table(table)) => Some(table.rows().len()),
+            _ => None,
+        };
+        step.sources().filter_map(rows).collect()
+    }
+
     pub(super) fn references(&self) -> Vec<(&Id, Scalar)> {
         let mut refs = Vec::new();
         match self {

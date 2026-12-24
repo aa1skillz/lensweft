@@ -2414,6 +2414,8 @@ mod tests {
                     log: Default::default(),
                     business_reason: None,
                     cells: Vec::new(),
+                    tables: Vec::new(),
+                    first_rows: Default::default(),
                     outputs: vec![],
                 },
                 locale,

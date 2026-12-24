@@ -639,6 +639,193 @@ fn a_loop_item_is_a_value_and_the_rounds_are_counted_together() {
     assert_eq!(report.cells.len(), 1);
     assert_eq!(report.cells[0].runs, 3);
     assert_eq!(counted(&report, "f"), [(3, 0), (3, 3)]);
+    // The size is that of the last round.
+    assert_eq!(sizes(&report)[1..], [("f", "out", 1, 3, vec![4])]);
+}
+
+type Size<'r> = (&'r str, &'r str, usize, usize, Vec<usize>);
+
+fn sizes(report: &RunReport) -> Vec<Size<'_>> {
+    let tables = report.tables.iter();
+    tables
+        .map(|table| {
+            (
+                table.node.as_str(),
+                table.output.as_str(),
+                table.rows,
+                table.columns,
+                table.source_rows.clone(),
+            )
+        })
+        .collect()
+}
+
+/// A table can be replaced after it was read, and a later step can fail.
+#[test]
+fn the_sizes_of_the_tables_stay_when_the_run_fails() {
+    let csv = "word,amount,id\na,1,0\na,2,1\nb,3,2\n";
+    let rules = |table| [rule(table, "word", &text(false), "eq", &[typed("a")])];
+    let steps = |last: &str| {
+        vec![
+            typed_filter("f", "raw", ["all", "keep"], &rules("raw"), "kept"),
+            typed_filter("none", "kept", ["all", "remove"], &rules("kept"), "raw"),
+            group("g", "kept", &[&token(last)], "n", "out"),
+        ]
+    };
+    let kept = [("kept", "DataTable", "local")];
+    let report = run(&kept, HashMap::new(), csv, steps("word"));
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    let all = [
+        ("read", "raw", 3, 3, vec![]),
+        ("f", "kept", 2, 3, vec![3]),
+        ("none", "raw", 0, 3, vec![2]),
+        ("g", "out", 1, 2, vec![2]),
+    ];
+    assert_eq!(sizes(&report), all);
+
+    let report = run(&kept, HashMap::new(), csv, steps("nothing"));
+    assert_eq!(report.terminal, Terminal::Failed(Failure::MissingColumn));
+    assert!(report.outputs.is_empty());
+    assert_eq!(sizes(&report), all[..3]);
+    assert_eq!(
+        first(&report, "f", "kept"),
+        ["word|amount|id", "a|1|0", "a|2|1"]
+    );
+    assert_eq!(first(&report, "none", "raw"), ["word|amount|id"]);
+    assert!(report.first_rows.get(&id("g"), &id("out")).is_none());
+}
+
+fn first(report: &RunReport, node: &str, output: &str) -> Vec<String> {
+    let step = report.first_rows.get(&id(node), &id(output)).unwrap();
+    let line = |cells: &Vec<ShortText>| {
+        let cells: Vec<_> = cells.iter().map(|cell| cell.text.as_str()).collect();
+        cells.join("|")
+    };
+    let rows = step.rows.iter().map(line);
+    std::iter::once(line(&step.columns)).chain(rows).collect()
+}
+
+/// The second round fails in the middle: what the first round gave to that
+/// step and to the later one must not stand beside it.
+#[test]
+fn a_failed_round_shows_nothing_of_the_round_before() {
+    let split = step(
+        "split",
+        "text.split",
+        json!({"text":literal("Text", json!("a|")),"delimiter":literal("Text", json!("|"))}),
+        json!({"parts":"parts"}),
+    );
+    let same = |table| [rule(table, "id", &text(false), "ne", &[typed("9")])];
+    // An empty item is refused as the part to look for.
+    let part = [rule(
+        "one",
+        "word",
+        &text(false),
+        "contains",
+        &[json!({"kind":"variable","id":"item"})],
+    )];
+    let ways = ["all", "keep"];
+    let body = vec![
+        typed_filter("first", "raw", ways, &same("raw"), "one"),
+        typed_filter("fails", "one", ways, &part, "two"),
+        typed_filter("later", "two", ways, &same("two"), "out"),
+    ];
+    let report = run(
+        &[
+            ("parts", "List", "local"),
+            ("item", "Text", "local"),
+            ("one", "DataTable", "local"),
+            ("two", "DataTable", "local"),
+        ],
+        HashMap::new(),
+        "word,amount,id\na,1,0\nb,2,1\n",
+        vec![split, each("each", "parts", "item", body)],
+    );
+    assert_eq!(report.terminal, Terminal::Failed(Failure::EmptyPattern));
+    let completed = |node: &str| {
+        let done = |e: &&Event| e.node.as_str() == node && e.phase == Phase::Completed;
+        report.events.iter().filter(done).count()
+    };
+    assert_eq!(["first", "fails", "later"].map(completed), [2, 1, 1]);
+    let left = [
+        ("read", "raw", 2, 3, vec![]),
+        ("first", "one", 2, 3, vec![2]),
+    ];
+    assert_eq!(sizes(&report), left);
+    assert_eq!(first(&report, "first", "one").len(), 3);
+    for (node, output) in [("fails", "two"), ("later", "out")] {
+        assert!(report.first_rows.get(&id(node), &id(output)).is_none());
+    }
+}
+
+/// A stop between two rounds, of the outer and of the inner loop: the round that
+/// was completed stays, once, and so does the table from before the loops.
+#[test]
+fn a_run_stopped_between_two_rounds_keeps_the_last_one() {
+    let split = step(
+        "split",
+        "text.split",
+        json!({"text":literal("Text", json!("a|b")),"delimiter":literal("Text", json!("|"))}),
+        json!({"parts":"parts"}),
+    );
+    let ways = ["all", "keep"];
+    let same = |table| [rule(table, "id", &text(false), "ne", &[typed("9")])];
+    let inner = vec![typed_filter("inner", "one", ways, &same("one"), "two")];
+    let body = vec![
+        typed_filter("first", "raw", ways, &same("raw"), "one"),
+        each("again", "parts", "small", inner),
+        typed_filter("later", "one", ways, &same("one"), "out"),
+    ];
+    let wire = wire(
+        &[
+            ("raw", "DataTable", "local"),
+            ("out", "DataTable", "output"),
+            ("parts", "List", "local"),
+            ("item", "Text", "local"),
+            ("small", "Text", "local"),
+            ("one", "DataTable", "local"),
+            ("two", "DataTable", "local"),
+        ],
+        vec![
+            read("read", "a.csv", "raw"),
+            split,
+            each("each", "parts", "item", body),
+        ],
+    );
+    let all = [
+        ("read", "raw"),
+        ("first", "one"),
+        ("inner", "two"),
+        ("later", "out"),
+    ];
+    for (node, times, left) in [("later", 1, 4), ("inner", 1, 3), ("inner", 3, 3)] {
+        let stop = StopSignal::default();
+        let seen = RefCell::new(0);
+        let report = Run {
+            wire: &wire,
+            columns: &[],
+            files: &Memory("word,amount,id\na,1,0\n".to_owned()),
+            stop: &stop,
+            inputs: HashMap::new(),
+        }
+        .watched(&|update| {
+            if update.event.node.as_str() == node && update.event.phase == Phase::Completed {
+                *seen.borrow_mut() += 1;
+                if *seen.borrow() == times {
+                    stop.stop();
+                }
+            }
+        });
+        assert_eq!(report.terminal, Terminal::Stopped);
+        assert_eq!(*seen.borrow(), times);
+        let sizes = sizes(&report);
+        let steps: Vec<_> = sizes.iter().map(|size| (size.0, size.1)).collect();
+        assert_eq!(steps, all[..left], "{node} {times}");
+        for (index, (node, output)) in all.into_iter().enumerate() {
+            let rows = report.first_rows.get(&id(node), &id(output));
+            assert_eq!(rows.is_some(), index < left, "{node}");
+        }
+    }
 }
 
 /// Group writes whole numbers; only a number comparison reads that column.

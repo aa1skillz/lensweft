@@ -170,6 +170,10 @@ pub struct Run<'a> {
 
 impl Run<'_> {
     pub fn report(&self) -> RunReport {
+        self.watched(&|_| {})
+    }
+
+    pub fn watched(&self, deliver: &dyn Fn(StepUpdate)) -> RunReport {
         let key = run_key(self.wire);
         run_with(
             Request {
@@ -186,7 +190,7 @@ impl Run<'_> {
                 columns: self.columns,
                 files: self.files,
             },
-            &|_| {},
+            deliver,
         )
     }
 }

@@ -13,6 +13,7 @@ use lensweft_editor::workflow::{
     },
 };
 use lensweft_editor::{Date, Id, Scalar};
+use lensweft_wait::WaitError;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -249,12 +250,110 @@ impl<'v> Rule<'v> {
     }
 }
 
+/// Whether a comparison can read a column of this type.
+fn reads(compare: CellCompare, kind: Scalar) -> bool {
+    kind == Scalar::Text || matches!(compare, CellCompare::Number(_)) && kind == Scalar::Integer
+}
+
 /// The one column with this exact name, if this comparison can read it.
 fn position(table: &DataTable, name: &str, compare: CellCompare) -> Result<usize, Failure> {
-    let numbers = matches!(compare, CellCompare::Number(_));
-    super::position_of(table, name, |kind| {
-        kind == Scalar::Text || numbers && kind == Scalar::Integer
-    })
+    super::position_of(table, name, |kind| reads(compare, kind))
+}
+
+/// A column to sort by, how to read its cells and in which direction.
+type Key = (usize, Reader, SortDirection);
+
+/// The positions of the rows in their new order. Equal rows keep their order.
+fn ordered(
+    table: &DataTable,
+    keys: &[Key],
+    cells: &mut [KeyCells],
+    check: &dyn Fn() -> Result<(), Failure>,
+) -> Result<Vec<usize>, Failure> {
+    // One rank for each key of each row: at most one for each cell of the
+    // table.
+    let mut ranks = Vec::with_capacity(table.rows.len() * keys.len());
+    for row in &table.rows {
+        check()?;
+        for (&(at, reader, direction), count) in keys.iter().zip(cells.iter_mut()) {
+            let cell = &row.cells[at];
+            let rank = reader.rank(direction, cell);
+            count.add(cell, rank != u64::MAX);
+            ranks.push(rank);
+        }
+    }
+    let order = |&a: &usize, &b: &usize| {
+        let first = keys.len() * a;
+        let second = keys.len() * b;
+        keys.iter()
+            .enumerate()
+            .map(|(key, &(at, reader, direction))| {
+                let ranks = ranks[first + key].cmp(&ranks[second + key]);
+                ranks.then_with(|| {
+                    let cell = |row: usize| &table.rows[row].cells[at];
+                    reader.order(direction, cell(a), cell(b))
+                })
+            })
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
+    };
+    super::sort::merge_sort((0..table.rows.len()).collect(), check, order)
+}
+
+/// The rows of a finished table in the order of one column.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViewOrder {
+    /// Each position in `DataTable::rows` once. Equal rows keep their order.
+    pub rows: Vec<usize>,
+    /// Cells without any text.
+    pub empty: u64,
+    /// Other cells that are not such a number or date. For Number and Date
+    /// these and the empty ones come last in both directions.
+    pub unfit: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ViewOrderError {
+    /// There is no such column, or this comparison cannot read its type.
+    Column,
+    Stopped,
+}
+
+/// Order a finished table for the eye only: the table and the workflow stay as
+/// they are. The rules are those of Sort version 2 and nothing is guessed from
+/// the cells. `stopped` is asked at every row, regularly while the rows are
+/// sorted and once more at the end.
+/// This can take a while for a large table: call it in the background.
+pub fn view_order(
+    table: &DataTable,
+    column: usize,
+    compare: CellCompare,
+    direction: SortDirection,
+    stopped: &dyn Fn() -> bool,
+) -> Result<ViewOrder, ViewOrderError> {
+    let kind = table.kinds.get(column).ok_or(ViewOrderError::Column)?;
+    if !reads(compare, *kind) {
+        return Err(ViewOrderError::Column);
+    }
+    let reader = Reader::new(compare).map_err(|_| ViewOrderError::Column)?;
+    let mut cells = [KeyCells {
+        column: String::new(),
+        compare,
+        empty: 0,
+        unfit: 0,
+    }];
+    let check = || {
+        if stopped() {
+            Err(Failure::Wait(WaitError::Stopped))
+        } else {
+            Ok(())
+        }
+    };
+    // Only `check` can end the sort.
+    let rows = ordered(table, &[(column, reader, direction)], &mut cells, &check)
+        .map_err(|_| ViewOrderError::Stopped)?;
+    let [KeyCells { empty, unfit, .. }] = cells;
+    Ok(ViewOrder { rows, empty, unfit })
 }
 
 impl Typed {
@@ -306,34 +405,7 @@ impl Typed {
                     .zip(places)
                     .map(|(key, at)| Ok((at, Reader::new(key.compare)?, key.direction)))
                     .collect::<Result<Vec<_>, Failure>>()?;
-                // One rank for each key of each row: at most one for each
-                // cell of the table.
-                let mut ranks = Vec::with_capacity(table.rows.len() * keys.len());
-                for row in &table.rows {
-                    check()?;
-                    for (&(at, reader, direction), count) in keys.iter().zip(&mut cells) {
-                        let cell = &row.cells[at];
-                        let rank = reader.rank(direction, cell);
-                        count.add(cell, rank != u64::MAX);
-                        ranks.push(rank);
-                    }
-                }
-                let order = |&a: &usize, &b: &usize| {
-                    let first = keys.len() * a;
-                    let second = keys.len() * b;
-                    keys.iter()
-                        .enumerate()
-                        .map(|(key, &(at, reader, direction))| {
-                            let ranks = ranks[first + key].cmp(&ranks[second + key]);
-                            ranks.then_with(|| {
-                                let cell = |row: usize| &table.rows[row].cells[at];
-                                reader.order(direction, cell(a), cell(b))
-                            })
-                        })
-                        .find(|order| order.is_ne())
-                        .unwrap_or(Ordering::Equal)
-                };
-                let rows = super::sort::merge_sort((0..table.rows.len()).collect(), check, order)?;
+                let rows = ordered(table, &keys, &mut cells, check)?;
                 like(
                     table,
                     rows.into_iter()
@@ -483,5 +555,87 @@ mod tests {
     fn date_patterns_are_the_ones_of_parse_date() {
         use crate::portable_date::runtime_v1::parse_format::V1_DATE_PATTERNS;
         assert_eq!(DATE_PATTERNS, V1_DATE_PATTERNS);
+    }
+
+    fn table(kinds: &[Scalar], rows: &[&[&str]]) -> DataTable {
+        DataTable {
+            columns: vec!["Amount".to_owned(); kinds.len()],
+            kinds: kinds.to_vec(),
+            rows: rows
+                .iter()
+                .map(|cells| Row {
+                    line: 0,
+                    cells: cells.iter().map(|&cell| cell.to_owned()).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_view_follows_the_chosen_reading_and_leaves_the_table_alone() {
+        // Two columns of one name: a view asks by position.
+        let rows: &[&[&str]] = &[
+            &["x", "100"],
+            &["x", "n/a"],
+            &["x", "9"],
+            &["x", ""],
+            &["x", "9.0"],
+            &["x", "-1"],
+        ];
+        let table = table(&[Scalar::Text, Scalar::Text], rows);
+        let number = CellCompare::Number(NumberFormat::PLAIN);
+        let text = CellCompare::Text { ignore_case: false };
+        for (compare, direction, order, empty, unfit) in [
+            (number, SortDirection::Asc, [5, 2, 4, 0, 1, 3], 1, 1),
+            (number, SortDirection::Desc, [0, 2, 4, 5, 1, 3], 1, 1),
+            (text, SortDirection::Asc, [3, 5, 0, 2, 4, 1], 1, 0),
+        ] {
+            let view = view_order(&table, 1, compare, direction, &|| false).unwrap();
+            assert_eq!(view.rows, order, "{compare:?} {direction:?}");
+            assert_eq!((view.empty, view.unfit), (empty, unfit));
+        }
+        assert!(table
+            .rows
+            .iter()
+            .zip(rows)
+            .all(|(a, b)| a.cells.iter().eq(b.iter())));
+        // Equal cells keep their order in both directions.
+        let view = view_order(&table, 0, text, SortDirection::Desc, &|| false).unwrap();
+        assert_eq!(view.rows, [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_view_refuses_what_it_cannot_read_and_stops_at_every_check() {
+        let cells: Vec<String> = (0..3000).rev().map(|n| n.to_string()).collect();
+        let rows: Vec<[&str; 1]> = cells.iter().map(|cell| [cell.as_str()]).collect();
+        let rows: Vec<&[&str]> = rows.iter().map(|row| &row[..]).collect();
+        let table = table(&[Scalar::Integer], &rows);
+        let number = CellCompare::Number(NumberFormat::PLAIN);
+        let date = CellCompare::Date(DatePattern::new("yyyy-MM-dd").unwrap());
+        for (column, compare) in [
+            (1, number),
+            (0, date),
+            (0, CellCompare::Text { ignore_case: true }),
+        ] {
+            let view = view_order(&table, column, compare, SortDirection::Asc, &|| false);
+            assert_eq!(view, Err(ViewOrderError::Column));
+        }
+        let asked = std::cell::Cell::new(0);
+        let run = |stop_at: usize| {
+            asked.set(0);
+            view_order(&table, 0, number, SortDirection::Asc, &|| {
+                asked.set(asked.get() + 1);
+                asked.get() == stop_at
+            })
+        };
+        let view = run(0).unwrap();
+        assert!(view.rows.iter().copied().eq((0..3000).rev()));
+        let checks = asked.get();
+        // Each row, three short runs, two rounds of merging and the end.
+        assert_eq!(checks, 3000 + 3 + 2 + 1);
+        for stop_at in [1, 2999].into_iter().chain(3000..=checks) {
+            assert_eq!(run(stop_at), Err(ViewOrderError::Stopped));
+            assert_eq!(asked.get(), stop_at, "it ends at once");
+        }
     }
 }
