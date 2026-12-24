@@ -14,6 +14,10 @@ class Classifier(unittest.TestCase):
     def test_docs_allowlist_only_baseline(self):
         j, m, r, u = cls("docs/audits/x.md", "README.md", "docs/checkpoint.md")
         self.assertEqual((j, m, u), (BASE, "targeted", 0))
+    def test_only_the_two_descriptive_architecture_docs_are_exempt(self):
+        self.assertEqual(cls("docs/architecture/ARCHITECTURE.md", "docs/architecture/STUDIO_UI.md"),
+                         (BASE, "targeted", ["docs-allowlist"], 0))
+        self.assertEqual(cls("docs/architecture/ACTION_FACTORY.md")[:2], (ALL, "full"))
     def test_adr_and_contract_docs_are_full(self):
         for p in ("docs/decisions/0001-x.md", "docs/decisions/sub/a.md", "docs/audits/AUDIT-TEMPLATE.md", "qa/steward/EVIDENCE.md", "qa/steward/PERFORMANCE.md"):
             j, m, r, u = cls(p); self.assertEqual((j, m, u), (ALL, "full", 0), p); self.assertTrue(r and "docs-allowlist" not in r, p)

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_version": "7",
+  "policy_version": "8",
   "jobs": [
     "reference",
     "windows",
@@ -41,6 +41,8 @@
     "SECURITY.md",
     "docs/checkpoint.md",
     "docs/audits/*.md",
+    "docs/architecture/ARCHITECTURE.md",
+    "docs/architecture/STUDIO_UI.md",
     ".github/dependabot.yml"
   ],
   "rules": [
