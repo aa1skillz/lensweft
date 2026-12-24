@@ -268,7 +268,7 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let context = Some("Studio");
     let canvas_keys = Some(
-        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline && !TypedConditionSearch",
+        "Studio && !CommandPalette && !ActionPicker && !NodeMenu && !CanvasLayoutMenu && !CanvasZoomMenu && !FileMenu && !MessageEditor && !LibraryQuery && !LibraryRow && !LibraryFamily && !VariablesTab && !WorkflowOutline && !TypedConditionSearch",
     );
     // From a panel tab or collapse button these would edit a step out of context.
     // Navigation keys such as Alt+O keep working there.
@@ -501,7 +501,6 @@ pub struct Studio {
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
-    smart_layout_trigger: FocusHandle,
     smart_layout_preview: Option<smart_layout_preview::Preview>,
     camera_focus: FocusHandle,
     focus_trigger: FocusHandle,
@@ -571,6 +570,7 @@ enum Menu {
     Node,
     File,
     Layout,
+    Zoom,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -917,7 +917,6 @@ impl Studio {
             comfortable: false,
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
-            smart_layout_trigger: cx.focus_handle().tab_stop(true),
             smart_layout_preview: None,
             camera_focus: cx.focus_handle(),
             focus_trigger: cx.focus_handle().tab_stop(true),
@@ -1815,8 +1814,8 @@ impl Studio {
             .borrow()
             .get(&target.key())
             .map(|control| control.bounds.get().bottom_left())
-            .filter(|position| self.scroll.bounds().contains(position))
-            .unwrap_or_else(|| self.scroll.bounds().center())
+            .filter(|position| self.clear_view().contains(position))
+            .unwrap_or_else(|| self.clear_view().center())
     }
 
     fn choose_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2300,7 +2299,7 @@ impl Studio {
     }
 
     fn reveal(&self, target: Bounds<Pixels>, window: &mut Window) {
-        let viewport = self.scroll.bounds();
+        let viewport = self.clear_view();
         let padding = px(8.);
         let dx = (viewport.left() + padding - target.left()).max(px(0.))
             - (target.right() - viewport.right() + padding).max(px(0.));
@@ -3946,7 +3945,7 @@ impl Studio {
         z: f32,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
         let orientation = draft.editor().orientation();
 
         let flows = flowchart_node_output::Flows::new(
@@ -4305,6 +4304,7 @@ impl Studio {
                 return true;
             }
             Menu::Layout => &self.layout_trigger,
+            Menu::Zoom => self.zoom_trigger(cx),
             Menu::File => &self.file_trigger,
         };
         window.focus(trigger, cx);
@@ -4319,6 +4319,13 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let under = if draft.view == View::Flowchart {
+            shell.canvas_bar()
+        } else {
+            0.
+        };
+        self.navigation.under.set(under);
+        self.navigation.buttons.set(None);
         let mut zoom = None;
         let mut indexed_rows = None;
         self.steps_scroll_rows.borrow_mut().take();
@@ -4330,8 +4337,13 @@ impl Studio {
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
                 self.navigation.extent.set(graph.size);
                 zoom = Some(z);
+                // The canvas goes on behind the floating buttons, and its end
+                // scrolls clear of them.
+                let height = px(graph.size.1 * z + under);
                 Some(
                     self.flowchart(draft, graph, z, theme, cx)
+                        .min_h(height)
+                        .pb(px(under))
                         .into_any_element(),
                 )
             }
@@ -4384,7 +4396,7 @@ impl Studio {
             })
             .min_w_0()
             .min_h_0()
-            .h(px(scroll_height))
+            .h(px(scroll_height + under))
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
@@ -4423,12 +4435,13 @@ impl Studio {
                 .relative()
                 .flex_none()
                 .w(px(width))
-                .h(px(height))
+                .h(px(height + under))
                 .overflow_hidden()
                 .children(zoom.map(|zoom| {
                     flowchart_paint::grid(
                         self.scroll.clone(),
                         self.navigation.extent.get(),
+                        under,
                         zoom,
                         theme,
                     )
@@ -4441,8 +4454,8 @@ impl Studio {
         div()
             .relative()
             .flex()
-            // Keep the preexisting header → toolbar → graph focus order
-            // while laying out the toolbar visually after the graph.
+            // `canvas_layout` puts its buttons first in this group.
+            .tab_group()
             .flex_col_reverse()
             .flex_1()
             .min_w_0()
@@ -4453,20 +4466,6 @@ impl Studio {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
             .children(self.canvas_tools(draft, shell, theme, cx))
-            .when(draft.view == View::Flowchart, |designer| {
-                // Keep the floating controls anchored within their own chrome
-                // sibling, never in the scroll view that owns graph paint and hit tests.
-                designer.child(
-                    div()
-                        .id("designer-camera-strip")
-                        .debug_selector(|| "designer-camera-strip".into())
-                        .relative()
-                        .flex_none()
-                        .w_full()
-                        .h(px(shell.canvas_bar()))
-                        .child(self.canvas_layout(zoom, shell, theme, cx)),
-                )
-            })
             .when(self.overview_bottom_height(shell) > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
@@ -4482,7 +4481,7 @@ impl Studio {
                     .flex()
                     .flex_none()
                     .w_full()
-                    .h(px(scroll_height))
+                    .h(px(scroll_height + under))
                     .child(scroll)
                     .child(self.overview_side_column(theme, cx).unwrap_or_else(|| {
                         div()
@@ -4494,6 +4493,17 @@ impl Studio {
                     .into_any_element()
             } else {
                 scroll
+            })
+            .when(draft.view == View::Flowchart, |designer| {
+                designer.child(
+                    div()
+                        .id("designer-camera-strip")
+                        .debug_selector(|| "designer-camera-strip".into())
+                        .absolute()
+                        .bottom(px(self.overview_bottom_height(shell) + metrics::SPACE_8))
+                        .right(px(side_width + metrics::SPACE_8))
+                        .child(self.canvas_layout(zoom, shell, theme, cx)),
+                )
             })
             .children(self.empty_workflow_hint(draft, shell, theme, cx))
     }

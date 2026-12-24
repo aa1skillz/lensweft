@@ -6499,7 +6499,7 @@ mod tests {
         let (studio, cx) = cx.add_window_view(Studio::new);
         cx.simulate_resize(size(px(1320.), px(820.)));
         cx.run_until_parked();
-        let node = "designer-canvas-header";
+        let node = "designer-scroll";
         let behind = cx.debug_bounds(node).unwrap();
         let state = |s: &Studio| {
             let draft = s.document.editable().unwrap();

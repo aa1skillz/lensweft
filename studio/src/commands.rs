@@ -45,16 +45,16 @@ impl Menu {
                 ExecutionSettings,
                 Appearance,
             ],
-            // Preserve End and the incumbent whole-workflow Fit route.
             Self::Layout if editable => &[
                 Vertical,
                 Horizontal,
                 RevealSelected,
                 FocusSelected,
                 FocusCameraNavigation,
-                Fit,
+                LayoutPreview,
             ],
             Self::Layout => &[Vertical, Horizontal],
+            Self::Zoom => &[Fit, FitSelection, FitBlock, ActualSize],
         }
     }
 }
@@ -312,7 +312,7 @@ impl Studio {
         }
         cx.stop_active_drag(window);
         self.cancel_resize();
-        self.navigation.layout_reveal = if menu == Menu::Layout {
+        self.navigation.layout_reveal = if matches!(menu, Menu::Layout | Menu::Zoom) {
             self.fit_selection_paint(cx).map(std::rc::Rc::new)
         } else {
             None
@@ -323,7 +323,7 @@ impl Studio {
             Menu::Node => usize::from(
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
-            Menu::File => 0,
+            Menu::File | Menu::Zoom => 0,
             Menu::Layout => usize::from(
                 self.document
                     .editable()
@@ -376,13 +376,29 @@ impl Studio {
         }
         if matches!(
             cmd,
-            Cmd::RevealSelected | Cmd::FocusSelected | Cmd::FocusCameraNavigation
-        ) && self.navigation.layout_reveal.is_none()
+            Cmd::RevealSelected
+                | Cmd::FocusSelected
+                | Cmd::FocusCameraNavigation
+                | Cmd::FitSelection
+                | Cmd::FitBlock
+        ) {
+            let Some(paint) = &self.navigation.layout_reveal else {
+                return Some(self.locale.label(Msg::Source(
+                    "Select a step in Flowchart first.",
+                    "Hãy chọn một bước trong sơ đồ trước.",
+                )));
+            };
+            if cmd == Cmd::FitBlock && !self.fits_a_block(paint) {
+                return Some(self.locale.label(Msg::Source(
+                    "Select a step inside an If or a loop first.",
+                    "Hãy chọn một bước trong khối Nếu hoặc vòng lặp trước.",
+                )));
+            }
+        }
+        if cmd == Cmd::LayoutPreview
+            && let Some(reason) = self.layout_preview_reason()
         {
-            return Some(self.locale.label(Msg::Source(
-                "Select a step in Flowchart first.",
-                "Hãy chọn một bước trong sơ đồ trước.",
-            )));
+            return Some(reason);
         }
         if cmd == Cmd::Undo
             && !self
@@ -440,7 +456,11 @@ impl Studio {
         }
         if matches!(
             cmd,
-            Cmd::RevealSelected | Cmd::FocusSelected | Cmd::FocusCameraNavigation
+            Cmd::RevealSelected
+                | Cmd::FocusSelected
+                | Cmd::FocusCameraNavigation
+                | Cmd::FitSelection
+                | Cmd::FitBlock
         ) {
             let Some(reveal) = self.navigation.layout_reveal.clone() else {
                 return;
@@ -452,6 +472,8 @@ impl Studio {
             match cmd {
                 Cmd::FocusSelected => self.focus_camera_selection(&reveal, w, c),
                 Cmd::FocusCameraNavigation => self.focus_camera_navigation(&reveal, w, c),
+                Cmd::FitSelection => self.fit_selection(&reveal, w, c),
+                Cmd::FitBlock => self.fit_block(&reveal, w, c),
                 _ => self.reveal_camera_selection(&reveal, w, c),
             }
         } else {
@@ -471,6 +493,7 @@ impl Studio {
             Menu::Node => ("node-menu", "NodeMenu"),
             Menu::File => ("file-menu", "FileMenu"),
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
+            Menu::Zoom => ("canvas-zoom-menu", "CanvasZoomMenu"),
         };
         let entries = self.menu_entries(menu);
         let height = metrics::BUTTON.max(shell.line + 4.);
@@ -482,6 +505,7 @@ impl Studio {
                 Menu::Node => self.locale.label(Msg::EditAction),
                 Menu::File => self.locale.label(shell_bar::WORKFLOW_MENU),
                 Menu::Layout => self.locale.label(Msg::Layout),
+                Menu::Zoom => self.locale.label(super::camera::ZOOM),
             })
             .key_context(context)
             .w(px(shell.menu_width).min(shell.menu_max_size.width))
@@ -547,12 +571,18 @@ impl Studio {
                         (d.editor().orientation() == Orientation::Horizontal)
                             == (cmd == Cmd::Horizontal)
                     }),
+                    Cmd::Fit => menu == Menu::Zoom && self.camera == Camera::Fit,
+                    Cmd::ActualSize => self.shows_actual_size(),
                     _ => false,
                 };
                 let shortcut = cmd.shortcut();
                 let reveal = matches!(
                     cmd,
-                    Cmd::RevealSelected | Cmd::FocusSelected | Cmd::FocusCameraNavigation
+                    Cmd::RevealSelected
+                        | Cmd::FocusSelected
+                        | Cmd::FocusCameraNavigation
+                        | Cmd::FitSelection
+                        | Cmd::FitBlock
                 )
                 .then(|| self.navigation.layout_reveal.clone())
                 .flatten();
@@ -575,6 +605,9 @@ impl Studio {
                     ElementId::from(("menu-command", i))
                 };
                 let item = button_base(theme, item_id)
+                    .when(menu == Menu::Zoom || cmd == Cmd::LayoutPreview, |d| {
+                        d.debug_selector(move || cmd.id().into())
+                    })
                     .when(cmd == Cmd::FocusSelected, |d| {
                         d.debug_selector(|| "layout-focus-selected".into())
                     })
@@ -679,7 +712,7 @@ impl Studio {
         } else {
             // Keep each trigger's existing side, then clamp the popover to the
             // actual viewport instead of covering/clipping its last choices.
-            let (position, corner) = if menu == Menu::Layout {
+            let (position, corner) = if matches!(menu, Menu::Layout | Menu::Zoom) {
                 (
                     div().bottom(px(height + 6.)).right_0(),
                     gpui::Anchor::BottomRight,
@@ -697,7 +730,7 @@ impl Studio {
     }
 
     /// Quiet controls over the top right corner of the Canvas: where the
-    /// selected step is, a way along a long flow and the layout preview.
+    /// selected step is, and a way along a long flow.
     pub(super) fn canvas_tools(
         &self,
         draft: &Draft,
@@ -706,7 +739,6 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let width = shell.layout.canvas.w;
-        let flowchart = draft.view == View::Flowchart;
         let authored_scope = if width >= 900 {
             draft.selected.as_ref().and_then(|node| {
                 if draft.sequence_edge(node, false)?.scope.is_empty() {
@@ -718,7 +750,8 @@ impl Studio {
         } else {
             None
         };
-        if !flowchart && authored_scope.is_none() {
+        let continuation = self.compact_flow_continuation(shell, theme, cx);
+        if continuation.is_none() && authored_scope.is_none() {
             return None;
         }
         Some(
@@ -765,18 +798,7 @@ impl Studio {
                             }),
                     )
                 })
-                .when_some(
-                    self.compact_flow_continuation(shell, theme, cx),
-                    |header, control| header.child(control),
-                )
-                .when(flowchart, |header| {
-                    header.child(self.smart_layout_preview_trigger(
-                        false,
-                        shell.control(),
-                        theme,
-                        cx,
-                    ))
-                }),
+                .children(continuation),
         )
     }
 }
@@ -808,8 +830,9 @@ mod tests {
             assert!(d.is_dirty() && !d.editor().can_undo());
             assert_eq!(d.document().revision(), 0);
         });
-        cx.simulate_keystrokes("space end enter");
+        super::camera::choose_zoom(cx, "view.fit");
         assert!(studio.read_with(cx, |s, _| matches!(s.camera, Camera::Fit)));
+        cx.update(|w, c| w.focus(&studio.read(c).layout_trigger.clone(), c));
         cx.simulate_keystrokes("enter home enter");
         assert!(!studio.read_with(cx, |s, _| s.document.editable().unwrap().is_dirty()));
         cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));

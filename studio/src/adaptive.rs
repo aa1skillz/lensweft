@@ -545,7 +545,6 @@ pub(super) struct Shell {
     pub font: f32,
     pub line: f32,
     pub caption: f32,
-    pub canvas_controls: f32,
     /// The one place that Save, Saved and their like share.
     pub save_slot: f32,
     /// What the window buttons take at the right end of the bar.
@@ -689,10 +688,6 @@ impl Studio {
             bar_end,
             menu_width,
             menu_max_size: commands::placement::menu_size(w, h),
-            canvas_controls: 188.
-                + shape("200%", font).0
-                + shape(self.locale.label(Msg::Fit), font).0
-                + shape(self.locale.label(Msg::Layout), font).0,
         }
     }
 }

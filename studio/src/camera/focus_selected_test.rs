@@ -392,7 +392,7 @@ fn zoom_value_returns_keyboard_focus_to_exact_selected_card_after_real_paging(
                 serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             assert!(ax["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "Button"
-                    && node["aria"]["label"] == locale.label(Msg::ResetZoom)
+                    && node["aria"]["label"] == locale.label(super::ZOOM)
                     && node["aria"]["description"]
                         .as_str()
                         .is_some_and(|description| {
@@ -417,7 +417,9 @@ fn zoom_value_returns_keyboard_focus_to_exact_selected_card_after_real_paging(
 }
 
 #[gpui::test]
-fn zoom_handoff_ignores_held_or_unowned_input_and_keeps_plain_enter_reset(cx: &mut TestAppContext) {
+fn zoom_handoff_ignores_held_or_unowned_input_and_keeps_enter_for_the_menu(
+    cx: &mut TestAppContext,
+) {
     cx.update(|c| {
         crate::ui::init_studio_kit(c);
         bind_keys(c);
@@ -462,11 +464,7 @@ fn zoom_handoff_ignores_held_or_unowned_input_and_keeps_plain_enter_reset(cx: &m
 
     test.update(|w, c| w.focus(&reset, c));
     draw(test);
-    test.simulate_keystrokes("enter");
-    test.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
-    draw(test);
+    reset_from_zoom_menu(&studio, test);
     test.update(|w, c| {
         let s = studio.read(c);
         let d = s.document.editable().unwrap();
@@ -683,15 +681,24 @@ fn enter_camera_pan_for_whole_fit(
     });
 }
 
-fn choose_whole_workflow_fit(studio: &Entity<Studio>, test: &mut VisualTestContext) {
-    studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-    test.simulate_keystrokes("enter end");
-    draw(test);
+/// Enter on the percentage opens its menu, whose last choice is 100%.
+fn reset_from_zoom_menu(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     test.simulate_keystrokes("enter");
+    test.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    draw(test);
+    assert!(studio.read_with(test, |s, _| s.menu == Some(Menu::Zoom)));
+    test.simulate_keystrokes("end enter");
+    draw(test);
+}
+
+fn choose_whole_workflow_fit(studio: &Entity<Studio>, test: &mut VisualTestContext) {
+    super::choose_zoom(test, "view.fit");
     draw(test);
     test.update(|w, c| {
         let s = studio.read(c);
-        assert!(s.menu.is_none() && s.layout_trigger.is_focused(w));
+        assert!(s.menu.is_none() && s.navigation.zoom_reset.get().unwrap().is_focused(w));
         assert!(matches!(s.camera, Camera::Fit));
         assert_eq!(s.scroll.offset(), Point::default());
     });
@@ -758,7 +765,7 @@ fn whole_workflow_fit_can_return_to_the_exact_pre_fit_panned_view(cx: &mut TestA
             let d = s.document.editable().unwrap();
             assert!(s.camera_pose() == before);
             assert!(s.menu.is_none() && s.palette.is_none());
-            assert!(s.layout_trigger.is_focused(w));
+            assert!(s.navigation.zoom_reset.get().unwrap().is_focused(w));
             assert!(s.navigation.fit_return.borrow().is_none());
             assert_eq!(d.selected.as_ref().unwrap().as_str(), TARGET);
             assert_eq!(d.portable_test_wire().unwrap(), wire);
@@ -784,18 +791,13 @@ fn whole_workflow_fit_return_refuses_retired_pose_after_explicit_one_to_one(
         s.navigation.fit_return.borrow().clone().unwrap()
     });
 
-    // Re-enter via the real user route and physically activate the readout's
-    // existing plain Enter reset. A retired painted callback cannot restore.
+    // Re-enter via the real user route and take 100% from the menu. A retired painted callback cannot restore.
     test.simulate_keystrokes("ctrl-k");
     test.simulate_input("Focus camera navigation");
     draw(test);
     test.simulate_keystrokes("enter");
     draw(test);
-    test.simulate_keystrokes("enter");
-    test.simulate_event(gpui::KeyUpEvent {
-        keystroke: gpui::Keystroke::parse("enter").unwrap(),
-    });
-    draw(test);
+    reset_from_zoom_menu(&studio, test);
     assert!(test.debug_bounds("view.return-from-local-fit").is_none());
     let (pose, wire, history) = test.update(|w, c| {
         let s = studio.read(c);

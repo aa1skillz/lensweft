@@ -369,104 +369,54 @@ impl TextMeasure for NativeText<'_> {
 }
 
 impl Studio {
-    pub(super) fn smart_layout_preview_trigger(
-        &self,
-        show_label: bool,
-        height: f32,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let label = self
-            .locale
-            .label(Msg::Source("Preview layout", "Xem trước bố cục"));
-        let pin = DraftPin::current(self).map(Rc::new);
-        let key_pin = pin.clone();
-        let reason = self.document.editable().and_then(|d| {
-            d.document()
-                .body()
-                .is_empty()
-                .then(|| {
-                    self.locale.label(Msg::Source(
-                        "Add a step to preview layout.",
-                        "Thêm bước để xem trước bố cục.",
-                    ))
-                })
-                .or_else(|| {
-                    // Use the same count and recursion limit as the projection input.
-                    fn fits(nodes: &[Node], left: &mut usize) -> bool {
-                        nodes.iter().all(|node| {
-                            let Some(next) = left.checked_sub(1) else {
-                                return false;
-                            };
-                            *left = next;
-                            match node {
-                                Node::If {
-                                    then_body,
-                                    else_body,
-                                    ..
-                                }
-                                | Node::IfV2 {
-                                    then_body,
-                                    else_body,
-                                    ..
-                                } => fits(then_body, left) && fits(else_body, left),
-                                Node::Action { .. } => true,
-                                Node::ForEach { body, .. } => fits(body, left),
-                            }
-                        })
+    /// Why the workflow on screen has no layout preview.
+    pub(super) fn layout_preview_reason(&self) -> Option<&'static str> {
+        // Use the same count and recursion limit as the projection input.
+        fn fits(nodes: &[Node], left: &mut usize) -> bool {
+            nodes.iter().all(|node| {
+                let Some(next) = left.checked_sub(1) else {
+                    return false;
+                };
+                *left = next;
+                match node {
+                    Node::If {
+                        then_body,
+                        else_body,
+                        ..
                     }
-                    (!fits(d.document().body(), &mut { MAX_STEPS })).then(|| {
-                        self.locale.label(Msg::Source(
-                            "Layout preview shows up to 96 steps.",
-                            "Chỉ xem trước bố cục tối đa 96 bước.",
-                        ))
-                    })
-                })
-        });
-        if let Some(reason) = reason {
-            return div()
-                .id("unavailable-smart-layout-preview")
-                .debug_selector(|| "smart-layout-preview".into())
-                .role(Role::Label)
-                .h(px(height))
-                .px_2()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .text_color(rgb(theme.muted))
-                .aria_label(label)
-                .aria_description(reason)
-                .tooltip(commands::tip(theme, reason))
-                .child(Icon::PreviewLayout.glyph(theme.muted))
-                .when(show_label, |status| status.child(label));
+                    | Node::IfV2 {
+                        then_body,
+                        else_body,
+                        ..
+                    } => fits(then_body, left) && fits(else_body, left),
+                    Node::Action { .. } => true,
+                    Node::ForEach { body, .. } => fits(body, left),
+                }
+            })
         }
-        button(theme, "smart-layout-preview")
-            .debug_selector(|| "smart-layout-preview".into())
-            .key_context("ActivateChoice")
-            .track_focus(&self.smart_layout_trigger)
-            .h(px(height))
-            .px_2()
-            .flex_none()
-            .justify_center()
-            .gap_1()
-            .aria_label(label)
-            .tooltip(commands::tip(theme, label))
-            .child(Icon::PreviewLayout.glyph(theme.accent))
-            .when(show_label, |button| button.child(label))
-            .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
-                if studio.smart_layout_trigger.is_focused(window)
-                    && let Some(pin) = &key_pin
-                {
-                    studio.open_smart_layout_preview(pin, window, cx);
-                }
-            }))
-            .on_click(cx.listener(move |studio, _, window, cx| {
-                if let Some(pin) = &pin {
-                    studio.open_smart_layout_preview(pin, window, cx);
-                }
-            }))
+        let body = self.document.editable()?.document().body();
+        let reason = if body.is_empty() {
+            Msg::Source(
+                "Add a step to preview layout.",
+                "Thêm bước để xem trước bố cục.",
+            )
+        } else if !fits(body, &mut { MAX_STEPS }) {
+            Msg::Source(
+                "Layout preview shows up to 96 steps.",
+                "Chỉ xem trước bố cục tối đa 96 bước.",
+            )
+        } else {
+            return None;
+        };
+        Some(self.locale.label(reason))
+    }
+
+    pub(super) fn open_layout_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout_preview_reason().is_none()
+            && let Some(pin) = DraftPin::current(self)
+        {
+            self.open_smart_layout_preview(&pin, window, cx);
+        }
     }
 
     fn open_smart_layout_preview(
@@ -476,7 +426,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !window.is_window_active()
-            || !self.smart_layout_trigger.is_rendered(window)
+            || !self.layout_trigger.is_rendered(window)
             || self.blocked(cx)
             || self.reorder.is_some()
             || self.workbench.drag.is_some()
@@ -743,7 +693,7 @@ impl Studio {
                 .editable()
                 .is_some_and(|draft| draft.view == View::Flowchart)
         {
-            window.focus(&self.smart_layout_trigger, cx);
+            window.focus(&self.layout_trigger, cx);
         } else {
             window.focus(&self.focus, cx);
         }
@@ -885,7 +835,7 @@ impl Studio {
             cx.on_next_frame(window, move |studio, window, cx| {
                 if studio.smart_layout_preview.is_none()
                     && pin.matches(studio)
-                    && studio.smart_layout_trigger.is_focused(window)
+                    && studio.layout_trigger.is_focused(window)
                     && (studio.camera, studio.scroll.offset()) == pose
                     && studio.document.editable().is_some_and(|draft| {
                         draft.view == View::Flowchart && draft.selected.as_ref() == Some(&target)
@@ -1657,6 +1607,18 @@ impl Studio {
     }
 }
 
+/// Opens the Layout menu and says where its preview choice is.
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+pub(super) fn preview_row(test: &mut gpui::VisualTestContext) -> Point<Pixels> {
+    let trigger = test.debug_bounds("canvas-layout").expect("Layout button");
+    test.simulate_click(trigger.center(), Default::default());
+    test.run_until_parked();
+    test.update(|w, c| w.draw(c).clear(c));
+    test.debug_bounds("view.layout-preview")
+        .expect("the Layout menu holds the preview")
+        .center()
+}
+
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 mod tests {
     use super::*;
@@ -1699,10 +1661,7 @@ mod tests {
             before
         });
         draw(visual);
-        let trigger = visual
-            .debug_bounds("smart-layout-preview")
-            .unwrap()
-            .center();
+        let trigger = preview_row(visual);
         visual.simulate_click(trigger, Default::default());
         for _ in 0..4 {
             draw(visual);
@@ -1773,10 +1732,7 @@ mod tests {
                     s.camera,
                 )
             });
-            let trigger = visual
-                .debug_bounds("smart-layout-preview")
-                .unwrap()
-                .center();
+            let trigger = preview_row(visual);
             visual.simulate_click(trigger, Default::default());
             draw(visual);
             let selector = "smart-layout-preview-designer";
@@ -1891,10 +1847,7 @@ mod tests {
                 )
             });
             for handoff in [false, true] {
-                let trigger = visual
-                    .debug_bounds("smart-layout-preview")
-                    .unwrap()
-                    .center();
+                let trigger = preview_row(visual);
                 visual.simulate_click(trigger, Default::default());
                 draw(visual);
                 let branch = visual
@@ -1951,7 +1904,7 @@ mod tests {
                             draft.selected.as_ref().map(Id::as_str),
                             Some("has_attachment")
                         );
-                        assert!(s.smart_layout_trigger.is_focused(w));
+                        assert!(s.layout_trigger.is_focused(w));
                     }
                     assert_eq!(draft.portable_test_wire().unwrap(), before.0);
                     assert_eq!(draft.editor().history_state(), before.1);
@@ -2001,10 +1954,7 @@ mod tests {
                 )
             };
             let original = studio.read_with(visual, snapshot);
-            let trigger = visual
-                .debug_bounds("smart-layout-preview")
-                .unwrap()
-                .center();
+            let trigger = preview_row(visual);
             visual.simulate_click(trigger, Default::default());
             draw(visual);
             let else_route = "smart-layout-preview-follow-missing_attachment";
@@ -2053,7 +2003,7 @@ mod tests {
             draw(visual);
             studio.update_in(visual, |s, w, c| {
                 assert!(s.smart_layout_preview.is_none());
-                assert!(s.smart_layout_trigger.is_focused(w));
+                assert!(s.layout_trigger.is_focused(w));
                 let after = snapshot(s, c);
                 assert_eq!(after.0, original.0);
                 assert_eq!(after.1, original.1);
@@ -2119,7 +2069,9 @@ mod tests {
                 visual.simulate_click(center, Default::default());
                 draw(visual);
             };
-            click(visual, "smart-layout-preview");
+            let row = preview_row(visual);
+            visual.simulate_click(row, Default::default());
+            draw(visual);
             assert!(
                 visual
                     .debug_bounds("smart-layout-preview-connections")
@@ -2168,7 +2120,7 @@ mod tests {
             draw(visual);
             studio.update_in(visual, |s, w, c| {
                 assert!(s.smart_layout_preview.is_none());
-                assert!(s.smart_layout_trigger.is_focused(w));
+                assert!(s.layout_trigger.is_focused(w));
                 let after = snapshot(s, c);
                 assert_eq!(after.0, original.0);
                 assert_eq!(after.1, original.1);
@@ -2229,10 +2181,7 @@ mod tests {
                     s.scroll.offset(),
                 )
             });
-            let trigger = visual
-                .debug_bounds("smart-layout-preview")
-                .unwrap()
-                .center();
+            let trigger = preview_row(visual);
             visual.simulate_click(trigger, Default::default());
             draw(visual);
             let assert_inspected = |visual: &mut VisualTestContext, id: &str| {
@@ -2301,7 +2250,7 @@ mod tests {
             draw(visual);
             studio.update_in(visual, |s, w, _| {
                 assert!(s.smart_layout_preview.is_none());
-                assert!(s.smart_layout_trigger.is_focused(w));
+                assert!(s.layout_trigger.is_focused(w));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(draft.portable_test_wire().unwrap(), original.0);
                 assert_eq!(draft.editor().history_state(), original.1);
@@ -2335,10 +2284,7 @@ mod tests {
             c.notify();
         });
         draw(visual);
-        let trigger = visual
-            .debug_bounds("smart-layout-preview")
-            .unwrap()
-            .center();
+        let trigger = preview_row(visual);
         visual.simulate_click(trigger, Default::default());
         let assert_measured = |visual: &mut VisualTestContext| {
             // Materialize the rendered scroll bounds before the lease-checked
@@ -2425,10 +2371,7 @@ mod tests {
                 s.camera,
             )
         });
-        let trigger = visual
-            .debug_bounds("smart-layout-preview")
-            .unwrap()
-            .center();
+        let trigger = preview_row(visual);
         visual.simulate_click(trigger, Default::default());
         draw(visual);
         let heading = visual.debug_bounds("smart-layout-preview-heading").unwrap();
@@ -2495,7 +2438,7 @@ mod tests {
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.is_none());
-            assert!(s.smart_layout_trigger.is_focused(w));
+            assert!(s.layout_trigger.is_focused(w));
             let d = s.document.editable().unwrap();
             assert_eq!(d.portable_test_wire().unwrap(), before.0);
             assert_eq!(d.editor().history_state(), before.1);
@@ -2556,10 +2499,7 @@ mod tests {
                     draft.selected.clone(),
                 )
             });
-            let trigger = visual
-                .debug_bounds("smart-layout-preview")
-                .unwrap()
-                .center();
+            let trigger = preview_row(visual);
             visual.simulate_click(trigger, Default::default());
             draw(visual);
             let reveal = visual
@@ -2632,7 +2572,7 @@ mod tests {
             draw(visual);
             studio.update_in(visual, |s, w, _| {
                 assert!(s.smart_layout_preview.is_none());
-                assert!(s.smart_layout_trigger.is_focused(w));
+                assert!(s.layout_trigger.is_focused(w));
                 assert!(s.camera == camera::Camera::Manual(1.25));
                 assert_eq!(s.scroll.offset(), original.2);
                 let draft = s.document.editable().unwrap();
@@ -2680,20 +2620,18 @@ mod tests {
         });
         draw(visual);
         studio.update_in(visual, |s, w, c| {
-            assert!(s.smart_layout_trigger.is_rendered(w));
+            assert!(s.layout_trigger.is_rendered(w));
             w.focus(&s.steps_focus, c);
         });
         // The rest of the bar and the panel strip precede the trigger.
         for _ in 0..12 {
             visual.simulate_keystrokes("tab");
             draw(visual);
-            if studio.update_in(visual, |s, w, _| s.smart_layout_trigger.is_focused(w)) {
+            if studio.update_in(visual, |s, w, _| s.layout_trigger.is_focused(w)) {
                 break;
             }
         }
-        studio.update_in(visual, |s, w, _| {
-            assert!(s.smart_layout_trigger.is_focused(w))
-        });
+        studio.update_in(visual, |s, w, _| assert!(s.layout_trigger.is_focused(w)));
         let before = studio.read_with(visual, |s, _| {
             let draft = s.document.editable().unwrap();
             (
@@ -2702,7 +2640,8 @@ mod tests {
                 s.scroll.offset(),
             )
         });
-        visual.simulate_keystrokes("enter");
+        // Its menu holds the preview as the last choice.
+        visual.simulate_keystrokes("enter end enter");
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.as_ref().unwrap().focus.is_focused(w));
@@ -2731,7 +2670,7 @@ mod tests {
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.is_none());
-            assert!(s.smart_layout_trigger.is_focused(w));
+            assert!(s.layout_trigger.is_focused(w));
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.portable_test_wire().unwrap(), before.0);
             assert_eq!(draft.editor().history_state(), before.1);
@@ -2775,10 +2714,7 @@ mod tests {
                 s.scroll.offset(),
             )
         });
-        let trigger = visual
-            .debug_bounds("smart-layout-preview")
-            .unwrap()
-            .center();
+        let trigger = preview_row(visual);
         visual.simulate_click(trigger, Default::default());
         draw(visual);
         let reveal = visual
@@ -2822,7 +2758,7 @@ mod tests {
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.is_none());
-            assert!(s.smart_layout_trigger.is_focused(w));
+            assert!(s.layout_trigger.is_focused(w));
             assert_eq!(s.scroll.offset(), original.4);
             assert!(s.camera == camera::Camera::Manual(1.25));
             let draft = s.document.editable().unwrap();
@@ -2834,7 +2770,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn unavailable_smart_layout_preview_never_mounts_the_live_focus_stop(cx: &mut TestAppContext) {
+    fn an_unavailable_layout_preview_says_why_and_opens_nothing(cx: &mut TestAppContext) {
         cx.update(bind_keys);
         let mut wire: serde_json::Value =
             serde_json::from_str(include_str!("../samples/route-request.lwflow")).unwrap();
@@ -2856,20 +2792,19 @@ mod tests {
             c.notify();
         });
         draw(visual);
-        let disabled = visual
-            .debug_bounds("smart-layout-preview")
-            .unwrap()
-            .center();
+        let disabled = preview_row(visual);
         visual.simulate_click(disabled, Default::default());
-        for _ in 0..4 {
-            draw(visual);
-            studio.update_in(visual, |s, w, _| {
-                assert!(!s.smart_layout_trigger.is_rendered(w));
-                assert!(!s.smart_layout_trigger.is_focused(w));
-                assert!(s.smart_layout_preview.is_none());
-            });
-            visual.simulate_keystrokes("tab");
-        }
+        draw(visual);
+        visual.simulate_keystrokes("end enter");
+        draw(visual);
+        studio.update_in(visual, |s, _, _| {
+            assert!(s.smart_layout_preview.is_none());
+            assert_eq!(
+                s.reason(palette::Command::LayoutPreview),
+                Some("Add a step to preview layout.")
+            );
+            assert!(s.menu == Some(Menu::Layout));
+        });
         assert!(visual.debug_bounds("smart-layout-preview-view").is_none());
     }
 
@@ -2909,10 +2844,7 @@ mod tests {
         });
         draw(visual);
         let pose = studio.read_with(visual, |s, _| s.scroll.offset());
-        let trigger = visual
-            .debug_bounds("smart-layout-preview")
-            .unwrap()
-            .center();
+        let trigger = preview_row(visual);
         visual.simulate_click(trigger, Default::default());
 
         draw(visual);
@@ -2962,7 +2894,7 @@ mod tests {
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.is_none());
             assert_eq!(s.scroll.offset(), pose);
-            assert!(s.smart_layout_trigger.is_focused(w));
+            assert!(s.layout_trigger.is_focused(w));
             assert!(s.camera == camera::Camera::Manual(1.25));
             assert_eq!(
                 s.document
@@ -3037,8 +2969,8 @@ mod tests {
                     d.selected.clone(),
                 )
             });
-            let trigger = visual.debug_bounds("smart-layout-preview").unwrap();
-            visual.simulate_click(trigger.center(), Default::default());
+            let trigger = preview_row(visual);
+            visual.simulate_click(trigger, Default::default());
             draw(visual);
             assert!(visual.debug_bounds("smart-layout-preview-view").is_some());
             assert!(
@@ -3075,7 +3007,7 @@ mod tests {
             assert!(visual.debug_bounds("smart-layout-preview-view").is_none());
             assert!(visual.debug_bounds("designer-camera-strip").is_some());
             studio.update_in(visual, |s, w, _| {
-                assert!(s.smart_layout_trigger.is_focused(w));
+                assert!(s.layout_trigger.is_focused(w));
                 let d = s.document.editable().unwrap();
                 assert!(s.camera == camera::Camera::Manual(1.25));
                 assert_eq!(s.scroll.offset(), original.0);

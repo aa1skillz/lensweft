@@ -192,7 +192,7 @@ fn a_screen_without_the_bar_gets_its_own_row(app: &mut TestAppContext) {
     let (studio, cx) = open(app);
     show(cx, 1280., 720.);
     cx.update(|w, _| w.activate_window());
-    let eye = bounds(cx, "smart-layout-preview").center();
+    let eye = super::super::smart_layout_preview::preview_row(cx);
     cx.simulate_click(eye, Default::default());
     draw(cx);
     assert!(studio.read_with(cx, |s, _| s.smart_layout_preview.is_some()));
