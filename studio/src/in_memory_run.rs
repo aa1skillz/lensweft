@@ -410,6 +410,8 @@ struct Active {
     requested_stop: bool,
     disconnected: bool,
     report: Option<Arc<RunReport>>,
+    /// When the report came and Run took the place of Stop on the bar.
+    ended: Option<Instant>,
 }
 
 impl Active {
@@ -462,6 +464,8 @@ struct LiveReveal {
     focus: FocusHandle,
 }
 
+/// Longer than a double click and the reaction to a button that changed.
+const RUN_AFTER_STOP: Duration = Duration::from_millis(700);
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
 
 impl Studio {
@@ -580,12 +584,13 @@ impl Studio {
     }
 
     /// Run keeps its place on the bar through a visit. It starts what Run setup
-    /// shows, or runs the draft again once there is a report.
+    /// shows, or runs the draft again once there is a report. Without one it is
+    /// not known what the run did, so the person closes that visit first.
     pub(super) fn bar_run_ready(&self) -> bool {
         self.in_memory.as_ref().is_some_and(|panel| {
             panel.current(self)
                 && match &panel.active {
-                    Some(active) => active.report.is_some() || active.disconnected,
+                    Some(active) => active.report.is_some(),
                     None => panel.authored_check.is_none() && !panel.unsupported_inputs,
                 }
         })
@@ -595,6 +600,7 @@ impl Studio {
         if !w.is_window_active()
             || !self.runtime_run_trigger.is_rendered(w)
             || !self.bar_run_ready()
+            || self.stop_was_just_here(c)
         {
             return;
         }
@@ -604,6 +610,17 @@ impl Studio {
             self.close_in_memory(w, c);
             self.run_in_memory(None, w, c);
         }
+    }
+
+    /// Run and Stop share one place. A press meant for Stop, or the second half
+    /// of a double click on it, can come just after the run ended by itself.
+    fn stop_was_just_here(&self, c: &Context<Self>) -> bool {
+        self.in_memory
+            .as_ref()
+            .and_then(|panel| panel.active.as_ref()?.ended)
+            .is_some_and(|ended| {
+                c.background_executor().now().duration_since(ended) < RUN_AFTER_STOP
+            })
     }
 
     fn toolbar_can_expand_dock(&self) -> bool {
@@ -1413,6 +1430,7 @@ impl Studio {
             requested_stop: false,
             disconnected: false,
             report: None,
+            ended: None,
         });
         let stop = panel.stop.clone();
         #[cfg(test)]
@@ -1583,6 +1601,7 @@ impl Studio {
                 .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
             panel.controls.offer_values(&finished, c);
             active.report = Some(Arc::new(finished));
+            active.ended = Some(c.background_executor().now());
             w.focus(
                 if compact {
                     &panel.controls.back
@@ -4825,6 +4844,14 @@ mod tests {
             test.simulate_resize(size(px(640.), px(430.)));
             draw(test);
             let run = test.debug_bounds("runtime-v1-run").unwrap().center();
+            // Until now Stop was in this place: a late press starts nothing.
+            test.simulate_click(run, Modifiers::default());
+            test.simulate_click(run, Modifiers::default());
+            draw(test);
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
+            });
+            test.executor().advance_clock(RUN_AFTER_STOP);
             test.simulate_click(run, Modifiers::default());
             for _ in 0..12 {
                 test.executor().advance_clock(Duration::from_millis(20));
@@ -4837,6 +4864,26 @@ mod tests {
                 let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
                 assert_eq!(active.identity.run.get(), fresh.run.get() + 2);
                 assert!(active.report.is_some());
+            });
+            // A visit that lost its worker has no report: nobody knows what it
+            // did, so one press on the bar does not run the draft again.
+            test.executor().advance_clock(RUN_AFTER_STOP);
+            studio.update_in(test, |s, _, c| {
+                let panel = s.in_memory.as_mut().unwrap();
+                let active = panel.active.as_mut().unwrap();
+                (active.report, active.ended, active.summary) = (None, None, None);
+                active.disconnected = true;
+                c.notify();
+            });
+            draw(test);
+            let run = test.debug_bounds("runtime-v1-run").unwrap().center();
+            test.simulate_click(run, Modifiers::default());
+            draw(test);
+            studio.read_with(test, |s, _| {
+                assert!(!s.bar_run_ready());
+                assert_eq!(s.in_memory_generation, fresh.run.get() + 2);
+                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                assert!(active.disconnected);
             });
             test.simulate_resize(size(px(352.), px(320.)));
             draw(test);
