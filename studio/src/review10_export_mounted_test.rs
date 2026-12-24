@@ -30,7 +30,7 @@ impl Review10<'_> {
                 events: Vec::new(),
                 outputs: vec![(Id::new("table").unwrap(), Value::Table(table))],
             };
-            panel.controls.offer_outputs(&finished.outputs, c);
+            panel.controls.offer_values(&finished, c);
             active.report = Some(Arc::new(finished));
             c.notify();
         });

@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     num::NonZeroU64,
-    sync::{Arc, mpsc},
-    time::Duration,
+    sync::{Arc, Mutex, mpsc},
+    time::{Duration, Instant},
 };
 
 #[path = "run_summary.rs"]
@@ -24,6 +24,9 @@ mod tools;
 
 #[path = "run_files.rs"]
 mod files;
+
+#[path = "run_pause.rs"]
+mod pause;
 
 #[path = "in_memory_run_observer.rs"]
 mod observer;
@@ -144,12 +147,14 @@ pub(super) enum ExecutionStatus {
     FieldRepair,
     Checking,
     Running,
+    Waiting,
     AwaitingReport,
     Stopping,
     Disconnected,
     Succeeded,
     Withheld,
     Rejected,
+    BusinessException,
     Failed,
     Stopped,
     Cancelled,
@@ -164,6 +169,7 @@ impl ExecutionStatus {
             Self::FieldRepair => ("Can’t run yet", "Chưa thể chạy"),
             Self::Checking => ("Checking…", "Đang kiểm tra…"),
             Self::Running => ("Running", "Đang chạy"),
+            Self::Waiting => ("Waiting", "Đang chờ"),
             Self::AwaitingReport => ("Waiting for final report", "Đang chờ kết quả cuối"),
             Self::Stopping => ("Stopping…", "Đang dừng…"),
             Self::Disconnected => ("No final report received", "Chưa nhận kết quả cuối"),
@@ -173,6 +179,9 @@ impl ExecutionStatus {
                 "Đã nhận kết quả; không hiển thị giá trị",
             ),
             Self::Rejected => ("Run refused before step 1", "Bị từ chối trước bước 1"),
+            Self::BusinessException => {
+                ("Ended: business exception", "Kết thúc: ngoại lệ nghiệp vụ")
+            }
             Self::Failed => ("Run failed", "Chạy thất bại"),
             Self::Stopped => ("Run stopped", "Đã dừng"),
             Self::Cancelled => ("Run cancelled", "Đã hủy"),
@@ -188,8 +197,9 @@ impl ExecutionStatus {
             | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
+            | Self::BusinessException
             | Self::Withheld => theme.warning,
-            Self::Checking | Self::Running | Self::AwaitingReport => theme.accent,
+            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
             Self::Setup | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
@@ -201,10 +211,11 @@ impl ExecutionStatus {
             | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
+            | Self::BusinessException
             | Self::Withheld => Icon::Warning,
             Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
-            Self::Checking | Self::Running | Self::AwaitingReport => Icon::Clock,
+            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => Icon::Clock,
         }
     }
     /// What the outcome means for the user. Only facts Runtime V1 or Studio
@@ -215,6 +226,10 @@ impl ExecutionStatus {
             Self::Rejected => (
                 "This version cannot run the draft as it is. No step ran.",
                 "Phiên bản này chưa chạy được bản nháp hiện tại. Chưa bước nào chạy.",
+            ),
+            Self::BusinessException => (
+                "The workflow ended itself with this reason. There are no results.",
+                "Quy trình tự kết thúc với lý do này. Không có kết quả.",
             ),
             Self::Failed => (
                 "A step started and could not finish. There are no results.",
@@ -227,7 +242,7 @@ impl ExecutionStatus {
                 "Stop requested. A request is not yet a result.",
                 "Đã yêu cầu dừng. Yêu cầu chưa phải là kết quả.",
             ),
-            Self::Checking | Self::Running | Self::AwaitingReport => (
+            Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => (
                 "Editing waits until this run finishes or you stop it.",
                 "Hãy chờ lượt chạy xong hoặc dừng nó rồi mới sửa.",
             ),
@@ -249,6 +264,7 @@ impl ExecutionStatus {
             | Self::FieldRepair
             | Self::Stopping
             | Self::Disconnected
+            | Self::BusinessException
             | Self::Withheld => "!",
             Self::Stopped | Self::Cancelled => "■",
             _ => "●",
@@ -276,6 +292,9 @@ impl Panel {
                 runtime_v1::Terminal::Succeeded if active.requested_stop => Withheld,
                 runtime_v1::Terminal::Succeeded => Succeeded,
                 runtime_v1::Terminal::Rejected(_) => Rejected,
+                runtime_v1::Terminal::Failed(runtime_v1::Failure::BusinessException) => {
+                    BusinessException
+                }
                 runtime_v1::Terminal::Failed(_) => Failed,
                 runtime_v1::Terminal::Stopped => Stopped,
                 runtime_v1::Terminal::Cancelled => Cancelled,
@@ -285,6 +304,8 @@ impl Panel {
             Disconnected
         } else if active.requested_stop {
             Stopping
+        } else if active.waiting.is_some() {
+            Waiting
         } else if active
             .latest()
             .is_some_and(|u| matches!(u.event.phase, Phase::Started | Phase::Iteration { .. }))
@@ -378,6 +399,10 @@ struct Active {
     /// The bounded channel dropped at least one event before a received one.
     missed_events: bool,
     loops: loop_progress::Position,
+    /// Written by the worker, so a full inbox cannot lose a wait.
+    pause: pause::Pause,
+    /// The wait on screen and its whole seconds left.
+    waiting: Option<(Id, u64)>,
     sent_inputs: Vec<run_results::SentInput>,
     /// The setup asked for nothing, so Run again starts at once.
     direct: bool,
@@ -1174,7 +1199,8 @@ impl Studio {
     }
 
     /// Open, turn or close a page of this exact report. Reads nothing new:
-    /// the values were already published to this visit.
+    /// the values were already published to this visit. A stopped run has no
+    /// output left to open, only its log and its step trace.
     fn invoke_in_memory_page(
         &mut self,
         identity: RunIdentity,
@@ -1198,7 +1224,7 @@ impl Studio {
         let Some(report) = panel
             .active
             .as_ref()
-            .filter(|active| active.identity == identity && !active.requested_stop)
+            .filter(|active| active.identity == identity)
             .and_then(|active| active.report.as_ref())
         else {
             return;
@@ -1315,6 +1341,14 @@ impl Studio {
             );
         }
         let columns = self.run_columns();
+        let pause = pause::Pause::default();
+        let waits = pause.watch(
+            self.document
+                .editable()
+                .expect("matching draft pin")
+                .document()
+                .body(),
+        );
         panel.inputs.clear();
         panel.setup_scroll.set_offset(point(px(0.), px(0.)));
         self.in_memory_generation = next.get();
@@ -1332,6 +1366,8 @@ impl Studio {
             observed: VecDeque::new(),
             missed_events: false,
             loops: loop_progress::Position::default(),
+            pause,
+            waiting: None,
             sent_inputs,
             direct,
             summary: None,
@@ -1345,7 +1381,7 @@ impl Studio {
         #[cfg(test)]
         let observation_batch_limit = panel.observation_batch_limit.clone();
         #[cfg(test)]
-        let pause = panel.worker_pause.take();
+        let hold = panel.worker_pause.take();
         self.in_memory = Some(panel);
         w.focus(&stop, c);
         c.notify();
@@ -1358,9 +1394,9 @@ impl Studio {
         // A test may hold the worker between two events. It then needs a real
         // thread, because TestApp runs background tasks on the test's own.
         #[cfg(test)]
-        let threaded = pause.is_some();
+        let threaded = hold.is_some();
         let worker = move || {
-            let result = runtime_v1::run_with(
+            let result = runtime_v1::run_with_waits(
                 Request {
                     workflow: &wire,
                     workflow_id: &workflow,
@@ -1378,11 +1414,12 @@ impl Studio {
                 &|update| {
                     #[cfg(test)]
                     let ordinal = update.ordinal;
+                    waits.observe(&update.event);
                     // A full inbox drops the event. It never blocks the run.
                     let _ = events.try_send(update);
                     #[cfg(test)]
-                    if let Some(pause) = &pause {
-                        pause.pass(ordinal);
+                    if let Some(hold) = &hold {
+                        hold.pass(ordinal);
                     }
                 },
             );
@@ -1476,6 +1513,11 @@ impl Studio {
             active.observe(update);
             changed = true;
         }
+        let waiting = active.pause.left();
+        if active.waiting != waiting {
+            active.waiting = waiting;
+            changed = true;
+        }
         if let Some(mut finished) = completed
             && finished.workflow_id == active.workflow
             && finished.revision == active.revision
@@ -1491,17 +1533,16 @@ impl Studio {
                 &finished,
                 active.requested_stop,
             );
-            // A Stop request cannot be followed by newly presented values.
+            // A Stop request cannot be followed by newly presented results.
+            // The log says what the run did until then, so it stays.
             if active.requested_stop {
                 finished.outputs.clear();
-                finished.log = Default::default();
-                finished.business_reason = None;
             }
             active.summary = self
                 .document
                 .editable()
                 .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
-            panel.controls.offer_outputs(&finished.outputs, c);
+            panel.controls.offer_values(&finished, c);
             active.report = Some(Arc::new(finished));
             w.focus(
                 if compact {
@@ -1707,7 +1748,15 @@ impl Studio {
                     .items_center()
                     .gap_2()
                     .child(phase.icon().glyph(phase.tone(theme)))
-                    .child(div().min_w_0().truncate().child(status)),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(match panel.time_left(self) {
+                                Some(left) => format!("{status} · {left}"),
+                                None => status.to_owned(),
+                            }),
+                    ),
             )
             .when(can_expand, |line| {
                 line.child(
@@ -1965,6 +2014,8 @@ impl Studio {
                         .and_then(|active| active.report.as_ref())
                         .is_some_and(|report| !report.outputs.is_empty())
             });
+        // Not part of the live status: it would be read out every second.
+        let time_left = panel.time_left(self);
         let terminal = panel.report_ready();
         let meta = if let Some(active) = &panel.active {
             format!(
@@ -2170,15 +2221,20 @@ impl Studio {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(phase_label),
                             )
-                            .when_some(detail.filter(|_| !narrow_head), |text, detail| {
-                                text.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(metrics::CAPTION))
-                                        .text_color(rgb(theme.muted))
-                                        .child(detail),
-                                )
-                            }),
+                            .when_some(
+                                time_left
+                                    .or(detail.map(str::to_owned))
+                                    .filter(|_| !narrow_head),
+                                |text, detail| {
+                                    text.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(metrics::CAPTION))
+                                            .text_color(rgb(theme.muted))
+                                            .child(detail),
+                                    )
+                                },
+                            ),
                     );
                 let collapse_label = l.label(Msg::Source("Collapse Run dock", "Thu gọn vùng Chạy"));
                 let collapse = button(theme, (ElementId::from(&toggle), "run-dock-collapse"))
@@ -2581,6 +2637,7 @@ impl Studio {
                         StopProgress::Unrequested
                     },
                     outputs_visible: !active.requested_stop && panel.pin.matches(self),
+                    log_visible: panel.pin.matches(self),
                     sent_inputs: &active.sent_inputs,
                     inputs_visible: !active.requested_stop
                         && !active.disconnected
@@ -2898,15 +2955,20 @@ impl Studio {
                     .when_some(
                         active.filter(|_| !panel.observing).and_then(Active::latest),
                         |body, update| {
-                            let stable = update.event.node.as_str().to_owned();
+                            let waiting = active
+                                .and_then(|active| active.waiting.as_ref())
+                                .map(|(node, _)| node);
+                            let node = waiting.unwrap_or(&update.event.node);
+                            let stable = node.as_str().to_owned();
                             let phase = match update.event.phase {
+                                _ if waiting.is_some() => msg("Waiting", "Đang chờ"),
                                 Phase::Started => msg("Executing", "Đang chạy"),
                                 Phase::Completed => msg("Step completed", "Đã xong bước"),
                                 Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
                                 Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
                             };
                             let mut text = format!("{phase} · {stable}");
-                            if let Some(progress) = panel.loop_progress(self, &update.event.node) {
+                            if let Some(progress) = panel.loop_progress(self, node) {
                                 text.push_str(" · ");
                                 text.push_str(&progress);
                             }
@@ -2919,7 +2981,17 @@ impl Studio {
                                     .child(text),
                             )
                         },
-                    ),
+                    )
+                    .when_some(panel.time_left(self), |body, left| {
+                        body.child(
+                            div()
+                                .id("runtime-v1-time-left")
+                                .debug_selector(|| "runtime-v1-time-left".into())
+                                .role(Role::Label)
+                                .aria_label(left.clone())
+                                .child(left),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -3017,6 +3089,8 @@ mod tests {
     include!("review2_run_test.rs");
     include!("review3_run_test.rs");
     include!("review7_run_test.rs");
+    include!("review_l1_run_test.rs");
+    include!("log_and_wait_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("result_export_mounted_test.rs");
     include!("review10_export_mounted_test.rs");
