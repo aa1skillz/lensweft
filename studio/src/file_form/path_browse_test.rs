@@ -411,6 +411,14 @@ fn a_choice_becomes_exact_text_or_is_refused() {
     }
     let csv = Pick::Open(Some("csv"));
     assert!(unexpected_extension(csv, &[PathBuf::from("/A.CSV")], Locale::En).is_none());
-    assert!(unexpected_extension(csv, &[PathBuf::from("/a.txt")], Locale::En).is_some());
+    assert!(
+        unexpected_extension(
+            csv,
+            &[PathBuf::from("/a.txt"), PathBuf::from("/a.TSV")],
+            Locale::En
+        )
+        .is_none()
+    );
+    assert!(unexpected_extension(csv, &[PathBuf::from("/a.xlsx")], Locale::En).is_some());
     assert!(unexpected_extension(Pick::Folder, &[PathBuf::from("/a")], Locale::En).is_none());
 }

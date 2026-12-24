@@ -1,6 +1,6 @@
 //! The system file and folder dialogs beside a literal path editor. A choice
-//! is text for the staged row, exactly as if it had been typed: nothing is
-//! opened, created or remembered, and no Runtime file permission follows.
+//! stages the path. Read CSV also checks a bounded sample of an explicitly
+//! selected file. No Runtime file permission follows.
 use super::*;
 use gpui::PathPromptOptions;
 use lensweft_editor::workflow::FilePathList;
@@ -182,9 +182,13 @@ fn unexpected_extension(pick: Pick, chosen: &[PathBuf], locale: Locale) -> Optio
     chosen
         .iter()
         .any(|path| {
-            !path
-                .extension()
-                .is_some_and(|found| found.eq_ignore_ascii_case(expected))
+            !path.extension().is_some_and(|found| {
+                found.eq_ignore_ascii_case(expected)
+                    || (pick == Pick::Open(Some("csv"))
+                        && ["tsv", "txt"]
+                            .iter()
+                            .any(|extension| found.eq_ignore_ascii_case(extension)))
+            })
         })
         .then(|| {
             match locale {
@@ -240,7 +244,7 @@ impl Studio {
         )
     }
 
-    fn open_binding_form(&mut self) -> Option<&mut BindingForm> {
+    pub(super) fn open_binding_form(&mut self) -> Option<&mut BindingForm> {
         match &mut self.picker.as_mut()?.phase {
             Phase::Bindings(form) => Some(form),
             _ => None,
@@ -389,6 +393,7 @@ impl Studio {
                 if let Some(picker) = &mut self.picker {
                     picker.error = None;
                 }
+                self.start_csv_check(index, None, window, cx);
             }
         }
     }

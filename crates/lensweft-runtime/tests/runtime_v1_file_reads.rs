@@ -117,9 +117,25 @@ fn too_big(limit: usize) -> ReadError {
 #[test]
 fn read_text_returns_the_exact_text_or_a_named_refusal() {
     let folder = Folder::new();
-    let path = folder.file("Ghi chú.txt", "dòng 1\r\n\u{feff}dòng 2".as_bytes());
+    let original = "\u{feff}dòng 1\r\n\u{feff}dòng 2\0";
+    let path = folder.file("Ghi chú.txt", original.as_bytes());
     let report = accepted("file.read_text", &path);
-    assert!(matches!(value(&report), Value::Text(text) if text == "dòng 1\r\n\u{feff}dòng 2"));
+    assert!(matches!(value(&report), Value::Text(text) if text == original));
+    let path = folder.file("Unicode.txt", b"\xfe\xff\x00\x41\x00\x0d\x00\x0a");
+    let mut step = read_from(
+        "read",
+        "file.read_text",
+        literal("FilePath", json!(path)),
+        "out",
+    );
+    step["inputs"]["encoding"] = literal("Text", json!("utf-16"));
+    let wire = wire(&[("out", "Text", "output")], vec![step]);
+    let report = run(
+        &wire,
+        &accept(&wire, "file.read_text", &path),
+        &StopSignal::default(),
+    );
+    assert!(matches!(value(&report), Value::Text(text) if text == "A\r\n"));
     let path = folder.file("full.txt", &vec![b'x'; MAX_TEXT_FILE_BYTES]);
     assert!(matches!(value(&accepted("file.read_text", &path)),
         Value::Text(text) if text.len() == MAX_TEXT_FILE_BYTES));
@@ -128,7 +144,10 @@ fn read_text_returns_the_exact_text_or_a_named_refusal() {
             vec![b'x'; MAX_TEXT_FILE_BYTES + 1],
             too_big(MAX_TEXT_FILE_BYTES),
         ),
-        (b"private \xff".to_vec(), ReadError::InvalidUtf8),
+        (
+            b"private \xff".to_vec(),
+            ReadError::InvalidEncoding { byte: 8 },
+        ),
     ] {
         let path = folder.file("bad.txt", &bytes);
         failed(&accepted("file.read_text", &path), error, &path);

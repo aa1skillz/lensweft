@@ -488,6 +488,161 @@ mod run_files_journey {
     }
 
     #[gpui::test]
+    fn csv_browse_previews_applies_and_runs_utf16_and_tab_exports(app: &mut TestAppContext) {
+        let directory = folder();
+        let original = directory.path().join("previous.csv");
+        std::fs::write(&original, b"Name,Amount\nOld,1\n").unwrap();
+        for (locale, keyboard, text, delimiter, encoding) in [
+            (Locale::En, false, "Name;Amount\r\nHue;1,50\r\n", ";", "utf-16"),
+            (Locale::Vi, true, "Name\tAmount\r\nHue\t1,50\r\n", "\t", "utf-8"),
+        ] {
+            let chosen = directory.path().join(if keyboard { "tab-export.txt" } else { "unicode-export.csv" });
+            let bytes = if keyboard {
+                text.as_bytes().to_vec()
+            } else {
+                let mut bytes = vec![0xff, 0xfe];
+                for unit in text.encode_utf16() {
+                    bytes.extend(unit.to_le_bytes());
+                }
+                bytes
+            };
+            std::fs::write(&chosen, bytes).unwrap();
+            let wire = flow(json!([table("rows", "output")]), json!([read_step("read", literal(&original), "rows")]));
+            let (studio, cx) = mount(app, &wire, locale, keyboard);
+            let snapshot = |cx: &mut VisualTestContext| studio.read_with(cx, |s, _| {
+                let draft = s.document.editable().unwrap();
+                (draft.workflow_bytes(), draft.editor().undo_depth())
+            });
+            let before = snapshot(cx);
+            keys(cx, "alt-o home enter alt-3");
+            if cx.debug_bounds("properties-scroll").is_none() {
+                keys(cx, "ctrl-k");
+                cx.simulate_input("view.inspector");
+                keys(cx, "enter");
+            }
+            assert!(says(cx, "previous.csv"));
+            click(cx, "file-edit-0");
+            resize(cx, (640., 430.));
+            assert!(cx.debug_bounds("csv-file-path").is_some());
+            assert!(cx.debug_bounds("csv-check-preview").is_none());
+            if !keyboard {
+                keys(cx, "ctrl-a");
+                cx.simulate_input(chosen.to_str().unwrap());
+                settle(cx);
+                assert!(cx.debug_bounds("csv-check-state").is_none(), "typing does not inspect content");
+                click(cx, "csv-check-file");
+                wait_for(cx, "csv-check-preview");
+                assert_eq!(snapshot(cx), before, "Check file is staged only");
+            }
+            if keyboard {
+                keys(cx, "tab enter");
+            } else {
+                click(cx, "path-browse-0");
+            }
+            assert!(cx.did_prompt_for_paths(), "Browse owns the native file chooser");
+            cx.simulate_path_prompt_response(|options| {
+                assert!(options.files && !options.directories && !options.multiple);
+                Some(vec![chosen.clone()])
+            });
+            wait_for(cx, "csv-check-preview");
+            assert!(says(cx, "Amount") && says(cx, "1,50"), "the sample shows split cells");
+            assert!(says(cx, if keyboard { "Tab" } else { "Semicolon" }));
+            assert_eq!(snapshot(cx), before);
+            if keyboard {
+                keys(cx, "enter");
+            } else {
+                click(cx, "commit-insert");
+            }
+            let (applied, depth) = snapshot(cx);
+            assert_eq!(depth, before.1 + 1, "path and suggestions are one edit");
+            let saved: Wire = serde_json::from_slice(&applied).unwrap();
+            let inputs = &saved["body"][0]["inputs"];
+            assert_eq!(inputs["path"], literal(&chosen));
+            assert_eq!(inputs["delimiter"], typed("Text", delimiter));
+            if encoding == "utf-16" {
+                assert_eq!(inputs["encoding"], typed("Text", encoding));
+            } else {
+                assert!(inputs.get("encoding").is_none(), "the implicit UTF-8 default is preserved");
+            }
+            assert!(!String::from_utf8_lossy(&applied).contains("1,50"));
+
+            setup(cx);
+            if keyboard {
+                keys(cx, "enter");
+            } else {
+                click(cx, "run-file-confirm-0");
+            }
+            let ready = locale.label(Msg::Source("Ready:", "Sẵn sàng:"));
+            assert!(says(cx, ready), "the run independently confirms the checked file");
+            if keyboard {
+                keys(cx, "enter");
+            } else {
+                click(cx, "runtime-v1-submit");
+            }
+            assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
+            studio.read_with(cx, |s, _| {
+                let report = s.in_memory.as_ref().unwrap().active.as_ref().unwrap().report.as_ref().unwrap();
+                let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
+                assert_eq!(table.rows()[0].cells(), ["Hue", "1,50"]);
+            });
+            keys(cx, "escape ctrl-z");
+            let (undone, depth) = snapshot(cx);
+            let undone: Wire = serde_json::from_slice(&undone).unwrap();
+            assert_eq!(undone["body"], wire["body"]);
+            assert_eq!(depth, before.1);
+
+            let old: Wire = serde_json::from_slice(&before.0).unwrap();
+            let (reopened, cx) = mount(app, &old, locale, keyboard);
+            setup(cx);
+            keys(cx, "enter");
+            assert!(says(cx, ready), "the reopened workflow confirms the original file");
+            keys(cx, "enter");
+            assert_eq!(terminal(&reopened, cx), runtime_v1::Terminal::Succeeded);
+            reopened.read_with(cx, |s, _| {
+                let report = s.in_memory.as_ref().unwrap().active.as_ref().unwrap().report.as_ref().unwrap();
+                let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
+                assert_eq!(table.rows()[0].cells(), ["Old", "1"]);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_check_keeps_the_delimiter_of_the_step_and_adds_a_missing_encoding(app: &mut TestAppContext) {
+        let directory = folder();
+        let old = directory.path().join("previous.csv");
+        std::fs::write(&old, b"Name|Amount\nOld|1\n").unwrap();
+        let chosen = directory.path().join("unicode-export.csv");
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in "Name;Amount\r\nHue;1,50\r\n".encode_utf16() {
+            bytes.extend(unit.to_le_bytes());
+        }
+        std::fs::write(&chosen, bytes).unwrap();
+        for saved in [typed("Text", "|"), typed("Text", ",")] {
+            let mut step = read_step("read", literal(&old), "rows");
+            step["inputs"]["delimiter"] = saved.clone();
+            let wire = flow(json!([table("rows", "output")]), json!([step]));
+            let (studio, cx) = mount(app, &wire, Locale::En, false);
+            keys(cx, "alt-o home enter alt-3");
+            if cx.debug_bounds("properties-scroll").is_none() {
+                keys(cx, "ctrl-k");
+                cx.simulate_input("view.inspector");
+                keys(cx, "enter");
+            }
+            click(cx, "file-edit-0");
+            click(cx, "path-browse-0");
+            cx.simulate_path_prompt_response(|_| Some(vec![chosen.clone()]));
+            wait_for(cx, "csv-check-preview");
+            click(cx, "commit-insert");
+            let applied = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            let applied: Wire = serde_json::from_slice(&applied).unwrap();
+            let inputs = &applied["body"][0]["inputs"];
+            assert_eq!(inputs["path"], literal(&chosen));
+            assert_eq!(inputs["delimiter"], saved);
+            assert_eq!(inputs["encoding"], typed("Text", "utf-16"));
+        }
+    }
+
+    #[gpui::test]
     fn each_file_of_a_chosen_folder_is_read_and_a_failure_names_its_item(
         app: &mut TestAppContext,
     ) {
@@ -545,7 +700,7 @@ mod run_files_journey {
                     assert_eq!(
                         ended,
                         runtime_v1::Terminal::Failed(runtime_v1::Failure::File(
-                            lensweft_runtime::ReadError::InvalidUtf8
+                            lensweft_runtime::ReadError::InvalidEncoding { byte: 7 }
                         ))
                     );
                     assert!(says(

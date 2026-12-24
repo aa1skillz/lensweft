@@ -60,6 +60,25 @@ A preoccupied slot is never replaced. The shared 30 s cap can only shorten
 the original deadline. Individual OS calls and decoder work are cooperative,
 not preemptible. Worker supervision and durable checkpointing remain external.
 
+### Runtime V1 CSV and text file formats
+
+Runtime V1 accepts comma, semicolon, tab and pipe for `csv.read@1`. Both
+`csv.read@1` and `file.read_text@1` accept the literal encoding IDs `utf-8`,
+`utf-16`, `windows-1252` and `windows-1258`. Omission selects comma and
+UTF-8. UTF-8 accepts an optional byte-order mark. UTF-16 requires a little-
+or big-endian mark. Decoding identifies malformed bytes by position, polls
+the run budget and bounds decoded UTF-8 to the reader's file size limit.
+CSV rejects NUL in the encodings other than UTF-8 and keeps cells as Text. Read Text preserves the existing
+UTF-8 result, including a leading mark and embedded NUL.
+
+Studio can inspect the first 32 KiB after Browse or explicit Check file.
+The preview uses the same verified file selection, stamp and bounded reads
+as a run. Its format suggestions and clipped sample stay in the open form.
+Apply can save the settings in one edit. Running still requires a separate
+file grant. A delimiter that the step names is used as it is. Without one, a
+comma that makes a single column of a file that another delimiter splits is
+refused, and the refusal names that delimiter.
+
 ### CSV preview host interface
 
 `csv::host::prepare` consumes one `ReadRequest` and requires a separate
