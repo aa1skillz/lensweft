@@ -111,6 +111,19 @@ fn plain_value(compare: CellCompare, text: String) -> String {
     }
 }
 
+/// A saved value as the user would type it here, so that it is read back as the
+/// same one: 1.234 beside a column that writes 1,234 for it.
+fn shown_value(compare: CellCompare, value: RuleValue) -> RuleValue {
+    match (compare, value) {
+        (CellCompare::Number(format), RuleValue::Literal(plain))
+            if format.decimal() == Separator::Comma =>
+        {
+            RuleValue::Literal(plain.replace('.', ","))
+        }
+        (_, value) => value,
+    }
+}
+
 /// What can be asked of cells that are read like this. A text has an order as
 /// well, but nobody looks for it here; a saved step that uses it still shows it.
 pub(super) fn operators(compare: CellCompare, now: RuleOperator) -> Vec<RuleOperator> {
@@ -168,15 +181,26 @@ pub(in crate::studio) fn operator_words(
 pub(super) struct Column {
     pub(super) reference: ColumnRef,
     pub(super) caption: String,
+    /// The caption, and the place of the column when another one has it too.
+    pub(super) label: String,
     pub(super) kind: Scalar,
 }
 
 impl Column {
     pub(super) fn all(choices: &[TextColumnChoice<'_>]) -> Vec<Self> {
-        let all = choices.iter().map(|column| Self {
-            reference: column.reference().clone(),
-            caption: column.caption().to_owned(),
-            kind: column.kind(),
+        let all = choices.iter().enumerate().map(|(at, column)| {
+            let caption = column.caption();
+            let same = choices.iter().filter(|other| other.caption() == caption);
+            Self {
+                reference: column.reference().clone(),
+                caption: caption.to_owned(),
+                label: if same.count() > 1 {
+                    format!("{} · {caption}", at + 1)
+                } else {
+                    caption.to_owned()
+                },
+                kind: column.kind(),
+            }
         });
         all.collect()
     }
@@ -233,12 +257,17 @@ impl ValueField {
     }
 
     /// The name for a new table, or one of the tables that are there.
-    pub(super) fn result(table: Option<Id>, name: &str, cx: &mut Context<Studio>) -> Self {
+    pub(super) fn result(
+        table: Option<Id>,
+        name: &str,
+        label: &'static str,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let field = match table {
             Some(id) => Some(RuleValue::Variable(id)),
             None => Some(RuleValue::Literal(name.to_owned())),
         };
-        Self::new(field, "", "", cx)
+        Self::new(field, "", label, cx)
     }
 
     pub(super) fn stops(&self, cx: &App) -> impl Iterator<Item = FocusHandle> + use<> {
@@ -272,8 +301,8 @@ pub(super) struct RuleRow {
     pub(super) compare: CellCompare,
     pub(super) operator: RuleOperator,
     pub(super) values: Vec<ValueField>,
-    /// The column, the reading, the operator and Remove.
-    pub(super) focus: [FocusHandle; 4],
+    /// The column, the reading, the operator, Remove and Add a value.
+    pub(super) focus: [FocusHandle; 5],
 }
 
 impl RuleRow {
@@ -301,7 +330,9 @@ impl RuleRow {
         row.column = Some(rule.column);
         row.compare = rule.compare;
         row.operator = rule.operator;
-        row.fit_values(rule.values, locale, cx);
+        let values = rule.values.into_iter();
+        let values = values.map(|value| shown_value(rule.compare, value));
+        row.fit_values(values.collect(), locale, cx);
         row
     }
 
@@ -321,6 +352,7 @@ impl RuleRow {
     fn hint(&self, locale: Locale) -> &'static str {
         match self.compare {
             CellCompare::Text { .. } => locale.label(Msg::Source("Text", "Văn bản")),
+            CellCompare::Number(format) if format.decimal() == Separator::Comma => "1234,5",
             CellCompare::Number(_) => "1234.5",
             CellCompare::Date(_) => "2026-12-31",
         }
@@ -349,6 +381,15 @@ impl RuleRow {
         let same = self.compare.variable_type() == compare.variable_type();
         let mut values = self.typed_values(cx);
         values.retain(|value| same || matches!(value, RuleValue::Literal(_)));
+        if same {
+            // The same value, with the signs of the new reading.
+            for value in &mut values {
+                if let RuleValue::Literal(text) = value {
+                    let plain = plain_value(self.compare, std::mem::take(text));
+                    *value = shown_value(compare, RuleValue::Literal(plain));
+                }
+            }
+        }
         self.compare = compare;
         if !operators(compare, self.operator).contains(&self.operator) {
             self.operator = RuleOperator::Is;
@@ -393,9 +434,25 @@ impl RuleRow {
             values: self
                 .values
                 .iter()
+                // An empty line of a list is no value.
+                .filter(|value| self.operator != RuleOperator::OneOf || !value.is_untouched(cx))
                 .map(|value| self.typed(value, cx))
                 .collect(),
         })
+    }
+
+    /// The first value that is missing or no such number or day.
+    pub(super) fn wrong_value(&self, cx: &App) -> Option<FocusHandle> {
+        let wrong = |value: &&ValueField| match self.typed(value, cx) {
+            RuleValue::Variable(_) => false,
+            RuleValue::Literal(text) => match self.compare {
+                CellCompare::Text { .. } => text.is_empty(),
+                CellCompare::Number(_) => ExactNumber::parse(NumberFormat::PLAIN, &text).is_none(),
+                CellCompare::Date(_) => lensweft_editor::Date::from_wire(&text).is_none(),
+            },
+        };
+        let found = self.values.iter().find(wrong).or(self.values.first());
+        found?.stops(cx).next()
     }
 
     fn typed(&self, value: &ValueField, cx: &App) -> RuleValue {
@@ -408,10 +465,11 @@ impl RuleRow {
     /// Everything of this rule that takes the keyboard, in the order it shows.
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let values = self.values.iter().flat_map(|value| value.stops(cx));
-        let [column, reading, operator, remove] = self.focus.clone();
+        let [column, reading, operator, remove, add] = self.focus.clone();
         [column, reading, remove, operator]
             .into_iter()
             .chain(values)
+            .chain(self.takes_more_values().then_some(add))
             .collect()
     }
 }
@@ -419,6 +477,26 @@ impl RuleRow {
 #[cfg(test)]
 mod typed_tests {
     use super::*;
+
+    #[test]
+    fn a_saved_value_is_shown_so_that_it_reads_back_as_the_same() {
+        let (dot, comma) = (Separator::Dot, Separator::Comma);
+        for (decimal, group) in [
+            (dot, None),
+            (dot, Some(comma)),
+            (comma, None),
+            (comma, Some(dot)),
+        ] {
+            let compare = CellCompare::Number(NumberFormat::new(decimal, group).unwrap());
+            for plain in ["1.234", "-1.234", "1234", "1234.5", "0.125", "1000000"] {
+                let shown = shown_value(compare, RuleValue::Literal(plain.into()));
+                let RuleValue::Literal(shown) = shown else {
+                    panic!("still typed")
+                };
+                assert_eq!(plain_value(compare, shown), plain, "{compare:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_value_can_be_typed_as_the_column_writes_it() {

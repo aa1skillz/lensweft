@@ -100,12 +100,10 @@ impl Filter {
     /// The column first; with a column it is the value that is wrong.
     pub(super) fn wrong_part(&self, at: usize, cx: &App) -> Option<FocusHandle> {
         let rule = self.rules.get(at)?;
-        let stops = rule.stops(cx);
-        let stop = match (&rule.column, &rule.missing) {
-            (Some(_), None) => stops.get(4).or(stops.first()),
-            _ => stops.first(),
-        };
-        stop.cloned()
+        match (&rule.column, &rule.missing) {
+            (Some(_), None) => rule.wrong_value(cx).or(Some(rule.focus[2].clone())),
+            _ => Some(rule.focus[0].clone()),
+        }
     }
 
     fn rule_mut(&mut self, key: usize) -> Option<&mut RuleRow> {
@@ -179,13 +177,32 @@ impl Filter {
         Some(TypedTableConfig::Filter(turned))
     }
 
-    /// The name of the column of each rule and how its cells are read.
+    /// The name of the column of each rule and how its cells are read, once for
+    /// each, where a cell can fail to be read: a text is always one, and whether
+    /// a cell is empty can be said of every cell.
     pub(super) fn readings(&self) -> Vec<(String, CellCompare)> {
-        let read = self.rules.iter().filter_map(|rule| {
-            let at = Column::find(&self.table.columns, rule.column.as_ref())?;
-            Some((self.table.columns[at].caption.clone(), rule.compare))
-        });
-        read.collect()
+        let mut read = Vec::new();
+        for rule in &self.rules {
+            let asks = !matches!(
+                rule.operator,
+                RuleOperator::IsEmpty | RuleOperator::IsNotEmpty
+            );
+            let is_text = matches!(rule.compare, CellCompare::Text { .. });
+            let Some(at) = Column::find(&self.table.columns, rule.column.as_ref()) else {
+                continue;
+            };
+            let one = (self.table.columns[at].caption.clone(), rule.compare);
+            if asks && !is_text && !read.contains(&one) {
+                read.push(one);
+            }
+        }
+        read
+    }
+
+    /// The variables that the values of the rules come from.
+    pub(super) fn variables(&self) -> impl Iterator<Item = &Id> {
+        let values = self.rules.iter().flat_map(|rule| &rule.values);
+        values.filter_map(|value| value.variable.as_ref())
     }
 }
 
@@ -344,7 +361,7 @@ impl Studio {
             .table
             .columns
             .iter()
-            .map(|column| (column.reference.clone(), column.caption.clone()))
+            .map(|column| (column.reference.clone(), column.label.clone()))
             .collect();
         for (mut rule, column) in rules.into_iter().zip(columns) {
             let found = offered.iter().any(|(live, _)| live.same_column(&column));
@@ -411,8 +428,12 @@ impl Studio {
                 }
             }
         };
-        let source =
-            self.source_block(say("Rows from", "Hàng lấy từ"), &filter.table.source, parts);
+        let source = self.source_block(
+            form,
+            say("Rows from", "Hàng lấy từ"),
+            &filter.table.source,
+            parts,
+        );
         let head = self.two_choices(
             say("Rules", "Quy tắc"),
             [
@@ -519,7 +540,7 @@ impl Studio {
             chosen.any(|chosen| offered.reference.same_column(chosen))
         });
         let column_words = match (column, &rule.missing) {
-            (Some(at), _) => filter.table.columns[at].caption.clone().into(),
+            (Some(at), _) => filter.table.columns[at].label.clone().into(),
             (None, Some(missing)) => missing.clone().into(),
             (None, None) => SharedString::from(locale.label(CHOOSE_COLUMN)),
         };
@@ -533,7 +554,7 @@ impl Studio {
                 .table
                 .columns
                 .iter()
-                .map(|c| c.caption.clone().into())
+                .map(|c| c.label.clone().into())
                 .collect(),
         };
         let choose_column: Pick = Rc::new(move |form, at, _, cx| {
@@ -594,7 +615,13 @@ impl Studio {
             }
         });
 
-        let [column_focus, reading_focus, operator_focus, remove_focus] = &rule.focus;
+        let [
+            column_focus,
+            reading_focus,
+            operator_focus,
+            remove_focus,
+            more_focus,
+        ] = &rule.focus;
         let list = |choices, focus, pick| self.choice(form, choices, focus, parts, pick, cx);
         let remove = format!("{} {name}", say("Remove", "Bỏ"));
         let mut values = rule
@@ -689,6 +716,7 @@ impl Studio {
                         Parts::new(theme, Density::Compact)
                             .button(id("add-value"), Button::Quiet, words, Some(Icon::Plus))
                             .debug_selector(move || format!("rule-{key}-add-value"))
+                            .track_focus(more_focus)
                             .on_click(cx.listener(move |studio, _, window, cx| {
                                 studio.change_table_form(window, cx, |form, window, cx| {
                                     let locale = form.offer.locale;

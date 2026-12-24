@@ -116,6 +116,19 @@ impl Studio {
     /// A narrow bar drops commands. Keys must keep working when the focused one
     /// goes away, so focus moves to the workspace.
     pub(super) fn keep_keys_alive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // What had the keyboard went away, such as the button of a file that is
+        // chosen now. The form goes on with its first control.
+        if let Some(picker) = &self.picker
+            && let Some(form) = &picker.table_form
+        {
+            let mut held = window.focused(cx).into_iter();
+            if !held.any(|focused| focused.is_rendered(window)) {
+                let mut stops = form.stops(cx).into_iter();
+                let first = stops.find(|stop| stop.is_rendered(window));
+                window.focus(first.as_ref().unwrap_or(&picker.cancel), cx);
+            }
+            return;
+        }
         let bar = [
             &self.search_trigger,
             &self.test_trigger,

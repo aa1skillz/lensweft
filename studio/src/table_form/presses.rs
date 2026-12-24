@@ -122,7 +122,8 @@ fn bring(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point<Pixe
         return at.center();
     }
     cx.simulate_event(gpui::ScrollEvent {
-        position: room.center(),
+        // Beside the fields, which could take the wheel for themselves.
+        position: gpui::point(room.left() + px(4.), room.center().y),
         delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), room.center().y - at.center().y)),
         ..Default::default()
     });
@@ -144,11 +145,13 @@ pub(in crate::studio) fn apply(
     cx: &mut VisualTestContext,
 ) -> Option<&'static str> {
     press(cx, "table-form-apply");
-    studio.read_with(cx, |s, _| {
-        s.table_form()
-            .and_then(|form| form.problem.as_ref())
-            .map(|problem| problem.words)
-    })
+    studio.read_with(cx, |s, _| refused(s))
+}
+
+/// The words that say why the last Apply did nothing.
+pub(in crate::studio) fn refused(studio: &Studio) -> Option<&'static str> {
+    let form = studio.table_form()?;
+    Some(form.problem.as_ref()?.words)
 }
 
 /// The place of a column in the list of the first or the second table.

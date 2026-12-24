@@ -332,6 +332,11 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         assert!(cx.debug_bounds("columns-from-workflow").is_some());
         let not_a_file = Msg::Source("not from a file", "không phải từ tệp");
         assert!(says(cx, locale.label(not_a_file)), "the source is told");
+        if has_rows_beside(kind) {
+            let sheet = cx.debug_bounds("table-form").unwrap();
+            let result = cx.debug_bounds("table-form-result").unwrap();
+            assert!(result.right() < sheet.right(), "nothing is cut off");
+        }
         keys(cx, "escape");
         studio.read_with(cx, |s, _| {
             assert!(s.picker.is_none() && !s.document.editable().unwrap().is_dirty());

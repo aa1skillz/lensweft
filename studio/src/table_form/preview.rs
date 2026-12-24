@@ -39,6 +39,14 @@ const ASKS: Msg = Msg::Source(
     "The steps before this one ask for a value when the workflow starts, so there are no rows to show yet.",
     "Các bước trước bước này cần một giá trị khi quy trình bắt đầu, nên chưa có hàng để xem.",
 );
+const ASKED_LATER: Msg = Msg::Source(
+    "A rule uses a value that is asked for when the workflow starts, so every row is shown.",
+    "Một quy tắc dùng giá trị được hỏi khi quy trình bắt đầu, nên mọi hàng đều được hiện.",
+);
+const FIRST_ROUND: Msg = Msg::Source(
+    "This step is in a loop. These are the rows of its first round.",
+    "Bước này nằm trong vòng lặp. Đây là các hàng của vòng đầu tiên.",
+);
 const NOT_REACHED: Msg = Msg::Source(
     "The steps before this one did not come to it, so there are no rows to show.",
     "Các bước trước không đi tới bước này, nên không có hàng để xem.",
@@ -86,6 +94,8 @@ pub(super) struct Preview {
     /// The pile that is open now.
     pub(super) pile: &'static str,
     pub(super) piles: [FocusHandle; 3],
+    /// A rule takes a value that is asked for when the workflow starts.
+    asked_later: bool,
     /// Another number after every new choice of a file.
     selection: u64,
     /// Whole tables of the user. The work has it while it runs, and it goes
@@ -128,6 +138,8 @@ struct Made {
     tables: Vec<Vec<Arc<DataTable>>>,
     /// Cells that a rule cannot read, and the first rows with one.
     unread: (usize, Vec<usize>),
+    /// The most rounds of a loop around the step.
+    rounds: usize,
     /// Of the last settings: the rows of the tables that came in, those of the
     /// second table without a match, and the cells that were compared.
     source_rows: Vec<usize>,
@@ -138,7 +150,8 @@ struct Made {
 enum Ending {
     Made(Made),
     NotReached,
-    Failed(Failure),
+    /// Why, and whether it was this step that stopped.
+    Failed(Failure, bool),
     Stopped,
 }
 
@@ -147,6 +160,7 @@ impl Job {
         let mut made = Made {
             tables: Vec::with_capacity(self.wires.len()),
             unread: (0, Vec::new()),
+            rounds: 1,
             source_rows: Vec::new(),
             right_alone: None,
             cells: Vec::new(),
@@ -174,14 +188,19 @@ impl Job {
             match run.report.terminal {
                 Terminal::Succeeded => {}
                 Terminal::Stopped | Terminal::Cancelled => return Ending::Stopped,
-                Terminal::TimedOut => return Ending::Failed(Failure::Wait(WaitError::TimedOut)),
+                Terminal::TimedOut => {
+                    return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
+                }
                 Terminal::Rejected(failure) | Terminal::Failed(failure) => {
-                    return Ending::Failed(failure);
+                    let here = run.report.rejected_node.as_ref() == Some(&self.step);
+                    return Ending::Failed(failure, here);
                 }
             }
             if !run.reached {
                 return Ending::NotReached;
             }
+            let rounds = run.rounds.iter().map(|(_, rounds)| *rounds);
+            made.rounds = rounds.max().unwrap_or(1);
             let report = run.report;
             let mut tables: Vec<_> = self.outputs.iter().map(|_| None).collect();
             for (id, value) in report.outputs {
@@ -230,6 +249,7 @@ impl Preview {
             shown: None,
             pile: "",
             piles: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            asked_later: false,
             selection: 0,
             kept: Some(StepPreview::default()),
             visit: Rc::new(()),
@@ -282,10 +302,16 @@ impl Kind {
         }
     }
 
-    /// Why the step would stop, in the words of its settings.
-    fn failure_words(&self, failure: Failure, locale: Locale) -> Option<String> {
+    /// Why there are no rows, in the words of the settings when it is this step
+    /// that stops.
+    fn failure_words(&self, failure: Failure, here: bool, locale: Locale) -> Option<String> {
         match (self, failure) {
-            (Self::Join(_), Failure::DuplicateKey) => Some(locale.label(join::SEVERAL).into()),
+            (Self::Join(_), Failure::DuplicateKey) if here => {
+                Some(locale.label(join::SEVERAL).into())
+            }
+            (Self::Join(_), Failure::ColumnCollision) if here => {
+                Some(locale.label(join::SAME_NAME).into())
+            }
             _ => run_results::data_message(failure, locale),
         }
     }
@@ -369,6 +395,7 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         });
     let piles = piles.collect();
     let rows = made.source_rows.first().copied().unwrap_or_default();
+    let one = rows == 1;
     let rows = locale.quantity(rows);
     let mut notes = Vec::new();
     if let Some(alone) = made.right_alone.filter(|alone| *alone > 0) {
@@ -387,6 +414,9 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
         let name = run_results::readable(&one.column);
         let how = rules::reading_words(one.compare, locale);
         notes.push(match locale {
+            Locale::En if one.unfit == 1 => {
+                format!("1 cell of {name} cannot be read {how}, so it matches nothing.")
+            }
             Locale::En => {
                 format!("{count} cells of {name} cannot be read {how}, so they match nothing.")
             }
@@ -395,6 +425,7 @@ fn join_rows(join: &Join, made: Made, locale: Locale, view: View<'_>) -> Shown {
     }
     Shown {
         total: match locale {
+            Locale::En if one => format!("from 1 row of {left}"),
             Locale::En => format!("from {rows} rows of {left}"),
             Locale::Vi => format!("từ {rows} hàng của {left}"),
         },
@@ -447,13 +478,12 @@ impl Studio {
             return;
         }
         let locale = form.offer.locale;
-        let (wires, step, outputs) = match self.preview_wires(form, cx) {
-            Ok(Some(ready)) => ready,
-            Ok(None) => return,
+        let (mut wires, step, outputs) = match self.preview_wires(form, cx) {
+            Ok(ready) => ready,
             Err(words) => {
                 let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
                 if let Some(form) = form {
-                    form.preview.state = State::None(locale.label(words).into());
+                    form.preview.state = State::None(words);
                     form.preview.shown = None;
                     cx.notify();
                 }
@@ -475,6 +505,19 @@ impl Studio {
                 && asked.contains(&variable.id)
                 && !files.covers(&variable.id)
         });
+        // A rule can ask for a value that only a run has. Then the rows that come
+        // in are all there is to see.
+        let form = self.table_form().expect("checked above");
+        let asked_later = form.filter().is_some_and(|filter| {
+            let mut asked = filter.variables();
+            asked.any(|id| {
+                let mut inputs = draft.document().variables().iter();
+                inputs.any(|one| one.id == *id && one.scope == Scope::Input) && !files.covers(id)
+            })
+        });
+        if asked_later {
+            wires.truncate(1);
+        }
         let columns = self.run_columns();
         let known = self.given_columns.chosen_files().clone();
         let (workflow, stop) = (cut.id().clone(), StopSignal::default());
@@ -482,6 +525,7 @@ impl Studio {
             return;
         };
         let rules = form.filter().map(Filter::readings).unwrap_or_default();
+        form.preview.asked_later = asked_later;
         let preview = &mut form.preview;
         preview.stop = stop.clone();
         if preview
@@ -570,20 +614,17 @@ impl Studio {
 
     /// The workflow with the step in it, for each of the settings to try, and
     /// the tables that the step gives.
-    fn preview_wires(&self, form: &TableForm, cx: &App) -> Result<Option<Wires>, Msg> {
-        let tries = form.kind.tries(form.offer.locale, cx)?;
-        Ok(self.staged_wires(form, tries))
-    }
-
-    fn staged_wires(&self, form: &TableForm, tries: Vec<Config>) -> Option<Wires> {
+    fn preview_wires(&self, form: &TableForm, cx: &App) -> Result<Wires, SharedString> {
         let locale = form.offer.locale;
-        let draft = self.document.editable()?;
+        let say = |words: Msg| SharedString::from(locale.label(words));
+        let tries = form.kind.tries(locale, cx).map_err(say)?;
+        let draft = self.document.editable().ok_or_else(|| say(NO_ROWS))?;
         // A name is not finished yet perhaps, and the rows do not need it.
         let mut declare = Vec::new();
         let mut outputs = Vec::with_capacity(form.result.len());
         for (at, (field, gives)) in form.result.iter().zip(form.kind.gives()).enumerate() {
             outputs.push(field.variable.clone().unwrap_or_else(|| {
-                let name = new_table_name(draft, locale.label(gives.name));
+                let name = draft.free_name(locale.label(gives.name), &[]);
                 let table = new_table(draft, at, name);
                 let id = table.id.clone();
                 declare.push(table);
@@ -594,18 +635,25 @@ impl Studio {
         let mut step = None;
         for config in tries {
             let staged = self.stage_table_form(form, &outputs, declare.clone(), config);
-            // Rules that are not finished have no rows of their own yet.
-            let Ok((target, staged)) = staged else { break };
+            let (target, staged) = match staged {
+                Ok(ready) => ready,
+                // Nothing to show with these settings, and why.
+                Err(problem) if wires.is_empty() => return Err(problem.words.into()),
+                // Rules that are not finished have no rows of their own yet.
+                Err(_) => break,
+            };
             step = Some(match target {
                 TypedTableTarget::Insert { node_id, .. } => node_id,
                 TypedTableTarget::Saved(target) => target.node_id,
             });
-            wires.push(self.table_form_wire(form, &staged)?);
+            let wire = self.table_form_wire(form, &staged);
+            wires.push(wire.ok_or_else(|| say(NO_ROWS))?);
         }
         if wires.len() == 2 {
             wires.pop();
         }
-        Some((wires, step?, outputs))
+        let step = step.ok_or_else(|| say(NO_ROWS))?;
+        Ok((wires, step, outputs))
     }
 
     fn show_preview(
@@ -632,11 +680,17 @@ impl Studio {
             return;
         }
         let none = |words: Msg| State::None(locale.label(words).into());
+        let asked_later = preview.asked_later;
+        // New rows take the place of those that have the keyboard.
+        let held = preview.rows().is_some_and(|rows| {
+            let focus = rows.focus_handle(cx);
+            focus.contains_focused(window, cx)
+        });
         (preview.state, preview.shown) = match ending {
             Ending::Stopped => return,
             Ending::NotReached => (none(NOT_REACHED), None),
-            Ending::Failed(failure) => {
-                let words = form.kind.failure_words(failure, locale);
+            Ending::Failed(failure, here) => {
+                let words = form.kind.failure_words(failure, here, locale);
                 let state = words.map_or_else(|| none(NO_ROWS), |words| State::None(words.into()));
                 (state, None)
             }
@@ -644,10 +698,20 @@ impl Studio {
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
                     RowsView::new(table.clone(), rows, locale, window, cx)
                 };
-                let shown = form.kind.shown(made, locale, &mut view);
+                let rounds = made.rounds;
+                let mut shown = form.kind.shown(made, locale, &mut view);
+                if asked_later {
+                    shown.notes.push(locale.label(ASKED_LATER).into());
+                }
+                if rounds > 1 {
+                    shown.notes.push(locale.label(FIRST_ROUND).into());
+                }
                 (State::Shown, Some(shown))
             }
         };
+        if held && let Some(rows) = preview.rows() {
+            window.focus(&rows.focus_handle(cx), cx);
+        }
         cx.notify();
     }
 }

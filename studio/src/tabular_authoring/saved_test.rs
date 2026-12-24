@@ -115,7 +115,7 @@ fn reject_stale(
         assert_eq!(snapshot(s), before);
         let picker = s.picker.as_ref().expect("keep the form open");
         assert_eq!(
-            picker.error,
+            presses::refused(s).or(picker.error),
             Some(s.locale.label(tabular_authoring::saved::STALE))
         );
         if let Some(p) = &picker.predicate {
@@ -311,27 +311,29 @@ fn join(app: &mut TestAppContext) {
         let before = studio.read_with(cx, |s, _| snapshot(s));
         cx.simulate_resize(size(px(width), px(height)));
         settle(cx);
-        let stage = |cx: &mut VisualTestContext| {
+        // The pair of the step has a column that is gone. It is chosen again.
+        let fill = |cx: &mut VisualTestContext| {
             properties(cx);
-            assert!(cx.debug_bounds("join-form").is_some());
-            cx.simulate_keystrokes("enter");
-            settle(cx);
-            click(cx, "join-remove");
-            click(cx, "join-left");
-            click(cx, "join-add");
-            click(cx, "join-submit");
+            assert!(
+                cx.debug_bounds("join-older").is_some(),
+                "it says what changes"
+            );
+            for (side, column) in [1, 0].into_iter().enumerate() {
+                let part = table_form::PairPart::Column(side);
+                presses::choose(&studio, cx, table_form::Open::Pair(0, part), column);
+            }
         };
-        stage(cx);
+        fill(cx);
         exit(cx);
         assert_eq!(studio.read_with(cx, |s, _| snapshot(s)), before);
-        stage(cx);
-        click(cx, "join-submit");
+        fill(cx);
+        assert_eq!(presses::apply(&studio, cx), None);
         let after = studio.read_with(cx, |s, _| snapshot(s));
         assert_eq!(after.2, 1);
         let wire: Value = serde_json::from_slice(&after.0).unwrap();
-        let pair = &wire["body"][0]["inputs"]["keys"]["value"]["value"][0]["value"];
+        let pair = &wire["body"][0]["inputs"]["options"]["value"]["value"]["pairs"][0];
         for (side, id) in ["left", "right"].into_iter().zip(ids) {
-            assert_eq!(pair[side]["value"]["column_id"]["value"], id.as_str());
+            assert_eq!(pair[side]["column_id"], id.as_str());
         }
         assert_eq!(wire["body"][0]["id"], "saved");
         cx.simulate_keystrokes("ctrl-s");
@@ -346,9 +348,8 @@ fn join(app: &mut TestAppContext) {
         );
         if width == 1440. {
             properties(cx);
-            click(cx, "join-submit");
-            click(cx, "join-submit");
-            reject_stale(&studio, cx, "join-submit", "right");
+            assert!(cx.debug_bounds("join-older").is_none(), "version 2 now");
+            reject_stale(&studio, cx, "table-form-apply", "right");
         }
         cx.simulate_keystrokes("ctrl-z");
         settle(cx);

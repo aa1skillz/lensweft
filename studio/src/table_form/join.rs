@@ -25,6 +25,11 @@ use view::{Choices, Pick, problem_line};
 
 /// The blocks of the settings above the first pair.
 const BEFORE_PAIRS: usize = 2;
+/// What Apply changes in a step of version 1.
+const OLDER: Msg = Msg::Source(
+    "This step was made with an older version. After Apply, an empty cell matches nothing, a value may repeat in the first table, and the second result has the rows of the first table with their own columns.",
+    "Bước này được tạo bằng phiên bản cũ. Sau khi áp dụng, ô trống không khớp với gì, giá trị có thể lặp lại ở bảng đầu, và kết quả thứ hai có các hàng của bảng đầu với chính các cột của nó.",
+);
 const TEXT: JoinCompare = JoinCompare::Text {
     ignore_case: false,
     ignore_spaces: true,
@@ -94,6 +99,8 @@ pub(super) struct Added {
 }
 
 pub(super) struct Join {
+    /// The step was saved by version 1, which compares in another way.
+    older: bool,
     /// The tables that can come in, with their names.
     tables: Vec<(Id, String)>,
     /// A saved step keeps the tables that it has.
@@ -252,17 +259,15 @@ impl Join {
     }
 
     /// The tables, the heading of the pairs, each pair, one more pair, no
-    /// match, several matches, the columns to add.
+    /// match, several matches, the columns to add, each column.
     pub(super) fn blocks(&self) -> Vec<Vec<FocusHandle>> {
         let sources = if self.fixed {
             Vec::new()
         } else {
             self.source_focus.to_vec()
         };
-        let mut columns = self.columns_focus.to_vec();
-        if self.chooses {
-            columns.extend(self.offered().map(|(_, one)| one.focus.clone()));
-        }
+        let columns = self.offered().filter(|_| self.chooses);
+        let columns = columns.map(|(_, one)| vec![one.focus.clone()]);
         [sources, Vec::new()]
             .into_iter()
             .chain(self.pairs.iter().map(PairRow::stops))
@@ -270,8 +275,10 @@ impl Join {
                 vec![self.add_focus.clone()],
                 self.alone_focus.to_vec(),
                 self.several_focus.to_vec(),
-                columns,
+                self.columns_focus.to_vec(),
             ])
+            // Each one alone, so that the keyboard brings it into view.
+            .chain(columns)
             .collect()
     }
 
@@ -292,11 +299,20 @@ impl Join {
         self.columns_focus[1].clone()
     }
 
-    /// The first column that is not chosen, or the first column.
+    /// The first column that is not chosen, a column of the second table that is
+    /// in another pair already, or the first column.
     pub(super) fn wrong_part(&self, at: usize) -> Option<FocusHandle> {
         let pair = self.pairs.get(at)?;
         let open = |side: usize| pair.columns[side].is_none() || pair.missing[side].is_some();
-        Some(pair.focus[usize::from(!open(0) && open(1))].clone())
+        let mut others = self.pairs.iter().filter(|other| other.key != pair.key);
+        let second = pair.columns[1].as_ref();
+        let twice = second.is_some_and(|one| {
+            others.any(|other| {
+                let mut other = other.columns[1].iter();
+                other.any(|other| other.same_column(one))
+            })
+        });
+        Some(pair.focus[usize::from(!open(0) && (open(1) || twice))].clone())
     }
 
     pub(super) fn first_focus(&self) -> Option<FocusHandle> {
@@ -364,6 +380,14 @@ impl Join {
         all.filter(|(_, one)| !self.is_key(&one.reference))
     }
 
+    /// The names that the result would have twice.
+    fn names_twice(&self) -> Vec<&str> {
+        let first = &self.sides[0].columns;
+        let added = self.offered().filter(|(_, one)| !self.chooses || one.on);
+        let twice = added.filter(|(_, one)| first.iter().any(|c| c.caption == one.caption));
+        twice.map(|(_, one)| one.caption.as_str()).collect()
+    }
+
     pub(super) fn config(&self, locale: Locale) -> Result<TypedJoin, Problem> {
         let mut pairs = Vec::with_capacity(self.pairs.len());
         for (at, row) in self.pairs.iter().enumerate() {
@@ -388,13 +412,7 @@ impl Join {
             let on = self.offered().filter(|(_, one)| one.on);
             on.map(|(_, one)| one.reference.clone()).collect()
         });
-        let twice = |one: &Added| {
-            self.sides[0]
-                .columns
-                .iter()
-                .any(|c| c.caption == one.caption)
-        };
-        if columns.is_none() && self.offered().any(|(_, one)| twice(one)) {
+        if !self.names_twice().is_empty() {
             return Err(Problem {
                 at: Spot::Columns,
                 words: locale.label(SAME_NAME),
@@ -442,6 +460,13 @@ impl Join {
                     "Thêm ít nhất một cặp cột.",
                 ),
             ),
+            E::Count if self.pairs.len() > MAX_JOIN_PAIRS => (
+                Spot::Form,
+                Msg::Source(
+                    "One step has at most 8 pairs. Remove some of them.",
+                    "Một bước có tối đa 8 cặp. Hãy bỏ bớt.",
+                ),
+            ),
             E::Added(_) | E::Count => (
                 Spot::Columns,
                 Msg::Source(
@@ -467,11 +492,12 @@ impl Join {
     }
 }
 
-/// The step in the words of version 2. One of version 1 compares every text as
-/// it is, leaves a row with no match out and stops where several rows match.
-fn saved_join(node: &CatalogAction) -> Option<TypedJoin> {
+/// The step in the words of version 2, and whether it was of version 1. That one
+/// compares every text as it is, leaves a row with no match out and stops where
+/// several rows match. What version 2 has no setting for is told by `OLDER`.
+fn saved_join(node: &CatalogAction) -> Option<(TypedJoin, bool)> {
     if let Some(join) = saved_typed_join(node) {
-        return Some(join);
+        return Some((join, false));
     }
     let options = join_options(node)?;
     let pairs = options.paired_keys().map(|(left, right)| JoinPair {
@@ -482,12 +508,13 @@ fn saved_join(node: &CatalogAction) -> Option<TypedJoin> {
             ignore_spaces: false,
         },
     });
-    Some(TypedJoin {
+    let join = TypedJoin {
         pairs: pairs.collect(),
         alone: RowsAlone::LeaveOut,
         several: SeveralPartners::Refuse,
         columns: None,
-    })
+    };
+    Some((join, true))
 }
 
 impl Studio {
@@ -519,7 +546,7 @@ impl Studio {
             Input::Variable(id) => Some(id.clone()),
             _ => None,
         };
-        let (Some(left), Some(right), Some(saved)) =
+        let (Some(left), Some(right), Some((saved, older))) =
             (table("left"), table("right"), saved_join(node))
         else {
             return;
@@ -535,6 +562,7 @@ impl Studio {
             self.table_form_refused(locale, cx);
             return;
         };
+        join.older = older;
         join.alone = saved.alone;
         join.several = saved.several;
         self.show_saved_pairs(&mut join, saved.pairs, locale, cx);
@@ -551,6 +579,7 @@ impl Studio {
     ) -> Option<Join> {
         let two = self.visit_two_tables(&sources)?;
         Some(Join {
+            older: false,
             tables,
             fixed,
             sources,
@@ -822,6 +851,7 @@ impl Studio {
             several.into_any_element(),
             self.columns_block(form, join, theme, cx).into_any_element(),
         ]);
+        blocks.extend(self.column_boxes(join, theme, cx));
         blocks
     }
 
@@ -885,7 +915,24 @@ impl Studio {
                 .min_w_0()
                 .child(parts.field_group((id, 1_usize), label, field, None))
         });
-        div().flex().flex_none().gap_2().children(fields)
+        let older = locale.label(OLDER);
+        let older = join.older.then(|| {
+            parts
+                .caption(older)
+                .id("join-older")
+                .debug_selector(|| "join-older".into())
+                .role(Role::Note)
+                .aria_label(older)
+                .whitespace_normal()
+        });
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_2()
+            .child(div().flex().gap_2().children(fields))
+            .children(older)
+            .children(self.recalled_note(join.sources(), locale, parts.theme))
     }
 
     fn pair_card(
@@ -913,7 +960,7 @@ impl Studio {
             let columns = &join.sides[side].columns;
             let chosen = Column::find(columns, pair.columns[side].as_ref());
             let words = match (chosen, &pair.missing[side]) {
-                (Some(at), _) => columns[at].caption.clone().into(),
+                (Some(at), _) => columns[at].label.clone().into(),
                 (None, Some(missing)) => missing.clone().into(),
                 (None, None) => SharedString::from(locale.label(CHOOSE_COLUMN)),
             };
@@ -923,7 +970,7 @@ impl Studio {
                 label: side_name(side).into(),
                 words,
                 chosen,
-                items: columns.iter().map(|c| c.caption.clone().into()).collect(),
+                items: columns.iter().map(|c| c.label.clone().into()).collect(),
             };
             let pick: Pick = Rc::new(move |form, at, _, _| {
                 let Some(Join { sides, pairs, .. }) = form.join_mut() else {
@@ -1057,7 +1104,6 @@ impl Studio {
     ) -> Div {
         let locale = form.offer.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let compact = Parts::new(theme, Density::Compact);
         let [all, some] = &join.columns_focus;
         let chooses = |on| {
             move |form: &mut TableForm| {
@@ -1089,12 +1135,32 @@ impl Studio {
             theme,
         );
         let problem = form.problem.as_ref().filter(|p| p.at == Spot::Columns);
+        let twice = join.names_twice().join(", ");
+        let words = problem.map(|problem| match twice.as_str() {
+            "" => problem.words.to_owned(),
+            names => format!("{} {names}", problem.words),
+        });
+        div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_1()
+            .child(head)
+            .children(words.map(|words| problem_line("columns-problem", words, theme)))
+    }
+
+    /// One line for each column that can be added.
+    fn column_boxes(&self, join: &Join, theme: Theme, cx: &Context<Self>) -> Vec<AnyElement> {
+        let compact = Parts::new(theme, Density::Compact);
         let boxes = join.offered().filter(|_| join.chooses);
         let boxes = boxes.map(|(at, one)| {
             compact
                 .check(("join-column", at), one.caption.clone(), one.on)
                 .debug_selector(move || format!("join-column-{at}"))
                 .track_focus(&one.focus)
+                .flex_none()
+                // They belong together, closer than the blocks around them.
+                .mt(px(4. - metrics::SPACE_14))
                 .on_click(cx.listener(move |studio, _, window, cx| {
                     studio.change_table_form(window, cx, |form, _, _| {
                         let one = form.join_mut().and_then(|join| join.added.get_mut(at));
@@ -1103,15 +1169,9 @@ impl Studio {
                         }
                     });
                 }))
+                .into_any_element()
         });
-        div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .gap_1()
-            .child(head)
-            .children(boxes)
-            .children(problem.map(|problem| problem_line("columns-problem", problem.words, theme)))
+        boxes.collect()
     }
 }
 

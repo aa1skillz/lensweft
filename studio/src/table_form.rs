@@ -273,15 +273,6 @@ fn name_is_taken(draft: &Draft, name: &str) -> bool {
     variables.any(|variable| variable.name.trim().to_lowercase() == name)
 }
 
-/// A name that nothing in the workflow has yet.
-fn new_table_name(draft: &Draft, base: &str) -> String {
-    let numbered = (2..).map(|n| format!("{base} {n}"));
-    std::iter::once(base.to_owned())
-        .chain(numbered)
-        .find(|name| !name_is_taken(draft, name))
-        .unwrap_or_default()
-}
-
 /// A new table for the result at this place. It is not in the workflow yet.
 fn new_table(draft: &Draft, at: usize, name: String) -> Variable {
     let prefix = if at == 0 { "result" } else { "rest" };
@@ -316,7 +307,7 @@ impl Studio {
         let names: Vec<_> = kind
             .gives()
             .iter()
-            .map(|one| new_table_name(draft, locale.label(one.name)))
+            .map(|one| draft.free_name(locale.label(one.name), &[]))
             .collect();
         let saved = saved.map(|node| {
             let keys = ["table", "unmatched"].into_iter().take(names.len());
@@ -326,7 +317,8 @@ impl Studio {
         });
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
-            ValueField::result(table, name, cx)
+            let label = locale.label(kind.gives()[at].label);
+            ValueField::result(table, name, label, cx)
         });
         let form = TableForm {
             offer: offer.clone(),
@@ -356,6 +348,26 @@ impl Studio {
         picker.table_form = Some(form);
         self.refresh_preview(cx);
         cx.notify();
+    }
+
+    /// Escape and Tab close an open list first. The settings stay.
+    pub(super) fn dismiss_table_form_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
+        let Some((form, place)) = form.and_then(|form| {
+            let place = form.open.take()?;
+            Some((form, place))
+        }) else {
+            return false;
+        };
+        if let Some(field) = form.field_focus(place) {
+            window.focus(&field, cx);
+        }
+        cx.notify();
+        true
     }
 
     /// The columns that the form was made for are not there any more.
@@ -423,11 +435,14 @@ impl Studio {
         let Some(mut form) = self.picker.as_mut().and_then(|p| p.table_form.take()) else {
             return;
         };
-        form.problem = None;
+        let problem = form.problem.take();
         let before = form.open;
         change(&mut form, window, cx);
         // Opening a list changes no setting.
         let same = form.open != before && form.open.is_some();
+        if same {
+            form.problem = problem;
+        }
         if let Some(picker) = self.picker.as_mut() {
             picker.table_form = Some(form);
         }
@@ -474,10 +489,7 @@ impl Studio {
             Spot::Form => None,
             Spot::Item(at) => form.kind.wrong_part(at, cx),
             Spot::Columns => form.join().map(Join::columns_focus),
-            Spot::Result(at) => {
-                let mut stops = form.result[at].stops(cx);
-                stops.find(|stop| stop.is_rendered(window))
-            }
+            Spot::Result(at) => form.result[at].stops(cx).next(),
         };
         if let Some(stop) = stop {
             window.focus(&stop, cx);

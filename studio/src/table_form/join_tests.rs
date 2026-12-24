@@ -312,3 +312,65 @@ fn two_results_cannot_share_one_name(app: &mut TestAppContext) {
         assert!(apply.bottom() <= sheet.bottom() && sheet.right() <= px(width));
     }
 }
+
+/// Settings that cannot be applied show why in place of rows that they would
+/// not make.
+#[gpui::test]
+fn refused_settings_say_why_there_are_no_rows(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
+    open_join(cx);
+    wait(cx);
+    assert!(form(&studio, cx, |form, _| form.preview.shown.is_some()));
+    let words = |cx: &mut VisualTestContext| {
+        wait(cx);
+        form(&studio, cx, |form, _| {
+            assert!(form.preview.shown.is_none(), "no old rows");
+            let preview::State::None(words) = &form.preview.state else {
+                panic!("the reason stands there")
+            };
+            words.to_string()
+        })
+    };
+    // Every column of Payments, with an Amount that Orders has too.
+    click(cx, "join-all-columns");
+    assert!(words(cx).contains("name"), "{}", words(cx));
+    click(cx, APPLY);
+    settle(cx);
+    assert_eq!(
+        form(&studio, cx, |form, _| form.problem.as_ref().unwrap().at),
+        Spot::Columns
+    );
+    assert!(cx.debug_bounds("columns-problem").is_some());
+    click(cx, "join-some-columns");
+    wait(cx);
+    assert!(form(&studio, cx, |form, _| form.preview.shown.is_some()));
+    click(cx, "pair-0-remove");
+    assert!(!words(cx).is_empty());
+}
+
+/// Tab goes through both columns, the ways to read them, the choices and every
+/// column to add, and each comes into view.
+#[gpui::test]
+fn the_keyboard_reaches_everything_in_join(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
+    cx.simulate_resize(size(px(640.), px(430.)));
+    settle(cx);
+    open_join(cx);
+    let mut stops = form(&studio, cx, |form, c| form.stops(c));
+    cx.update(|w, _| stops.retain(|stop| stop.is_rendered(w)));
+    cx.update(|w, c| w.focus(&stops[0], c));
+    settle(cx);
+    for (at, stop) in stops.iter().enumerate().skip(1) {
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        cx.update(|w, _| assert!(stop.is_focused(w), "stop {at}"));
+    }
+    let settings = cx.debug_bounds("table-form-settings").unwrap();
+    let last = cx.debug_bounds("join-column-2").unwrap();
+    let last = last.center();
+    let seen = settings.contains(&last);
+    // The last box has had the keyboard, so the settings stand at their end.
+    assert!(seen, "{last:?} in {settings:?}");
+}

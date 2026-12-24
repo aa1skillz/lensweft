@@ -443,6 +443,8 @@ impl Studio {
             .id("table-form-settings")
             .debug_selector(|| "table-form-settings".into())
             .flex_1()
+            // A long note wraps and does not make the settings wider.
+            .min_w_0()
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&form.scroll)
@@ -458,14 +460,23 @@ impl Studio {
     /// The table that comes in and cannot be changed here.
     pub(super) fn source_block(
         &self,
+        form: &TableForm,
         label: &'static str,
         source: &str,
         parts: Parts<'static>,
     ) -> Stateful<Div> {
         let name = file_form::field_anatomy::bare(source).to_owned();
         let held = file_form::field_anatomy::held(name, Some(Scalar::DataTable), parts.theme);
+        let origin = self.recalled_note([&form.offer.table], form.offer.locale, parts.theme);
+        let field = div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .child(held)
+            .children(origin);
         parts
-            .field_group("table-form-source", label, div().flex().child(held), None)
+            .field_group("table-form-source", label, field, None)
             .flex_none()
     }
 
@@ -627,6 +638,10 @@ impl Studio {
             )
             .debug_selector(move || selector)
             .track_focus(focus)
+            // The whole value, where the field is too narrow for it.
+            .when(!open, |field| {
+                field.tooltip(commands::tip(self.theme(), &choices.words))
+            })
             // The stock wrapper opens the list; this makes it a press for a
             // screen reader as well.
             .on_click(|_, _, _| {});
@@ -762,12 +777,17 @@ impl Studio {
     }
 }
 
-pub(super) fn problem_line(id: &'static str, words: &'static str, theme: Theme) -> Stateful<Div> {
+pub(super) fn problem_line(
+    id: &'static str,
+    words: impl Into<SharedString>,
+    theme: Theme,
+) -> Stateful<Div> {
+    let words = words.into();
     div()
         .id(id)
         .debug_selector(move || id.into())
         .role(Role::Alert)
-        .aria_label(words)
+        .aria_label(words.clone())
         .flex()
         .gap_1()
         .text_size(px(metrics::CAPTION))

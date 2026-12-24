@@ -685,3 +685,91 @@ fn a_file_that_nobody_chose_is_asked_for(cx: &mut TestAppContext) {
     let rows = cx.debug_bounds("table-form-table").unwrap();
     assert!(rows.size.height > px(80.) && rows.bottom() <= sheet.bottom());
 }
+
+/// Escape closes the list that is open, then the form.
+#[gpui::test]
+fn escape_closes_the_open_list_before_the_form(cx: &mut TestAppContext) {
+    let (studio, cx) = fixture(cx, Locale::En);
+    open(cx);
+    choose(&studio, cx, part(0, Part::Column), 1);
+    let field = form(&studio, cx, |form, _| {
+        form.field_focus(part(0, Part::Column)).unwrap()
+    });
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(form(&studio, cx, |form, _| form.open.is_some()));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    form(&studio, cx, |form, _| {
+        assert!(form.open.is_none());
+        assert!(form.filter().unwrap().rules[0].column.is_some());
+    });
+    cx.update(|w, _| assert!(field.is_focused(w)));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
+}
+
+/// The button of the file goes away with the choice. The keyboard goes on in
+/// the form, and Apply in the small window shows the field that is wrong.
+#[gpui::test]
+fn the_keyboard_stays_in_the_form(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Alpha,Beta\nNorth,1\nSouth,2\n").unwrap();
+    let (studio, cx) = with_file(cx, &path);
+    studio.update(cx, |s, _| s.given_columns.forget_chosen_files());
+    picker(cx);
+    click(cx, "picker-filter-authorized");
+    wait(cx);
+    click(cx, "run-file-confirm-0");
+    wait(cx);
+    let inside = |cx: &mut VisualTestContext| {
+        let stops = form(&studio, cx, |form, c| form.stops(c));
+        cx.update(|w, _| {
+            let held = stops.iter().find(|stop| stop.is_focused(w));
+            held.is_some_and(|stop| stop.is_rendered(w))
+        })
+    };
+    assert!(inside(cx));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    settle(cx);
+    click(cx, "table-form-rows");
+    settle(cx);
+    assert!(cx.debug_bounds("table-form-settings").is_none());
+    click(cx, APPLY);
+    settle(cx);
+    assert_eq!(problem(&studio, cx), Some((Some(0), "Choose a column")));
+    assert!(cx.debug_bounds("table-form-settings").is_some());
+    let column = form(&studio, cx, |form, _| {
+        form.filter().unwrap().rules[0].focus[0].clone()
+    });
+    cx.update(|w, _| assert!(column.is_focused(w) && column.is_rendered(w)));
+}
+
+/// A list of values can be written without the pointer, and a line that stays
+/// empty is no value.
+#[gpui::test]
+fn values_of_a_list_are_added_with_the_keyboard(cx: &mut TestAppContext) {
+    let (studio, cx) = fixture(cx, Locale::En);
+    open(cx);
+    choose(&studio, cx, part(0, Part::Column), 0);
+    let all = rules::operators(CellCompare::Text { ignore_case: false }, RuleOperator::Is);
+    let row = all.iter().position(|one| *one == RuleOperator::OneOf);
+    choose(&studio, cx, part(0, Part::Operator), row.unwrap());
+    write(&studio, cx, 0, 0, "North");
+    let more = form(&studio, cx, |form, c| {
+        let more = form.filter().unwrap().rules[0].focus[4].clone();
+        assert!(form.stops(c).contains(&more));
+        more
+    });
+    for _ in 0..2 {
+        cx.update(|w, c| w.focus(&more, c));
+        settle(cx);
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+    }
+    click(cx, APPLY);
+    let rule = saved_filter(&studio, cx).1.rules.remove(0);
+    assert_eq!(rule.values, [RuleValue::Literal("North".into())]);
+}
