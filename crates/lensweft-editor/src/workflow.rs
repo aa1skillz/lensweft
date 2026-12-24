@@ -307,6 +307,19 @@ impl WorkflowDraft {
     }
 
     pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
+        self.dispatch_edit(command, false)
+    }
+
+    /// Preserve the unavailable binding's exact variable and consumer IDs.
+    pub fn dispatch_step_edit(&mut self, command: Command) -> Result<(), DraftEditError> {
+        self.dispatch_edit(command, true)
+    }
+
+    fn dispatch_edit(
+        &mut self,
+        command: Command,
+        binding_detail: bool,
+    ) -> Result<(), DraftEditError> {
         let before = self.editor.history_state();
         let if_edit = matches!(
             &command,
@@ -386,7 +399,7 @@ impl WorkflowDraft {
         );
         let mut wire_too_large = false;
         self.editor
-            .dispatch_with_authoring_wire(command, true, |candidate| {
+            .dispatch_with_authoring_wire(command, true, binding_detail, |candidate| {
                 let checked = if capacity_only {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
@@ -465,7 +478,7 @@ impl WorkflowDraft {
             _ => unreachable!("If edit history"),
         }
         let mut pending = std::mem::take(&mut self.if_redo);
-        if let Err(error) = self.dispatch_with_diagnostic(command) {
+        if let Err(error) = self.dispatch_step_edit(command) {
             self.if_redo = pending;
             return Err(error);
         }

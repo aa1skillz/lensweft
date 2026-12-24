@@ -110,6 +110,15 @@ impl Studio {
         self.open_menu(Menu::Node, w, c);
     }
 
+    pub(super) fn report_step_edit_refusal(
+        &mut self,
+        error: lensweft_editor::workflow::DraftEditError,
+    ) {
+        if let Some(draft) = self.document.editable() {
+            self.set_status(draft.step_edit_message(error, self.locale), true);
+        }
+    }
+
     pub(super) fn redo_if_edit(&mut self, w: &mut Window, c: &mut Context<Self>) {
         let Some(draft) = self
             .document
@@ -126,7 +135,7 @@ impl Studio {
                     false,
                 );
             }
-            Err(error) => self.set_status(error, true),
+            Err(error) => self.report_step_edit_refusal(error),
         }
         c.notify();
     }
@@ -224,14 +233,24 @@ impl Studio {
                     self.set_status(format!("{} · Ctrl+Z", cmd.label(self.locale)), false);
                 }
             }
-            Err(_) if cmd == Cmd::Duplicate => self.set_notice(
-                Msg::Source(
-                    "This step could not be duplicated. Draft unchanged.",
-                    "Không thể nhân bản bước này. Bản nháp không thay đổi.",
-                ),
-                true,
-            ),
-            Err(error) => self.set_status(error, true),
+            Err(error)
+                if cmd == Cmd::Duplicate
+                    && !matches!(
+                        error,
+                        lensweft_editor::workflow::DraftEditError::Edit(
+                            lensweft_editor::EditError::UnavailableBinding { .. }
+                        )
+                    ) =>
+            {
+                self.set_notice(
+                    Msg::Source(
+                        "This step could not be duplicated. Draft unchanged.",
+                        "Không thể nhân bản bước này. Bản nháp không thay đổi.",
+                    ),
+                    true,
+                )
+            }
+            Err(error) => self.report_step_edit_refusal(error),
         }
         c.notify();
     }

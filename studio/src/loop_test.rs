@@ -700,3 +700,6 @@ fn loop_items_are_text() {
 
 #[path = "review3_loop_test.rs"]
 mod review3_loop_test;
+
+#[path = "if_editing_test.rs"]
+mod if_editing_test;

@@ -2219,11 +2219,28 @@ impl Draft {
         })
     }
 
-    fn check_action(&self, target: &ActionTarget) -> Result<(), &'static str> {
+    fn check_action(&self, target: &ActionTarget) -> Result<(), DraftEditError> {
         if self.action_target().as_ref() != Some(target) {
-            return Err("Selection or workflow changed.");
+            return Err(DraftEditError::Edit(EditError::InvalidAnchors));
         }
         Ok(())
+    }
+
+    pub(super) fn step_edit_message(&self, error: DraftEditError, locale: Locale) -> String {
+        let DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) = error else {
+            return edit_message(error.into()).to_owned();
+        };
+        let variable = self.variable_name(&variable).unwrap_or(variable.as_str());
+        let consumer = find_node(self.document().body(), &node)
+            .map(|node| self.localized_title(node, locale))
+            .unwrap_or(node.as_str());
+        if locale == Locale::Vi {
+            format!(
+                "Bước «{consumer}» sẽ không đọc được biến «{variable}». Bản nháp không thay đổi."
+            )
+        } else {
+            format!("“{consumer}” would lose its binding to “{variable}”. Draft unchanged.")
+        }
     }
 
     /// Whether the step with this ID is a loop rather than an If or an action.
@@ -2337,7 +2354,7 @@ impl Draft {
         &mut self,
         target: &ActionTarget,
         slot: &InsertionSlot,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), DraftEditError> {
         self.check_action(target)?;
         let (node_id, slot) = (target.node_id.clone(), slot.clone());
         let command = match self.selected_node() {
@@ -2345,18 +2362,18 @@ impl Draft {
             Some(Node::IfV2 { .. }) => Command::MoveIfV2 { slot, node_id },
             _ => Command::MoveAction { slot, node_id },
         };
-        self.workflow.dispatch(command).map_err(edit_message)
+        self.workflow.dispatch_step_edit(command)
     }
 
     /// Copy one authored step after itself in the same scope. Reuse typed
     /// bindings and declarations, not a new variable, action kind or runtime.
-    pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+    pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), DraftEditError> {
         self.check_action(target)?;
         let container_copy = self.container_copy(target);
         let action = match self.selected_node() {
             Some(Node::Action { action, .. }) => Some(action.clone()),
             _ if container_copy.is_some() => None,
-            _ => return Err("Selection or workflow changed."),
+            _ => return Err(DraftEditError::Edit(EditError::InvalidAnchors)),
         };
         // Only preserve the source when it was the single action in a branch.
         // Do not choose among siblings, an enclosing condition, or root nodes.
@@ -2368,9 +2385,9 @@ impl Draft {
         let before = self.editor().history_state();
         if let Some(action) = action {
             self.insert_configured(&target.after, action, None)
-                .map_err(edit_message)?;
+                .map_err(DraftEditError::Edit)?;
         } else if let Some((copy, command)) = container_copy {
-            self.workflow.dispatch(command).map_err(edit_message)?;
+            self.workflow.dispatch_step_edit(command)?;
             self.additional_steps.clear();
             self.selected = Some(copy);
         }
@@ -2386,7 +2403,7 @@ impl Draft {
         Ok(())
     }
 
-    pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+    pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), DraftEditError> {
         self.check_action(target)?;
         let (workflow, revision) = (target.after.workflow.clone(), target.after.revision);
         let (scope, node_id) = (target.after.scope.clone(), target.node_id.clone());
@@ -2410,7 +2427,7 @@ impl Draft {
                 node_id,
             },
         };
-        self.workflow.dispatch(command).map_err(edit_message)?;
+        self.workflow.dispatch_step_edit(command)?;
         // A container takes its descendants with it, selected steps included.
         let body = self.workflow.editor().document().body();
         self.additional_steps
@@ -2425,11 +2442,9 @@ impl Draft {
         self.workflow.can_redo_if_edit()
     }
 
-    pub(super) fn redo_if_edit(&mut self) -> Result<(), &'static str> {
+    pub(super) fn redo_if_edit(&mut self) -> Result<(), DraftEditError> {
         let survivor = self.action_target().and_then(|target| target.survivor);
-        self.workflow
-            .redo_if_edit()
-            .map_err(|error| edit_message(error.into()))?;
+        self.workflow.redo_if_edit()?;
         let body = self.workflow.editor().document().body();
         self.additional_steps
             .retain(|id| find_node(body, id).is_some());

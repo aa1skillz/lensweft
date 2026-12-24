@@ -393,6 +393,10 @@ pub enum EditError {
     },
     InvalidScope,
     InvalidBinding,
+    UnavailableBinding {
+        node: Id,
+        variable: Id,
+    },
     /// A new Text literal is longer than one run value may be, in UTF-8 bytes.
     TextLimit {
         max_bytes: usize,
@@ -402,6 +406,15 @@ pub enum EditError {
     NothingToUndo,
     RevisionExhausted,
     HistoryExhausted,
+}
+
+impl EditError {
+    fn without_binding_detail(self) -> Self {
+        match self {
+            Self::UnavailableBinding { .. } => Self::InvalidScope,
+            error => error,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -489,8 +502,8 @@ impl WorkflowDocument {
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(&document)?;
-        prior_text::validate(&document)?;
-        if_v2::validate(&document)?;
+        prior_text::validate(&document).map_err(EditError::without_binding_detail)?;
+        if_v2::validate(&document).map_err(EditError::without_binding_detail)?;
         Ok(document)
     }
 
@@ -640,13 +653,14 @@ impl EditorSession {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
-        self.dispatch_with_authoring_wire(command, false, workflow::validate_extract_wire)
+        self.dispatch_with_authoring_wire(command, false, false, workflow::validate_extract_wire)
     }
 
     pub(crate) fn dispatch_with_authoring_wire(
         &mut self,
         command: Command,
         persisted_draft: bool,
+        binding_detail: bool,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
         // Multi-step authoring requires the full persisted workflow encoder,
@@ -961,7 +975,7 @@ impl EditorSession {
             return self.dispatch_command(command);
         }
 
-        self.preflight_authoring_edit(
+        let result = self.preflight_authoring_edit_inner(
             |candidate| candidate.dispatch_command(command),
             |candidate| {
                 if guarded_excel {
@@ -973,10 +987,24 @@ impl EditorSession {
                 }
                 validate_wire(candidate)
             },
-        )
+        );
+        if binding_detail {
+            result
+        } else {
+            result.map_err(EditError::without_binding_detail)
+        }
     }
 
     fn preflight_authoring_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
+        validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        self.preflight_authoring_edit_inner(edit, validate_wire)
+            .map_err(EditError::without_binding_detail)
+    }
+
+    fn preflight_authoring_edit_inner(
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,

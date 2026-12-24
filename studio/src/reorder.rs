@@ -269,7 +269,7 @@ impl Studio {
         d.selected = Some(press.source.node_id.clone());
         if let Err(error) = d.move_action(&press.source, slot) {
             d.selected = press.selection;
-            self.set_status(error, true);
+            self.report_step_edit_refusal(error);
         } else {
             self.focus_selection(w, c);
             self.set_notice(Msg::ActionMoved, false);
