@@ -1,9 +1,12 @@
 //! Session-only Define Columns attachment and native table Properties.
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use lensweft_editor::Id;
 use lensweft_editor::workflow::column_identity::{
-    ColumnRef, authoring_provider::NativeSortSchemaAttachment,
+    ColumnRef,
+    authoring_provider::{BeforeLook, NativeSortSchemaAttachment, recalled_tables},
 };
 
 use super::{DraftPin, Studio};
@@ -19,9 +22,22 @@ pub(super) struct AttachedTabularMetadata {
     // The first table defined. A new step offers it when no earlier step
     // writes a table with known columns.
     pub(super) table: Id,
-    // Only the accepted Variables Define transaction installs this issuer.
+    // Only an accepted Define, or the names in the saved steps of this very
+    // draft, install this issuer.
     pub(super) attachment: NativeSortSchemaAttachment,
     native_definitions: define_columns::NativeDefinitions,
+}
+
+/// The tables that the steps of one state of the draft name a column of.
+pub(super) type NamedTables = RefCell<Option<(DraftPin, HashSet<Id>)>>;
+
+/// What an open form has changed by looking at the names of the workflow.
+/// `lease` is that of the columns it found: an edit that uses them rotates it.
+pub(super) struct Look {
+    lease: Rc<()>,
+    known: usize,
+    /// `None` if there were no live columns.
+    before: Option<BeforeLook>,
 }
 
 /// The caption behind each column identity issued since this file was opened.
@@ -30,6 +46,135 @@ pub(super) struct AttachedTabularMetadata {
 pub(super) struct KnownColumns(Vec<(ColumnRef, String)>);
 
 impl Studio {
+    /// Whether the columns of this table are known in this session.
+    fn table_is_defined(&self, table: &Id) -> bool {
+        self.tabular_metadata
+            .as_ref()
+            .filter(|attached| attached.pin.matches(self))
+            .zip(self.document.editable())
+            .is_some_and(|(attached, draft)| {
+                attached
+                    .attachment
+                    .describe_schema(draft.document(), &self.document_session, table)
+                    .is_ok()
+            })
+    }
+
+    /// Whether the steps of this workflow name a column of this table. Every
+    /// frame asks, so the answer is kept while the draft is the same.
+    fn table_is_named(&self, table: &Id) -> bool {
+        let Some(draft) = self.document.editable() else {
+            return false;
+        };
+        let mut named = self.named_tables.borrow_mut();
+        let current = named.as_ref().is_some_and(|(pin, _)| pin.matches(self));
+        if !current {
+            *named = Some((
+                DraftPin::for_draft(&self.document_session, draft),
+                recalled_tables(draft.document()),
+            ));
+        }
+        named
+            .as_ref()
+            .is_some_and(|(_, tables)| tables.contains(table))
+    }
+
+    /// Whether the columns of this table are known, or the steps of this
+    /// workflow name at least one of them.
+    fn table_is_known(&self, table: &Id) -> bool {
+        self.table_is_defined(table) || self.table_is_named(table)
+    }
+
+    /// Make the columns that the saved steps name known for this session, if
+    /// `table` has none yet. The workflow and its history stay as they are,
+    /// and columns that are known already are kept.
+    /// The names of the step being edited, if any, are never left out.
+    pub(super) fn recall_columns(&mut self, table: &Id, edited: Option<&Id>) {
+        let short = edited
+            .zip(self.tabular_metadata.as_ref())
+            .zip(self.document.editable())
+            .is_some_and(|((step, attached), draft)| {
+                attached.attachment.lacks_names_of(draft.document(), step)
+            });
+        if (self.table_is_defined(table) && !short) || !self.table_is_known(table) {
+            return;
+        }
+        let Some(pin) = DraftPin::current(self) else {
+            return;
+        };
+        let live = self
+            .tabular_metadata
+            .as_ref()
+            .is_some_and(|attached| attached.pin.matches(self));
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let known = self.known_columns.0.len();
+        let before = if let Some(attached) = self.tabular_metadata.as_mut().filter(|_| live) {
+            let before = attached.attachment.before_look();
+            attached.attachment.add_recalled_columns(
+                draft.document(),
+                &self.document_session,
+                edited,
+            );
+            attached.lease = Rc::new(());
+            Some(before)
+        } else {
+            // What is left belongs to another state of the draft. It is of no
+            // use, but it would keep its place until it is dropped.
+            self.tabular_metadata = None;
+            let attachment = draft
+                .workflow_draft_mut()
+                .recall_columns_for_step(&self.document_session, edited);
+            self.tabular_metadata = attachment.map(|attachment| AttachedTabularMetadata {
+                pin,
+                lease: Rc::new(()),
+                table: attachment.table(draft.document()).unwrap_or(table).clone(),
+                attachment,
+                native_definitions: Default::default(),
+            });
+            None
+        };
+        self.looked = self.tabular_metadata.as_ref().map(|attached| Look {
+            lease: attached.lease.clone(),
+            known,
+            before,
+        });
+        self.remember_columns();
+    }
+
+    /// A form that recalled the columns closes. If nothing was applied, the
+    /// session is again as it was before the form opened.
+    pub(super) fn forget_look(&mut self) {
+        let Some(look) = self.looked.take() else {
+            return;
+        };
+        let unused =
+            |attached: &&mut AttachedTabularMetadata| Rc::ptr_eq(&attached.lease, &look.lease);
+        if let Some(attached) = self.tabular_metadata.as_mut().filter(unused) {
+            if let Some(before) = look.before {
+                attached.attachment.cancel_look(before);
+                attached.lease = Rc::new(());
+            } else {
+                self.tabular_metadata = None;
+            }
+            self.known_columns.0.truncate(look.known);
+        }
+    }
+
+    /// Whether the steps of the workflow, and no file or user, tell a column
+    /// of one of these tables.
+    pub(super) fn only_recalled<'a>(&self, tables: impl IntoIterator<Item = &'a Id>) -> bool {
+        tables.into_iter().any(|table| {
+            self.tabular_metadata
+                .as_ref()
+                .filter(|attached| attached.pin.matches(self))
+                .is_none_or(|attached| {
+                    attached.attachment.told_by_steps(table) || !self.table_is_defined(table)
+                })
+        })
+    }
+
     /// Call after each change of the live columns, before an identity retires.
     fn remember_columns(&mut self) {
         let Some(attached) = &self.tabular_metadata else {
