@@ -111,7 +111,7 @@ impl RunTrace {
         }
         check_wait(deadline, control)?;
 
-        // Adapter seam: rely on the editor's strict v1 input/output and binding checks.
+        // Adapter seam: rely on the editor's strict v1 input/output checks.
         let Ok(OpenedWorkflow::Editable(draft)) = decode(&self.workflow) else {
             return Err(Refusal::InvalidInput);
         };
@@ -120,10 +120,11 @@ impl RunTrace {
             return Err(Refusal::Unsupported);
         };
         check_action(action.id(), action.version())?;
-        // The editor normalizes a validated system.log Text literal to Log.
-        // Never fall back to extracting a similarly named generic field.
+        // The editor normalizes a validated system.log Text literal to Log and keeps a
+        // message that refers to a variable as a catalog action. This trace has no
+        // authority to resolve variables: never extract a similarly named generic field.
         let Action::Log { message } = action else {
-            return Err(Refusal::Unsupported);
+            return Err(Refusal::InvalidInput);
         };
         if message.trim().is_empty() || message.len() > 4096 {
             return Err(Refusal::InvalidInput);
