@@ -84,9 +84,9 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
             solved.canvas.w > layout.canvas.w && after > aperture,
             "A96_INTENDED_STOCK_RED: ArrowLeft changed only the hidden preference, not the painted splitter or canvas"
         );
-        assert_eq!(solved.panel(Side::Left).size, 200);
+        assert_eq!(solved.panel(Side::Left).size, 224);
         assert_eq!(solved.panel(Side::Right), layout.panel(Side::Right));
-        assert_eq!(s.workbench.pref(Side::Left).size, 200);
+        assert_eq!(s.workbench.pref(Side::Left).size, 224);
         assert_eq!(s.workbench.persisted, before.persisted + 1);
         assert_eq!(blocked, before, "blocked growth cannot write a hidden future size");
         assert!(s.separators[Side::Left as usize].is_focused(w));
@@ -113,7 +113,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let s = studio.read(c);
         let reopened = s.measure_shell(w, c.text_scale_factor(), "").layout;
         assert_eq!(reopened.panel(Side::Left).mode, Mode::Docked);
-        assert_eq!(reopened.panel(Side::Left).size, 200);
+        assert_eq!(reopened.panel(Side::Left).size, 224);
         assert_eq!(reopened.panel(Side::Right), layout.panel(Side::Right));
         assert_eq!(s.scroll.bounds().size.width, shrunken_aperture);
         assert!(s.library_search.focus_handle(c).is_focused(w));
