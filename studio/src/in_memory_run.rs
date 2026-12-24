@@ -2773,6 +2773,7 @@ impl Studio {
             .flex()
             .flex_col()
             .bg(rgb(theme.workspace))
+            .rounded_b(px(metrics::DIALOG_RADIUS))
             .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
                 if e.keystroke.modifiers == Modifiers::shift() && e.keystroke.key == "f5" {
                     // Only the exact, still-rendered Stop control can request

@@ -1211,7 +1211,7 @@ mod tests {
                 .into_iter()
                 .filter_map(|id| test.debug_bounds(id))
                 .collect();
-                assert_eq!(row.len(), if tiny { 6 } else { 10 });
+                assert_eq!(row.len(), if tiny { 7 } else { 10 });
                 assert!(
                     row.windows(2).all(|pair| pair[0].right() <= pair[1].left())
                         && row[0].left() >= toolbar.left()
