@@ -25,6 +25,7 @@ mod typed;
 
 use filter::{passes, split, Rule};
 use typed::Typed;
+pub use typed::{view_order, ViewOrder, ViewOrderError};
 
 /// Names of column identities that the saved step itself does not name, given
 /// by the host that issued the identities. A name is never guessed from a
