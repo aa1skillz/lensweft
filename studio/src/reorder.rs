@@ -104,7 +104,7 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        if self.blocked(cx) || !matches!(node, Node::Action { .. } | Node::ForEach { .. }) {
+        if self.blocked(cx) || !Draft::supports_step_edits(node) {
             return element;
         }
         let id = node.id().clone();

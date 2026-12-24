@@ -180,21 +180,30 @@ pub(super) fn saved_loop_items<'a>(
     field: &Field,
 ) -> impl Iterator<Item = &'a Variable> {
     let document = draft.document();
-    let eligible = draft.selected.as_ref().filter(|_| source(entry, field)).and_then(|node| {
-        draft.editor().prior_produced_text_sources(
-            PriorTextTarget::Saved {
-                workflow: document.id(),
-                revision: document.revision(),
-                node,
-            },
-            entry.id,
-            entry.version,
-            field,
-            None,
-        ).ok()
-    });
+    let eligible = draft
+        .selected
+        .as_ref()
+        .filter(|_| source(entry, field))
+        .and_then(|node| {
+            draft
+                .editor()
+                .prior_produced_text_sources(
+                    PriorTextTarget::Saved {
+                        workflow: document.id(),
+                        revision: document.revision(),
+                        node,
+                    },
+                    entry.id,
+                    entry.version,
+                    field,
+                    None,
+                )
+                .ok()
+        });
     document.variables().iter().filter(move |variable| {
-        eligible.as_ref().is_some_and(|ids| ids.contains(&&variable.id))
+        eligible
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&&variable.id))
             && loop_item(draft, &variable.id)
     })
 }

@@ -261,6 +261,9 @@ pub struct WorkflowDraft {
     editor: EditorSession,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
+    if_edits: Vec<(crate::HistoryStateId, Command)>,
+    if_redo: Vec<Command>,
+    if_redo_base: Option<crate::HistoryStateId>,
     native_sort_define: column_identity::authoring_provider::NativeSortDefineState,
 }
 
@@ -279,6 +282,9 @@ impl WorkflowDraft {
             editor,
             metadata: Box::new(metadata),
             source: None,
+            if_edits: Vec::new(),
+            if_redo: Vec::new(),
+            if_redo_base: None,
             native_sort_define: Default::default(),
         }
     }
@@ -301,6 +307,42 @@ impl WorkflowDraft {
     }
 
     pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
+        let before = self.editor.history_state();
+        let if_edit = matches!(
+            &command,
+            Command::MoveIfV2 { .. } | Command::DuplicateIfV2 { .. } | Command::DeleteIfV2 { .. }
+        )
+        .then(|| command.clone());
+        let mut copied_metadata = match &command {
+            Command::DuplicateIfV2 { nodes, locals, .. } => {
+                let fresh: std::collections::HashSet<_> = nodes
+                    .iter()
+                    .map(|(_, id)| id)
+                    .chain(locals.iter().map(|(_, var)| &var.id))
+                    .collect();
+                let retired = self.editor.undo.iter().any(|(_, entry)| match entry {
+                    crate::UndoEntry::Deletion { node, locals, .. } => {
+                        crate::all_nodes(std::slice::from_ref(node))
+                            .any(|node| fresh.contains(node.id()))
+                            || locals.iter().any(|(_, var)| fresh.contains(&var.id))
+                    }
+                    _ => false,
+                });
+                let group_collision = self
+                    .layout()
+                    .get("groups")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|group| group.get("id").and_then(Value::as_str))
+                    .any(|group| fresh.iter().any(|id| id.as_str() == group));
+                if retired || group_collision {
+                    return Err(DraftEditError::Edit(EditError::InvalidBinding));
+                }
+                Some(self.metadata.with_copied_nodes(nodes))
+            }
+            _ => None,
+        };
         let previous = self.editor.orientation();
         let mut projected_metadata = None;
         let deleted = match &command {
@@ -329,7 +371,10 @@ impl WorkflowDraft {
             _ => None,
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
-        let metadata = projected_metadata.as_ref().unwrap_or(&self.metadata);
+        let metadata = projected_metadata
+            .as_ref()
+            .or(copied_metadata.as_ref())
+            .unwrap_or(&self.metadata);
         // Preserve the existing depth-only authoring contract for these ordinary
         // Inserts; still count the full wire when size and depth both overflow.
         let capacity_only = matches!(
@@ -365,9 +410,68 @@ impl WorkflowDraft {
         } else if let Some(state) = undo {
             self.metadata.restore_node(state);
         }
+        let after = self.editor.history_state();
+        if let Some(projected) = copied_metadata.take() {
+            self.metadata.adopt_node_fields(projected);
+        }
+        if let Some(state) = undo {
+            if self
+                .if_edits
+                .last()
+                .is_some_and(|(edited, _)| *edited == state)
+            {
+                let (_, command) = self.if_edits.pop().expect("matched If edit");
+                if let Command::DuplicateIfV2 { nodes, .. } = &command {
+                    self.metadata.forget_copied_node_fields(nodes);
+                }
+                if self.if_redo_base != Some(before) {
+                    self.if_redo.clear();
+                }
+                self.if_redo.push(command);
+                self.if_redo_base = Some(after);
+            } else {
+                self.if_redo.clear();
+                self.if_redo_base = None;
+            }
+        } else if after != before {
+            self.if_redo.clear();
+            self.if_redo_base = None;
+            if let Some(command) = if_edit {
+                self.if_edits.push((after, command));
+            }
+        }
         if self.editor.orientation() != previous {
             self.metadata.set_orientation(self.editor.orientation());
         }
+        Ok(())
+    }
+
+    pub fn can_redo_if_edit(&self) -> bool {
+        self.if_redo_base == Some(self.editor.history_state()) && !self.if_redo.is_empty()
+    }
+
+    /// Replay a previously undone If edit against the current revision.
+    pub fn redo_if_edit(&mut self) -> Result<(), DraftEditError> {
+        if !self.can_redo_if_edit() {
+            return Err(DraftEditError::Edit(EditError::InvalidScope));
+        }
+        let mut command = self.if_redo.last().expect("available If redo").clone();
+        let current = self.editor.document().revision();
+        match &mut command {
+            Command::MoveIfV2 { slot, .. } | Command::DuplicateIfV2 { slot, .. } => {
+                slot.revision = current;
+            }
+            Command::DeleteIfV2 { revision, .. } => *revision = current,
+            _ => unreachable!("If edit history"),
+        }
+        let mut pending = std::mem::take(&mut self.if_redo);
+        if let Err(error) = self.dispatch_with_diagnostic(command) {
+            self.if_redo = pending;
+            return Err(error);
+        }
+        pending.pop();
+        self.if_redo_base = Some(self.editor.history_state());
+        self.if_redo = pending;
         Ok(())
     }
 
@@ -571,6 +675,9 @@ fn decode_owned(
                     editor,
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
+                    if_edits: Vec::new(),
+                    if_redo: Vec::new(),
+                    if_redo_base: None,
                     native_sort_define: Default::default(),
                 }));
             }

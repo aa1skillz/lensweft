@@ -2413,7 +2413,9 @@ impl SavedFilterTarget {
         let vars = draft.document().variables();
         match self {
             Self::ReplaceSource | Self::ReplaceFind => {
-                projection.validate_opaque_text_input(field, node.bindings(), vars).is_some()
+                projection
+                    .validate_opaque_text_input(field, node.bindings(), vars)
+                    .is_some()
                     || matches!(node.bindings().inputs.get(field.key), Some(Input::Variable(id))
                         if prior_text_picker::saved_loop_items(draft, entry, field).any(|v| &v.id == id))
             }
@@ -3002,9 +3004,11 @@ impl BindingForm {
     ) -> Option<&'a Variable> {
         let filter = self.destination_filter.as_ref()?;
         let variables = draft.document().variables();
-        if matches!(filter.target, SavedFilterTarget::TrimSource | SavedFilterTarget::ReplaceSource)
-            && let Some(item) = prior_text_picker::saved_loop_items(draft, self.entry, field)
-                .find(|item| &item.id == id)
+        if matches!(
+            filter.target,
+            SavedFilterTarget::TrimSource | SavedFilterTarget::ReplaceSource
+        ) && let Some(item) = prior_text_picker::saved_loop_items(draft, self.entry, field)
+            .find(|item| &item.id == id)
         {
             return Some(item);
         }
@@ -4712,10 +4716,7 @@ impl BindingForm {
                     key,
                     value: Some(Input::Variable(id)),
                 } = &change
-                && (key != row.field.key
-                    || self
-                        .filter_candidate(row.field, draft, id)
-                        .is_none())
+                && (key != row.field.key || self.filter_candidate(row.field, draft, id).is_none())
             {
                 return Err(stale);
             }
@@ -7402,9 +7403,7 @@ impl Studio {
         let Some(index) = filter.visible_indices(row, cx).into_iter().find(|&index| {
             &row.choices[index].0 == selected
                 && &filter.result_focus[index] == painted
-                && form
-                    .filter_candidate(row.field, draft, selected)
-                    .is_some()
+                && form.filter_candidate(row.field, draft, selected).is_some()
         }) else {
             return;
         };
@@ -8275,8 +8274,8 @@ impl Studio {
             } else {
                 ElementId::from((ElementId::from(focus), "destination-match"))
             };
-            let candidate = current_draft
-                .and_then(|draft| form.filter_candidate(row.field, draft, id));
+            let candidate =
+                current_draft.and_then(|draft| form.filter_candidate(row.field, draft, id));
             let caption = if filter.lookup_incumbent.is_some()
                 || matches!(
                     filter.target,

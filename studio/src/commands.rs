@@ -17,7 +17,7 @@ impl Menu {
     fn entries(self, editable: bool) -> &'static [Cmd] {
         use Cmd::*;
         match self {
-            Self::Node => &[Earlier, Later, Delete, Undo],
+            Self::Node => &[Earlier, Later, Delete, Undo, Duplicate],
             // Keep End on the established Save As command.
             Self::File => &[Open, Save, Manager, Templates, SaveAs],
             Self::View if editable => &[
@@ -108,6 +108,27 @@ impl Studio {
         self.retire_branch_caller();
         self.node_menu = Some((target, anchor));
         self.open_menu(Menu::Node, w, c);
+    }
+
+    pub(super) fn redo_if_edit(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        let Some(draft) = self
+            .document
+            .editable_mut()
+            .filter(|draft| draft.can_redo_if_edit())
+        else {
+            return;
+        };
+        match draft.redo_if_edit() {
+            Ok(()) => {
+                self.focus_selection(w, c);
+                self.set_notice(
+                    Msg::Source("If edit redone", "Đã làm lại chỉnh sửa khối Nếu"),
+                    false,
+                );
+            }
+            Err(error) => self.set_status(error, true),
+        }
+        c.notify();
     }
 
     pub(super) fn action_shortcut(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {

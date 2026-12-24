@@ -1,51 +1,54 @@
 //! Structural edits of one saved loop: remove, copy, choose its list, rename its item.
 use super::{
-    all_nodes, for_each_index, node_mut, workflow, Action, EditError, EditorSession, Id, Input,
-    InsertionSlot, Node, UndoEntry, Variable,
+    all_nodes, node_mut, workflow, Action, EditError, EditorSession, Id, IfV2Condition, Input,
+    InsertionSlot, Node, Scope, UndoEntry, Variable, WorkflowDocument,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 impl EditorSession {
-    /// Copy one loop into the gap directly after it, as a single edit. The
-    /// caller names a fresh ID for every node and a fresh item for every loop
-    /// of the subtree. Reads of a copied item follow the copy; every other
-    /// reference and destination stays the same, as when one step is copied.
-    pub(super) fn duplicate_for_each(
+    /// Declare fresh lexical items and private locals as part of one insertion.
+    pub(super) fn duplicate_container(
         &mut self,
         slot: InsertionSlot,
         source_id: &Id,
         nodes: Vec<(Id, Id)>,
-        items: Vec<(Id, Variable)>,
+        locals: Vec<(Id, Variable)>,
+        source_index: fn(&[Node], &Id) -> Result<usize, EditError>,
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         let revision = self.next_revision()?;
         let body = super::body_at(&mut self.document.body, &slot.scope)?;
-        let source = for_each_index(body, source_id)?;
+        let source = source_index(body, source_id)?;
         let index = slot.index_in(body)?;
         if source + 1 != index {
             return Err(EditError::InvalidAnchors);
         }
         let mut copy = body[source].clone();
         let ids: HashMap<_, _> = nodes.iter().map(|(old, new)| (old, new)).collect();
-        let fresh_items: HashMap<_, _> = items.iter().map(|(old, var)| (old, &var.id)).collect();
-        let count = all_nodes(std::slice::from_ref(&copy)).count();
-        let loops = all_nodes(std::slice::from_ref(&copy))
-            .filter(|node| matches!(node, Node::ForEach { .. }))
-            .count();
-        if (nodes.len(), items.len()) != (count, loops)
-            || (ids.len(), fresh_items.len()) != (count, loops)
+        let fresh_locals: HashMap<_, _> = locals.iter().map(|(old, var)| (old, &var.id)).collect();
+        let is_if = matches!(copy, Node::IfV2 { .. });
+        let required = copy_declarations(self.document(), &copy);
+        if nodes.len() != all_nodes(std::slice::from_ref(&copy)).count()
+            || ids.len() != nodes.len()
+            || required.len() != locals.len()
+            || fresh_locals.len() != locals.len()
+            || required.iter().any(|original| {
+                !locals.iter().any(|(old, new)| {
+                    old == &original.id && new.ty == original.ty && new.scope == original.scope
+                })
+            })
         {
             return Err(EditError::InvalidBinding);
         }
-        rename_copy(&mut copy, &ids, &fresh_items)?;
+        rename_copy(&mut copy, &ids, &fresh_locals, is_if)?;
         let state = self.last_issued.next()?;
         // Each declaration is checked against those already added, and each
         // node ID against live nodes, declarations and the rest of the copy.
-        for (_, item) in &items {
+        for (_, item) in &locals {
             self.validate_new_local(item)?;
             self.push_local(item.clone());
         }
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for node in all_nodes(std::slice::from_ref(&copy)) {
             if !seen.insert(node.id())
                 || node.id() == self.document.id()
@@ -62,7 +65,7 @@ impl EditorSession {
             UndoEntry::Insertion {
                 scope: slot.scope,
                 index,
-                added_locals: items.len(),
+                added_locals: locals.len(),
             },
         );
         Ok(())
@@ -123,15 +126,93 @@ pub(super) fn for_each_items_mut<'a>(
     }
 }
 
+impl EditorSession {
+    /// Declarations that a container copy must supply, in declaration order.
+    pub fn container_copy_declarations(&self, id: &Id) -> Option<Vec<&Variable>> {
+        let source = all_nodes(self.document().body()).find(|node| node.id() == id)?;
+        matches!(source, Node::IfV2 { .. } | Node::ForEach { .. })
+            .then(|| copy_declarations(self.document(), source))
+    }
+}
+
+fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&'a Variable> {
+    let subtree: Vec<_> = all_nodes(std::slice::from_ref(source)).collect();
+    let mut locals: HashSet<_> = subtree
+        .iter()
+        .filter_map(|node| match node {
+            Node::ForEach { item, .. } => Some(item),
+            _ => None,
+        })
+        .collect();
+    if matches!(source, Node::IfV2 { .. }) {
+        let internal_ids: HashSet<_> = subtree.iter().map(|node| node.id()).collect();
+        let mut produced = HashSet::new();
+        for node in &subtree {
+            if let Node::Action {
+                action: Action::Catalog(action),
+                ..
+            } = node
+            {
+                produced.extend(action.bindings().outputs.values());
+            }
+        }
+        // Share variables that participate in the enclosing workflow. Rebind
+        // the private declarations whose reads and writes belong to this copy.
+        for node in all_nodes(document.body()).filter(|node| !internal_ids.contains(node.id())) {
+            match node {
+                Node::Action {
+                    action: Action::Catalog(action),
+                    ..
+                } => {
+                    let bindings = action.bindings();
+                    for id in bindings
+                        .outputs
+                        .values()
+                        .chain(bindings.inputs.values().filter_map(|value| {
+                            if let Input::Variable(id) = value {
+                                Some(id)
+                            } else {
+                                None
+                            }
+                        }))
+                    {
+                        produced.remove(id);
+                    }
+                }
+                Node::IfV2 {
+                    condition: IfV2Condition::Variable(id),
+                    ..
+                }
+                | Node::ForEach { items: id, .. } => {
+                    produced.remove(id);
+                }
+                _ => {}
+            }
+        }
+        locals.extend(produced);
+    }
+    document
+        .variables()
+        .iter()
+        .filter(|var| var.scope == Scope::Local && locals.contains(&var.id))
+        .collect()
+}
+
 fn rename_copy(
     node: &mut Node,
     ids: &HashMap<&Id, &Id>,
-    items: &HashMap<&Id, &Id>,
+    locals: &HashMap<&Id, &Id>,
+    rebind_private: bool,
 ) -> Result<(), EditError> {
     let fresh = |id: &Id| {
         ids.get(id)
             .map(|id| (*id).clone())
             .ok_or(EditError::InvalidBinding)
+    };
+    let remap = |id: &mut Id| {
+        if let Some(copied) = locals.get(id) {
+            *id = (*copied).clone();
+        }
     };
     match node {
         Node::Action { id, action } => {
@@ -145,18 +226,27 @@ fn rename_copy(
             if let Action::Catalog(action) = action {
                 for input in action.bindings.inputs.values_mut() {
                     if let Input::Variable(source) = input {
-                        if let Some(copied) = items.get(source) {
-                            *source = (*copied).clone();
-                        }
+                        remap(source);
                     }
+                }
+                if rebind_private {
+                    action.bindings.outputs.values_mut().for_each(remap);
                 }
             }
         }
-        Node::ForEach { id, item, body, .. } => {
+        Node::ForEach {
+            id,
+            item,
+            items,
+            body,
+        } => {
             *id = fresh(id)?;
-            *item = (*items.get(item).ok_or(EditError::InvalidBinding)?).clone();
+            remap(item);
+            if rebind_private {
+                remap(items);
+            }
             for child in body {
-                rename_copy(child, ids, items)?;
+                rename_copy(child, ids, locals, rebind_private)?;
             }
         }
         Node::If {
@@ -164,16 +254,26 @@ fn rename_copy(
             then_body,
             else_body,
             ..
-        }
-        | Node::IfV2 {
-            id,
-            then_body,
-            else_body,
-            ..
         } => {
             *id = fresh(id)?;
             for child in then_body.iter_mut().chain(else_body) {
-                rename_copy(child, ids, items)?;
+                rename_copy(child, ids, locals, rebind_private)?;
+            }
+        }
+        Node::IfV2 {
+            id,
+            condition,
+            then_body,
+            else_body,
+        } => {
+            *id = fresh(id)?;
+            if rebind_private {
+                if let IfV2Condition::Variable(id) = condition {
+                    remap(id);
+                }
+            }
+            for child in then_body.iter_mut().chain(else_body) {
+                rename_copy(child, ids, locals, rebind_private)?;
             }
         }
     }

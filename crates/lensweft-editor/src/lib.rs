@@ -343,6 +343,13 @@ pub enum Command {
         nodes: Vec<(Id, Id)>,
         items: Vec<(Id, Variable)>,
     },
+    /// Copy a typed If and its descendants immediately after the source.
+    DuplicateIfV2 {
+        slot: InsertionSlot,
+        node_id: Id,
+        nodes: Vec<(Id, Id)>,
+        locals: Vec<(Id, Variable)>,
+    },
     /// Repeat a saved loop over another list proven at its position.
     SetForEachItems {
         workflow: Id,
@@ -644,7 +651,11 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         // Multi-step authoring requires the full persisted workflow encoder,
         // not EditorSession's narrower extract-wire entry point.
-        if matches!(&command, Command::EditFields { .. }) && !persisted_draft {
+        if matches!(
+            &command,
+            Command::EditFields { .. } | Command::DuplicateIfV2 { .. }
+        ) && !persisted_draft
+        {
             return Err(EditError::InvalidBinding);
         }
         // Keep the existing JSON wire guards and check these saved v1 edits
@@ -727,7 +738,7 @@ impl EditorSession {
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
-            Command::EditFields { .. } => true,
+            Command::EditFields { .. } | Command::DuplicateIfV2 { .. } => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
             Command::SetBindingWithLocal { .. } => true,
@@ -1191,7 +1202,13 @@ impl EditorSession {
                 node_id,
                 nodes,
                 items,
-            } => self.duplicate_for_each(slot, &node_id, nodes, items),
+            } => self.duplicate_container(slot, &node_id, nodes, items, for_each_index),
+            Command::DuplicateIfV2 {
+                slot,
+                node_id,
+                nodes,
+                locals,
+            } => self.duplicate_container(slot, &node_id, nodes, locals, if_v2_index),
             Command::SetForEachItems {
                 workflow,
                 revision,
