@@ -12,6 +12,7 @@ use lensweft_publication::{Mode, PublicationError, publish};
 use lensweft_runtime::{
     csv::DataTable,
     limits::MAX_TABLE_FILE_BYTES,
+    run_control::RunIdentity,
     runtime_v1::{RunReport, Value},
 };
 use sha2::{Digest, Sha256};
@@ -54,11 +55,26 @@ impl Cancellation {
     }
 }
 
+/// One result table of one run. A later run never takes over its messages.
+pub(super) type Source = (RunIdentity, usize);
+
 /// Owned by the window. If it closes while staging, the worker discards the stage.
 #[derive(Default)]
 pub(super) struct Job {
     pub(super) active: Option<Arc<Cancellation>>,
     pub(super) feedback: Option<(SharedString, bool)>,
+    /// The table that `feedback` is about.
+    about: Option<Source>,
+    /// The table being saved, while `active` is set.
+    saving: Option<Source>,
+    /// The user chose to stop the save and close the window.
+    closing: bool,
+}
+
+impl Job {
+    pub(super) fn feedback_for(&self, table: Source) -> Option<(SharedString, bool)> {
+        self.feedback.clone().filter(|_| self.about == Some(table))
+    }
 }
 
 impl Drop for Job {
@@ -336,7 +352,25 @@ fn save_with(
 }
 
 fn formula_like(text: &str) -> bool {
-    text.starts_with(['=', '+', '-', '@', '\t', '\r'])
+    match text.strip_prefix(['+', '-']) {
+        Some(rest) => !plain_number(rest),
+        None => text.starts_with(['=', '@', '\t', '\r']),
+    }
+}
+
+/// Digits with decimal or group marks and an optional exponent. No spreadsheet
+/// can run that. A second sign or any other character makes it an expression.
+fn plain_number(unsigned: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, Some(exponent)),
+        None => (unsigned, None),
+    };
+    mantissa.bytes().any(|byte| byte.is_ascii_digit())
+        && mantissa
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b','))
+        && exponent.is_none_or(|text| digits(text.strip_prefix(['+', '-']).unwrap_or(text)))
 }
 
 fn record<'a>(
@@ -491,6 +525,12 @@ fn io_reason(locale: Locale, error: &io::Error) -> String {
             "Another app has the file open. Close it in Excel or the other app and try again.",
             "Ứng dụng khác đang mở tệp. Đóng tệp trong Excel hoặc ứng dụng đó rồi thử lại.",
         ),
+        // Windows gives the same answer when it may not replace an open file.
+        PermissionDenied if cfg!(windows) => label(
+            locale,
+            "Windows refused access. The file may be open in another app such as Excel, or be read-only, or you may not have permission to save here. Close the file or choose another place.",
+            "Windows từ chối truy cập. Tệp có thể đang mở trong ứng dụng khác như Excel, chỉ cho đọc, hoặc bạn không có quyền lưu ở đây. Hãy đóng tệp hoặc chọn nơi khác.",
+        ),
         PermissionDenied => label(locale, "Permission denied.", "Không có quyền ghi."),
         StorageFull => label(locale, "The disk is full.", "Ổ đĩa đã đầy."),
         NotFound => label(
@@ -508,8 +548,10 @@ impl Studio {
         &mut self,
         table: &DataTable,
         page: &Page,
+        run: RunIdentity,
         cx: &mut Context<Self>,
     ) {
+        self.result_export.about = Some((run, page.output));
         match copy_page(table, page) {
             Ok((text, formulas)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
@@ -541,6 +583,7 @@ impl Studio {
         if let Some(cancel) = &self.result_export.active
             && cancel.transition(CANCELLED)
         {
+            self.result_export.about = self.result_export.saving;
             self.set_export_notice(
                 Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…"),
                 false,
@@ -552,13 +595,14 @@ impl Studio {
     pub(super) fn save_result(
         &mut self,
         report: Arc<RunReport>,
-        output: usize,
+        source: Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.file_busy || self.result_export.active.is_some() {
             return;
         }
+        let output = source.1;
         let directory = self
             .document
             .path()
@@ -568,6 +612,7 @@ impl Studio {
         let cancel = Arc::new(Cancellation::default());
         self.result_export.active = Some(cancel.clone());
         self.result_export.feedback = None;
+        self.result_export.saving = Some(source);
         self.file_busy = true;
         cx.notify();
 
@@ -606,6 +651,7 @@ impl Studio {
                 }
                 this.update_in(cx, |s, _, c| {
                     s.file_busy = false;
+                    s.result_export.about = Some(source);
                     s.set_export_notice(Msg::Source("Saving CSV…", "Đang lưu CSV…"), false);
                     c.notify();
                 })
@@ -623,16 +669,77 @@ impl Studio {
                     .await
             }
             .await;
-            let _ = this.update_in(cx, |s, _, c| {
+            let _ = this.update_in(cx, |s, w, c| {
                 s.result_export.active = None;
+                s.result_export.saving = None;
                 if owns_file_busy {
                     s.file_busy = false;
                 }
+                // Stay open to show a failure the user did not ask for.
+                let close = std::mem::take(&mut s.result_export.closing)
+                    && match &result {
+                        Ok(_) | Err(SaveError::Cancelled) => true,
+                        Err(SaveError::Io(error)) => error.kind() == io::ErrorKind::Interrupted,
+                        Err(_) => false,
+                    };
+                s.result_export.about = Some(source);
                 s.show_result_export(result);
+                if close && s.should_close(w, c) {
+                    w.remove_window();
+                }
                 c.notify();
             });
         })
         .detach();
+    }
+
+    /// Whether closing must wait for the user, because a CSV save is running.
+    pub(super) fn holds_close_for_save(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // A second close, after Stop and close, does not wait for a stuck disk.
+        if self.result_export.active.is_none() || self.result_export.closing {
+            return false;
+        }
+        let l = self.locale;
+        self.file_busy = true;
+        cx.notify();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            label(
+                l,
+                "A CSV file is still being saved",
+                "Tệp CSV vẫn đang được lưu",
+            ),
+            Some(label(
+                l,
+                "If you stop now, the CSV file may not be saved.",
+                "Nếu dừng bây giờ, tệp CSV có thể không được lưu.",
+            )),
+            &[
+                PromptButton::cancel(label(l, "Keep saving", "Tiếp tục lưu")),
+                PromptButton::new(label(l, "Stop and close", "Dừng và đóng")),
+            ],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let stop = answer.await.ok() == Some(1);
+            let _ = this.update_in(cx, |s, w, c| {
+                s.file_busy = false;
+                if stop && s.result_export.active.is_some() {
+                    // The worker removes its temporary file, then the window closes.
+                    s.result_export.closing = true;
+                    s.cancel_result_save(c);
+                } else if stop && s.should_close(w, c) {
+                    w.remove_window();
+                }
+                c.notify();
+            });
+        })
+        .detach();
+        true
     }
 
     fn set_export_feedback(&mut self, text: impl Into<SharedString>, error: bool) {

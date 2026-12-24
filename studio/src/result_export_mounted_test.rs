@@ -193,3 +193,50 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         });
     }
 }
+
+#[gpui::test]
+fn closing_during_a_csv_save_asks_and_then_does_what_was_chosen(app: &mut TestAppContext) {
+    for stop in [false, true] {
+        let mut r = review10(app, (640., 430.));
+        r.show_table("kept");
+        let path = r.dir.path().join("kept.csv");
+        let files = std::fs::read_dir(r.dir.path()).unwrap().count();
+        r.click("run-export-save");
+        r.test.simulate_new_path_selection(|_| Some(path.clone()));
+        while !r.studio.read_with(r.test, |s, _| {
+            s.result_export.active.is_some() && !s.file_busy
+        }) {
+            assert!(r.test.executor().tick(), "the save must reach writing");
+        }
+        let close = |r: &mut Review10| r.studio.update_in(r.test, |s, w, c| s.should_close(w, c));
+        assert!(!close(&mut r));
+        assert!(r.test.has_pending_prompt());
+        // Closing again while the question is open does not ask twice.
+        assert!(!close(&mut r));
+        r.test.simulate_prompt_answer(if stop {
+            "Stop and close"
+        } else {
+            "Keep saving"
+        });
+        let windows = r.test.windows().len();
+        for _ in 0..80 {
+            r.test.run_until_parked();
+            r.test.executor().advance_clock(Duration::from_millis(20));
+        }
+        assert!(!r.test.has_pending_prompt());
+        assert_eq!(r.test.windows().len(), windows - usize::from(stop));
+        let left = std::fs::read_dir(r.dir.path()).unwrap().count();
+        if stop {
+            // Stopped in time or already published: never a partial or stray file.
+            assert_eq!(left, files + usize::from(path.exists()));
+        } else {
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains("kept20,plain\r\n"));
+            assert!(
+                r.studio
+                    .read_with(r.test, |s, _| s.status_text().contains("kept.csv"))
+            );
+            assert!(close(&mut r));
+        }
+    }
+}

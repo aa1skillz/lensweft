@@ -138,10 +138,16 @@ fn csv_round_trip_through_runtime_reader_for_generated_hostile_tables() {
                 .iter()
                 .flatten()
                 .filter(|field| {
-                    matches!(
-                        field.as_bytes().first(),
-                        Some(b'=' | b'+' | b'-' | b'@' | b'\t' | b'\r')
-                    )
+                    // A signed number is not a formula; anything after it is.
+                    let number = |rest: &str| {
+                        rest.contains(|c: char| c.is_ascii_digit())
+                            && rest.trim_matches(|c| "0123456789.,".contains(c)).is_empty()
+                    };
+                    match field.as_bytes().first() {
+                        Some(b'=' | b'@' | b'\t' | b'\r') => true,
+                        Some(b'+' | b'-') => !number(&field[1..]),
+                        _ => false,
+                    }
                 })
                 .count()
         );
@@ -418,6 +424,22 @@ fn csv_streams_a_two_million_cell_table_through_a_small_buffer() {
     .unwrap();
     assert!(out.0 > 4_000_000);
     assert_eq!(formulas, 1);
+}
+
+#[test]
+fn signed_numbers_are_told_apart_from_expressions() {
+    for number in ["-5", "+3.2", "-.5", "-12,50", "-1.000.000", "-1e5", "+2E-3"] {
+        assert!(!formula_like(number), "{number:?} is a number");
+    }
+    for expression in [
+        "=1", "@a", "\t1", "\r1", "-", "+", "-1+cmd", "-1-1", "--5", "+-5", "-A1", "-(1)", "-1e",
+        "-e5", "-.", "-1 ", "-inf", "-1e5e5", "-1|x",
+    ] {
+        assert!(formula_like(expression), "{expression:?} may run");
+    }
+    for text in ["", "5", "3.2", "a=1", " =1"] {
+        assert!(!formula_like(text), "{text:?} is text");
+    }
 }
 
 include!("review10_export_test.rs");

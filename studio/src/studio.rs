@@ -1049,7 +1049,7 @@ impl Studio {
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.file_busy {
+        if self.file_busy || self.holds_close_for_save(window, cx) {
             return false;
         }
         // A refused value stays pending, so the question below still asks.

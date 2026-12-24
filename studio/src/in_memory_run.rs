@@ -2531,7 +2531,9 @@ impl Studio {
                     let report = Arc::clone(report);
                     result_export::Toolbar {
                         busy: self.result_export.active.is_some(),
-                        feedback: self.result_export.feedback.clone(),
+                        feedback: self
+                            .result_export
+                            .feedback_for((report_identity, page.output)),
                         on_action: Rc::new(move |action, painted, w, c| {
                             let _ = owner.update(c, |s, c| {
                                 if !w.is_window_active()
@@ -2555,11 +2557,12 @@ impl Studio {
                                 };
                                 match action {
                                     result_export::Action::Save => {
-                                        s.save_result(Arc::clone(&report), page.output, w, c)
+                                        let source = (report_identity, page.output);
+                                        s.save_result(Arc::clone(&report), source, w, c)
                                     }
                                     result_export::Action::Cancel => s.cancel_result_save(c),
                                     result_export::Action::Copy => {
-                                        s.copy_result_page(table, &page, c)
+                                        s.copy_result_page(table, &page, report_identity, c)
                                     }
                                 }
                             });
