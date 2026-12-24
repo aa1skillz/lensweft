@@ -4820,7 +4820,10 @@ mod tests {
                 assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
                 assert!(s.in_memory.as_ref().unwrap().active.is_some());
             });
-            // Run on the bar is still Run, and does the same.
+            // Run on the bar is still Run, and does the same. The bar needs
+            // more height than the last size above.
+            test.simulate_resize(size(px(640.), px(430.)));
+            draw(test);
             let run = test.debug_bounds("runtime-v1-run").unwrap().center();
             test.simulate_click(run, Modifiers::default());
             for _ in 0..12 {
@@ -4835,6 +4838,8 @@ mod tests {
                 assert_eq!(active.identity.run.get(), fresh.run.get() + 2);
                 assert!(active.report.is_some());
             });
+            test.simulate_resize(size(px(352.), px(320.)));
+            draw(test);
             test.simulate_keystrokes("escape");
             draw(test);
             assert_eq!(studio.read_with(test, snapshot), before);
