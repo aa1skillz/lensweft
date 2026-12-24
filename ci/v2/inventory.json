@@ -6,6 +6,7 @@
     "lensweft-flow-layout": "foundation",
     "lensweft-publication": "foundation",
     "lensweft-wait": "foundation",
+    "lensweft-connections": "foundation",
     "lensweft-log-trace": "foundation",
     "lensweft-journal": "journal",
     "lensweft-queue": "queue",
