@@ -29,7 +29,8 @@ use crate::{
 };
 use lensweft_editor::{
     workflow::{
-        column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
+        column_identity::saved::decode_for_run, typed_table::CellCompare, JsonValue,
+        OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
@@ -245,6 +246,45 @@ pub struct StepUpdate {
     pub event: Event,
 }
 
+/// Cells that one Sort key or Filter rule of version 2 could not compare. No
+/// cell is shown here; the name of the column comes from the workflow.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeyCells {
+    pub column: String,
+    pub compare: CellCompare,
+    /// Cells without any text.
+    pub empty: u64,
+    /// Other cells that are not such a number or date.
+    pub unfit: u64,
+}
+
+/// The counts of one step, added up over all its rounds in a loop.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepCells {
+    pub node: Id,
+    pub runs: usize,
+    /// One for each key or rule, in the order of the step.
+    pub keys: Vec<KeyCells>,
+}
+
+impl StepCells {
+    fn add(steps: &mut Vec<Self>, node: &Id, keys: Vec<KeyCells>) {
+        let Some(step) = steps.iter_mut().find(|step| &step.node == node) else {
+            steps.push(Self {
+                node: node.clone(),
+                runs: 1,
+                keys,
+            });
+            return;
+        };
+        step.runs += 1;
+        for (total, key) in step.keys.iter_mut().zip(keys) {
+            total.empty += key.empty;
+            total.unfit += key.unfit;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogLevel {
     Info,
@@ -312,6 +352,9 @@ pub struct RunReport {
     pub refused_column: Option<String>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
+    /// Each step that compared typed cells and was completed, in the order they
+    /// were completed first. Kept when a later step fails or the run is stopped.
+    pub cells: Vec<StepCells>,
     /// Run-owned workflow data. The host applies its usual publication fence.
     pub log: RunLog,
     pub business_reason: Option<BusinessReason>,
@@ -554,6 +597,7 @@ struct Trace<'a> {
     revision: u64,
     generation: u64,
     events: &'a mut Vec<Event>,
+    cells: &'a mut Vec<StepCells>,
     log: &'a mut RunLog,
     business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
@@ -652,8 +696,9 @@ fn execute(
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
+                let mut cells = Vec::new();
                 let (batch, bytes) = operation
-                    .evaluate(id, host, values, files, budget)
+                    .evaluate(id, host, values, files, budget, &mut cells)
                     .inspect_err(|error| {
                         if let Failure::File(error) = error {
                             trace.refused_file = operation
@@ -689,6 +734,9 @@ fn execute(
                 .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 trace.failed_step = None;
+                if !cells.is_empty() {
+                    StepCells::add(trace.cells, id, cells);
+                }
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
                     values.insert(destination.clone(), value);
                 }
@@ -981,6 +1029,7 @@ fn run_inner(
         refused_file: None,
         refused_column: None,
         events: Vec::new(),
+        cells: Vec::new(),
         log: RunLog::default(),
         business_reason: None,
         outputs: Vec::new(),
@@ -1033,6 +1082,7 @@ fn run_inner(
             revision: request.revision,
             generation: request.generation,
             events: &mut report.events,
+            cells: &mut report.cells,
             log: &mut report.log,
             business_reason: &mut report.business_reason,
             sink,
@@ -1201,6 +1251,7 @@ mod tests {
             revision: 7,
             generation: 12,
             events: &mut events,
+            cells: &mut Vec::new(),
             log: &mut RunLog::default(),
             business_reason: &mut None,
             sink: None,

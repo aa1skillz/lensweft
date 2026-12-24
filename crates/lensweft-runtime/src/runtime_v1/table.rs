@@ -1,31 +1,35 @@
 //! The saved table steps on whole in-memory tables. Rules, keys and column
-//! names are resolved once, before any step runs. Cells are compared as exact
-//! text: no trimming, case folding, number parsing or locale order.
-use super::{Failure, Value};
-use crate::csv::{transform::Test, DataTable, Row};
+//! names are resolved once, before any step runs. Version 1 compares cells as
+//! exact text: no trimming, case folding, number parsing or locale order. Sort
+//! and Filter version 2 say in the step how they compare: see `typed`.
+use super::{Failure, KeyCells, Value};
+use crate::csv::{DataTable, Row};
 use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_TEXT};
 use lensweft_editor::workflow::{
     column_identity::{
         saved::{grouping_options, join_options},
         ColumnRef, SortDirection,
     },
-    predicate::{saved_predicate_rules, PredicateOperator},
+    predicate::saved_predicate_rules,
     sort_binding::saved_sort_keys,
+    typed_table::{is_typed_table, saved_typed_table},
 };
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+
+mod filter;
+mod group;
+mod join;
+mod sort;
+mod typed;
+
+use filter::{passes, split, Rule};
+use typed::Typed;
 
 /// Names of column identities that the saved step itself does not name, given
 /// by the host that issued the identities. A name is never guessed from a
 /// position or from another step.
 pub type Columns = [(ColumnRef, String)];
-
-struct Rule {
-    column: String,
-    operator: PredicateOperator,
-    text: String,
-}
 
 enum Kind {
     Filter(Vec<Rule>),
@@ -40,6 +44,7 @@ enum Kind {
         left: Vec<String>,
         right: Vec<String>,
     },
+    Typed(Typed),
 }
 
 pub(super) struct TableOperation<'a> {
@@ -66,7 +71,7 @@ fn caption(columns: &Columns, key: &ColumnRef) -> Result<String, Failure> {
 
 impl<'a> TableOperation<'a> {
     pub(super) fn admit(
-        id: &str,
+        (id, version): (&str, u32),
         node: &'a CatalogAction,
         columns: &Columns,
     ) -> Result<Self, Failure> {
@@ -99,6 +104,14 @@ impl<'a> TableOperation<'a> {
         };
         let grouping = || grouping_options(node).ok_or(Failure::InvalidBinding);
         let (kind, sources, outputs) = match id {
+            id if is_typed_table(id, version) => {
+                let config = saved_typed_table(node).ok_or(Failure::InvalidBinding)?;
+                (
+                    Kind::Typed(Typed::admit(config, columns)?),
+                    &["table"][..],
+                    &["table"][..],
+                )
+            }
             "data.filter" => (
                 Kind::Filter(rules("condition")?),
                 &["table"][..],
@@ -162,6 +175,14 @@ impl<'a> TableOperation<'a> {
         self.sources.iter().copied()
     }
 
+    /// Variables that give values to the rules of this step.
+    pub(super) fn rule_variables(&self) -> Vec<(&Id, Scalar)> {
+        match &self.kind {
+            Kind::Typed(step) => step.variables(),
+            _ => Vec::new(),
+        }
+    }
+
     pub(super) fn outputs(&self) -> impl Iterator<Item = &'a Id> + '_ {
         self.outputs.iter().copied()
     }
@@ -174,6 +195,12 @@ impl<'a> TableOperation<'a> {
             _ => false,
         };
         let (left, right): (Vec<&str>, Vec<&str>) = match &self.kind {
+            Kind::Typed(step) => {
+                return match values.get(self.sources[0]) {
+                    Some(Value::Table(table)) => step.missing_column(table),
+                    _ => None,
+                }
+            }
             Kind::Filter(rules) | Kind::Validate(rules) => (
                 rules.iter().map(|rule| rule.column.as_str()).collect(),
                 vec![],
@@ -191,9 +218,12 @@ impl<'a> TableOperation<'a> {
         missing.or_else(|| right.into_iter().find(|name| absent(1, name)))
     }
 
+    /// `cells` gets one entry for each key or rule that compares typed values.
     pub(super) fn evaluate(
         &self,
+        host: &HashMap<Id, Value>,
         values: &HashMap<Id, Value>,
+        cells: &mut Vec<KeyCells>,
         check: impl Fn() -> Result<(), Failure>,
     ) -> Result<(Vec<Value>, usize), Failure> {
         check()?;
@@ -203,10 +233,16 @@ impl<'a> TableOperation<'a> {
         };
         let source = table(0)?;
         let tables = match &self.kind {
+            Kind::Typed(step) => {
+                let given = |id: &Id| values.get(id).or_else(|| host.get(id));
+                let (table, counts) = step.evaluate(source, given, &check)?;
+                *cells = counts;
+                vec![table]
+            }
             Kind::Filter(rules) => vec![split(source, &passes(source, rules)?, &check)?.0],
             Kind::Validate(rules) => pair(split(source, &passes(source, rules)?, &check)?),
-            Kind::Sort(keys) => vec![sort(source, keys, &check)?],
-            Kind::Group { keys, count } => vec![group(source, keys, count, &check)?],
+            Kind::Sort(keys) => vec![sort::sort(source, keys, &check)?],
+            Kind::Group { keys, count } => vec![group::group(source, keys, count, &check)?],
             Kind::Deduplicate(keys) => {
                 let keys = positions(source, keys)?;
                 let seen = std::cell::RefCell::new(HashSet::new());
@@ -216,7 +252,7 @@ impl<'a> TableOperation<'a> {
                     &check,
                 )?)
             }
-            Kind::Join { left, right } => pair(join(source, table(1)?, left, right, &check)?),
+            Kind::Join { left, right } => pair(join::join(source, table(1)?, left, right, &check)?),
         };
         check()?;
         // Rows that a step only passes on stay the rows of its source.
@@ -276,9 +312,18 @@ fn pair((first, second): (DataTable, DataTable)) -> Vec<DataTable> {
 
 /// The one Text column with this exact name.
 fn position(table: &DataTable, name: &str) -> Result<usize, Failure> {
+    position_of(table, name, |kind| kind == Scalar::Text)
+}
+
+/// The one column with this exact name, when its kind is accepted.
+fn position_of(
+    table: &DataTable,
+    name: &str,
+    accepts: impl Fn(Scalar) -> bool,
+) -> Result<usize, Failure> {
     let mut found = (0..table.columns.len()).filter(|&i| table.columns[i] == name);
     let index = found.next().ok_or(Failure::MissingColumn)?;
-    if found.next().is_some() || table.kinds[index] != Scalar::Text {
+    if found.next().is_some() || !accepts(table.kinds[index]) {
         return Err(Failure::MissingColumn);
     }
     Ok(index)
@@ -298,264 +343,4 @@ fn like(table: &DataTable, rows: Vec<Row>) -> DataTable {
         kinds: table.kinds.clone(),
         rows,
     }
-}
-
-/// Every rule must hold.
-fn passes<'r>(
-    table: &DataTable,
-    rules: &'r [Rule],
-) -> Result<impl Fn(&Row) -> bool + use<'r>, Failure> {
-    let rules = rules
-        .iter()
-        .map(|rule| {
-            let test = match rule.operator {
-                PredicateOperator::Eq => Test::Equal(&rule.text),
-                PredicateOperator::Ne => Test::NotEqual(&rule.text),
-                PredicateOperator::StartsWith => Test::StartsWith(&rule.text),
-                PredicateOperator::Contains => Test::Contains(&rule.text),
-            };
-            Ok((position(table, &rule.column)?, test))
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
-    Ok(move |row: &Row| rules.iter().all(|(i, test)| test.matches(&row.cells[*i])))
-}
-
-/// Both parts keep the source order.
-fn split<'t>(
-    table: &'t DataTable,
-    first: &dyn Fn(&'t Row) -> bool,
-    check: &dyn Fn() -> Result<(), Failure>,
-) -> Result<(DataTable, DataTable), Failure> {
-    let (mut kept, mut rest) = (Vec::new(), Vec::new());
-    for row in &table.rows {
-        check()?;
-        if first(row) { &mut kept } else { &mut rest }.push(row.clone());
-    }
-    kept.shrink_to_fit();
-    rest.shrink_to_fit();
-    Ok((like(table, kept), like(table, rest)))
-}
-
-/// Stable: rows with equal keys keep the source order in both directions.
-fn sort(
-    table: &DataTable,
-    keys: &[(String, SortDirection)],
-    check: &dyn Fn() -> Result<(), Failure>,
-) -> Result<DataTable, Failure> {
-    let keys = keys
-        .iter()
-        .map(|(name, direction)| Ok((position(table, name)?, *direction)))
-        .collect::<Result<Vec<_>, Failure>>()?;
-    let rows = merge_sort(table.rows.iter().collect(), check, |a: &&Row, b: &&Row| {
-        keys.iter()
-            .map(|&(i, direction)| {
-                let order = a.cells[i].cmp(&b.cells[i]);
-                match direction {
-                    SortDirection::Asc => order,
-                    SortDirection::Desc => order.reverse(),
-                }
-            })
-            .find(|order| order.is_ne())
-            .unwrap_or(Ordering::Equal)
-    })?;
-    Ok(like(table, rows.into_iter().cloned().collect()))
-}
-
-/// Rows sorted or merged between two checks.
-const SORT_RUN: usize = 1024;
-
-/// A stable sort that Stop can end: short sorted runs, then merged in pairs.
-fn merge_sort<T: Copy>(
-    mut rows: Vec<T>,
-    check: &dyn Fn() -> Result<(), Failure>,
-    order: impl Fn(&T, &T) -> Ordering,
-) -> Result<Vec<T>, Failure> {
-    for run in rows.chunks_mut(SORT_RUN) {
-        check()?;
-        run.sort_by(&order);
-    }
-    let mut merged = Vec::with_capacity(rows.len());
-    let mut width = SORT_RUN;
-    while width < rows.len() {
-        merged.clear();
-        for pair in rows.chunks(2 * width) {
-            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
-            while let (Some(a), Some(b)) = (left.first(), right.first()) {
-                if merged.len() % SORT_RUN == 0 {
-                    check()?;
-                }
-                // The left row came first, so it wins when both are equal.
-                if order(a, b).is_le() {
-                    merged.push(*a);
-                    left = &left[1..];
-                } else {
-                    merged.push(*b);
-                    right = &right[1..];
-                }
-            }
-            merged.extend_from_slice(left);
-            merged.extend_from_slice(right);
-        }
-        std::mem::swap(&mut rows, &mut merged);
-        width *= 2;
-    }
-    check()?;
-    Ok(rows)
-}
-
-/// One row per distinct key, in the order the keys first appear.
-fn group(
-    table: &DataTable,
-    names: &[String],
-    count: &str,
-    check: &dyn Fn() -> Result<(), Failure>,
-) -> Result<DataTable, Failure> {
-    if names.iter().any(|name| name == count) {
-        return Err(Failure::ColumnCollision);
-    }
-    let columns = positions(table, names)?;
-    let mut order: Vec<(&Row, usize)> = Vec::new();
-    let mut index = HashMap::new();
-    for row in &table.rows {
-        check()?;
-        let at = *index.entry(key(row, &columns)).or_insert_with(|| {
-            order.push((row, 0));
-            order.len() - 1
-        });
-        order[at].1 += 1;
-    }
-    let mut size = text(names) + count.len();
-    for (row, total) in &order {
-        check()?;
-        size += columns.iter().map(|&i| row.cells[i].len()).sum::<usize>();
-        size += total.to_string().len();
-    }
-    fits(names.len() + 1, order.len(), size)?;
-    let mut rows = Vec::with_capacity(order.len());
-    for (row, total) in order {
-        check()?;
-        let cells = columns.iter().map(|&i| row.cells[i].clone());
-        rows.push(Row {
-            line: row.line,
-            cells: cells.chain([total.to_string()]).collect(),
-        });
-    }
-    Ok(DataTable {
-        columns: names.iter().cloned().chain([count.to_owned()]).collect(),
-        kinds: columns
-            .iter()
-            .map(|&i| table.kinds[i])
-            .chain([Scalar::Integer])
-            .collect(),
-        rows,
-    })
-}
-
-fn keyed<'t>(
-    table: &'t DataTable,
-    columns: &[usize],
-    check: &dyn Fn() -> Result<(), Failure>,
-) -> Result<HashMap<Vec<&'t str>, usize>, Failure> {
-    let mut index = HashMap::new();
-    for (at, row) in table.rows.iter().enumerate() {
-        check()?;
-        if index.insert(key(row, columns), at).is_some() {
-            return Err(Failure::DuplicateKey);
-        }
-    }
-    Ok(index)
-}
-
-/// Inner, one to one. A key that repeats on either side refuses the step.
-/// The second table names each row without a partner by its side and its
-/// one-based position in that source.
-fn join(
-    left: &DataTable,
-    right: &DataTable,
-    left_keys: &[String],
-    right_keys: &[String],
-    check: &dyn Fn() -> Result<(), Failure>,
-) -> Result<(DataTable, DataTable), Failure> {
-    let left_keys = positions(left, left_keys)?;
-    let right_keys = positions(right, right_keys)?;
-    let retained: Vec<_> = (0..right.columns.len())
-        .filter(|i| !right_keys.contains(i))
-        .collect();
-    let columns: Vec<_> = left
-        .columns
-        .iter()
-        .chain(retained.iter().map(|&i| &right.columns[i]))
-        .cloned()
-        .collect();
-    if columns.iter().collect::<HashSet<_>>().len() != columns.len() {
-        return Err(Failure::ColumnCollision);
-    }
-    keyed(left, &left_keys, check)?;
-    let index = keyed(right, &right_keys, check)?;
-    // Find every pair first, so that the size is known before a row is copied.
-    let mut used = vec![false; right.rows.len()];
-    let mut partners = Vec::with_capacity(left.rows.len());
-    let mut size = text(&columns);
-    for row in &left.rows {
-        check()?;
-        let partner = index.get(&key(row, &left_keys)).copied();
-        if let Some(partner) = partner {
-            used[partner] = true;
-            let partner = &right.rows[partner].cells;
-            size += text(&*row.cells) + text(retained.iter().map(|&i| &partner[i]));
-        }
-        partners.push(partner);
-    }
-    drop(index);
-    let pairs = used.iter().filter(|used| **used).count();
-    let alone = left.rows.len() + right.rows.len() - 2 * pairs;
-    fits(columns.len(), pairs, size)?;
-    fits(3, alone, 0)?;
-    let mut matched = Vec::with_capacity(pairs);
-    let mut unmatched = Vec::with_capacity(alone);
-    let lonely = |side: &str, at: usize, row: &Row| Row {
-        line: row.line,
-        cells: [side.into(), (at + 1).to_string(), "no_match".into()].into(),
-    };
-    for (at, (row, partner)) in left.rows.iter().zip(partners).enumerate() {
-        check()?;
-        let Some(partner) = partner else {
-            unmatched.push(lonely("left", at, row));
-            continue;
-        };
-        let partner = &right.rows[partner];
-        matched.push(Row {
-            line: row.line,
-            cells: row
-                .cells
-                .iter()
-                .chain(retained.iter().map(|&i| &partner.cells[i]))
-                .cloned()
-                .collect(),
-        });
-    }
-    for (at, row) in right.rows.iter().enumerate() {
-        check()?;
-        if !used[at] {
-            unmatched.push(lonely("right", at, row));
-        }
-    }
-    let kinds = left
-        .kinds
-        .iter()
-        .copied()
-        .chain(retained.iter().map(|&i| right.kinds[i]))
-        .collect();
-    Ok((
-        DataTable {
-            columns,
-            kinds,
-            rows: matched,
-        },
-        DataTable {
-            columns: ["side", "row_id", "reason"].map(str::to_owned).into(),
-            kinds: vec![Scalar::Text; 3],
-            rows: unmatched,
-        },
-    ))
 }
