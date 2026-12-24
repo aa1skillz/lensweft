@@ -2970,10 +2970,10 @@ impl Studio {
                                 })
                                 .when(!stopping, |control| {
                                     control
-                                        .bg(rgb(PRIMARY))
-                                        .text_color(rgb(PRIMARY_TEXT))
-                                        .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                        .child(Icon::Start.glyph(PRIMARY_TEXT))
+                                        .bg(rgb(theme.run))
+                                        .text_color(rgb(theme.on_run))
+                                        .hover(move |style| style.bg(rgb(theme.run_hover)))
+                                        .child(Icon::Start.glyph(theme.on_run))
                                 })
                                 .child(action_label)
                                 .on_click(c.listener(move |s, _, w, c| {
