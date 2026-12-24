@@ -4,7 +4,6 @@
 use super::*;
 use crate::studio::ActivateChoice;
 use gpui::{Bounds, Modifiers, canvas};
-use lensweft_editor::Id;
 use std::{cell::Cell, ops::Range};
 
 #[path = "run_table.rs"]
