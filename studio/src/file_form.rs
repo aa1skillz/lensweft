@@ -1138,12 +1138,6 @@ fn notice(entry: &Entry, locale: Locale) -> &'static str {
             "Chỉ chỉnh sửa · Dùng các biến FilePath hiện có. Không truy cập tệp.",
         ));
     }
-    if entry.wait_v2_insert() {
-        return locale.label(Msg::Source(
-            "Editing only · This wait cannot run",
-            "Chỉ chỉnh sửa · Không thể chạy bước chờ",
-        ));
-    }
     if entry.choose_file_insert() || entry.choose_folder_insert() {
         return locale.label(Msg::Source(
             "Editing only · Does not open a chooser or access paths",
