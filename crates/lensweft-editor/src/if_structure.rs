@@ -1,7 +1,7 @@
 //! Same-scope structural removal of an exact typed If or loop subtree.
 use super::{
-    all_nodes, body_at, for_each_index, if_v2_index, BranchStep, EditError, EditorSession, Id,
-    Node, UndoEntry, Variable, Variables,
+    all_nodes, body_at, for_each_index, if_v2_index, try_index, BranchStep, EditError,
+    EditorSession, Id, Node, UndoEntry, Variable, Variables,
 };
 
 fn sequence_at<'a>(mut nodes: &'a [Node], scope: &[BranchStep]) -> Result<&'a [Node], EditError> {
@@ -27,7 +27,9 @@ impl EditorSession {
     ) -> Result<Vec<Id>, EditError> {
         self.check_target(workflow, revision)?;
         let body = sequence_at(self.document().body(), scope)?;
-        let index = if_v2_index(body, node_id).or_else(|_| for_each_index(body, node_id))?;
+        let index = if_v2_index(body, node_id)
+            .or_else(|_| for_each_index(body, node_id))
+            .or_else(|_| try_index(body, node_id))?;
         Ok(all_nodes(std::slice::from_ref(&body[index]))
             .map(|node| node.id().clone())
             .collect())

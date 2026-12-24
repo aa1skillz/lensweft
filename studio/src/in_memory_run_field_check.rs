@@ -153,7 +153,7 @@ fn known_checks(draft: &Draft) -> Option<(Vec<Target>, bool)> {
             }
             // Both authored arms: same literal Find issue can block Runtime
             // planning regardless of the branch taken. No branch was run.
-            Node::IfV2 { .. } | Node::If { .. } | Node::ForEach { .. } => {
+            Node::IfV2 { .. } | Node::If { .. } | Node::ForEach { .. } | Node::Try { .. } => {
                 for (_, nodes) in node.arms().rev() {
                     pending.extend(nodes.iter().rev());
                 }

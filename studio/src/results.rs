@@ -43,6 +43,8 @@ impl Page {
 pub(super) enum Item {
     /// Why the run did not come to its end.
     Problem,
+    /// The failures that a Try took over, so the run went on.
+    Caught,
     /// The result at this place in the report.
     Output(usize),
     Log,
@@ -102,6 +104,8 @@ struct ResultsFocus {
     open: FocusHandle,
     close: FocusHandle,
     show: FocusHandle,
+    /// "Show the step" of each failure that a Try took over.
+    caught: Vec<FocusHandle>,
     save: FocusHandle,
     copy: FocusHandle,
 }
@@ -126,6 +130,7 @@ impl Results {
         let summary = Summary::capture(draft, &report, locale, cx);
         let mut items = Vec::new();
         items.extend(run_results::problem(&report, locale).map(|_| Item::Problem));
+        items.extend((!report.caught.is_empty()).then_some(Item::Caught));
         items.extend((0..report.outputs.len()).map(Item::Output));
         items.extend((!report.log.entries.is_empty()).then_some(Item::Log));
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
@@ -142,6 +147,7 @@ impl Results {
         let item = item.or_else(|| items.iter().rev().find(output));
         let item = item.or(items.first()).copied();
         let stop = || cx.focus_handle().tab_stop(true);
+        let caught = report.caught.iter().map(|_| stop()).collect();
         Self {
             pin,
             identity,
@@ -167,6 +173,7 @@ impl Results {
                 open: stop(),
                 close: stop(),
                 show: stop(),
+                caught,
                 save: stop(),
                 copy: stop(),
             },
@@ -202,6 +209,11 @@ impl Results {
             });
             Some(format!("{caption}: {}", self.summary.title(failed)))
         })
+    }
+
+    /// Some of the work was not done, and the run went on all the same.
+    fn went_on(&self) -> bool {
+        self.report.caught.iter().any(|caught| caught.gave_up > 0)
     }
 
     fn name(&self, id: &Id) -> String {
@@ -407,11 +419,14 @@ impl Studio {
     /// A press meant for Stop, or the second half of a double click on it, can
     /// come just after the run ended by itself.
     pub(super) fn stop_was_just_here(&self, cx: &App) -> bool {
-        let ended = self.results.as_ref().map(|results| results.ended);
-        let ended = ended.max(self.run_left);
-        ended.is_some_and(|ended| {
+        self.run_ended().is_some_and(|ended| {
             cx.background_executor().now().duration_since(ended) < RUN_AFTER_STOP
         })
+    }
+
+    pub(super) fn run_ended(&self) -> Option<std::time::Instant> {
+        let ended = self.results.as_ref().map(|results| results.ended);
+        ended.max(self.run_left)
     }
 
     /// The tab on the bar. Run setup makes room for it, a run does not.
@@ -484,6 +499,7 @@ impl Studio {
         let own = own
             .into_iter()
             .chain([&focus.show, &focus.save, &focus.copy])
+            .chain(&focus.caught)
             .chain(results.items.iter().map(|(_, focus)| focus));
         let rows = results.rows.as_ref().map(|rows| rows.focus_handle(cx));
         own.chain(&rows)
@@ -578,7 +594,7 @@ impl Studio {
     }
 
     fn run_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() && !self.stop_was_just_here(cx) {
+        if window.is_window_active() {
             self.run_in_memory(None, window, cx);
         }
     }
@@ -604,10 +620,14 @@ impl Studio {
         match &report.outputs[at].1 {
             Value::Table(table) => self.copy_result_table(table, (results.identity, at), cx),
             value => {
-                let text = view::plain_text(value);
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                let words = Msg::Source("Copied.", "Đã sao chép.");
-                self.set_status(self.locale.label(words), false);
+                let (words, refused) = match result_export::copy_value(view::plain_text(value)) {
+                    Ok(text) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                        (Msg::Source("Copied.", "Đã sao chép."), false)
+                    }
+                    Err(words) => (words, true),
+                };
+                self.set_status(self.locale.label(words), refused);
                 cx.notify();
             }
         }

@@ -125,6 +125,52 @@ pub enum Node {
         then_body: Vec<Node>,
         else_body: Vec<Node>,
     },
+    /// The steps in `body` run. When one of them fails, everything they made is
+    /// gone again and they run once more, `attempts` times in all. After the last
+    /// time `catch_body` runs, and the workflow goes on after this node.
+    Try {
+        id: Id,
+        retry: Retry,
+        body: Vec<Node>,
+        catch_body: Vec<Node>,
+    },
+}
+
+/// How often a Try runs its steps before it gives up.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Retry {
+    attempts: u8,
+    wait_seconds: u8,
+}
+
+impl Retry {
+    pub const MAX_ATTEMPTS: u8 = 5;
+    pub const MAX_WAIT_SECONDS: u8 = 60;
+    /// Each step runs once.
+    pub const ONCE: Self = Self {
+        attempts: 1,
+        wait_seconds: 0,
+    };
+
+    /// None for a number that no Try can have. The wait stands between two
+    /// attempts, so there is none with one attempt.
+    pub fn new(attempts: u8, wait_seconds: u8) -> Option<Self> {
+        let fits = (1..=Self::MAX_ATTEMPTS).contains(&attempts)
+            && wait_seconds <= Self::MAX_WAIT_SECONDS
+            && (attempts > 1 || wait_seconds == 0);
+        fits.then_some(Self {
+            attempts,
+            wait_seconds,
+        })
+    }
+
+    pub fn attempts(self) -> u8 {
+        self.attempts
+    }
+
+    pub fn wait_seconds(self) -> u8 {
+        self.wait_seconds
+    }
 }
 
 /// The most columns of a table that one loop gives to its steps.
@@ -153,7 +199,8 @@ impl Node {
             Self::Action { id, .. }
             | Self::If { id, .. }
             | Self::IfV2 { id, .. }
-            | Self::ForEach { id, .. } => id,
+            | Self::ForEach { id, .. }
+            | Self::Try { id, .. } => id,
         }
     }
 
@@ -161,7 +208,7 @@ impl Node {
     /// Callers that evaluate conditions must still distinguish the versions.
     pub fn if_branches(&self) -> Option<(&[Node], &[Node])> {
         match self {
-            Self::Action { .. } | Self::ForEach { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -177,7 +224,7 @@ impl Node {
 
     fn if_branches_mut(&mut self) -> Option<(&mut Vec<Node>, &mut Vec<Node>)> {
         match self {
-            Self::Action { .. } | Self::ForEach { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -191,22 +238,41 @@ impl Node {
         }
     }
 
+    fn branch_mut(&mut self, branch: Branch) -> Option<&mut Vec<Node>> {
+        match (self, branch) {
+            (Self::ForEach { body, .. }, Branch::Body) => Some(body),
+            (Self::Try { body, .. }, Branch::Try) => Some(body),
+            (Self::Try { catch_body, .. }, Branch::Catch) => Some(catch_body),
+            (node, Branch::Then) => Some(node.if_branches_mut()?.0),
+            (node, Branch::Else) => Some(node.if_branches_mut()?.1),
+            _ => None,
+        }
+    }
+
     /// Resolve one exact structural role. Loop bodies have no Then/Else arms.
     pub fn branch(&self, branch: Branch) -> Option<&[Node]> {
         match (self, branch) {
             (Self::ForEach { body, .. }, Branch::Body) => Some(body),
+            (Self::Try { body, .. }, Branch::Try) => Some(body),
+            (Self::Try { catch_body, .. }, Branch::Catch) => Some(catch_body),
             (_, Branch::Then) => Some(self.if_branches()?.0),
             (_, Branch::Else) => Some(self.if_branches()?.1),
             _ => None,
         }
     }
 
-    /// Every child sequence in authored order: Then and Else of an If, or the
-    /// body of a loop. An action has none.
+    /// Every child sequence in authored order: Then and Else of an If, the body
+    /// of a loop, or the body and the catch of a Try. An action has none.
     pub fn arms(&self) -> impl DoubleEndedIterator<Item = (Branch, &[Node])> {
-        [Branch::Body, Branch::Then, Branch::Else]
-            .into_iter()
-            .filter_map(|branch| Some((branch, self.branch(branch)?)))
+        [
+            Branch::Body,
+            Branch::Then,
+            Branch::Else,
+            Branch::Try,
+            Branch::Catch,
+        ]
+        .into_iter()
+        .filter_map(|branch| Some((branch, self.branch(branch)?)))
     }
 
     fn children(&self) -> impl Iterator<Item = &Node> {
@@ -219,6 +285,10 @@ pub enum Branch {
     Body,
     Then,
     Else,
+    /// What a Try does, and does again.
+    Try,
+    /// What a Try does after its last attempt failed.
+    Catch,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -320,6 +390,12 @@ pub enum Command {
         items: Id,
         item: Variable,
     },
+    /// Insert a Try with two empty arms at a pinned gap.
+    InsertTry {
+        slot: InsertionSlot,
+        node_id: Id,
+        retry: Retry,
+    },
     /// Insert a typed If at a pinned root or loop gap. Both branches start empty.
     InsertIfV2 {
         slot: InsertionSlot,
@@ -403,6 +479,31 @@ pub enum Command {
         slot: InsertionSlot,
         node_id: Id,
     },
+    /// Delete a Try and its complete exact subtree in one edit.
+    DeleteTry {
+        workflow: Id,
+        revision: u64,
+        scope: Vec<BranchStep>,
+        node_id: Id,
+    },
+    /// Move a Try to another gap of the same sequence.
+    MoveTry {
+        slot: InsertionSlot,
+        node_id: Id,
+    },
+    /// Copy a Try with fresh node IDs, and fresh items for the loops inside.
+    DuplicateTry {
+        slot: InsertionSlot,
+        node_id: Id,
+        nodes: Vec<(Id, Id)>,
+        items: Vec<(Id, Variable)>,
+    },
+    SetTryRetry {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        retry: Retry,
+    },
     Undo,
     SetOrientation(Orientation),
 }
@@ -414,6 +515,9 @@ impl Command {
             Self::InsertAction { slot, .. }
             | Self::InsertIf { slot, .. }
             | Self::InsertForEach { slot, .. }
+            | Self::InsertTry { slot, .. }
+            | Self::MoveTry { slot, .. }
+            | Self::DuplicateTry { slot, .. }
             | Self::InsertIfV2 { slot, .. }
             | Self::InsertActionWithLocal { slot, .. }
             | Self::MoveForEach { slot, .. }
@@ -429,6 +533,8 @@ impl Command {
             | Self::DeleteAction { revision, .. }
             | Self::DeleteIfV2 { revision, .. }
             | Self::DeleteForEach { revision, .. }
+            | Self::DeleteTry { revision, .. }
+            | Self::SetTryRetry { revision, .. }
             | Self::SetForEachItems { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
             Self::Undo | Self::SetOrientation(_) => {}
@@ -625,6 +731,10 @@ enum UndoEntry {
     ForEachItems {
         node_id: Id,
         previous: Id,
+    },
+    TryRetry {
+        node_id: Id,
+        previous: Retry,
     },
     /// What a loop goes through, with all declarations as they were before.
     LoopRows {
@@ -1294,6 +1404,42 @@ impl EditorSession {
                 scope,
                 node_id,
             } => self.delete_container(&workflow, revision, scope, &node_id, for_each_index),
+            Command::InsertTry {
+                slot,
+                node_id,
+                retry,
+            } => self.insert_container(
+                slot,
+                Node::Try {
+                    id: node_id,
+                    retry,
+                    body: Vec::new(),
+                    catch_body: Vec::new(),
+                },
+                Vec::new(),
+            ),
+            Command::DeleteTry {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            } => self.delete_container(&workflow, revision, scope, &node_id, try_index),
+            Command::MoveTry { slot, node_id } => self.move_in_sequence(slot, node_id, try_index),
+            Command::DuplicateTry {
+                slot,
+                node_id,
+                nodes,
+                items,
+            } => self.duplicate_container(slot, &node_id, nodes, items, try_index),
+            Command::SetTryRetry {
+                workflow,
+                revision,
+                node_id,
+                retry,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_try_retry(node_id, retry)
+            }
             Command::DuplicateForEach {
                 slot,
                 node_id,
@@ -1495,9 +1641,12 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if !slot.scope.is_empty()
-            && !matches!(node, Node::ForEach { .. })
+            && !matches!(node, Node::ForEach { .. } | Node::Try { .. })
             && !(matches!(node, Node::IfV2 { .. })
-                && slot.scope.iter().any(|step| step.branch == Branch::Body))
+                && slot
+                    .scope
+                    .iter()
+                    .any(|step| !matches!(step.branch, Branch::Then | Branch::Else)))
         {
             return Err(EditError::InvalidScope);
         }
@@ -1531,6 +1680,19 @@ impl EditorSession {
                 added_locals,
             },
         );
+        Ok(())
+    }
+
+    fn set_try_retry(&mut self, node_id: Id, new: Retry) -> Result<(), EditError> {
+        let next = self.next_revision();
+        let retry = retry_mut(&mut self.document.body, &node_id)?;
+        if *retry == new {
+            return Ok(());
+        }
+        let revision = next?;
+        let state = self.last_issued.next()?;
+        let previous = std::mem::replace(retry, new);
+        self.record_edit(revision, state, UndoEntry::TryRetry { node_id, previous });
         Ok(())
     }
 
@@ -1680,6 +1842,9 @@ impl EditorSession {
             }
             UndoEntry::ConditionV2 { node_id, previous } => {
                 condition_v2_mut(&mut self.document.body, node_id)?.clone_from(previous);
+            }
+            UndoEntry::TryRetry { node_id, previous } => {
+                *retry_mut(&mut self.document.body, node_id)? = *previous;
             }
             UndoEntry::ForEachItems { node_id, previous } => {
                 loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
@@ -1839,6 +2004,12 @@ fn for_each_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
         .ok_or(EditError::InvalidScope)
 }
 
+fn try_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
+    body.iter()
+        .position(|node| matches!(node, Node::Try { id, .. } if id == node_id))
+        .ok_or(EditError::InvalidScope)
+}
+
 fn move_sibling(body: &mut Vec<Node>, from: usize, to: usize) {
     let node = body.remove(from);
     body.insert(to, node);
@@ -1854,6 +2025,13 @@ fn action_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Action, 
 fn condition_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut bool, EditError> {
     match node_mut(body, node_id)? {
         Node::If { condition, .. } => Ok(condition),
+        _ => Err(EditError::InvalidBinding),
+    }
+}
+
+fn retry_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Retry, EditError> {
+    match node_mut(body, node_id)? {
+        Node::Try { retry, .. } => Ok(retry),
         _ => Err(EditError::InvalidBinding),
     }
 }
@@ -1876,6 +2054,12 @@ fn node_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Node, Edit
         }
         if let Node::ForEach { body, .. } = node {
             pending.extend(body);
+        } else if let Node::Try {
+            body, catch_body, ..
+        } = node
+        {
+            pending.extend(body);
+            pending.extend(catch_body);
         } else if let Some((then_body, else_body)) = node.if_branches_mut() {
             pending.extend(then_body);
             pending.extend(else_body);
@@ -1902,12 +2086,9 @@ fn body_at<'a>(
             .iter_mut()
             .find(|node| node.id() == &step.parent)
             .ok_or(EditError::InvalidScope)?;
-        body = match (parent, step.branch) {
-            (Node::ForEach { body, .. }, Branch::Body) => body,
-            (node, Branch::Then) => node.if_branches_mut().ok_or(EditError::InvalidScope)?.0,
-            (node, Branch::Else) => node.if_branches_mut().ok_or(EditError::InvalidScope)?.1,
-            _ => return Err(EditError::InvalidScope),
-        };
+        body = parent
+            .branch_mut(step.branch)
+            .ok_or(EditError::InvalidScope)?;
     }
     Ok(body)
 }

@@ -399,7 +399,7 @@ impl Studio {
                     return;
                 };
                 look.found = Some(found);
-                studio.table_form_changed(cx);
+                studio.table_form_settled(cx);
             });
         })
         .detach();

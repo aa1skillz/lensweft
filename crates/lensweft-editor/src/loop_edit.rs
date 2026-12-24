@@ -217,8 +217,11 @@ impl EditorSession {
     /// Declarations that a container copy must supply, in declaration order.
     pub fn container_copy_declarations(&self, id: &Id) -> Option<Vec<&Variable>> {
         let source = all_nodes(self.document().body()).find(|node| node.id() == id)?;
-        matches!(source, Node::IfV2 { .. } | Node::ForEach { .. })
-            .then(|| copy_declarations(self.document(), source))
+        matches!(
+            source,
+            Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. }
+        )
+        .then(|| copy_declarations(self.document(), source))
     }
 }
 
@@ -364,6 +367,12 @@ fn rename_copy(
             id,
             then_body,
             else_body,
+            ..
+        }
+        | Node::Try {
+            id,
+            body: then_body,
+            catch_body: else_body,
             ..
         } => {
             *id = fresh(id)?;
