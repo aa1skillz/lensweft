@@ -25,6 +25,8 @@ impl Review10<'_> {
                 rejected_node: None,
                 refused_file: None,
                 refused_column: None,
+                log: Default::default(),
+                business_reason: None,
                 events: Vec::new(),
                 outputs: vec![(Id::new("table").unwrap(), Value::Table(table))],
             };
