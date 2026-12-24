@@ -34,10 +34,7 @@ fn sort(table: &str, name: &str) -> Value {
         "outputs":{"table":"sorted"}})
 }
 
-fn mount<'a>(
-    app: &'a mut TestAppContext,
-    body: Value,
-) -> (Entity<Studio>, &'a mut VisualTestContext) {
+fn mount(app: &mut TestAppContext, body: Value) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(|c| {
         crate::studio::bind_keys(c);
         crate::input::bind_keys(c);
