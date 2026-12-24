@@ -96,8 +96,7 @@ impl Studio {
             && matches!(
                 draft.and_then(Draft::selected_node),
                 Some(Node::IfV2 { .. })
-            )
-        {
+            ) {
             &[
                 Cmd::Earlier,
                 Cmd::Later,
@@ -111,7 +110,11 @@ impl Studio {
         let folds = draft
             .filter(|_| menu == Menu::Node)
             .map(Draft::fold_commands);
-        entries.iter().copied().chain(folds.into_iter().flatten()).collect()
+        entries
+            .iter()
+            .copied()
+            .chain(folds.into_iter().flatten())
+            .collect()
     }
 
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {

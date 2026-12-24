@@ -196,12 +196,12 @@ mod shell_bar;
 mod steps_branch_heading;
 #[path = "steps_context_menu.rs"]
 mod steps_context_menu;
+#[path = "steps_fold.rs"]
+mod steps_fold;
 #[path = "steps_indent.rs"]
 mod steps_indent;
 #[path = "steps_place.rs"]
 mod steps_place;
-#[path = "steps_fold.rs"]
-mod steps_fold;
 #[path = "steps_projection.rs"]
 mod steps_projection;
 #[path = "tabular_authoring.rs"]
@@ -368,6 +368,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-1", Vertical, workspace),
         KeyBinding::new("alt-2", Horizontal, workspace),
         KeyBinding::new("alt-3", Steps, workspace),
+        KeyBinding::new("alt-3", Steps, Some("LibraryQuery")),
         KeyBinding::new("escape", Dismiss, Some("Home")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Home")),
         KeyBinding::new("ctrl-n", NewWorkflow, Some("Home")),
@@ -2645,12 +2646,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(
-                self.locale.label(Msg::Actions),
-                Panel::Actions,
-                theme,
-                cx,
-            ))
+            .child(self.panel_header(self.locale.label(Msg::Actions), Panel::Actions, theme, cx))
             .child(self.library(draft, theme, cx))
     }
 
@@ -3874,7 +3870,7 @@ impl Studio {
                 "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
             )))
             .when(row.is_some() && steps_fold::holds_steps(node), |step| {
-                step.aria_expanded(!draft.folded.contains(node.id()))
+                step.aria_expanded(!self.puts_away(draft, node.id()))
             })
             .aria_keyshortcuts(if view==View::Steps {"Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"}else{"Control+ArrowUp Control+ArrowDown"})
             .on_mouse_down(
@@ -4409,14 +4405,13 @@ impl Studio {
                             &flows,
                             theme,
                         );
-                        let rails = div()
-                            .absolute()
-                            .inset_0()
-                            .child(rails)
-                            .when(steps_fold::holds_steps(node), |rails| {
+                        let rails = div().absolute().inset_0().child(rails).when(
+                            steps_fold::holds_steps(node),
+                            |rails| {
                                 let rail = (level.rail(), quiet);
                                 rails.child(self.fold_button(draft, node, rail, theme, cx))
-                            });
+                            },
+                        );
                         let content = div()
                             .flex()
                             .items_center()
@@ -4521,7 +4516,7 @@ impl Studio {
                 let pane = shell.layout.canvas.w;
                 let projected = steps_projection::rows(
                     draft.root(),
-                    &draft.folded,
+                    &self.shown_folds(draft),
                     steps_indent::Indent::root(pane),
                 );
                 let columns = steps_place::Columns::fit(pane, &projected);
@@ -5440,7 +5435,17 @@ impl Studio {
             .on_action(
                 cx.listener(|this, _: &Horizontal, w, c| this.execute(Cmd::Horizontal, w, c)),
             )
-            .on_action(cx.listener(|this, _: &Steps, w, c| this.execute(Cmd::Steps, w, c)))
+            .on_action(cx.listener(|this, _: &Steps, w, c| {
+                let draft = this.document.editable();
+                let shown = draft.is_some_and(|draft| draft.view == View::Steps);
+                this.execute(Cmd::Steps, w, c);
+                // Asked for while it shows, the list takes the keyboard.
+                if shown && !this.blocked(c) && this.property.is_none() {
+                    // In a small window a panel lies over the list.
+                    this.workbench.drawer = None;
+                    this.focus_selection(w, c);
+                }
+            }))
             .on_action(cx.listener(|this, _: &NewWorkflow, w, c| this.execute(Cmd::New, w, c)))
             .on_action(cx.listener(|this, _: &Open, w, c| this.execute(Cmd::Open, w, c)))
             .on_action(cx.listener(|this, _: &Save, w, c| this.execute(Cmd::Save, w, c)))

@@ -469,9 +469,8 @@ impl Studio {
 
     /// The one step that shows more for these words.
     fn library_recovery(&self, cx: &App) -> Option<LibraryRecovery> {
-        let reachable = self.property.is_none()
-            && !self.file_busy
-            && !self.library_search.is_composing(cx);
+        let reachable =
+            self.property.is_none() && !self.file_busy && !self.library_search.is_composing(cx);
         reachable.then(|| LibraryRecovery::new(self, cx))?
     }
 

@@ -161,6 +161,9 @@ fn a11y_has(cx: &mut VisualTestContext, wanted: &str) -> bool {
 }
 
 fn select(cx: &mut VisualTestContext, node: &'static str, index: usize) {
+    // Once for the list, once more for the keyboard to be in it.
+    cx.simulate_keystrokes("alt-3");
+    cx.run_until_parked();
     cx.simulate_keystrokes("alt-3 home");
     for _ in 0..index {
         cx.simulate_keystrokes("down");
@@ -235,6 +238,7 @@ fn full_form(cx: &mut VisualTestContext) {
     });
 }
 
+#[track_caller]
 fn axes(cx: &mut VisualTestContext, locale: Locale, action: &str) {
     assert!(cx.debug_bounds("properties-role-heading-0").is_some());
     open_support(cx);

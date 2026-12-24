@@ -139,11 +139,10 @@ fn open_actions(s: &mut Studio, w: &mut Window, c: &mut Context<Studio>) {
 }
 
 fn select(cx: &mut VisualTestContext, pos: usize) {
-    cx.simulate_keystrokes("alt-3 home");
+    cx.simulate_keystrokes("alt-3 alt-3 home");
     for _ in 0..pos {
         cx.simulate_keystrokes("down");
     }
-    cx.simulate_keystrokes("enter alt-3");
     cx.run_until_parked();
     if cx.debug_bounds("properties-scroll").is_none() {
         cx.simulate_keystrokes("ctrl-k");

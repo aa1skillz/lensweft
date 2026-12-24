@@ -3,7 +3,7 @@
 //! know nothing of it, and a step that gets selected is always shown.
 use super::*;
 use palette::Command as Cmd;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 const BUTTON: f32 = 24.;
 
@@ -89,19 +89,24 @@ impl Draft {
         .filter_map(move |(command, useful)| (steps && useful).then_some(command))
     }
 
+    /// The folded step around this one that keeps its row away.
+    pub(super) fn put_away_by(&self, id: &Id) -> Option<Id> {
+        if self.view != View::Steps {
+            return None;
+        }
+        let around = self.around(id);
+        around.into_iter().find(|step| self.folded.contains(step))
+    }
+
     /// Folded steps show nothing that is selected, so the selection moves out.
     fn select_only_shown(&mut self) {
-        let hidden = |draft: &Self, id: &Id| {
-            let around = draft.around(id);
-            around.into_iter().find(|step| draft.folded.contains(step))
-        };
-        if let Some(outer) = self.selected.clone().and_then(|id| hidden(self, &id)) {
+        if let Some(outer) = self.selected.as_ref().and_then(|id| self.put_away_by(id)) {
             self.selected = Some(outer);
         }
         let shown: HashSet<_> = self
             .additional_steps
             .iter()
-            .filter(|id| hidden(self, id).is_none() && Some(*id) != self.selected.as_ref())
+            .filter(|id| self.put_away_by(id).is_none() && Some(*id) != self.selected.as_ref())
             .cloned()
             .collect();
         self.additional_steps = shown;
@@ -227,9 +232,22 @@ impl Studio {
         cx.notify();
     }
 
+    /// While a run shows, every step does: it can stop at any of them.
+    pub(super) fn shown_folds<'a>(&self, draft: &'a Draft) -> Cow<'a, HashSet<Id>> {
+        if self.in_memory.is_some() {
+            Cow::Owned(HashSet::new())
+        } else {
+            Cow::Borrowed(&draft.folded)
+        }
+    }
+
+    pub(super) fn puts_away(&self, draft: &Draft, id: &Id) -> bool {
+        self.in_memory.is_none() && draft.folded.contains(id)
+    }
+
     /// The words that stand for the steps that are away.
     pub(super) fn folded_words(&self, draft: &Draft, node: &Node) -> Option<String> {
-        if draft.view != View::Steps || !draft.folded.contains(node.id()) {
+        if draft.view != View::Steps || !self.puts_away(draft, node.id()) {
             return None;
         }
         Some(match (self.locale, steps_inside(node)) {
@@ -251,7 +269,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let id = node.id().clone();
-        let folded = draft.folded.contains(&id);
+        let folded = self.puts_away(draft, &id);
         let selected = draft.step_selected(&id);
         let words = self.locale.label(if folded {
             Msg::Source("Unfold", "Mở ra")

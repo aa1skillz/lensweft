@@ -80,11 +80,7 @@ impl Row<'_> {
 }
 
 /// The steps inside a folded one keep their numbers, only their rows are away.
-pub(super) fn rows<'a>(
-    root: Sequence<'a>,
-    folded: &HashSet<Id>,
-    level: Indent,
-) -> Vec<Row<'a>> {
+pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) -> Vec<Row<'a>> {
     fn collect<'a>(
         sequence: Sequence<'a>,
         folded: &HashSet<Id>,

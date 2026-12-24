@@ -162,7 +162,10 @@ impl Studio {
             && let Some(fold) = draft.folds(&id, key)
         {
             drop(controls);
-            self.fold_step(&id, fold, window, cx);
+            // A key held down moves along. It does not fold its way out.
+            if !e.is_held {
+                self.fold_step(&id, fold, window, cx);
+            }
             return true;
         }
         // Always resolve from the current document, including after Undo.
@@ -311,7 +314,9 @@ mod tests {
             },
             leaf("after"),
         ];
-        let go = |s: &str, key: &str| destination(&nodes, &HashSet::new(), Some(&id(s)), key).map(Id::as_str);
+        let go = |s: &str, key: &str| {
+            destination(&nodes, &HashSet::new(), Some(&id(s)), key).map(Id::as_str)
+        };
         assert_eq!(go("outer", "right"), Some("inner"));
         assert_eq!(go("inner", "right"), Some("deep"));
         assert_eq!(go("deep", "down"), Some("alternative"));
@@ -325,8 +330,14 @@ mod tests {
         assert_eq!(go("outer", "up"), None);
         assert_eq!(go("gone", "down"), None);
         assert_eq!(destination(&[], &HashSet::new(), None, "end"), None);
-        assert_eq!(destination(&nodes, &HashSet::new(), None, "down"), Some(&id("outer")));
-        assert_eq!(destination(&nodes, &HashSet::new(), None, "up"), Some(&id("after")));
+        assert_eq!(
+            destination(&nodes, &HashSet::new(), None, "down"),
+            Some(&id("outer"))
+        );
+        assert_eq!(
+            destination(&nodes, &HashSet::new(), None, "up"),
+            Some(&id("after"))
+        );
     }
 
     #[gpui::test]

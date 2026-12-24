@@ -1,6 +1,9 @@
 use super::*;
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};
-use lensweft_editor::{EditorSession, WorkflowDocument, workflow::WorkflowDraft};
+use lensweft_editor::{
+    EditorSession, IfV2Condition, Scalar, Scope, Variable, WorkflowDocument,
+    workflow::WorkflowDraft,
+};
 use std::collections::BTreeSet;
 
 fn id(name: &str) -> Id {
@@ -17,9 +20,9 @@ fn log(name: &str) -> Node {
 }
 
 fn fork(name: &str, then_body: Vec<Node>, else_body: Vec<Node>) -> Node {
-    Node::If {
+    Node::IfV2 {
         id: id(name),
-        condition: true,
+        condition: IfV2Condition::Variable(id("flag")),
         then_body,
         else_body,
     }
@@ -37,7 +40,13 @@ fn nested() -> Vec<Node> {
 }
 
 fn draft(nodes: Vec<Node>) -> Draft {
-    let doc = WorkflowDocument::new(id("folds"), 0, nodes).unwrap();
+    let flag = Variable {
+        id: id("flag"),
+        name: "Flag".into(),
+        ty: Scalar::Boolean,
+        scope: Scope::Input,
+    };
+    let doc = WorkflowDocument::with_variables(id("folds"), 0, nodes, vec![flag]).unwrap();
     let mut draft = Draft::new(WorkflowDraft::new("Folds", EditorSession::new(doc)));
     draft.select_view(View::Steps);
     draft
@@ -142,17 +151,13 @@ fn a_folded_step_keeps_the_numbers_and_the_line_of_the_steps_below() {
     use steps_projection::{Carries, Row, rows};
     let mut draft = draft(nested());
     let numbers = |draft: &Draft| -> Vec<_> {
-        rows(
-            draft.root(),
-            &draft.folded,
-            steps_indent::Indent::root(900),
-        )
-        .iter()
-        .filter_map(|row| match row {
-            Row::Node { node, ordinal, .. } => Some((node.id().as_str().to_owned(), *ordinal)),
-            _ => None,
-        })
-        .collect()
+        rows(draft.root(), &draft.folded, steps_indent::Indent::root(900))
+            .iter()
+            .filter_map(|row| match row {
+                Row::Node { node, ordinal, .. } => Some((node.id().as_str().to_owned(), *ordinal)),
+                _ => None,
+            })
+            .collect()
     };
     let before = numbers(&draft);
     draft.folded = [id("outer"), id("other")].into();
@@ -163,11 +168,7 @@ fn a_folded_step_keeps_the_numbers_and_the_line_of_the_steps_below() {
             .map(|(name, number)| (name.to_owned(), number))
     );
     assert!(after.iter().all(|row| before.contains(row)));
-    let rows = rows(
-        draft.root(),
-        &draft.folded,
-        steps_indent::Indent::root(900),
-    );
+    let rows = rows(draft.root(), &draft.folded, steps_indent::Indent::root(900));
     assert!(!rows.iter().any(|row| matches!(row, Row::Heading { .. })));
     for row in &rows {
         match row {
@@ -197,7 +198,10 @@ fn left_and_right_fold_before_they_leave_or_enter(cx: &mut TestAppContext) {
     assert_eq!(shown(&studio, cx), names(ALL));
     press(cx, "left");
     assert_eq!(selected(&studio, cx), "inner");
-    assert_eq!(shown(&studio, cx), names("first outer a inner d e other f last"));
+    assert_eq!(
+        shown(&studio, cx),
+        names("first outer a inner d e other f last")
+    );
     press(cx, "down");
     assert_eq!(selected(&studio, cx), "d", "over what is away");
     press(cx, "up left");
@@ -207,7 +211,10 @@ fn left_and_right_fold_before_they_leave_or_enter(cx: &mut TestAppContext) {
     assert_eq!(shown(&studio, cx), names("first outer other f last"));
     press(cx, "right");
     // What was folded inside stays so.
-    assert_eq!(shown(&studio, cx), names("first outer a inner d e other f last"));
+    assert_eq!(
+        shown(&studio, cx),
+        names("first outer a inner d e other f last")
+    );
     press(cx, "right");
     assert_eq!(selected(&studio, cx), "a");
     assert_eq!(focused(&studio, cx).as_deref(), Some("a"));
@@ -270,7 +277,10 @@ fn a_step_that_gets_selected_comes_back_with_the_keyboard(cx: &mut TestAppContex
         assert_eq!(focused(&studio, cx).as_deref(), Some("deep"));
         studio.read_with(cx, |s, _| {
             let row = s.canvas_controls.borrow()["node-deep"].bounds.get();
-            assert!(s.clear_view().contains(&row.center()), "{steps}: out of view");
+            assert!(
+                s.clear_view().contains(&row.center()),
+                "{steps}: out of view"
+            );
         });
     }
 }
@@ -309,7 +319,10 @@ fn the_menu_and_the_search_offer_only_the_folds_that_do_something(cx: &mut TestA
     });
     studio.update_in(cx, |s, w, c| s.choose_menu(at, w, c));
     draw(cx);
-    assert!(shown(&studio, cx).contains("b") && !shown(&studio, cx).contains("f"));
+    assert_eq!(
+        shown(&studio, cx),
+        names("first outer a inner b c d e other last")
+    );
     run(cx, Cmd::UnfoldAll);
     assert_eq!(shown(&studio, cx), names(ALL));
 
@@ -323,6 +336,65 @@ fn the_menu_and_the_search_offer_only_the_folds_that_do_something(cx: &mut TestA
     assert_eq!(selected(&studio, cx), "b");
     press(cx, "alt-3");
     assert!(shown(&studio, cx).contains("b"), "it is selected");
+}
+
+#[gpui::test]
+fn the_key_of_the_list_puts_the_keyboard_in_it(cx: &mut TestAppContext) {
+    let (studio, cx) = open(cx, nested());
+    click_step(&studio, cx, "a");
+    studio.update_in(cx, |s, w, c| w.focus(&s.file_trigger.clone(), c));
+    press(cx, "alt-1 alt-3");
+    assert_eq!(focused(&studio, cx), None, "a change of view leaves it");
+    press(cx, "alt-3");
+    assert_eq!(focused(&studio, cx).as_deref(), Some("a"));
+    // Also from the search of Actions, and past a panel in a small window.
+    press(cx, "ctrl-b ctrl-b");
+    studio.update_in(cx, |s, w, c| {
+        assert!(s.library_search.focus_handle(c).is_focused(w));
+    });
+    press(cx, "alt-3");
+    assert_eq!(focused(&studio, cx).as_deref(), Some("a"));
+    cx.simulate_resize(size(px(640.), px(430.)));
+    draw(cx);
+    press(cx, "ctrl-b");
+    assert!(studio.read_with(cx, |s, _| s.workbench.drawer.is_some()));
+    press(cx, "alt-3");
+    assert!(studio.read_with(cx, |s, _| s.workbench.drawer.is_none()));
+    assert_eq!(focused(&studio, cx).as_deref(), Some("a"));
+    press(cx, "down");
+    assert_eq!(selected(&studio, cx), "inner");
+}
+
+/// A run can stop at any step, and its marks stand on the rows.
+#[gpui::test]
+fn every_step_has_its_row_while_a_run_shows(cx: &mut TestAppContext) {
+    let (studio, cx) = open(cx, nested());
+    press(cx, "home down left");
+    let away = names("first outer other f last");
+    assert_eq!(shown(&studio, cx), away);
+    click(cx, "runtime-v1-run");
+    draw(cx);
+    assert!(studio.read_with(cx, |s, _| s.in_memory.is_some()));
+    assert_eq!(shown(&studio, cx), names(ALL));
+    press(cx, "escape");
+    assert!(studio.read_with(cx, |s, _| s.in_memory.is_none()));
+    assert_eq!(shown(&studio, cx), away, "folded as before");
+}
+
+#[gpui::test]
+fn a_key_held_down_does_not_fold_its_way_out(cx: &mut TestAppContext) {
+    let (studio, cx) = open(cx, nested());
+    press(cx, "home down down down down");
+    for _ in 0..4 {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("left").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        draw(cx);
+    }
+    assert_eq!(selected(&studio, cx), "inner");
+    assert_eq!(shown(&studio, cx), names(ALL));
 }
 
 #[gpui::test]
@@ -342,8 +414,14 @@ fn a_page_moves_by_what_the_list_shows(cx: &mut TestAppContext) {
     assert!(first.as_str() > "step_05", "{first}");
     let (at, view) = row(cx, &first);
     assert!(view.contains(&at.center()));
-    press(cx, "pagedown pagedown pagedown pagedown pagedown pagedown pagedown");
+    press(
+        cx,
+        "pagedown pagedown pagedown pagedown pagedown pagedown pagedown",
+    );
     assert_eq!(selected(&studio, cx), "step_59");
-    press(cx, "pageup pageup pageup pageup pageup pageup pageup pageup");
+    press(
+        cx,
+        "pageup pageup pageup pageup pageup pageup pageup pageup",
+    );
     assert_eq!(selected(&studio, cx), "step_00");
 }
