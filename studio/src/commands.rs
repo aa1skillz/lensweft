@@ -64,6 +64,13 @@ impl Menu {
 /// The longest menu has a stop for the keyboard at every entry.
 pub(super) const MENU_ROOM: usize = 16;
 
+fn is_fold(cmd: Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Fold | Cmd::Unfold | Cmd::FoldOthers | Cmd::UnfoldAll
+    )
+}
+
 /// The workflow menu names what opens, not the command behind it.
 fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
     (menu == Menu::File).then_some(())?;
@@ -83,9 +90,9 @@ fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
 }
 
 impl Studio {
-    fn menu_entries(&self, menu: Menu) -> &'static [Cmd] {
+    pub(super) fn menu_entries(&self, menu: Menu) -> Vec<Cmd> {
         let draft = self.document.editable();
-        if menu == Menu::Node
+        let entries: &[Cmd] = if menu == Menu::Node
             && matches!(
                 draft.and_then(Draft::selected_node),
                 Some(Node::IfV2 { .. })
@@ -100,7 +107,11 @@ impl Studio {
             ]
         } else {
             menu.entries(draft.is_some())
-        }
+        };
+        let folds = draft
+            .filter(|_| menu == Menu::Node)
+            .map(Draft::fold_commands);
+        entries.iter().copied().chain(folds.into_iter().flatten()).collect()
     }
 
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
@@ -446,8 +457,7 @@ impl Studio {
     ) {
         let Some(cmd) = self
             .menu
-            .and_then(|m| self.menu_entries(m).get(index))
-            .copied()
+            .and_then(|m| self.menu_entries(m).get(index).copied())
         else {
             return;
         };
@@ -507,6 +517,7 @@ impl Studio {
             Menu::Zoom => ("canvas-zoom-menu", "CanvasZoomMenu"),
         };
         let entries = self.menu_entries(menu);
+        let n = entries.len();
         let height = metrics::BUTTON.max(shell.line + 4.);
         let content = div()
             .id(id)
@@ -540,7 +551,6 @@ impl Studio {
             .shadow_lg()
             .occlude()
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, w, c| {
-                let n = entries.len();
                 let current = this
                     .menu_items
                     .iter()
@@ -563,8 +573,13 @@ impl Studio {
                     .map_or_else(|| cmd.label(self.locale), |name| self.locale.label(name));
                 let reason = self.reason(cmd);
                 // Files, what is shown, settings.
-                let starts_group = menu == Menu::File
-                    && matches!(cmd, Cmd::Save | Cmd::Actions | Cmd::ExecutionSettings);
+                let starts_group = match menu {
+                    Menu::File => {
+                        matches!(cmd, Cmd::Save | Cmd::Actions | Cmd::ExecutionSettings)
+                    }
+                    Menu::Node => i > 0 && is_fold(cmd) && !is_fold(entries[i - 1]),
+                    _ => false,
+                };
                 let active = match cmd {
                     Cmd::Focus => self.workbench.focus,
                     Cmd::Actions | Cmd::Inspector => matches!(

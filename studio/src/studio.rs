@@ -202,6 +202,8 @@ mod steps_context_menu;
 mod steps_indent;
 #[path = "steps_place.rs"]
 mod steps_place;
+#[path = "steps_fold.rs"]
+mod steps_fold;
 #[path = "steps_projection.rs"]
 mod steps_projection;
 #[path = "tabular_authoring.rs"]
@@ -3859,12 +3861,22 @@ impl Studio {
             accessible_label.push_str(". ");
             accessible_label.push_str(output);
         }
+        let folded_words = row.and_then(|_| self.folded_words(draft, node));
+        if let Some(words) = &folded_words {
+            accessible_label.push_str(". ");
+            accessible_label.push_str(words);
+        }
         let output_detail = output.clone().unwrap_or_else(|| detail.to_owned());
         // A wide row names the result in a column of its own.
         let named = named.filter(|_| columns > steps_place::Columns::Step);
         let row_detail = match &named {
             Some(named) => named.sources.clone().unwrap_or_default(),
             None => output_detail.clone(),
+        };
+        let row_detail = match &folded_words {
+            Some(words) if row_detail.is_empty() => words.clone(),
+            Some(words) => format!("{row_detail} · {words}"),
+            None => row_detail,
         };
         let results = named.and_then(|named| {
             steps_place::results(id.as_str(), &named.results, columns, self.locale, theme)
@@ -3925,6 +3937,9 @@ impl Studio {
                 "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
                 "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
             )))
+            .when(row.is_some() && steps_fold::holds_steps(node), |step| {
+                step.aria_expanded(!draft.folded.contains(node.id()))
+            })
             .aria_keyshortcuts(if view==View::Steps {"Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"}else{"Control+ArrowUp Control+ArrowDown"})
             .on_mouse_down(
                 MouseButton::Right,
@@ -4363,11 +4378,11 @@ impl Studio {
                 _ => None,
             }),
         );
-        let steps = projected
-            .iter()
-            .filter(|row| matches!(row, Row::Node { .. }))
-            .count();
-        let digits = steps.to_string().len();
+        let last = projected.iter().rev().find_map(|row| match row {
+            Row::Node { ordinal, .. } => Some(*ordinal),
+            _ => None,
+        });
+        let digits = last.unwrap_or_default().to_string().len();
         // For each level around the present row: the last run passed it by.
         let mut passed = vec![false];
         projected
@@ -4458,6 +4473,14 @@ impl Studio {
                             &flows,
                             theme,
                         );
+                        let rails = div()
+                            .absolute()
+                            .inset_0()
+                            .child(rails)
+                            .when(steps_fold::holds_steps(node), |rails| {
+                                let rail = (level.rail(), quiet);
+                                rails.child(self.fold_button(draft, node, rail, theme, cx))
+                            });
                         let content = div()
                             .flex()
                             .items_center()
@@ -4560,8 +4583,11 @@ impl Studio {
             }
             View::Steps => {
                 let pane = shell.layout.canvas.w;
-                let projected =
-                    steps_projection::rows(draft.root(), steps_indent::Indent::root(pane));
+                let projected = steps_projection::rows(
+                    draft.root(),
+                    &draft.folded,
+                    steps_indent::Indent::root(pane),
+                );
                 let columns = steps_place::Columns::fit(pane, &projected);
                 if projected.len() > 80 {
                     let index = steps_projection::ScrollRows::new(
@@ -5168,6 +5194,7 @@ impl Render for Studio {
         self.retire_stale_screens(window, cx);
         self.settle_window_frame(window);
         self.settle_library(window, cx);
+        self.settle_folds(window, cx);
         let screen = self.screen(window, cx);
         self.framed(screen, window, cx)
     }

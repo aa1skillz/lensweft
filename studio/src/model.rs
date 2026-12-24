@@ -103,6 +103,9 @@ pub struct Draft {
     pub view: View,
     pub selected: Option<Id>,
     pub(crate) additional_steps: HashSet<Id>,
+    /// Steps that put away the ones inside them, in Steps only. Like the
+    /// selection it is never part of the saved file or of Undo.
+    pub(crate) folded: HashSet<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
     pub(crate) debugger_draft: Rc<()>,
     pub(crate) debugger_marks: (Option<u64>, HashSet<Id>),
@@ -264,6 +267,7 @@ impl Draft {
             view: View::Flowchart,
             selected: None,
             additional_steps: HashSet::new(),
+            folded: HashSet::new(),
             csv_preview: None,
             debugger_draft: Rc::new(()),
             debugger_marks: Default::default(),

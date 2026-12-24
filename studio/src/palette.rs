@@ -89,6 +89,10 @@ pub(super) enum Command {
     ReturnCameraPose,
     EnterThen,
     EnterElse,
+    Fold,
+    Unfold,
+    FoldOthers,
+    UnfoldAll,
     Appearance,
     ExecutionSettings,
     Manager,
@@ -239,6 +243,30 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "return camera before local fit original pan zoom về vị trí thu phóng trước",
     ),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
+    (
+        Fold,
+        "view.fold",
+        Msg::Source("Fold the steps inside", "Gập các bước bên trong"),
+        "collapse if loop outline thu gọn nhánh vòng lặp",
+    ),
+    (
+        Unfold,
+        "view.unfold",
+        Msg::Source("Unfold the steps inside", "Mở các bước bên trong"),
+        "expand if loop outline mở rộng nhánh vòng lặp",
+    ),
+    (
+        FoldOthers,
+        "view.fold-others",
+        Msg::Source("Fold everything else", "Gập mọi phần khác"),
+        "collapse focus path outline thu gọn nhánh khác",
+    ),
+    (
+        UnfoldAll,
+        "view.unfold-all",
+        Msg::Source("Unfold everything", "Mở tất cả"),
+        "expand all outline mở rộng tất cả",
+    ),
     (
         Debugger,
         "view.debugger",
@@ -423,6 +451,8 @@ impl Command {
             Steps => "Alt+3",
             Vertical => "Alt+1",
             Horizontal => "Alt+2",
+            Fold => "Left",
+            Unfold => "Right",
             Fit => "F",
             ActualSize => "Ctrl+0",
             ReturnBranchCaller => "Alt+Right",
@@ -618,6 +648,9 @@ impl Studio {
                 }
                 Earlier | Later | Delete | Duplicate => {
                     command.available_for(palette.action.as_ref())
+                }
+                Fold | Unfold | FoldOthers | UnfoldAll => {
+                    draft.is_some_and(|d| d.fold_commands().any(|useful| useful == *command))
                 }
                 Undo => draft.is_some_and(|d| d.editor().can_undo()),
                 RedoIfEdit => draft.is_some_and(Draft::can_redo_if_edit),
@@ -834,6 +867,7 @@ impl Studio {
             // keyboard branch return has its separate focused-card handler.
             EnterThen | EnterElse | ReturnBranchCaller | ReturnCameraPose => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
+            Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
             Undo => self.undo(window, cx),
             RedoIfEdit => self.redo_if_edit(window, cx),
             Focus => self.toggle_focus(window, cx),
