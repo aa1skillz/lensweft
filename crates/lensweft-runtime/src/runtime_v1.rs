@@ -1115,6 +1115,8 @@ mod tests {
             revision: 7,
             generation: 12,
             events: &mut events,
+            log: &mut RunLog::default(),
+            business_reason: &mut None,
             sink: None,
             executed: 0,
             last_loop: None,

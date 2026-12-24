@@ -216,17 +216,19 @@ impl EditorSession {
                 node,
             } => {
                 self.check_target(workflow, revision)?;
-                let Some(Node::Action {
-                    id,
-                    action: Action::Catalog(saved),
-                }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+                let Some(Node::Action { id, action: saved }) =
+                    all_nodes(document.body()).find(|candidate| candidate.id() == node)
                 else {
                     return Err(EditError::InvalidScope);
                 };
-                if (saved.id, saved.version) != (action, version) {
+                if (saved.id(), saved.version()) != (action, version) {
                     return Err(EditError::InvalidBinding);
                 }
-                (Cursor::Before(id), Some(saved.bindings()))
+                let bindings = match saved {
+                    Action::Catalog(saved) => Some(saved.bindings()),
+                    Action::Log { .. } => None,
+                };
+                (Cursor::Before(id), bindings)
             }
         };
         let entry =

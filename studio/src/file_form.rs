@@ -423,6 +423,10 @@ mod saved_local_ui;
 mod saved_request_input;
 
 fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field>> {
+    if let Some(field) = log_message_field(entry) {
+        return matches!(mode, FormMode::Single(requested) if std::ptr::eq(requested, field))
+            .then_some(vec![field]);
+    }
     if matches!(mode, FormMode::All)
         && let Some(fields) = saved_file_write_text_path::all_fields(entry)
     {
@@ -493,6 +497,12 @@ fn saved_form_fields(entry: &Entry, mode: FormMode) -> Option<Vec<&'static Field
             .then_some(vec![field]);
     }
     form_fields(entry, mode)
+}
+
+fn log_message_field(entry: &Entry) -> Option<&'static Field> {
+    (entry.id == crate::catalog::LOG.id && entry.version == crate::catalog::LOG.version)
+        .then(|| entry.fields().next())
+        .flatten()
 }
 
 fn form_label(entry: &Entry, field: &Field, locale: Locale) -> &'static str {
@@ -5844,18 +5854,25 @@ impl Studio {
             return;
         };
         let locale = picker.filter.locale;
+        let log_literal;
         let (edit, current) = if !matches!(mode, FormMode::Insert) {
-            let Some(Node::Action {
-                action: action @ Action::Catalog(node),
-                ..
-            }) = draft.selected_node()
-            else {
+            let Some(Node::Action { action, .. }) = draft.selected_node() else {
                 return;
             };
             if (action.id(), action.version()) != (entry.id, entry.version) {
                 return;
             }
-            (draft.binding_target(), Some(node.bindings()))
+            let bindings = match action {
+                Action::Catalog(node) => node.bindings(),
+                Action::Log { message } => {
+                    log_literal = Bindings {
+                        inputs: [("message".into(), Input::Text(message.clone()))].into(),
+                        ..Bindings::default()
+                    };
+                    &log_literal
+                }
+            };
+            (draft.binding_target(), Some(bindings))
         } else {
             (None, None)
         };
@@ -6566,6 +6583,24 @@ impl Studio {
                     vars
                 };
                 let mut row = Row::new(f, row_vars, &names, current, theme, locale, cx);
+                if log_message_field(entry).is_some() {
+                    let target = lensweft_editor::PriorTextTarget::Saved {
+                        workflow: draft.document().id(),
+                        revision: draft.document().revision(),
+                        node: draft.selected.as_ref()?,
+                    };
+                    let earlier = draft.editor().prior_produced_text_sources(
+                        target, entry.id, entry.version, f, None,
+                    ).ok()?;
+                    row.choices.extend(earlier.into_iter().filter_map(|id| {
+                        let variable = vars.iter().find(|v| &v.id == id)?;
+                        Some((id.clone(), variable_label(variable, &names)))
+                    }));
+                    ordinary_choice_labels::distinguish(&mut row.choices, Id::as_str);
+                    if let Some(Input::Variable(id)) = current?.inputs.get(f.key) {
+                        row.index = row.choices.iter().position(|(key, _)| key == id)? + 1;
+                    }
+                }
                 if entry.typed_pure_form() {
                     let target = if current.is_some() {
                         lensweft_editor::PriorTextTarget::Saved {workflow:draft.document().id(),revision:draft.document().revision(),node:draft.selected.as_ref()?}
@@ -10063,6 +10098,59 @@ impl Studio {
                     )
                     .line(theme, self.locale),
             )
+    }
+
+    pub(super) fn log_source_button(
+        &self,
+        draft: &Draft,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let target = draft.binding_target()?;
+        let field = log_message_field(&crate::catalog::LOG)?;
+        let selected = draft.selected_node()?;
+        let caption = self
+            .locale
+            .label(Msg::Source("Choose message source", "Chọn nguồn tin nhắn"));
+        if !matches!(selected, Node::Action { action, .. } if action.id() == crate::catalog::LOG.id)
+        {
+            return None;
+        }
+        let focus = self.file_focus[0].clone();
+        let handle = focus.clone();
+        let pin = DraftPin::for_draft(&self.document_session, draft);
+        let open = move |this: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+            if !this.blocked(c)
+                && handle.is_rendered(w)
+                && pin.matches(this)
+                && this
+                    .document
+                    .editable()
+                    .and_then(Draft::binding_target)
+                    .as_ref()
+                    == Some(&target)
+            {
+                this.edit_fields(
+                    &crate::catalog::LOG,
+                    FormMode::Single(field),
+                    handle.clone(),
+                    w,
+                    c,
+                );
+            }
+        };
+        let activate = open.clone();
+        Some(
+            button(theme, "log-message-source")
+                .debug_selector(|| "log-message-source".into())
+                .track_focus(&focus)
+                .key_context("ActivateChoice")
+                .aria_label(caption)
+                .px_2()
+                .child(caption)
+                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| activate(this, w, c)))
+                .on_click(cx.listener(move |this, _, w, c| open(this, w, c))),
+        )
     }
 
     pub(super) fn binding_properties(

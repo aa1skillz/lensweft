@@ -1489,6 +1489,8 @@ impl Studio {
             // A Stop request cannot be followed by newly presented values.
             if active.requested_stop {
                 finished.outputs.clear();
+                finished.log = Default::default();
+                finished.business_reason = None;
             }
             active.summary = self
                 .document
