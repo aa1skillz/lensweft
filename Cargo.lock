@@ -378,6 +378,14 @@ name = "lensweft-catalog"
 version = "0.1.0"
 
 [[package]]
+name = "lensweft-connections"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+ "zeroize",
+]
+
+[[package]]
 name = "lensweft-editor"
 version = "0.1.0"
 dependencies = [
