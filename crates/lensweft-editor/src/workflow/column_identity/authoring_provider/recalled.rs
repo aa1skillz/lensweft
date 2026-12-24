@@ -11,9 +11,9 @@ use std::{
 };
 
 use super::{
-    derived::{is_table_step, reference, steps, text, variable, Follows},
-    AuthoringMetadataProvider, ColumnMetadata, ColumnSpec, NativeSortDefineState,
-    NativeSortSchemaAttachment, TableMetadata, MAX_COLUMNS,
+    derived::{is_table_step, reference, steps, variable, Column, Follows, Step},
+    AuthoringMetadataProvider, ColumnMetadata, NativeSortDefineState, NativeSortSchemaAttachment,
+    TableMetadata, MAX_COLUMNS,
 };
 use crate::workflow::{
     column_identity::{readable_table, saved, ColumnRef},
@@ -32,10 +32,42 @@ pub enum SavedColumn {
     Ambiguous,
 }
 
+pub(super) enum Place {
+    At(usize),
+    Missing,
+    Ambiguous,
+}
+
 /// Names learned from the steps of a workflow, for each table in the order of
 /// the steps. They are only added to.
 #[derive(Clone, Default)]
-pub(super) struct LearnedNames(Vec<(Id, Vec<String>)>);
+pub(super) struct LearnedNames {
+    tables: Vec<(Id, Names)>,
+    places: HashMap<Id, usize>,
+    /// Which name of the workflow was learned first, whatever its table.
+    order: HashMap<String, usize>,
+}
+
+/// The names of one table. One that two columns have is there twice.
+#[derive(Clone, Default)]
+struct Names {
+    all: Vec<String>,
+    counts: HashMap<String, usize>,
+}
+
+impl Names {
+    /// Returns whether the name was not there so often.
+    fn at_least(&mut self, name: &str, count: usize) -> bool {
+        let known = self.counts.get(name).copied().unwrap_or_default();
+        if count <= known {
+            return false;
+        }
+        self.counts.insert(name.into(), count);
+        let added = std::iter::repeat_n(name.to_owned(), count - known);
+        self.all.extend(added);
+        true
+    }
+}
 
 impl LearnedNames {
     pub(super) fn learn(&mut self, document: &WorkflowDocument) {
@@ -43,83 +75,109 @@ impl LearnedNames {
         steps(document.body().iter().collect(), &mut found);
         let columns: Vec<_> = found
             .iter()
-            .flat_map(|node| saved::references(node).unwrap_or_default())
+            .flat_map(|step| saved::references(step.node).unwrap_or_default())
             .collect();
         let same_name = same_name_counts(&columns);
         for column in &columns {
             if let Some(name) = column.saved_name() {
+                let next = self.order.len();
+                self.order.entry(name.into()).or_insert(next);
                 let count = same_name[&(&column.table_id, name)];
-                self.at_least(&column.table_id, name, count);
+                self.of_table(&column.table_id).at_least(name, count);
             }
         }
+        while self.pass_back(&found) {}
+    }
+
+    /// Filter, Sort, Validate and Deduplicate pass every column on, so a name
+    /// in the result is also a name in the source. A table with two writers
+    /// does not tell which. Once is enough, except where a loop reads a table
+    /// before the step that writes it.
+    fn pass_back(&mut self, found: &[Step]) -> bool {
         let mut writers: HashMap<&Id, usize> = HashMap::new();
-        for output in found.iter().flat_map(|node| node.bindings.outputs.values()) {
+        for output in found.iter().flat_map(|s| s.node.bindings.outputs.values()) {
             *writers.entry(output).or_default() += 1;
         }
-        // These steps pass every column on, so a name in the result is also a
-        // name in the source. A table with two writers does not tell which.
-        for node in found.iter().rev().filter(|node| keeps_columns(node)) {
-            let Some(source) = variable(node, "table") else {
+        let mut added = false;
+        for step in found.iter().rev().filter(|step| keeps_columns(step.node)) {
+            let Some(source) = variable(step.node, "table") else {
                 continue;
             };
-            for result in node.bindings.outputs.values() {
-                if writers.get(result) == Some(&1) {
-                    let names = self.get(result).to_vec();
-                    for name in &names {
-                        let count = names.iter().filter(|other| *other == name).count();
-                        self.at_least(source, name, count);
-                    }
+            for result in step.node.bindings.outputs.values() {
+                let Some(place) = self.places.get(result) else {
+                    continue;
+                };
+                if result == source || writers.get(result) != Some(&1) {
+                    continue;
+                }
+                let names = self.tables[*place].1.clone();
+                let source = self.of_table(source);
+                for name in &names.all {
+                    added |= source.at_least(name, names.counts[name]);
                 }
             }
         }
+        added
     }
 
-    fn of_table(&mut self, table: &Id) -> &mut Vec<String> {
-        let index = self.0.iter().position(|(id, _)| id == table);
-        let index = index.unwrap_or_else(|| {
-            self.0.push((table.clone(), Vec::new()));
-            self.0.len() - 1
-        });
-        &mut self.0[index].1
-    }
-
-    fn at_least(&mut self, table: &Id, name: &str, count: usize) {
-        let names = self.of_table(table);
-        let known = names.iter().filter(|known| *known == name).count();
-        names.extend(std::iter::repeat_n(
-            name.to_owned(),
-            count.saturating_sub(known),
-        ));
+    fn of_table(&mut self, table: &Id) -> &mut Names {
+        let next = self.tables.len();
+        let place = *self.places.entry(table.clone()).or_insert(next);
+        if place == next {
+            self.tables.push((table.clone(), Names::default()));
+        }
+        &mut self.tables[place].1
     }
 
     fn put_first(&mut self, table: &Id, first: &str) {
-        self.of_table(table).sort_by_key(|name| name != first);
+        let names = &mut self.of_table(table).all;
+        names.sort_by_key(|name| name != first);
     }
 
     pub(super) fn get(&self, table: &Id) -> &[String] {
-        self.0
+        let place = self.places.get(table);
+        place.map_or(&[], |place| &self.tables[*place].1.all)
+    }
+
+    /// The tables that at least one name was learned for.
+    fn tables(&self) -> impl Iterator<Item = &Id> {
+        let named = self
+            .tables
             .iter()
-            .find(|(id, _)| id == table)
-            .map_or(&[], |(_, names)| names)
+            .filter(|(_, names)| !names.all.is_empty());
+        named.map(|(table, _)| table)
+    }
+
+    /// Where tables feed each other, a name learned for one of them is soon in
+    /// all. Its place must not depend on which one a step names it for.
+    pub(super) fn arrange(&self, columns: &mut [Column]) {
+        columns.sort_by_key(|column| {
+            let name = &column.spec.caption;
+            column.is_learned().then(|| self.order.get(name).copied())
+        });
     }
 
     /// Add the names of this table that its known columns do not have.
     /// Returns whether there were any.
-    pub(super) fn complete(&self, table: &Id, columns: &mut Vec<ColumnSpec>) -> bool {
+    pub(super) fn complete(&self, table: &Id, columns: &mut Vec<Column>) -> bool {
         let names = self.get(table);
-        let mut known: Vec<_> = columns.iter().map(|c| c.caption.clone()).collect();
+        let mut known: HashMap<String, usize> = HashMap::new();
+        for column in columns.iter() {
+            *known.entry(column.spec.caption.clone()).or_default() += 1;
+        }
         let before = columns.len();
+        let mut nth: HashMap<&str, usize> = HashMap::new();
         for name in names {
-            if let Some(index) = known.iter().position(|known| known == name) {
-                known.swap_remove(index);
-            } else {
-                columns.push(text(name));
+            let nth = nth.entry(name).or_default();
+            *nth += 1;
+            if *nth > known.get(name).copied().unwrap_or_default() {
+                columns.push(Column::learned(table, name, *nth));
             }
         }
         let added = columns.len() > before;
         if columns.len() > MAX_COLUMNS {
             columns.sort_by_key(|column| {
-                let place = names.iter().position(|name| name == &column.caption);
+                let place = names.iter().position(|name| name == &column.spec.caption);
                 place.unwrap_or(names.len())
             });
             columns.truncate(MAX_COLUMNS);
@@ -174,9 +232,18 @@ fn keeps_columns(node: &CatalogAction) -> bool {
 
 /// Whether the steps of this workflow name at least one column of this table.
 pub fn recalls_columns(document: &WorkflowDocument, table: &Id) -> bool {
+    recalled_tables(document).contains(table)
+}
+
+/// The tables that the steps of this workflow name a column of. This goes
+/// through every step, so keep the answer while the document is the same.
+pub fn recalled_tables(document: &WorkflowDocument) -> HashSet<Id> {
     let mut names = LearnedNames::default();
     names.learn(document);
-    readable_table(document, table) && !names.get(table).is_empty()
+    let readable = names
+        .tables()
+        .filter(|table| readable_table(document, table));
+    readable.cloned().collect()
 }
 
 impl AuthoringMetadataProvider {
@@ -184,42 +251,64 @@ impl AuthoringMetadataProvider {
     /// from before a reopening has an older one and is found by its own name,
     /// as in a run, but only if that name fits exactly one column.
     pub(super) fn find_saved(&self, step: &[ColumnRef]) -> Vec<SavedColumn> {
-        step.iter().map(|key| self.find_one(key, step)).collect()
+        let find = |key: &ColumnRef| {
+            let table = &key.table_id;
+            let Some(schema) = self.tables.get(table) else {
+                return SavedColumn::Missing;
+            };
+            match self.find_place(table, schema, key, step) {
+                Place::At(place) => reference(self, table, schema, &schema.columns()[place])
+                    .map_or(SavedColumn::Missing, SavedColumn::Found),
+                Place::Missing => SavedColumn::Missing,
+                Place::Ambiguous => SavedColumn::Ambiguous,
+            }
+        };
+        step.iter().map(find).collect()
     }
 
-    fn find_one(&self, key: &ColumnRef, step: &[ColumnRef]) -> SavedColumn {
-        let table = &key.table_id;
-        let Some(schema) = self.tables.get(table) else {
-            return SavedColumn::Missing;
-        };
+    /// Where the column of this key is in a schema of its table.
+    pub(super) fn find_place(
+        &self,
+        table: &Id,
+        schema: &TableMetadata,
+        key: &ColumnRef,
+        step: &[ColumnRef],
+    ) -> Place {
         let live = |column: &ColumnMetadata| reference(self, table, schema, column);
-        let columns = || schema.columns().iter().filter(|c| c.spec().available);
-        if let Some(found) = columns().filter_map(live).find(|c| c.same_column(key)) {
-            return SavedColumn::Found(found);
+        let columns = || {
+            let all = schema.columns().iter().enumerate();
+            all.filter(|(_, c)| c.spec().available)
+        };
+        let same = |(_, c): &(usize, &ColumnMetadata)| live(c).is_some_and(|c| c.same_column(key));
+        if let Some((place, _)) = columns().find(same) {
+            return Place::At(place);
         }
         let Some(name) = key.saved_name() else {
-            return SavedColumn::Missing;
+            return Place::Missing;
         };
-        let named: Vec<_> = columns().filter(|c| c.spec().caption == name).collect();
+        let named: Vec<_> = columns()
+            .filter(|(_, c)| c.spec().caption == name)
+            .collect();
         // The columns were edited since, but this one is still there.
-        let same_id = named.iter().copied().find(|c| {
+        let same_id = named.iter().find(|(_, c)| {
             key.provider_id == self.provider_id.as_str() && key.issued() == c.id().as_str()
         });
-        if let Some(found) = same_id.and_then(live) {
-            return SavedColumn::Found(found);
+        if let Some((place, _)) = same_id {
+            return Place::At(*place);
         }
         // Within one step an identity has one name, and a name one identity.
-        let contradicted = step.iter().any(|other| {
-            other.same_snapshot(key)
-                && other
-                    .saved_name()
-                    .is_some_and(|said| (other.issued() == key.issued()) != (said == name))
-        });
+        let contradicted = || {
+            step.iter().any(|other| {
+                other.same_snapshot(key)
+                    && other
+                        .saved_name()
+                        .is_some_and(|said| (other.issued() == key.issued()) != (said == name))
+            })
+        };
         match named.as_slice() {
-            _ if contradicted => SavedColumn::Ambiguous,
-            [] => SavedColumn::Missing,
-            [one] => live(one).map_or(SavedColumn::Missing, SavedColumn::Found),
-            _ => SavedColumn::Ambiguous,
+            [] => Place::Missing,
+            [(place, _)] if !contradicted() => Place::At(*place),
+            _ => Place::Ambiguous,
         }
     }
 }
@@ -314,11 +403,11 @@ impl NativeSortSchemaAttachment {
         steps(document.body().iter().collect(), &mut found);
         let results: HashSet<_> = found
             .iter()
-            .filter(|node| is_table_step(node))
-            .flat_map(|node| node.bindings.outputs.values())
+            .filter(|step| is_table_step(step.node))
+            .flat_map(|step| step.node.bindings.outputs.values())
             .collect();
         let mut added = false;
-        for (table, _) in self.learned.0.clone() {
+        for (table, _) in self.learned.tables.clone() {
             if !results.contains(&table)
                 && !self.authority.issuer.tables.contains_key(&table)
                 && readable_table(document, &table)
@@ -385,7 +474,7 @@ impl NativeSortSchemaAttachment {
             variables.any(|v| &&v.id == id && v.scope == Scope::Input)
         };
         let known = || {
-            let tables = self.learned.0.iter().map(|(id, _)| id);
+            let tables = self.learned.tables();
             tables.filter(|id| self.authority.issuer.tables.contains_key(id))
         };
         self.original

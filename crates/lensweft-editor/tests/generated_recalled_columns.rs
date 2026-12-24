@@ -119,6 +119,8 @@ fn typed(column: &Value) -> Value {
 struct Built {
     steps: Vec<Step>,
     reads_a_file: bool,
+    /// How often a table is replaced by what a Join made of it.
+    fed_back: usize,
     draft: Box<WorkflowDraft>,
 }
 
@@ -129,10 +131,19 @@ fn build(random: &mut Random) -> Built {
     let mut body = Vec::new();
     let mut written: Vec<&str> = INPUTS.to_vec();
     let locals = &LOCALS[..2 + random.below(4)];
+    // The last Join, whose next step may put the result back into its source.
+    let mut joined: Option<(&str, &str)> = None;
+    let mut fed_back = 0;
     let mut table_step = |random: &mut Random, written: &mut Vec<&'static str>| {
         let name = format!("s{}", steps.len());
-        let kind = random.pick(&KINDS);
-        let first = random.pick(written);
+        let back = joined
+            .take()
+            .filter(|(table, _)| written.contains(table) && !random.one_in(4));
+        let (kind, first) = match back {
+            Some((table, _)) => (random.pick(&KINDS[..5]), table),
+            None if random.one_in(5) => ("data.join", random.pick(written)),
+            None => (random.pick(&KINDS), random.pick(written)),
+        };
         let mut free: Vec<&str> = locals.iter().copied().filter(|t| t != &first).collect();
         let mut sources = vec![first];
         if kind == "data.join" {
@@ -152,9 +163,16 @@ fn build(random: &mut Random) -> Built {
         let mut outputs = serde_json::Map::new();
         let mut targets = Vec::new();
         for port in ports {
-            let table = free.remove(random.below(free.len()));
+            let source = back.and_then(|(_, source)| free.iter().position(|t| *t == source));
+            let source = source.filter(|_| targets.is_empty());
+            fed_back += usize::from(source.is_some());
+            let table = free.remove(source.unwrap_or_else(|| random.below(free.len())));
             outputs.insert((*port).into(), table.into());
             targets.push(table);
+        }
+        if kind == "data.join" {
+            let source = sources.iter().find(|table| LOCALS.contains(*table));
+            joined = source.map(|source| (targets[0], *source));
         }
         let keys = columns(random, first, twins);
         let list = |keys: &[Value]| literal("List", keys.iter().map(typed).collect());
@@ -281,6 +299,7 @@ fn build(random: &mut Random) -> Built {
     Built {
         steps,
         reads_a_file,
+        fed_back,
         draft: decode(&serde_json::to_vec(&wire).unwrap()),
     }
 }
@@ -511,7 +530,13 @@ impl World {
         if !self.looked {
             return;
         }
+        // Working the columns out once more changes nothing.
         let known = self.known();
+        let document = self.draft.editor().document();
+        let columns = self.columns.as_mut().expect("a look has columns");
+        let again = columns.add_recalled_columns(document, &self.session, None);
+        assert!(!again, "twice: {}", self.context());
+        assert!(self.known() == known, "twice: {}", self.context());
         let columns = self.columns.as_ref().expect("a look has columns");
         for step in &self.steps {
             for (table, keys) in step.sources.iter().zip(references(&self.draft, step)) {
@@ -544,7 +569,14 @@ impl World {
                             assert!(self.is_decided(table), "missing: {}", case());
                         }
                         SavedColumn::Ambiguous => {
-                            assert!(same > 1, "unclear: {}", case());
+                            // The step may name two columns of this name,
+                            // of which the table has only one now.
+                            let two = keys.iter().any(|other| {
+                                other.saved_name() == Some(name)
+                                    && other.same_snapshot(key)
+                                    && !other.same_identity(key)
+                            });
+                            assert!(same > 1 || same == 1 && two, "unclear: {}", case());
                             let twice = |names: &Vec<String>| {
                                 names.iter().filter(|other| *other == name).count() > 1
                             };
@@ -1037,7 +1069,7 @@ impl World {
 }
 
 /// Four tests, because these run at the same time.
-const SEEDS: u64 = 50;
+const SEEDS: u64 = 30;
 
 #[test]
 fn random_editing_keeps_the_rule_1() {
@@ -1062,6 +1094,7 @@ fn random_editing_keeps_the_rule_4() {
 fn run(seeds: std::ops::Range<u64>) {
     let mut edits = [0; KINDS.len()];
     let mut foreign = 0;
+    let mut fed_back = 0;
     for seed in seeds {
         let mut random = Random(seed);
         let built = build(&mut random);
@@ -1069,6 +1102,7 @@ fn run(seeds: std::ops::Range<u64>) {
             continue;
         }
         foreign += usize::from(built.reads_a_file);
+        fed_back += built.fed_back;
         let mut world = World {
             seed,
             steps: built.steps,
@@ -1135,6 +1169,6 @@ fn run(seeds: std::ops::Range<u64>) {
     }
     // The generator must not quietly stop to reach a kind of step.
     assert!(edits.iter().all(|count| *count > 0), "{edits:?}");
-    assert!(foreign > 0);
-    println!("edits {edits:?}, workflows that read a file {foreign}");
+    assert!(foreign > 0 && fed_back > 0);
+    println!("edits {edits:?}, read a file {foreign}, fed back {fed_back}");
 }

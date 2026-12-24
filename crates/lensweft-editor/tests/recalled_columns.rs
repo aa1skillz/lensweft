@@ -6,9 +6,9 @@ use lensweft_editor::workflow::{
     column_identity::{
         authoring_provider::{
             recalls_columns, ColumnChange, ColumnSpec, NativeSortSchemaAttachment, SavedColumn,
-            SchemaChange,
+            SavedTableTarget, SchemaChange, SortSavedStage,
         },
-        saved, ColumnRef,
+        saved, ColumnRef, SortDirection, SortKey,
     },
     predicate::saved_predicate_rules,
     sort_binding::saved_sort_keys,
@@ -577,4 +577,252 @@ fn the_step_being_edited_never_loses_a_name() {
         let found = now.find(step);
         assert!(found.iter().all(|f| f.starts_with("found")), "{step}");
     }
+}
+
+fn csv(to: &str) -> Value {
+    json!({"kind":"action","id":"read","action":"csv.read","version":1,
+        "inputs":{"path":literal("FilePath", json!("/data/orders.csv"))},
+        "outputs":{"table":to}})
+}
+
+fn define(draft: &mut WorkflowDraft, session: &Rc<()>, table: &str) -> NativeSortSchemaAttachment {
+    let note = ColumnSpec {
+        caption: "Note".into(),
+        kind: Scalar::Text,
+        nullable: false,
+        available: true,
+    };
+    let request = draft
+        .stage_native_sort_define(session, &id(table), vec![note])
+        .unwrap();
+    draft.apply_native_sort_define(session, request).unwrap().0
+}
+
+/// Every table with its issued columns.
+fn issued(now: &Session, tables: &[&str]) -> Vec<Option<Vec<String>>> {
+    let document = now.draft.editor().document();
+    let schema = |table: &&str| {
+        let columns = &now.columns;
+        let schema = columns.describe_schema(document, &now.session, &id(table));
+        let columns = schema.ok()?.columns().iter();
+        Some(columns.map(|c| c.saved_id()).collect())
+    };
+    tables.iter().map(schema).collect()
+}
+
+/// More names than fit, so a look puts those of its step first. After Cancel
+/// the next look must not know of that.
+#[test]
+fn a_cancelled_look_does_not_change_which_names_fit() {
+    let names: Vec<_> = (0..544).map(|n| format!("C{n}")).collect();
+    let mut tables = vec!["input".to_owned(), "ids".to_owned()];
+    let mut body = Vec::new();
+    for (step, names) in names.chunks(16).enumerate() {
+        let key = |(key, name): (usize, &String)| ((step * 16 + key) as u64 + 1, name.clone());
+        let keys: Vec<_> = names.iter().enumerate().map(key).collect();
+        let keys: Vec<_> = keys.iter().map(|(n, name)| (*n, name.as_str())).collect();
+        let to = format!("t{step}");
+        body.push(filter(&format!("s{step}"), "input", &to, &keys));
+        tables.push(to);
+    }
+    let tables: Vec<_> = tables.iter().map(String::as_str).collect();
+    let mut draft = open(&tables, body);
+    let session = Rc::new(());
+    let columns = define(&mut draft, &session, "ids");
+    let mut now = Session {
+        draft,
+        session,
+        columns,
+    };
+    let document = now.draft.editor().document();
+    let before = now.columns.before_look();
+    now.columns
+        .add_recalled_columns(document, &now.session, Some(&id("s33")));
+    assert!(now.names("input").unwrap().contains(&"C543".into()));
+    now.columns.cancel_look(before);
+    assert_eq!(now.names("input"), None);
+    let document = now.draft.editor().document();
+    now.columns
+        .add_recalled_columns(document, &now.session, None);
+    assert_eq!(now.names("input").unwrap(), names[..512]);
+}
+
+/// A step or a file can bring the name into a table with two writers, so no
+/// single source is said to have it.
+#[test]
+fn a_name_of_a_table_with_two_writers_is_not_said_of_a_source() {
+    let first = || sort("one", "input", "kept", &[(3, "Region")]);
+    let other = sort("two", "ids", "kept", &[(4, "Zone")]);
+    for second in [other, csv("kept")] {
+        let reader = sort("reader", "kept", "sorted", &[(8, "Item")]);
+        let tables = ["input", "ids", "kept", "sorted"];
+        let now = recall(open(&tables, vec![first(), second, reader]));
+        assert_eq!(now.names("input").unwrap(), ["Region"]);
+        assert!(now.names("kept").unwrap().contains(&"Item".into()));
+        assert_eq!(now.find(2), ["found Item"]);
+    }
+}
+
+/// The user says all columns of the only source, but a file is read into the
+/// result as well. The result can have a column that only its reader names.
+#[test]
+fn a_file_read_into_a_result_can_bring_a_column() {
+    for (file, found) in [(true, "found Item"), (false, "missing")] {
+        let mut body = vec![
+            sort("one", "input", "kept", &[(3, "Region")]),
+            sort("reader", "kept", "sorted", &[(8, "Item")]),
+        ];
+        if file {
+            body.push(csv("kept"));
+        }
+        let mut now = recall(open(&["input", "kept", "sorted"], body));
+        now.redefine("input", &["Region", "Note"]);
+        assert_eq!(now.find(1), [found]);
+        assert_eq!(now.columns.told_by_steps(&id("kept")), file);
+    }
+}
+
+/// Tables that feed each other come out the same however often and after
+/// whatever other change they are worked out.
+#[test]
+fn tables_that_feed_themselves_come_to_rest() {
+    let back = |from: &str| sort("back", from, "kept", &[(20, "Price")]);
+    let joined = |left: &str, right: &str| join("one", left, right, ["made", "rest"]);
+    let split = json!({"kind":"action","id":"split","action":"text.split","version":1,
+        "inputs":{"text":literal("Text", json!("a,b")),"delimiter":literal("Text", json!(","))},
+        "outputs":{"parts":"parts"}});
+    let each = |body: Vec<Value>| {
+        json!({"kind":"for_each","id":"each","label":"Each","disabled":false,
+            "items":"parts","item":"part","body":body})
+    };
+    let prices = || filter("prices", "input", "cheap", &[(10, "Price"), (11, "Unit")]);
+    let cases = [
+        (
+            "left",
+            vec![csv("kept"), joined("kept", "input"), back("made"), prices()],
+            1,
+        ),
+        (
+            "right",
+            vec![csv("kept"), joined("input", "kept"), back("made"), prices()],
+            2,
+        ),
+        (
+            "group",
+            vec![
+                csv("kept"),
+                group("one", "kept", "made", &[(5, "Price")]),
+                back("made"),
+                prices(),
+            ],
+            1,
+        ),
+        (
+            "in a loop",
+            vec![
+                split,
+                csv("kept"),
+                each(vec![joined("kept", "input"), back("made")]),
+                prices(),
+            ],
+            1,
+        ),
+    ];
+    let tables = ["input", "ids", "kept", "made", "rest", "cheap"];
+    for (case, body, most) in cases {
+        let mut now = recall(open_with_loop(&tables, body));
+        let first = issued(&now, &tables);
+        for table in ["kept", "made"] {
+            let names = now.names(table).unwrap();
+            for name in &names {
+                let count = names.iter().filter(|other| *other == name).count();
+                assert!(count <= most, "{case}: {table} {names:?}");
+            }
+        }
+        let document = now.draft.editor().document();
+        let session = &now.session;
+        assert!(!now.columns.add_recalled_columns(document, session, None));
+        assert_eq!(issued(&now, &tables), first, "{case}");
+        let ids = ColumnSpec {
+            caption: "Code".into(),
+            kind: Scalar::Text,
+            nullable: false,
+            available: true,
+        };
+        let change = SchemaChange::Define(vec![ids]);
+        let document = now.draft.editor().document();
+        now.columns
+            .change_described_schema(document, &now.session, &id("ids"), change)
+            .unwrap();
+        let after = issued(&now, &tables);
+        assert_eq!((&after[0], &after[2..]), (&first[0], &first[2..]), "{case}");
+        // A column that the source loses is not kept by the loop of tables.
+        now.redefine("input", &["Customer", "Id", "Price"]);
+        for table in ["kept", "made"] {
+            let names = now.names(table).unwrap();
+            assert!(!names.contains(&"Unit".into()), "{case}: {table} {names:?}");
+        }
+    }
+}
+
+/// Naming a column for the other of two tables that feed each other moves no
+/// column in either of them.
+#[test]
+fn a_name_keeps_its_place_whichever_table_of_a_loop_it_is_learned_for() {
+    let tables = ["input", "kept", "made", "rest", "cheap"];
+    let mut now = recall(open(
+        &tables,
+        vec![
+            csv("kept"),
+            join("one", "kept", "input", ["made", "rest"]),
+            sort("back", "made", "kept", &[(20, "Price")]),
+            filter("notes", "kept", "cheap", &[(30, "Note")]),
+        ],
+    ));
+    let first = issued(&now, &tables);
+    let names = now.names("made").unwrap();
+    assert!(names.contains(&"Note".into()), "{names:?}");
+    let document = now.draft.editor().document();
+    let made = now
+        .columns
+        .describe_schema(document, &now.session, &id("made"));
+    let made = made.unwrap().columns().to_vec();
+    let note = made.iter().find(|c| c.spec().caption == "Note").unwrap();
+    let captions = now.columns.column_captions();
+    let (column, _) = captions
+        .iter()
+        .find(|(column, _)| column.matches_column_id(note.id().as_str()))
+        .unwrap();
+    let keys = [SortKey {
+        column: column.clone(),
+        direction: SortDirection::Asc,
+    }];
+    let target = SavedTableTarget {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        node_id: id("back"),
+    };
+    let visit = now
+        .columns
+        .begin_sort_visit(document, &now.session)
+        .unwrap();
+    let lease = now
+        .columns
+        .sort_lease(document, &now.session, &visit, &id("made"))
+        .unwrap();
+    let stage = SortSavedStage {
+        target: target.clone(),
+        destination: &id("kept"),
+        ordered_keys: &keys,
+    };
+    let (draft, session) = (&mut now.draft, &now.session);
+    let staged = now
+        .columns
+        .stage_saved_sort_controls(draft, session, &visit, &lease, stage)
+        .unwrap();
+    now.columns
+        .apply_saved_sort_controls(draft, session, &visit, &lease, &target, staged)
+        .unwrap();
+    assert_eq!(now.find(2), ["found Note"]);
+    assert_eq!(issued(&now, &tables), first);
 }

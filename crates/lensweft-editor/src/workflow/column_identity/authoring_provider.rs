@@ -13,7 +13,7 @@ use super::{readable_table, saved_column_token, AuthenticatedSchema, ColumnEvide
 mod derived;
 pub(super) use derived::is_table_step;
 mod recalled;
-pub use recalled::{recalls_columns, BeforeLook, SavedColumn};
+pub use recalled::{recalled_tables, recalls_columns, BeforeLook, SavedColumn};
 mod schema_change;
 pub use schema_change::{
     validate_schema_definition, ColumnChange, SchemaChange, SchemaChangeOutcome,
