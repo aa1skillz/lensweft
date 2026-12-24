@@ -1,0 +1,154 @@
+//! `check` tells everything that a run would refuse before its first step.
+#[allow(dead_code, reason = "shared by several test files")]
+#[path = "support/tables.rs"]
+mod tables;
+
+use lensweft_editor::workflow::{column_identity::saved::decode_for_run, OpenedWorkflow};
+use lensweft_runtime::runtime_v1::*;
+use lensweft_wait::StopSignal;
+use serde_json::{json, Value as Json};
+use std::collections::HashMap;
+use tables::*;
+
+const VARIABLES: [(&str, &str, &str); 6] = [
+    ("path", "FilePath", "input"),
+    ("asked", "Text", "input"),
+    ("orders", "DataTable", "local"),
+    ("some", "DataTable", "output"),
+    ("word", "Text", "local"),
+    ("yes", "Boolean", "local"),
+];
+
+fn found(body: Vec<Json>, columns: &Columns) -> Vec<(Option<String>, Failure, Option<String>)> {
+    let wire = wire(&VARIABLES, body);
+    let Ok(OpenedWorkflow::Editable(draft)) = decode_for_run(&wire) else {
+        panic!("the test workflow must open")
+    };
+    let name = |id: Option<lensweft_editor::Id>| id.map(|id| id.as_str().to_owned());
+    let findings = check(draft.editor().document(), columns, false);
+    let findings = findings.into_iter();
+    findings
+        .map(|one| (name(one.node), one.failure, name(one.variable)))
+        .collect()
+}
+
+fn at(node: &str, failure: Failure) -> (Option<String>, Failure, Option<String>) {
+    (Some(node.into()), failure, None)
+}
+
+/// What a run says first, with the input given and no file granted.
+fn first(body: Vec<Json>) -> (Terminal, Option<String>) {
+    let report = Run {
+        wire: &wire(&VARIABLES, body),
+        columns: &[],
+        files: &NoFiles,
+        stop: &StopSignal::default(),
+        inputs: HashMap::new(),
+    }
+    .report();
+    let node = report.rejected_node.map(|id| id.as_str().to_owned());
+    (report.terminal, node)
+}
+
+/// Its columns are saved without a name, so nobody knows them after reopening.
+fn unnamed(node: &str) -> Json {
+    filter(node, "orders", &[("word", "eq", "a")], "some")
+}
+
+fn wait(node: &str, hours: u64) -> Json {
+    let mut wait = step(
+        node,
+        "system.wait",
+        json!({"duration":literal("Duration", json!(hours * 3_600_000))}),
+        json!({}),
+    );
+    wait["version"] = json!(2);
+    wait
+}
+
+fn notify(node: &str) -> Json {
+    let text = |text: &str| literal("Text", json!(text));
+    step(
+        node,
+        "system.notify",
+        json!({"title":text("a"),"message":text("b")}),
+        json!({}),
+    )
+}
+
+#[test]
+fn a_workflow_that_only_waits_for_its_answers_has_no_finding() {
+    let body = vec![read_from("read", "csv.read", from("path"), "orders")];
+    assert_eq!(found(body, &[]), []);
+    assert_eq!(found(vec![], &[]), []);
+}
+
+#[test]
+fn every_step_is_looked_at_and_not_only_the_first() {
+    let branch = json!({"id":"if","kind":"if","version":2,
+        "condition":literal("Boolean", json!(true)),
+        "then":[notify("told")],"else":[unnamed("in-else")]});
+    let body = vec![
+        read("read", "orders.csv", "orders"),
+        unnamed("one"),
+        branch,
+        unnamed("two"),
+    ];
+    assert_eq!(
+        found(body.clone(), &[]),
+        [
+            at("one", Failure::UnknownColumn),
+            at("told", Failure::UnsupportedAction),
+            at("in-else", Failure::UnknownColumn),
+            at("two", Failure::UnknownColumn),
+        ]
+    );
+    // The first one is what the run says.
+    let refused = Terminal::Rejected(Failure::UnknownColumn);
+    assert_eq!(first(body.clone()), (refused, Some("one".into())));
+    // With the names of the columns only the step without support is left.
+    let columns = [(column("orders", "word"), "word".to_owned())];
+    let left = found(body, &columns);
+    assert_eq!(left, [at("told", Failure::UnsupportedAction)]);
+}
+
+#[test]
+fn a_step_that_only_needs_what_a_refused_one_gives_is_not_named() {
+    let path = literal("FilePath", json!("orders.xlsx"));
+    let mut read = read_from("read", "excel.read_file", path, "orders");
+    read["inputs"]["sheet"] = literal("Text", json!("Orders"));
+    read["inputs"]["range"] = literal("Text", json!("everything"));
+    let columns = [(column("orders", "word"), "word".to_owned())];
+    let found = found(vec![read, unnamed("next")], &columns);
+    assert_eq!(found, [at("read", Failure::UnsupportedOption("range"))]);
+}
+
+#[test]
+fn a_question_that_would_be_asked_again_and_the_waits_are_told_too() {
+    let mut ask = step(
+        "ask",
+        "system.confirm",
+        json!({"message":literal("Text", json!("Go on?")),"timeout":literal("Duration", json!(1000))}),
+        json!({"approved":"yes"}),
+    );
+    ask["version"] = json!(2);
+    let tried = json!({"id":"try","kind":"try","version":1,"attempts":2,"wait_seconds":0,
+        "body":[ask],"catch":[]});
+    let body = vec![tried, wait("half", 13), wait("rest", 13)];
+    assert_eq!(
+        found(body, &[]),
+        [
+            at("ask", Failure::NotRepeatable),
+            at("ask", Failure::NoPerson),
+            at("rest", Failure::WaitsTooLong),
+        ]
+    );
+}
+
+#[test]
+fn a_workflow_with_too_many_steps_is_told_as_a_whole() {
+    let body = (0..300).map(|n| notify(&format!("n{n}"))).collect();
+    let found = found(body, &[]);
+    assert_eq!(found.last(), Some(&(None, Failure::Limit, None)));
+    assert_eq!(found[0], at("n0", Failure::UnsupportedAction));
+}
