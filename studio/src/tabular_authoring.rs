@@ -1,10 +1,12 @@
 //! Session-only Define Columns attachment and native table Properties.
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use lensweft_editor::Id;
 use lensweft_editor::workflow::column_identity::{
     ColumnRef,
-    authoring_provider::{BeforeLook, NativeSortSchemaAttachment, recalls_columns},
+    authoring_provider::{BeforeLook, NativeSortSchemaAttachment, recalled_tables},
 };
 
 use super::{DraftPin, Studio};
@@ -25,6 +27,9 @@ pub(super) struct AttachedTabularMetadata {
     pub(super) attachment: NativeSortSchemaAttachment,
     native_definitions: define_columns::NativeDefinitions,
 }
+
+/// The tables that the steps of one state of the draft name a column of.
+pub(super) type NamedTables = RefCell<Option<(DraftPin, HashSet<Id>)>>;
 
 /// What an open form has changed by looking at the names of the workflow.
 /// `lease` is that of the columns it found: an edit that uses them rotates it.
@@ -55,14 +60,29 @@ impl Studio {
             })
     }
 
+    /// Whether the steps of this workflow name a column of this table. Every
+    /// frame asks, so the answer is kept while the draft is the same.
+    fn table_is_named(&self, table: &Id) -> bool {
+        let Some(draft) = self.document.editable() else {
+            return false;
+        };
+        let mut named = self.named_tables.borrow_mut();
+        let current = named.as_ref().is_some_and(|(pin, _)| pin.matches(self));
+        if !current {
+            *named = Some((
+                DraftPin::for_draft(&self.document_session, draft),
+                recalled_tables(draft.document()),
+            ));
+        }
+        named
+            .as_ref()
+            .is_some_and(|(_, tables)| tables.contains(table))
+    }
+
     /// Whether the columns of this table are known, or the steps of this
     /// workflow name at least one of them.
     fn table_is_known(&self, table: &Id) -> bool {
-        self.table_is_defined(table)
-            || self
-                .document
-                .editable()
-                .is_some_and(|draft| recalls_columns(draft.document(), table))
+        self.table_is_defined(table) || self.table_is_named(table)
     }
 
     /// Make the columns that the saved steps name known for this session, if

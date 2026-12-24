@@ -440,6 +440,7 @@ pub struct Studio {
     document_session: Rc<()>,
     tabular_metadata: Option<tabular_authoring::AttachedTabularMetadata>,
     known_columns: tabular_authoring::KnownColumns,
+    named_tables: tabular_authoring::NamedTables,
     /// The open form recalled columns. Closing it takes them back.
     looked: Option<tabular_authoring::Look>,
     /// The system dialog that asks for the file with column names, and then
@@ -859,6 +860,7 @@ impl Studio {
             document_session: Rc::new(()),
             tabular_metadata: None,
             known_columns: Default::default(),
+            named_tables: Default::default(),
             looked: None,
             header_dialog: None,
             recent_workflows: Vec::new(),
