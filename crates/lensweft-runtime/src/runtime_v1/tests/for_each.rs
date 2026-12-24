@@ -254,6 +254,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
         let mut budget = Budget {
             control: &control,
             deadline: deadline(),
+            waits_until: None,
             bytes: 0,
             data: 0,
         };

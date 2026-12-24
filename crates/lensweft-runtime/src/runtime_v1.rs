@@ -42,7 +42,7 @@ pub use registry::{is_supported, is_supported_control, needs_host};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use structured::{MemoryStructured, StructuredOutput};
 pub use table::Columns;
 
@@ -54,6 +54,8 @@ pub const MAX_EXECUTED_STEPS: usize = 10_000;
 const MAX_DEPTH: usize = lensweft_editor::MAX_CONTROL_DEPTH;
 /// Every value of a run except its tables and the contents of files.
 const MAX_RUN_BYTES: usize = 64 * 1024;
+/// The longest a run may take when its host allows waits, waits included.
+pub const MAX_RUN_TIME: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_LOG_ENTRIES: usize = 128;
 const MAX_LOG_ENTRY_BYTES: usize = MAX_TEXT_BYTES;
 const MAX_LOG_BYTES: usize = 64 * 1024;
@@ -169,6 +171,9 @@ pub enum Failure {
     DuplicateKey,
     /// An authored business exception ended the workflow without outputs.
     BusinessException,
+    /// The waits that every run must pass leave no time under `MAX_RUN_TIME`.
+    /// `RunReport::rejected_node` is the wait that reaches it.
+    WaitsTooLong,
     Wait(WaitError),
 }
 
@@ -271,7 +276,12 @@ pub struct RunLog {
 impl RunLog {
     fn record(&mut self, node: &Id, iteration: Option<usize>, text: &str) {
         let end = text.floor_char_boundary(text.len().min(MAX_LOG_ENTRY_BYTES));
-        if self.entries.len() == MAX_LOG_ENTRIES || self.bytes + end > MAX_LOG_BYTES {
+        // The report has one count for all that is missing, after the last
+        // entry. A shorter entry after an omitted one would hide the gap.
+        if self.omitted > 0
+            || self.entries.len() == MAX_LOG_ENTRIES
+            || self.bytes + end > MAX_LOG_BYTES
+        {
             self.omitted += 1;
             return;
         }
@@ -321,7 +331,10 @@ fn terminal(err: Failure, started: bool) -> Terminal {
 
 struct Budget<'a> {
     control: &'a WaitControl,
+    /// The end of the working time. A wait moves it when `waits_until` is set.
     deadline: Deadline,
+    /// The end of the whole run, when time inside a wait is not working time.
+    waits_until: Option<Instant>,
     bytes: usize,
     data: usize,
 }
@@ -336,6 +349,12 @@ impl Budget<'_> {
             return Err(WaitError::TimedOut);
         }
         Ok(())
+    }
+
+    fn start_wait(&mut self, pause: Duration) {
+        if let Some(cap) = self.waits_until {
+            self.deadline = self.deadline.extended(pause, cap);
+        }
     }
 
     fn charge(&mut self, bytes: usize) -> Result<(), Failure> {
@@ -627,6 +646,7 @@ fn execute(
                         });
                         return Err(Failure::BusinessException);
                     }
+                    Operation::Wait(pause) => budget.start_wait(*pause),
                     _ => {}
                 }
                 if operation.names_failure() {
@@ -752,6 +772,45 @@ fn execute(
     Ok(())
 }
 
+/// The waits that every run of these steps must pass, added to `before`, or the
+/// wait that reaches `MAX_RUN_TIME`. A loop counts as nothing: its items are
+/// not known yet.
+fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a Id> {
+    let mut total = before;
+    for step in steps {
+        total = match step {
+            Step::Action {
+                id,
+                operation: Operation::Wait(pause),
+            } => match total.saturating_add(*pause) {
+                total if total < MAX_RUN_TIME => total,
+                _ => return Err(id),
+            },
+            Step::Action { .. } | Step::ForEach { .. } => total,
+            Step::If {
+                condition,
+                then_steps,
+                else_steps,
+                ..
+            } => match condition {
+                IfV2Condition::Literal(true) => fixed_waits(then_steps, total)?,
+                IfV2Condition::Literal(false) => fixed_waits(else_steps, total)?,
+                IfV2Condition::Variable(_) => {
+                    match (
+                        fixed_waits(then_steps, total),
+                        fixed_waits(else_steps, total),
+                    ) {
+                        (Ok(one), Ok(other)) => one.min(other),
+                        (Ok(one), Err(_)) | (Err(_), Ok(one)) => one,
+                        (Err(id), Err(_)) => return Err(id),
+                    }
+                }
+            },
+        };
+    }
+    Ok(total)
+}
+
 /// The first read step, in either branch of an If, that the host does not
 /// grant for this run. Nothing has run and no file has been opened yet.
 fn ungranted<'a>(
@@ -872,7 +931,7 @@ fn preflight<'a>(
 /// Execute one pinned revision with no mutable editor borrow. The caller must
 /// reject reports from retired/replaced generations before updating its UI.
 pub fn run(request: Request<'_>) -> RunReport {
-    run_inner(request, Host::default(), None)
+    run_inner(request, Host::default(), None, false)
 }
 
 /// Observe the run through a bounded host-owned inbox. No Text is sent on it.
@@ -887,15 +946,32 @@ pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunR
 /// Like `run_observed`, with the host's own delivery. The callback runs on the
 /// worker between fences: it delays the run for as long as it takes.
 pub fn run_reporting(request: Request<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, Host::default(), Some(deliver))
+    run_inner(request, Host::default(), Some(deliver), false)
 }
 
 /// Like `run_reporting`, with what only this host can give to the steps.
 pub fn run_with(request: Request<'_>, host: Host<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, host, Some(deliver))
+    run_inner(request, host, Some(deliver), false)
 }
 
-fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpdate)>) -> RunReport {
+/// Like `run_with`, for a host that lets a run last up to `MAX_RUN_TIME`. Time
+/// inside a wait does not count against `Request::deadline`: each wait adds its
+/// own duration when it starts. Waits that cannot fit are refused before any
+/// step runs. Stop and cancellation still end a wait at once.
+pub fn run_with_waits(
+    request: Request<'_>,
+    host: Host<'_>,
+    deliver: &dyn Fn(StepUpdate),
+) -> RunReport {
+    run_inner(request, host, Some(deliver), true)
+}
+
+fn run_inner(
+    request: Request<'_>,
+    host: Host<'_>,
+    sink: Option<&dyn Fn(StepUpdate)>,
+    waits: bool,
+) -> RunReport {
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
@@ -919,6 +995,9 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
         let mut budget = Budget {
             control: request.control,
             deadline,
+            waits_until: waits
+                .then(|| Instant::now().checked_add(MAX_RUN_TIME))
+                .flatten(),
             bytes: 0,
             data: 0,
         };
@@ -931,6 +1010,12 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             &mut budget,
             &mut report.rejected_node,
         )?;
+        if waits {
+            if let Err(id) = fixed_waits(&plan, Duration::ZERO) {
+                report.rejected_node = Some(id.clone());
+                return Err(Failure::WaitsTooLong);
+            }
+        }
         let run = RunKey {
             workflow_id: request.workflow_id.clone(),
             revision: request.revision,
@@ -1095,6 +1180,7 @@ mod tests {
         let mut budget = Budget {
             control: &control,
             deadline: deadline(),
+            waits_until: None,
             bytes: 0,
             data: 0,
         };
@@ -1203,6 +1289,7 @@ mod tests {
         let budget = Budget {
             control: &control,
             deadline: deadline(),
+            waits_until: None,
             bytes: 0,
             data: 0,
         };
