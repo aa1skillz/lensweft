@@ -94,7 +94,10 @@ impl Studio {
                 action: Action::Log { .. },
                 ..
             }) => &self.message_focus,
-            Some(Node::Action { action, .. }) if binding_entry(action).is_some() => {
+            // A Log bound to a variable shows only its source button.
+            Some(Node::Action { action, .. })
+                if binding_entry(action).is_some() || action.id() == crate::catalog::LOG.id =>
+            {
                 &self.file_focus[0]
             }
             _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,

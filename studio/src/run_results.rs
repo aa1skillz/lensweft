@@ -28,6 +28,7 @@ use std::{
 
 #[path = "run_reader.rs"]
 mod reader;
+use reader::Subject;
 pub(super) use reader::{OnPage, PageStep, Placed};
 
 const HISTORY_LIMIT: usize = 8;
@@ -64,6 +65,7 @@ pub(super) enum Progress {
 pub(super) enum Diagnostic {
     NoReport,
     Protected,
+    BusinessException,
     PreflightRefused,
     UnsupportedAction,
     InputsUnavailable,
@@ -278,6 +280,11 @@ fn diagnostic_label(locale: Locale, diagnostic: Diagnostic) -> &'static str {
             locale,
             "Diagnostic details withheld",
             "Đã ẩn chi tiết chẩn đoán",
+        ),
+        Diagnostic::BusinessException => label(
+            locale,
+            "The workflow ended itself with a business exception",
+            "Quy trình tự kết thúc bằng một ngoại lệ nghiệp vụ",
         ),
         Diagnostic::PreflightRefused => label(
             locale,
@@ -771,6 +778,14 @@ impl RunHistory {
                 NativeTerminal::Rejected(_) => {
                     (label(locale, "Rejected", "Bị từ chối"), theme.warning)
                 }
+                NativeTerminal::Failed(Failure::BusinessException) => (
+                    label(
+                        locale,
+                        "Ended: business exception",
+                        "Kết thúc: ngoại lệ nghiệp vụ",
+                    ),
+                    theme.warning,
+                ),
                 NativeTerminal::Failed(_) => (label(locale, "Failed", "Thất bại"), theme.danger),
                 NativeTerminal::Stopped => (label(locale, "Stopped", "Đã dừng"), theme.muted),
                 NativeTerminal::Cancelled => (label(locale, "Cancelled", "Đã hủy"), theme.muted),
@@ -805,6 +820,8 @@ pub(super) struct NativeReport<'a> {
     pub(super) report: &'a RunReport,
     pub(super) stop: StopProgress,
     pub(super) outputs_visible: bool,
+    /// The log and the business reason. Unlike results they survive a Stop.
+    pub(super) log_visible: bool,
     pub(super) sent_inputs: &'a [SentInput],
     pub(super) inputs_visible: bool,
     pub(super) history: Option<&'a RunHistory>,
@@ -952,6 +969,7 @@ fn native_diagnostic(failure: Option<Failure>, refused: bool) -> Diagnostic {
         Some(Failure::StaleRevision) => Diagnostic::RevisionChanged,
         Some(Failure::UnsupportedAction) => Diagnostic::UnsupportedAction,
         Some(Failure::MissingValue) => Diagnostic::InputsUnavailable,
+        Some(Failure::BusinessException) => Diagnostic::BusinessException,
         Some(_) if refused => Diagnostic::PreflightRefused,
         Some(_) => Diagnostic::Protected,
         None => Diagnostic::NoReport,
@@ -975,7 +993,11 @@ pub(super) fn native_problem(report: &RunReport, locale: Locale) -> Option<&'sta
         }
     };
     if failure == Failure::BusinessException {
-        return Some(label(locale, "Business exception", "Ngoại lệ nghiệp vụ"));
+        return Some(label(
+            locale,
+            "Ended: business exception",
+            "Kết thúc: ngoại lệ nghiệp vụ",
+        ));
     }
     Some(diagnostic_label(
         locale,
@@ -1355,14 +1377,25 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     Some(text.to_owned())
 }
 
-fn log_text(mut text: String, truncated: bool) -> Div {
-    if truncated {
-        text.push('…');
+/// The start of a text from the run, safe to show on one line.
+fn excerpt(text: &str, cut: bool) -> String {
+    let (mut shown, clipped) = bounded_text(text);
+    if cut || clipped {
+        shown.push('…');
     }
+    shown
+}
+
+fn log_text(text: String) -> Div {
     div().min_w_0().whitespace_normal().child(text)
 }
 
-fn native_log(native: &NativeReport<'_>, locale: Locale, theme: Theme) -> Stateful<Div> {
+fn native_log(
+    native: &NativeReport<'_>,
+    controls: &Controls,
+    locale: Locale,
+    theme: Theme,
+) -> Stateful<Div> {
     let heading = label(locale, "Run log", "Nhật ký lượt chạy");
     let log = &native.report.log;
     div()
@@ -1388,12 +1421,14 @@ fn native_log(native: &NativeReport<'_>, locale: Locale, theme: Theme) -> Statef
                 ),
                 None => format!("{level} · {title}"),
             };
-            let (text, cut) = bounded_text(&entry.text);
+            let text = excerpt(&entry.text, entry.truncated);
+            let offer = controls.offer(Subject::Log(index));
             let selector = format!("run-log-entry-{}", index + 1);
             div()
                 .id(("run-log-entry", index))
                 .debug_selector(move || selector.clone())
                 .role(Role::ListItem)
+                .aria_label(format!("{step} · {text}"))
                 .flex()
                 .flex_col()
                 .min_w_0()
@@ -1403,12 +1438,22 @@ fn native_log(native: &NativeReport<'_>, locale: Locale, theme: Theme) -> Statef
                     div()
                         .text_size(px(metrics::CAPTION))
                         .text_color(rgb(theme.muted))
-                        .child(step),
+                        .child(step.clone()),
                 )
-                .child(log_text(text, cut || entry.truncated))
+                .child(log_text(text))
+                .when_some(offer, |row, offer| {
+                    row.child(reader::offer_row(
+                        Subject::Log(index),
+                        &step,
+                        offer,
+                        &native.on_page,
+                        false,
+                        (locale, theme),
+                    ))
+                })
         }))
         .when(log.omitted > 0, |section| {
-            section.child(div().px_2().text_color(rgb(theme.muted)).child(format!(
+            let text = format!(
                 "{} · {}",
                 label(
                     locale,
@@ -1416,7 +1461,17 @@ fn native_log(native: &NativeReport<'_>, locale: Locale, theme: Theme) -> Statef
                     "Đã lược bớt mục nhật ký"
                 ),
                 locale.quantity(log.omitted)
-            )))
+            );
+            section.child(
+                div()
+                    .id("run-log-omitted")
+                    .debug_selector(|| "run-log-omitted".into())
+                    .role(Role::ListItem)
+                    .aria_label(text.clone())
+                    .px_2()
+                    .text_color(rgb(theme.muted))
+                    .child(text),
+            )
         })
 }
 
@@ -1443,26 +1498,31 @@ fn native_report_details(
                 .child(note),
         );
     }
-    if native.outputs_visible
-        && native.stop == StopProgress::Unrequested
+    if native.log_visible
         && tab == NativeTab::Summary
         && let Some(reason) = &report.business_reason
     {
-        let (code, code_cut) = bounded_text(&reason.code);
-        let (message, message_cut) = bounded_text(reason.message.as_deref().unwrap_or_default());
         let title = label(locale, "Business exception", "Ngoại lệ nghiệp vụ");
+        let code = excerpt(&reason.code, false);
+        let message = excerpt(reason.message.as_deref().unwrap_or_default(), false);
+        let spoken = if message.is_empty() {
+            format!("{title} · {code}")
+        } else {
+            format!("{title} · {code} · {message}")
+        };
         details = details.child(
             div()
                 .id("run-results-business-reason")
                 .debug_selector(|| "run-results-business-reason".into())
                 .role(Role::Status)
+                .aria_label(spoken)
                 .flex()
                 .flex_col()
                 .min_w_0()
                 .child(run_rows::heading(theme, title, None))
-                .child(log_text(code, code_cut))
+                .child(log_text(code))
                 .when(!message.is_empty(), |section| {
-                    section.child(log_text(message, message_cut))
+                    section.child(log_text(message))
                 }),
         );
     }
@@ -1482,6 +1542,11 @@ fn native_report_details(
             locale,
             "Use a whole number of milliseconds from 0 to 86,400,000 for Wait.",
             "Nhập số mili giây nguyên từ 0 đến 86.400.000 cho bước Chờ.",
+        )),
+        NativeTerminal::Rejected(Failure::WaitsTooLong) => Some(label(
+            locale,
+            "The waits in this workflow add up to 24 hours or more, and one run lasts at most 24 hours. Shorten or remove a Wait step.",
+            "Các bước Chờ trong quy trình cộng lại từ 24 giờ trở lên, mà một lượt chạy kéo dài tối đa 24 giờ. Hãy rút ngắn hoặc xoá một bước Chờ.",
         )),
         NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
             locale,
@@ -1600,7 +1665,7 @@ fn native_report_details(
             } else {
                 (label(locale, "Withheld", "Đã ẩn"), theme.muted)
             };
-            let offer = controls.offer(index).filter(|_| reveal);
+            let offer = controls.offer(Subject::Output(index)).filter(|_| reveal);
             let mut size = None;
             let value_id = ("run-results-native-value", index);
             let shown = match value {
@@ -1680,7 +1745,7 @@ fn native_report_details(
                 )
                 .when_some(offer, |group, offer| {
                     group.child(reader::offer_row(
-                        index,
+                        Subject::Output(index),
                         &name,
                         offer,
                         &native.on_page,
@@ -1793,12 +1858,10 @@ fn native_report_details(
                 ),
         );
     }
-    let visible_log = (native.outputs_visible
-        && native.stop == StopProgress::Unrequested
-        && report.terminal == NativeTerminal::Succeeded
+    let visible_log = (native.log_visible
         && matches!(tab, NativeTab::Summary | NativeTab::Debugger)
         && !report.log.entries.is_empty())
-    .then(|| native_log(&native, locale, theme));
+    .then(|| native_log(&native, controls, locale, theme));
     match tab {
         // Summary shows exact step states beside published outputs; the
         // current observed event trace remains in Debugger and History.

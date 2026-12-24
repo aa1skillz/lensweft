@@ -174,6 +174,7 @@ fn stop_on_second_iteration_is_fenced_before_its_first_action() {
                 stop.stop()
             }
         }),
+        false,
     );
     assert_eq!(report.terminal, Terminal::Stopped);
     assert!(report.outputs.is_empty());
