@@ -12,9 +12,9 @@ mod tables;
 mod workbook;
 
 use lensweft_runtime::{limits::*, runtime_v1::*};
-use lensweft_wait::StopSignal;
+use lensweft_wait::{Deadline, StopSignal};
 use serde_json::json;
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Duration};
 use tables::*;
 
 /// MiB that one file may add while it is read, the table included.
@@ -28,17 +28,27 @@ const CELLS: usize = MAX_TABLE_CELLS - 2;
 
 fn run(bytes: &[u8]) -> Terminal {
     let path = literal("FilePath", json!("a.xlsx"));
-    let run = Run {
-        wire: &wire(
-            &[("out", "DataTable", "output")],
-            vec![read_from("read", "excel.read_file", path, "out")],
-        ),
-        columns: &[],
-        files: &review9::Keeping::new(vec![("a.xlsx", bytes)]),
-        stop: &StopSignal::default(),
-        inputs: HashMap::new(),
+    let wire = wire(
+        &[("out", "DataTable", "output")],
+        vec![read_from("read", "excel.read_file", path, "out")],
+    );
+    let key = run_key(&wire);
+    let request = Request {
+        workflow: &wire,
+        workflow_id: &key.workflow_id,
+        revision: key.revision,
+        revision_hash: key.revision_hash,
+        generation: key.generation,
+        inputs: &HashMap::new(),
+        control: &StopSignal::default().control(),
+        // As in Studio. Without optimization some take most of it.
+        deadline: Deadline::after(Duration::from_secs(30)).unwrap(),
     };
-    run.report().terminal
+    let host = Host {
+        columns: &Vec::new(),
+        files: &review9::Keeping::new(vec![("a.xlsx", bytes)]),
+    };
+    run_with(request, host, &|_| {}).terminal
 }
 
 /// Reads this sheet and these strings, both after a small table.
@@ -104,7 +114,7 @@ shapes! {
     space_after: "", format!("<si><t>a{}</t></si>", " ".repeat(ROOM));
     one_comment: "", format!("<!--{}-->", "-x".repeat(ROOM / 2));
     comments_in_a_text: "", format!("<si><t>{}</t></si>", fill("<!---->", ROOM));
-    one_attribute: "", format!("<si><t a=\"{}\">a</t></si>", "x".repeat(ROOM));
+    long_attributes: "", fill(&format!("<si><t a=\"{}\">a</t></si>", "x".repeat(1_000_000)), ROOM);
     long_phonetic: "", format!("<si><rPh><t>{}</t></rPh></si>", "x".repeat(ROOM));
     long_formula: format!("<row><c><f>{}</f><v>1</v></c></row>", "x".repeat(ROOM)), "";
     strings_and_cells: "<row><c><v>1</v></c></row>".repeat(CELLS), fill("<si/>", ROOM - 27 * CELLS);
