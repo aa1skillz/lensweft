@@ -21,3 +21,10 @@ opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The same for the XML reader: the largest .xlsx files are read within the time of a test.
+[profile.dev.package.quick-xml]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3

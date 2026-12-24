@@ -13,9 +13,12 @@ use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Stateful,
     Window, div, point, prelude::*, px, rgb,
 };
-use lensweft_runtime::ReadError;
 use lensweft_runtime::run_control::{Connection, RunIdentity, Status, StopProgress, TerminalKind};
 use lensweft_runtime::runtime_v1::{Failure, Phase, RunReport, Terminal as NativeTerminal, Value};
+use lensweft_runtime::{
+    ReadError,
+    limits::{Excess, Quantity},
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
@@ -1184,8 +1187,9 @@ pub(super) fn readable(path: &str) -> String {
 }
 
 /// Why a file cannot be used, for the setup before a run and the report after.
-pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
-    match error {
+pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
+    let text = match error {
+        ReadError::OverLimit(excess) => return excess_message(excess, locale),
         ReadError::Denied => label(
             locale,
             "Nobody confirmed this file for the run. Run again and choose it in Run setup.",
@@ -1198,8 +1202,8 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
         ),
         ReadError::TooLarge => label(
             locale,
-            "Over the limit of this version: 4,096 bytes for a text or CSV file, 256 names and 8,192 bytes of paths for a list of files. An Excel file can have 1 MB, and the part you read 4,096 cells and 16 KB of text; enter a smaller Range.",
-            "Vượt giới hạn của phiên bản này: 4.096 byte cho tệp văn bản hoặc CSV, 256 tên và 8.192 byte đường dẫn cho danh sách tệp. Tệp Excel tối đa 1 MB, phần được đọc tối đa 4.096 ô và 16 KB văn bản; hãy nhập Range nhỏ hơn.",
+            "This is too big for this version. A list of files can have 256 names and 8,192 bytes of paths. The data in an Excel file can unpack to 128 MB; save the sheet you need as its own file.",
+            "Quá lớn đối với phiên bản này. Danh sách tệp có tối đa 256 tên và 8.192 byte đường dẫn. Dữ liệu trong tệp Excel giải nén tối đa 128 MB; hãy lưu riêng trang cần dùng thành một tệp.",
         ),
         ReadError::OutsideFolder => label(
             locale,
@@ -1231,6 +1235,11 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
             "The file is not an .xlsx or .xls workbook that this version can read. It may be damaged or have a password.",
             "Tệp không phải sổ tính .xlsx hoặc .xls mà phiên bản này đọc được. Tệp có thể bị hỏng hoặc có mật khẩu.",
         ),
+        ReadError::UnknownStructure => label(
+            locale,
+            "This workbook has a structure Excel does not write, so none of it was used. Open it in Excel, save it as a new .xlsx file, then choose that file.",
+            "Sổ tính này có cấu trúc mà Excel không ghi ra nên không dùng nội dung nào. Hãy mở bằng Excel, lưu thành tệp .xlsx mới rồi chọn tệp đó.",
+        ),
         ReadError::MissingSheet => label(
             locale,
             "The workbook has no sheet with this exact name. Compare Sheet in the step with the tabs in the file, including upper and lower case.",
@@ -1254,13 +1263,53 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> &'static str {
             "This cannot be opened safely. Choose an existing file or folder on a local disk, not a link, a whole drive or a network path.",
             "Không thể mở một cách an toàn. Hãy chọn tệp hoặc thư mục có sẵn trên ổ đĩa cục bộ, không phải liên kết, cả ổ đĩa hay đường dẫn mạng.",
         ),
+    };
+    text.to_owned()
+}
+
+/// What there is too much of, how much, and how much is allowed.
+fn excess_message(excess: Excess, locale: Locale) -> String {
+    let number = |value: u64| locale.quantity(usize::try_from(value).unwrap_or(usize::MAX));
+    let (found, limit) = (number(excess.found), number(excess.limit));
+    match (excess.what, locale) {
+        (Quantity::FileBytes, Locale::En) => format!(
+            "The file has {found} bytes. This step reads at most {limit}. Split the file into smaller ones."
+        ),
+        (Quantity::FileBytes, Locale::Vi) => format!(
+            "Tệp có {found} byte. Bước này đọc tối đa {limit} byte. Hãy chia thành các tệp nhỏ hơn."
+        ),
+        (Quantity::TableColumns, Locale::En) => format!(
+            "The table has {found} columns. One table can have at most {limit}. Remove columns; for an Excel file, enter a smaller Range."
+        ),
+        (Quantity::TableColumns, Locale::Vi) => format!(
+            "Bảng có {found} cột. Một bảng có tối đa {limit} cột. Hãy bớt cột; với tệp Excel, hãy nhập Range nhỏ hơn."
+        ),
+        (Quantity::TableCells, Locale::En) => format!(
+            "The table would have {found} cells, empty ones included. One table can have at most {limit}. Use fewer rows or columns; for an Excel file, enter a smaller Range."
+        ),
+        (Quantity::TableCells, Locale::Vi) => format!(
+            "Bảng sẽ có {found} ô, tính cả ô trống. Một bảng có tối đa {limit} ô. Hãy dùng ít dòng hoặc cột hơn; với tệp Excel, hãy nhập Range nhỏ hơn."
+        ),
+        (Quantity::TableText, Locale::En) => format!(
+            "The cells of the table would hold {found} bytes of text. One table can hold at most {limit}. Use fewer rows or columns; for an Excel file, enter a smaller Range."
+        ),
+        (Quantity::TableText, Locale::Vi) => format!(
+            "Các ô của bảng sẽ chứa {found} byte văn bản. Một bảng chứa tối đa {limit} byte. Hãy dùng ít dòng hoặc cột hơn; với tệp Excel, hãy nhập Range nhỏ hơn."
+        ),
+        (Quantity::RunData, Locale::En) => format!(
+            "The files and tables of this run need about {found} bytes of memory. One run can use at most {limit}. Use smaller files or fewer steps that read files or make tables."
+        ),
+        (Quantity::RunData, Locale::Vi) => format!(
+            "Các tệp và bảng của lượt chạy này cần khoảng {found} byte bộ nhớ. Một lượt chạy dùng tối đa {limit} byte. Hãy dùng tệp nhỏ hơn hoặc bớt bước đọc tệp hay tạo bảng."
+        ),
     }
 }
 
 /// What to change after a file or table step refused its data.
-fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
-    Some(match failure {
-        Failure::File(error) => file_message(error, locale),
+fn data_message(failure: Failure, locale: Locale) -> Option<String> {
+    let text = match failure {
+        Failure::File(error) => return Some(file_message(error, locale)),
+        Failure::OverLimit(excess) => return Some(excess_message(excess, locale)),
         Failure::UnknownColumn => label(
             locale,
             "This step was saved without the names of its columns. Define the columns of its table, then choose them in the step again.",
@@ -1302,7 +1351,8 @@ fn data_message(failure: Failure, locale: Locale) -> Option<&'static str> {
             "Nhập Range theo ô, ví dụ A1:D20, hoặc cả cột, ví dụ A:D, hoặc để trống. Phiên bản này chưa lấy Range từ biến.",
         ),
         _ => return None,
-    })
+    };
+    Some(text.to_owned())
 }
 
 fn native_report_details(
@@ -1353,15 +1403,20 @@ fn native_report_details(
         NativeTerminal::Rejected(Failure::Limit) | NativeTerminal::Failed(Failure::Limit) => {
             Some(label(
                 locale,
-                "Reduce the workflow size or the amount of data supplied to this run.",
-                "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này.",
+                "Reduce the workflow size or the amount of data supplied to this run. A text step takes at most 8,192 bytes, and all values outside tables and files together 65,536.",
+                "Giảm kích thước quy trình hoặc lượng dữ liệu đưa vào lượt chạy này. Một bước văn bản nhận tối đa 8.192 byte; mọi giá trị ngoài bảng và tệp cộng lại tối đa 65.536 byte.",
             ))
-        }
-        NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure) => {
-            data_message(failure, locale)
         }
         _ => None,
     };
+    let remediation = remediation
+        .map(str::to_owned)
+        .or_else(|| match report.terminal {
+            NativeTerminal::Rejected(failure) | NativeTerminal::Failed(failure) => {
+                data_message(failure, locale)
+            }
+            _ => None,
+        });
     if report.terminal == NativeTerminal::Rejected(Failure::UnsupportedAction) {
         let message = supported_actions(locale);
         details = details.child(
@@ -1379,7 +1434,8 @@ fn native_report_details(
                 .id("run-results-remediation")
                 .debug_selector(|| "run-results-remediation".into())
                 .role(Role::Status)
-                .aria_label(remediation)
+                .aria_label(remediation.clone())
+                .whitespace_normal()
                 .child(remediation),
         );
     }

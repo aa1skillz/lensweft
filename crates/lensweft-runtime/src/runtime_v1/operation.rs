@@ -360,6 +360,15 @@ impl<'a> Operation<'a> {
         matches!(self, Self::Table(_) | Self::Read(_))
     }
 
+    /// Tables and file contents have a budget of their own in a run.
+    pub(super) fn gives_data(&self) -> bool {
+        match self {
+            Self::Table(_) => true,
+            Self::Read(read) => read.gives_content(),
+            _ => false,
+        }
+    }
+
     pub(super) fn read(&self) -> Option<&ReadOperation<'a>> {
         match self {
             Self::Read(read) => Some(read),

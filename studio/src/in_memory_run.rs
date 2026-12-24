@@ -1273,6 +1273,8 @@ impl Studio {
             return;
         };
         let direct = panel.inputs.is_empty() && panel.files.is_empty();
+        // A file of the allowed size takes seconds to read, sort and join.
+        let seconds = if panel.files.is_empty() { 2 } else { 30 };
         let (grants, chosen) = match panel.files.grant(RunKey {
             workflow_id: workflow.clone(),
             revision,
@@ -1346,7 +1348,7 @@ impl Studio {
         // The Runtime coordinator performs whole-document preflight before any step.
         let (events, observations) = mpsc::sync_channel(16);
         let (terminal, report) = mpsc::sync_channel(1);
-        let deadline = Deadline::after(Duration::from_secs(2)).expect("valid fixed duration");
+        let deadline = Deadline::after(Duration::from_secs(seconds)).expect("valid fixed duration");
         let executor = c.background_executor().clone();
         // A test may hold the worker between two events. It then needs a real
         // thread, because TestApp runs background tasks on the test's own.

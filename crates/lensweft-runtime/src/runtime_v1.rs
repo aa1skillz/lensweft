@@ -22,7 +22,11 @@ mod table;
 mod text_compare;
 mod text_index;
 mod text_transform;
-use crate::{csv::DataTable, ReadError};
+use crate::{
+    csv::DataTable,
+    limits::{Excess, Quantity, MAX_RUN_DATA},
+    ReadError,
+};
 use lensweft_editor::{
     workflow::{
         column_identity::saved::decode_for_run, JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
@@ -48,6 +52,7 @@ pub const MAX_LOOP_ITEMS: usize = 1_000;
 /// Bounds both nested expansion and the value-free terminal trace.
 pub const MAX_EXECUTED_STEPS: usize = 10_000;
 const MAX_DEPTH: usize = lensweft_editor::MAX_CONTROL_DEPTH;
+/// Every value of a run except its tables and the contents of files.
 const MAX_RUN_BYTES: usize = 64 * 1024;
 
 pub enum Value {
@@ -141,6 +146,9 @@ pub enum Failure {
     InvalidBinding,
     MissingValue,
     Limit,
+    /// The result of this step, or all data of the run with it, is larger than
+    /// a run may hold.
+    OverLimit(Excess),
     LoopItemLimit,
     ExecutedStepLimit,
     EmptyPattern,
@@ -157,6 +165,12 @@ pub enum Failure {
     /// A one-to-one Join found a key twice on one side.
     DuplicateKey,
     Wait(WaitError),
+}
+
+impl From<Excess> for Failure {
+    fn from(excess: Excess) -> Self {
+        Self::OverLimit(excess)
+    }
 }
 
 impl From<TextError> for Failure {
@@ -255,6 +269,7 @@ struct Budget<'a> {
     control: &'a WaitControl,
     deadline: Deadline,
     bytes: usize,
+    data: usize,
 }
 
 impl Budget<'_> {
@@ -274,6 +289,13 @@ impl Budget<'_> {
         if self.bytes > MAX_RUN_BYTES {
             return Err(Failure::Limit);
         }
+        Ok(())
+    }
+
+    /// `bytes` is the estimated memory for a table or for a file.
+    fn charge_data(&mut self, bytes: usize) -> Result<(), Failure> {
+        self.data = self.data.saturating_add(bytes);
+        Quantity::RunData.within(self.data as u64, MAX_RUN_DATA)?;
         Ok(())
     }
 }
@@ -535,6 +557,10 @@ fn execute(
                             trace.refused_column =
                                 operation.missing_column(values).map(str::to_owned);
                         }
+                        // The contents of a file can be too long for a text step.
+                        if *error == Failure::Limit {
+                            trace.failed_step = Some((*id).clone());
+                        }
                     })?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
@@ -546,9 +572,12 @@ fn execute(
                     return Err(Failure::InvalidBinding);
                 }
                 // One charge and one cooperative fence before the whole batch.
-                budget
-                    .charge(bytes)
-                    .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
+                if operation.gives_data() {
+                    budget.charge_data(bytes)
+                } else {
+                    budget.charge(bytes)
+                }
+                .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 trace.failed_step = None;
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
@@ -792,6 +821,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             control: request.control,
             deadline,
             bytes: 0,
+            data: 0,
         };
         let draft = decode_pinned(&request, &budget)?;
         let document = draft.editor().document();
@@ -840,7 +870,7 @@ fn run_inner(request: Request<'_>, host: Host<'_>, sink: Option<&dyn Fn(StepUpda
             report.refused_column = trace.refused_column;
             if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                 report.rejected_node = trace.last_loop;
-            } else if err == Failure::Limit {
+            } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
                 report.rejected_node = trace.size_loop.or(trace.failed_step);
             } else if !matches!(err, Failure::Wait(_)) {
                 report.rejected_node = trace.failed_step;
@@ -964,6 +994,7 @@ mod tests {
             control: &control,
             deadline: deadline(),
             bytes: 0,
+            data: 0,
         };
         let mut planner = Planner {
             variables: vars.iter().map(|v| (&v.id, v)).collect(),
@@ -1069,6 +1100,7 @@ mod tests {
             control: &control,
             deadline: deadline(),
             bytes: 0,
+            data: 0,
         };
         let mut planner = Planner {
             variables: [(&flag.id, &flag)].into(),

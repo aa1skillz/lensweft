@@ -6,6 +6,7 @@ mod parser;
 pub mod transform;
 
 use super::{execute_csv, Bound, ReadError, ReadRequest, MAX_BYTES};
+use crate::limits::{Quantity, MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_FILE_BYTES};
 use lensweft_editor::Scalar;
 pub use parser::{DataTable, Row};
 use std::collections::HashSet;
@@ -62,16 +63,31 @@ pub(crate) fn parse(
     if bytes.len() > MAX_BYTES {
         return Err(ReadError::TooLarge);
     }
+    table(bytes, check)
+}
+
+/// `parse` for a run, which reads files of a normal size.
+pub(crate) fn parse_file(
+    bytes: &[u8],
+    check: &dyn Fn() -> Result<(), ReadError>,
+) -> Result<DataTable, ReadError> {
+    check()?;
+    Quantity::FileBytes.within(bytes.len() as u64, MAX_TABLE_FILE_BYTES)?;
+    table(bytes, check)
+}
+
+fn table(bytes: &[u8], check: &dyn Fn() -> Result<(), ReadError>) -> Result<DataTable, ReadError> {
     let text = std::str::from_utf8(bytes).map_err(|_| ReadError::InvalidUtf8)?;
-    let mut records = parser::checked_records(text, check).map(|(line, record)| {
-        record
-            .map(|cells| Row { line, cells })
-            .map_err(|error| match error {
-                parser::Failure::Syntax => ReadError::InvalidCsv,
-                parser::Failure::Check(reason) => reason,
-            })
-    });
-    let columns = records.next().ok_or(ReadError::InvalidCsv)??.cells;
+    let mut records = parser::checked_records(text, MAX_TABLE_COLUMNS, check);
+    let columns = match records.next().ok_or(ReadError::InvalidCsv)?.1 {
+        Ok(columns) => columns,
+        Err(parser::Failure::Syntax) => return Err(ReadError::InvalidCsv),
+        Err(parser::Failure::Wide(width)) => {
+            Quantity::TableColumns.within(width as u64, MAX_TABLE_COLUMNS)?;
+            return Err(ReadError::InvalidCsv);
+        }
+        Err(parser::Failure::Check(reason)) => return Err(reason),
+    };
     let mut names = HashSet::new();
     if columns.is_empty() {
         return Err(ReadError::InvalidCsv);
@@ -82,15 +98,34 @@ pub(crate) fn parse(
             return Err(ReadError::InvalidCsv);
         }
     }
-    let mut rows = Vec::new();
-    for record in records {
-        let row = record?;
-        if row.cells.len() != columns.len() {
-            return Err(ReadError::InvalidCsv);
+    // Room for every line at once: growing would hold a second copy of the list.
+    let mut lines = 0;
+    for part in bytes.chunks(64 * 1024) {
+        check()?;
+        lines += part.iter().filter(|byte| **byte == b'\n').count();
+    }
+    let mut rows = Vec::with_capacity(lines.min(MAX_TABLE_CELLS / columns.len()));
+    let mut size = columns.len();
+    for (line, record) in records {
+        let cells = match record {
+            Ok(cells) if cells.len() == columns.len() => cells,
+            Err(parser::Failure::Check(reason)) => return Err(reason),
+            _ => return Err(ReadError::InvalidCsv),
+        };
+        size += cells.len();
+        if size > MAX_TABLE_CELLS {
+            // Only count from here on, to say how large the table is.
+            rows = Vec::new();
+            continue;
         }
-        rows.push(row);
+        rows.push(Row {
+            line,
+            cells: cells.into(),
+        });
     }
     check()?;
+    Quantity::TableCells.within(size as u64, MAX_TABLE_CELLS)?;
+    rows.shrink_to_fit();
     Ok(DataTable {
         kinds: vec![Scalar::Text; columns.len()],
         columns,

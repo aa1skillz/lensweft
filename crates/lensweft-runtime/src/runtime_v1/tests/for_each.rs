@@ -249,6 +249,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             control: &control,
             deadline: deadline(),
             bytes: 0,
+            data: 0,
         };
         let mut events = Vec::new();
         let mut trace = Trace {

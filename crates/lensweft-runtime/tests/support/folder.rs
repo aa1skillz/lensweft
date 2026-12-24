@@ -1,5 +1,7 @@
 //! A temporary folder of synthetic files, and the user's choices in it.
-use lensweft_runtime::{folder::SelectedFolder, ReadError, SelectedFile};
+use lensweft_runtime::{
+    folder::SelectedFolder, limits::MAX_TABLE_FILE_BYTES, ReadError, SelectedFile,
+};
 use lensweft_wait::{Deadline, StopSignal};
 use std::{
     fs,
@@ -46,8 +48,9 @@ fn soon() -> Deadline {
 }
 
 pub fn pick(path: &str) -> Result<SelectedFile, ReadError> {
-    SelectedFile::hold(
+    SelectedFile::hold_up_to(
         path.into(),
+        MAX_TABLE_FILE_BYTES as u64,
         Arc::new(StopSignal::default().control()),
         soon(),
     )
