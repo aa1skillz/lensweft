@@ -97,31 +97,111 @@ pub(super) fn show_arrowheads(zoom: f32) -> bool {
     zoom >= 0.60
 }
 
-/// R4 design system: fixed 16-DIP dotted canvas with 0.65-DIP dot radius.
-/// One deterministic 512-DIP native SVG mask is cached and reused; only
-/// viewport tiles are emitted, independent of authored workflow extent.
-pub(super) fn grid(width: f32, height: f32, theme: super::Theme) -> gpui::Stateful<gpui::Div> {
-    use gpui::{InteractiveElement, ParentElement, Styled, div, px, rgb, svg};
-    const TILE: f32 = 512.;
-    let columns = (width.max(0.) / TILE).ceil() as usize;
-    let rows = (height.max(0.) / TILE).ceil() as usize;
+/// A 24 DIP target fits between two cards from here in.
+pub(super) fn slot_on_line(zoom: f32) -> bool {
+    zoom >= 0.75
+}
+
+/// The plus button of one gap: a small disc in the ink of the line it lies on.
+pub(super) fn plus(ink: u32, zoom: f32, theme: super::Theme) -> gpui::Div {
+    use gpui::{ParentElement, Styled, div, px, rgb};
+    let disc = (16. * zoom).clamp(14., 24.);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(disc))
+        .rounded_full()
+        .bg(rgb(theme.workspace))
+        .border_1()
+        .border_color(rgb(ink))
+        .child(super::Icon::Plus.glyph(ink).size(px(disc - 4.)))
+}
+
+const DOT_STEP: f32 = 24.;
+const DOT_DIPS: f32 = 2.;
+
+/// Screen distance between two dots, their size and how much of them is left.
+/// The dots belong to the canvas, so they spread with zoom. They fade out
+/// before they would run together into a grey ground.
+pub(super) fn dots(zoom: f32) -> Option<(f32, f32, f32)> {
+    let left = ((zoom - 0.45) / 0.3).min(1.);
+    (left > 0.).then(|| (DOT_STEP * zoom, (DOT_DIPS * zoom).clamp(1., 3.), left))
+}
+
+/// A fine dotted ground under the Flowchart. It moves and scales with the
+/// steps, and draws only the dots in view, whatever the size of the workflow.
+pub(super) fn grid(
+    scroll: gpui::ScrollHandle,
+    extent: (f32, f32),
+    zoom: f32,
+    theme: super::Theme,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::{InteractiveElement, ParentElement, Styled, canvas, div};
     div()
         .id("r4-flowchart-grid")
         .debug_selector(|| "r4-flowchart-grid".into())
         .absolute()
         .inset_0()
         .overflow_hidden()
-        .children((0..rows).flat_map(move |row| {
-            (0..columns).map(move |column| {
-                svg()
-                    .data(include_bytes!("flowchart_grid.svg"))
-                    .absolute()
-                    .left(px(column as f32 * TILE))
-                    .top(px(row as f32 * TILE))
-                    .size(px(TILE))
-                    .text_color(rgb(theme.grid))
-            })
-        }))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, (), window, _| {
+                    let offset = scroll.offset();
+                    let first = [
+                        (bounds.size.width, extent.0, offset.x),
+                        (bounds.size.height, extent.1, offset.y),
+                    ]
+                    .map(|(view, extent, offset)| {
+                        canvas_origin(view.into(), extent * zoom, offset.into())
+                    });
+                    paint_dots(bounds, first, zoom, theme, window);
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+}
+
+/// Where the workflow starts in the view. `flowchart_frame` centres one that
+/// is smaller than the view, and scrolling moves a larger one.
+pub(super) fn canvas_origin(view: f32, extent: f32, offset: f32) -> f32 {
+    offset + (view - extent).max(0.) / 2.
+}
+
+/// `origin` is where the canvas starts, measured from the view.
+fn paint_dots(
+    bounds: gpui::Bounds<gpui::Pixels>,
+    origin: [f32; 2],
+    zoom: f32,
+    theme: super::Theme,
+    window: &mut gpui::Window,
+) {
+    use gpui::{Bounds, Hsla, fill, point, px, rgb, size};
+    let Some((step, dot, left)) = dots(zoom) else {
+        return;
+    };
+    let ink = Hsla::from(rgb(theme.grid)).opacity(left);
+    let device = window.scale_factor();
+    let snap = |at: f32| (at * device).round() / device;
+    let along = |view: gpui::Pixels, origin: f32| {
+        let count = (f32::from(view) / step).ceil() as usize + 1;
+        let first = origin.rem_euclid(step) - step;
+        (0..=count).map(move |index| snap(first + index as f32 * step - dot / 2.))
+    };
+    // One layer: no dot has to find its place among the thousand others.
+    window.paint_layer(|window| {
+        for y in along(bounds.size.height, origin[1]) {
+            for x in along(bounds.size.width, origin[0]) {
+                let at = bounds.origin + point(px(x), px(y));
+                window.paint_quad(
+                    fill(Bounds::new(at, size(px(dot), px(dot))), ink).corner_radii(px(dot / 2.)),
+                );
+            }
+        }
+    });
 }
 
 /// Selection is a ring outside the card, so the card's own border stays free
@@ -243,6 +323,24 @@ mod tests {
         assert_eq!(caption_size(12., 0.75), 11.);
         assert_eq!(title_size(13., 1.), 13.);
         assert_eq!(caption_size(12., 1.), 12.);
+    }
+
+    #[test]
+    fn dots_spread_with_zoom_and_are_gone_far_out() {
+        for zoom in [0.4, 0.45] {
+            assert_eq!(dots(zoom), None);
+        }
+        let (step, size, left) = dots(1.).unwrap();
+        assert_eq!((step, size, left), (24., 2., 1.));
+        assert_eq!(dots(2.).unwrap(), (48., 3., 1.));
+        let mut shown = 0.;
+        for zoom in [0.5, 0.6, 0.7, 0.8] {
+            let (step, size, left) = dots(zoom).unwrap();
+            assert!((step - 24. * zoom).abs() < 0.001);
+            assert!(size >= 1. && step >= size * 8.);
+            assert!(left > shown, "dots come back gradually");
+            shown = left;
+        }
     }
 
     #[test]

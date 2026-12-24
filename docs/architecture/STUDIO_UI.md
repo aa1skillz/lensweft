@@ -44,7 +44,7 @@ Text on the canvas follows zoom but never falls below 11.
 
 **Space and density.** Compact controls start at 32 DIP and comfortable controls at 36. Allow 5 DIP from a field to its label or supporting line, 14 between groups, 12 at sheet edges and 16 to 24 inside dialogs. Keep hit targets at least 24 DIP.
 
-**Shape.** Use `CONTROL_RADIUS` 8, `CARD_RADIUS` 10 and `DIALOG_RADIUS` 12. Use light shadows for selected rows, panels and cards, and stronger shadows for floating layers.
+**Shape.** Use `CONTROL_RADIUS` 8 for controls, `CARD_RADIUS` 10 for cards and for the sheets that lie on the ground (panels, canvas, Run dock), and `DIALOG_RADIUS` 12 for what floats. A docked sheet has no shadow. Use light shadows for selected rows and cards, and stronger shadows for floating layers.
 
 **Parts.** Build screens with `crate::parts::Parts` and a density; [the table below](#building-a-screen-from-the-parts) says which part to use. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
 
@@ -71,11 +71,13 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 **Step cards.** Icon tile, name, then what goes in and what comes out: `Typed text → Trimmed order`. A card names the kind of a typed value and never shows the value.
 
+**Canvas.** A line has the colour of the kind of value that the step it leaves puts out, from `Theme::wire`. After a condition or a loop it has the logic colour. Before the first step, and after a step that puts out nothing, it stays neutral. The colour only repeats what the cards say in words. The plus button lies on the line in the same colour; below 75% it stands beside the line so that the card stays easy to select. The dots belong to the canvas: they move and spread with it, and they are gone below 45%.
+
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
 
 ## Shell layout
 
-One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the `titlebar` ground, 12 DIP apart (`workbench::metrics::GUTTER`). There is no icon rail, second toolbar or status strip.
+One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the `titlebar` ground, 8 DIP apart (`workbench::m::GUTTER`). There is no icon rail, second toolbar or status strip.
 
 - **Left of the bar:** workflow name with its saved state, File, Save and Undo.
 - **Centre:** Flowchart, Steps and Results. One of them is always selected.

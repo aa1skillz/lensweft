@@ -10,16 +10,34 @@ pub const LOOP_CAPTION: Msg = Msg::Source("Each item", "Mỗi phần tử");
 pub struct Graph<'a> {
     orientation: Orientation,
     pub size: Coordinate,
-    pub segments: Vec<(Coordinate, Coordinate)>,
-    pub arrows: Vec<Coordinate>,
+    pub segments: Vec<Segment<'a>>,
+    pub arrows: Vec<Arrow<'a>>,
     /// Where a loop's return line meets the side of its card.
-    pub returns: Vec<Coordinate>,
+    pub returns: Vec<Arrow<'a>>,
     pub items: Vec<Item<'a>>,
+    // The step that what is being laid out comes from.
+    source: Source<'a>,
+}
+
+/// The step a line leaves, so paint can say what flows along it. A branch, a
+/// loop body and the line after them come from the step that opened them.
+pub type Source<'a> = Option<&'a Node>;
+
+pub struct Segment<'a> {
+    pub from: Coordinate,
+    pub to: Coordinate,
+    pub source: Source<'a>,
+}
+
+pub struct Arrow<'a> {
+    pub tip: Coordinate,
+    pub source: Source<'a>,
 }
 
 pub struct Item<'a> {
     pub origin: Coordinate,
     pub size: Coordinate,
+    pub source: Source<'a>,
     pub kind: Kind<'a>,
 }
 
@@ -39,7 +57,8 @@ enum Widths {
 }
 
 impl<'a> Graph<'a> {
-    const GAP: f32 = 30.;
+    // A plus button on the line, with line showing above it and an arrow below.
+    const GAP: f32 = 36.;
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {
@@ -54,6 +73,7 @@ impl<'a> Graph<'a> {
             arrows: Vec::new(),
             returns: Vec::new(),
             items: Vec::new(),
+            source: None,
         };
         let cross_size = match &mut widths {
             Widths::Cached(pairs) => graph.measure(root.nodes, pairs),
@@ -98,6 +118,7 @@ impl<'a> Graph<'a> {
                 Kind::Node(node, sequence.name()),
             );
             p += node_length;
+            self.source = Some(node);
             if let Node::If {
                 id,
                 then_body,
@@ -126,10 +147,13 @@ impl<'a> Graph<'a> {
                 self.branch_label(fork, then_c, Msg::FlowThen);
                 self.branch_label(fork, else_c, Msg::FlowElse);
                 let then_end = self.sequence(&then_seq, fork, then_c, widths);
+                let then_source = self.source.replace(node);
                 let else_end = self.sequence(&else_seq, fork, else_c, widths);
                 let join = then_end.max(else_end) + 8.;
-                self.line(then_end, then_c, join, then_c);
                 self.line(else_end, else_c, join, else_c);
+                self.source = then_source;
+                self.line(then_end, then_c, join, then_c);
+                self.source = Some(node);
                 self.line(join, then_c, join, else_c);
                 self.push(join - 4., c, 8., 8., Kind::Join);
                 p = join;
@@ -149,10 +173,14 @@ impl<'a> Graph<'a> {
                 let turn = end + 8.;
                 let rail = c - (body_width + Self::PAD) / 2.;
                 self.line(end, c, turn, c);
+                self.source = Some(node);
                 self.line(turn, rail, turn, c);
                 self.line(card, rail, turn, rail);
                 self.line(card, rail, card, c - node_width / 2.);
-                self.returns.push(self.xy(card, c - node_width / 2. - 1.));
+                self.returns.push(Arrow {
+                    tip: self.xy(card, c - node_width / 2. - 1.),
+                    source: self.source,
+                });
                 self.push(turn - 4., c, 8., 8., Kind::Join);
                 p = turn;
             }
@@ -162,7 +190,7 @@ impl<'a> Graph<'a> {
 
     fn gap(&mut self, slot: Target, p: f32, c: f32) -> f32 {
         self.line(p, c, p + Self::GAP, c);
-        self.push(p + 3., c, 24., 24., Kind::Slot(slot));
+        self.push(p + 5., c, 24., 24., Kind::Slot(slot));
         p + Self::GAP
     }
 
@@ -230,6 +258,7 @@ impl<'a> Graph<'a> {
         self.items.push(Item {
             origin: self.xy(p, c),
             size: (0., 0.),
+            source: self.source,
             kind: Kind::Branch(label),
         });
     }
@@ -266,17 +295,25 @@ impl<'a> Graph<'a> {
     fn line(&mut self, start_p: f32, start_c: f32, end_p: f32, end_c: f32) {
         let from = self.xy(start_p, start_c);
         let to = self.xy(end_p, end_c);
-        self.segments.push((from, to));
+        self.segments.push(Segment {
+            from,
+            to,
+            source: self.source,
+        });
     }
 
     fn arrow(&mut self, p: f32, c: f32) {
-        self.arrows.push(self.xy(p - 1., c));
+        self.arrows.push(Arrow {
+            tip: self.xy(p - 1., c),
+            source: self.source,
+        });
     }
 
     fn push(&mut self, p: f32, c: f32, length: f32, width: f32, kind: Kind<'a>) {
         self.items.push(Item {
             origin: self.xy(p, c - width / 2.),
             size: self.xy(length, width),
+            source: self.source,
             kind,
         });
     }

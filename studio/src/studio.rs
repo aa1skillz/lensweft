@@ -3601,7 +3601,8 @@ impl Studio {
     fn slot(
         &self,
         target: Target,
-        compact: bool,
+        // The ink of the line this gap lies on, and the zoom. None in Steps.
+        on_line: Option<(u32, f32)>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -3622,14 +3623,13 @@ impl Studio {
                 this.open_palette(Some(palette_target.clone()), window, cx)
             }))
             .h(px(32.))
-            .when(compact, |slot| {
-                slot.w(px(24.)).justify_center().child(
-                    div()
-                        .size(px(14.))
-                        .child(Icon::Plus.glyph(theme.accent).size(px(14.))),
-                )
+            .when_some(on_line, |slot, (ink, zoom)| {
+                slot.w(px(24.))
+                    .justify_center()
+                    .rounded_full()
+                    .child(flowchart_paint::plus(ink, zoom, theme))
             })
-            .when(!compact, |slot| {
+            .when(on_line.is_none(), |slot| {
                 slot.px_2()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
@@ -3947,7 +3947,7 @@ impl Studio {
     ) -> impl IntoElement {
         let orientation = draft.editor().orientation();
 
-        let edge = rgb(theme.meaningful_edge);
+        let flows = flowchart_node_output::Flows::new(draft);
         let (bx, by, dx, dy) = match orientation {
             Orientation::Vertical => (0., -7., 4., 0.),
             Orientation::Horizontal => (-7., 0., 0., 4.),
@@ -3957,43 +3957,52 @@ impl Studio {
         let arrows = graph
             .arrows
             .into_iter()
-            .map(|at| (at, (bx, by, dx, dy)))
-            .chain(graph.returns.into_iter().map(|at| (at, side)))
+            .map(|arrow| (arrow, (bx, by, dx, dy)))
+            .chain(graph.returns.into_iter().map(|arrow| (arrow, side)))
             .filter(|_| flowchart_paint::show_arrowheads(z))
-            .map(|((x, y), (bx, by, dx, dy))| {
-                let (x, y) = (x * z, y * z);
-                [
+            .map(|(arrow, (bx, by, dx, dy))| {
+                let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
+                let corners = [
                     (x, y),
                     (x + bx + dx, y + by + dy),
                     (x + bx - dx, y + by - dy),
-                ]
+                ];
+                (corners, flows.ink(arrow.source, theme))
             })
             .collect();
         let connectors = Self::flowchart_paths(
             graph
                 .segments
                 .into_iter()
-                .map(|((x1, y1), (x2, y2))| ((x1 * z, y1 * z), (x2 * z, y2 * z)))
+                .map(|line| {
+                    let ((x1, y1), (x2, y2)) = (line.from, line.to);
+                    (
+                        ((x1 * z, y1 * z), (x2 * z, y2 * z)),
+                        flows.ink(line.source, theme),
+                    )
+                })
                 .collect(),
             arrows,
-            theme,
         );
         let mut authored_ordinal = 0;
         let items = graph.items.into_iter().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
+            let flow = flows.ink(item.source, theme);
             match item.kind {
                 Kind::Slot(_) => {
-                    // Keep the wire continuous beside the insertion target.
-                    // At small scales keep its centre in the gap, and preserve
-                    // the card centreline for selection even at minimum zoom.
+                    // On the line while a 24 DIP target fits between two
+                    // cards. Farther out it stands beside the line, so a card
+                    // stays selectable along its centre at minimum zoom.
                     let side = w.max(24.);
                     x -= (side - w) / 2.;
                     y -= (side - h) / 2.;
-                    match orientation {
-                        Orientation::Vertical => x += side / 2. + 2.,
-                        Orientation::Horizontal => y += side / 2. + 2.,
+                    if !flowchart_paint::slot_on_line(z) {
+                        match orientation {
+                            Orientation::Vertical => x += side / 2. + 2.,
+                            Orientation::Horizontal => y += side / 2. + 2.,
+                        }
                     }
                     w = side;
                     h = side;
@@ -4030,7 +4039,7 @@ impl Studio {
                     .into_any_element()
                 }
                 Kind::Slot(target) => self
-                    .slot(target, true, theme, cx)
+                    .slot(target, Some((flow, z)), theme, cx)
                     .w_full()
                     .h_full()
                     .into_any_element(),
@@ -4057,7 +4066,7 @@ impl Studio {
                     .debug_selector(|| "flowchart-merge-port".into())
                     .size_full()
                     .rounded_full()
-                    .bg(edge)
+                    .bg(rgb(flow))
                     .into_any_element(),
             };
             div()
@@ -4100,11 +4109,9 @@ impl Studio {
     }
 
     fn flowchart_paths(
-        segments: Vec<((f32, f32), (f32, f32))>,
-        arrows: Vec<[(f32, f32); 3]>,
-        theme: Theme,
+        segments: Vec<(((f32, f32), (f32, f32)), u32)>,
+        arrows: Vec<([(f32, f32); 3], u32)>,
     ) -> AnyElement {
-        let edge = rgb(theme.meaningful_edge);
         canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {
@@ -4114,7 +4121,7 @@ impl Studio {
                 let mask = window.content_mask().bounds;
                 #[cfg(test)]
                 let mut counts = flowchart_paint::PaintCounts::default();
-                for (from, to) in segments {
+                for ((from, to), ink) in segments {
                     #[cfg(test)]
                     {
                         counts.total += 1;
@@ -4130,9 +4137,9 @@ impl Studio {
                     {
                         counts.submitted += 1;
                     }
-                    window.paint_quad(fill(wire, edge));
+                    window.paint_quad(fill(wire, rgb(ink)));
                 }
-                for [(x, y), (lx, ly), (rx, ry)] in arrows {
+                for ([(x, y), (lx, ly), (rx, ry)], ink) in arrows {
                     #[cfg(test)]
                     {
                         counts.total += 1;
@@ -4159,7 +4166,7 @@ impl Studio {
                         {
                             counts.submitted += 1;
                         }
-                        window.paint_path(path, edge);
+                        window.paint_path(path, rgb(ink));
                     }
                 }
                 #[cfg(test)]
@@ -4210,7 +4217,7 @@ impl Studio {
                         .debug_selector(move || key)
                         .when(indexed, |row| row.flex_none().w_full())
                         .pl(gutter + px(level.offset()) + px(28.))
-                        .child(self.slot(target, false, theme, cx))
+                        .child(self.slot(target, None, theme, cx))
                         .into_any_element(),
                     Row::Heading { sequence, level } => div()
                         .debug_selector(move || key)
@@ -4412,7 +4419,14 @@ impl Studio {
                 .w(px(width))
                 .h(px(height))
                 .overflow_hidden()
-                .child(flowchart_paint::grid(width, height, theme))
+                .children(zoom.map(|zoom| {
+                    flowchart_paint::grid(
+                        self.scroll.clone(),
+                        self.navigation.extent.get(),
+                        zoom,
+                        theme,
+                    )
+                }))
                 .child(scroll)
                 .into_any_element()
         } else {
@@ -4430,7 +4444,7 @@ impl Studio {
             .max_h(px(pane_height))
             .bg(rgb(theme.canvas))
             .when(!shell.layout.focus, |sheet| {
-                sheet.rounded(px(metrics::DIALOG_RADIUS))
+                sheet.rounded(px(metrics::CARD_RADIUS))
             })
             .children(self.canvas_tools(draft, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {

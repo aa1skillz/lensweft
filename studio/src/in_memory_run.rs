@@ -2238,7 +2238,7 @@ impl Studio {
             .min_w_0()
             .bg(rgb(theme.workspace))
             .when(centred && !shell.layout.focus, |dock| {
-                dock.rounded(px(metrics::DIALOG_RADIUS)).shadow_sm()
+                dock.rounded(px(metrics::CARD_RADIUS))
             })
             .when(!centred || shell.layout.focus, |dock| {
                 dock.border_t_1().border_color(rgb(theme.border))

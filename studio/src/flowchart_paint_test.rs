@@ -561,7 +561,9 @@ fn branch_names_stay_clear_of_every_wire_card_and_insertion_control(cx: &mut Tes
                         name.size.width > px(0.) && name.size.height >= px(11.),
                         "{at}"
                     );
-                    for ((x1, y1), (x2, y2)) in &graph.segments {
+                    for ((x1, y1), (x2, y2)) in
+                        graph.segments.iter().map(|line| (&line.from, &line.to))
+                    {
                         let (left, right) = (x1.min(*x2) * zoom - 1., x1.max(*x2) * zoom + 1.);
                         let (top, bottom) = (y1.min(*y2) * zoom - 1., y1.max(*y2) * zoom + 1.);
                         let wire = gpui::Bounds::from_corners(

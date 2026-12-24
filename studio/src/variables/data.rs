@@ -6,7 +6,7 @@ use crate::{
     style::{Family, Icon},
 };
 
-pub(super) fn tile(ty: Scalar) -> Tile {
+pub(in crate::studio) fn tile(ty: Scalar) -> Tile {
     match ty {
         Scalar::DataTable => Tile::new(Icon::Table, Family::Table),
         Scalar::Boolean => Tile::new(Icon::Branch, Family::Logic),

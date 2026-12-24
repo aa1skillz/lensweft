@@ -50,7 +50,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let state = s.workbench.clone();
         let layout = s.measure_shell(w, c.text_scale_factor(), "").layout;
         assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
-        assert_eq!(layout.panel(Side::Left).size, 232);
+        assert_eq!(layout.panel(Side::Left).size, 248);
         assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
         assert_eq!(layout.panel(Side::Right).size, 440);
         assert_eq!(layout.canvas.w, 360);
@@ -84,9 +84,9 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
             solved.canvas.w > layout.canvas.w && after > aperture,
             "A96_INTENDED_STOCK_RED: ArrowLeft changed only the hidden preference, not the painted splitter or canvas"
         );
-        assert_eq!(solved.panel(Side::Left).size, 224);
+        assert_eq!(solved.panel(Side::Left).size, 240);
         assert_eq!(solved.panel(Side::Right), layout.panel(Side::Right));
-        assert_eq!(s.workbench.pref(Side::Left).size, 224);
+        assert_eq!(s.workbench.pref(Side::Left).size, 240);
         assert_eq!(s.workbench.persisted, before.persisted + 1);
         assert_eq!(blocked, before, "blocked growth cannot write a hidden future size");
         assert!(s.separators[Side::Left as usize].is_focused(w));
@@ -103,7 +103,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         assert_eq!(closed.panel(Side::Right), layout.panel(Side::Right));
         // R4 keeps a 32 DIP named edge strip where the closed panel was.
         assert_eq!(closed.side_strip_width(Side::Left), 32);
-        assert_eq!(closed.canvas.w, 616 - 32);
+        assert_eq!(closed.canvas.w, 624 - 32);
         assert!(s.scroll.bounds().size.width > shrunken_aperture);
         assert!(s.library_trigger.is_focused(w));
     });
@@ -113,7 +113,7 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let s = studio.read(c);
         let reopened = s.measure_shell(w, c.text_scale_factor(), "").layout;
         assert_eq!(reopened.panel(Side::Left).mode, Mode::Docked);
-        assert_eq!(reopened.panel(Side::Left).size, 224);
+        assert_eq!(reopened.panel(Side::Left).size, 240);
         assert_eq!(reopened.panel(Side::Right), layout.panel(Side::Right));
         assert_eq!(s.scroll.bounds().size.width, shrunken_aperture);
         assert!(s.library_search.focus_handle(c).is_focused(w));

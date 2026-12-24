@@ -1,6 +1,7 @@
 //! Authored output destinations on native Flowchart cards (R4-03).
 //! No evaluation, provider authority or data values are consulted.
 use super::*;
+use crate::style::Family;
 
 /// The kind of value typed into a step, never the value itself. A path is only
 /// a request: "chosen" is kept for the file a user confirms in Run setup.
@@ -91,12 +92,94 @@ pub(super) fn caption(draft: &Draft, node: &Node, locale: Locale) -> Option<Stri
     })
 }
 
+/// What flows along the lines of one draft: the kind of value the step they
+/// leave puts out first. A step that puts out nothing, and Start, stay neutral.
+pub(super) struct Flows<'a>(std::collections::HashMap<&'a lensweft_editor::Id, Family>);
+
+impl<'a> Flows<'a> {
+    pub(super) fn new(draft: &'a Draft) -> Self {
+        Self(
+            draft
+                .document()
+                .variables()
+                .iter()
+                .map(|v| (&v.id, variables::type_tile(v.ty).family))
+                .collect(),
+        )
+    }
+
+    pub(super) fn family(&self, source: crate::graph::Source<'_>) -> Family {
+        match source {
+            Some(Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. }) => Family::Logic,
+            Some(Node::Action {
+                action: action @ Action::Catalog(step),
+                ..
+            }) => crate::catalog::binding_entry(action)
+                .into_iter()
+                .flat_map(|entry| entry.fields())
+                .filter(|field| field.role == lensweft_catalog::Role::Output)
+                .find_map(|field| self.0.get(step.bindings().outputs.get(field.key)?))
+                .copied()
+                .unwrap_or(Family::Neutral),
+            Some(Node::Action { .. }) | None => Family::Neutral,
+        }
+    }
+
+    pub(super) fn ink(&self, source: crate::graph::Source<'_>, theme: Theme) -> u32 {
+        theme.wire(self.family(source))
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use gpui::TestAppContext;
     use lensweft_editor::workflow::{OpenedWorkflow, decode};
     use std::time::Duration;
+
+    #[test]
+    fn a_line_carries_what_the_step_it_leaves_puts_out() {
+        let fixture = serde_json::json!({
+            "schema_version":1,"workflow_id":"flows","name":"Flows","revision":1,
+            "variables":[
+                {"id":"raw","name":"Raw","type":"Text","scope":"input"},
+                {"id":"clean","name":"Clean","type":"Text","scope":"local"},
+                {"id":"count","name":"Count","type":"Integer","scope":"local"}
+            ],
+            "resources":[],"subflows":[],"layout":{"positions":{}},
+            "body":[
+                {"kind":"action","id":"trim","action":"text.trim","version":1,
+                    "inputs":{"text":{"kind":"variable","id":"raw"}},"outputs":{"text":"clean"}},
+                {"kind":"action","id":"unbound","action":"text.trim","version":1,
+                    "inputs":{"text":{"kind":"variable","id":"raw"}},"outputs":{}}
+            ]
+        });
+        let OpenedWorkflow::Editable(workflow) =
+            decode(&serde_json::to_vec(&fixture).unwrap()).unwrap()
+        else {
+            panic!("editable")
+        };
+        let typed = Draft::new(workflow);
+        let sample = Draft::sample();
+        let of = |draft: &Draft, id: &str| {
+            let graph = crate::graph::Graph::new(draft.root(), draft.editor().orientation());
+            let flows = Flows::new(draft);
+            let left = graph
+                .segments
+                .iter()
+                .filter(|line| line.source.is_some_and(|node| node.id().as_str() == id));
+            left.map(|line| flows.family(line.source))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(&typed, "trim"), [Family::Text]);
+        // Nothing is bound, so nothing is claimed to flow.
+        assert_eq!(of(&typed, "unbound"), [Family::Neutral]);
+        assert_eq!(Flows::new(&typed).family(None), Family::Neutral);
+        // Fork, two arms, their first gaps, the join and the line after it.
+        let fork = of(&sample, "intake_valid");
+        assert!(fork.len() >= 5 && fork.iter().all(|family| *family == Family::Logic));
+        assert_eq!(of(&sample, "accepted"), [Family::Neutral; 2]);
+    }
 
     #[gpui::test]
     fn r4_flowcard_authored_destination_ellipsizes_and_full_tip_preserves_identity(
