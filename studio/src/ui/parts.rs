@@ -156,9 +156,13 @@ impl<'a> Parts<'a> {
         let t = self.theme;
         let base = bare_action(id)
             .aria_label(name)
-            .h(px(self.height()))
+            .h_auto()
+            .min_h(px(self.height()))
+            .min_w_0()
             .justify_center()
-            .when(kind == Button::Icon, |item| item.w(px(self.height())))
+            .when(kind == Button::Icon && self.state.available(), |item| {
+                item.w(px(self.height()))
+            })
             .when(kind != Button::Icon, |item| item.px_2())
             .when(kind == Button::Secondary, |item| {
                 item.border_color(rgb(t.control_outline))
@@ -207,13 +211,13 @@ impl<'a> Parts<'a> {
             } else {
                 gpui::Toggled::False
             })
-            .h(px(self.height() - 4.))
+            .min_h(px(self.height() - 4.))
             .min_w_0()
             .when(selected && self.state == State::Rest, |item| {
                 item.bg(rgb(t.workspace)).shadow_sm()
             })
             .when(selected, |item| item.font_weight(FontWeight::SEMIBOLD))
-            .child(div().min_w_0().truncate().child(name))
+            .child(div().min_w_0().child(name))
     }
 
     /// Native editors own the text role, selection, composition and focus.
@@ -313,7 +317,13 @@ impl<'a> Parts<'a> {
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().font_weight(FontWeight::MEDIUM).child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label),
+            )
             .child(input)
             .when_some(help, |item, text| item.child(self.caption(text)));
         self.finish(item, false, None)

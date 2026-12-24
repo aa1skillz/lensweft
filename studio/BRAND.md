@@ -6,7 +6,7 @@
 </picture>
 
 Private preview only. The three desktop assets are byte-for-byte copies
-from the owner-supplied `Lensweft-31-Desktop.zip`. These brand assets contain no font files.
+from the owner-supplied `Lensweft-31-Desktop.zip`. No font files are bundled.
 The archive contains no license grant. Trademark clearance remains pending.
 
 - ZIP SHA-256 `d0dd5d3e938acd57fb1de36b253c15c68f6affd77f93f81c1746f13934ca3cce`
@@ -36,9 +36,3 @@ Use a fresh extraction to distinguish cached shell icons.
 | Taskbar | Light, dark, tinted, high contrast, pinned and running | Transparent A2 Optical icon, legible against each background |
 | Explorer and Start | Small through extra large, including 256 px | Same artwork, clean edges and no opaque plate |
 | Studio client | Switch both themes and inspect focus and status | Existing blue accents, status colors and layout preserved |
-
-## Interface typeface
-
-Studio embeds Be Vietnam Pro Regular, Medium and SemiBold separately from the
-desktop artwork. The [SIL Open Font License 1.1](assets/fonts/OFL.txt) covers
-the unmodified fonts. Segoe UI is the Windows fallback. No network is needed.

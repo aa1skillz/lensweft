@@ -153,13 +153,30 @@ pub struct Tone {
     pub fill: u32,
 }
 
-pub const FAMILY: &str = "Be Vietnam Pro";
+pub const FAMILY: &str = if cfg!(windows) {
+    "Segoe UI Variable Text"
+} else {
+    "DejaVu Sans"
+};
+pub const DISPLAY: &str = if cfg!(windows) {
+    "Segoe UI Variable Display"
+} else {
+    FAMILY
+};
 
 pub fn interface_font() -> gpui::Font {
-    gpui::Font {
-        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec!["Segoe UI".into()])),
-        ..gpui::font(FAMILY)
+    // Keep the native platform's per-script fallback after Segoe UI.
+    #[cfg(windows)]
+    {
+        static FALLBACK: std::sync::LazyLock<gpui::FontFallbacks> =
+            std::sync::LazyLock::new(|| gpui::FontFallbacks::from_fonts(vec!["Segoe UI".into()]));
+        gpui::Font {
+            fallbacks: Some(FALLBACK.clone()),
+            ..gpui::font(FAMILY)
+        }
     }
+    #[cfg(not(windows))]
+    gpui::font(FAMILY)
 }
 
 pub const PRIMARY: u32 = 0x151719;

@@ -1,4 +1,3 @@
-# Be Vietnam Pro is bundled separately. Its full SIL OFL 1.1 notice is in about.hbs.
 targets = ["x86_64-pc-windows-msvc"]
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
