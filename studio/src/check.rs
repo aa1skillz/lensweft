@@ -5,13 +5,9 @@ use super::*;
 use crate::catalog::Msg;
 use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::workflow::column_identity::ColumnRef;
-use lensweft_editor::{Date, Input, Scalar};
-use lensweft_runtime::ReadError;
+use lensweft_editor::{Input, Scalar};
 use lensweft_runtime::portable_text::MAX_TEXT_BYTES;
-use lensweft_runtime::runtime_v1::{self, Failure, Terminal, Value};
-use lensweft_wait::{Deadline, StopSignal};
-use sha2::{Digest, Sha256};
-use std::time::Duration;
+use lensweft_runtime::runtime_v1::{self, Failure};
 
 /// A longer list helps nobody: the first ones are fixed first. The number at
 /// the top still counts all of them.
@@ -139,6 +135,14 @@ fn refused_title(failure: Failure, locale: Locale) -> String {
             "This version cannot ask while it runs",
             "Phiên bản này chưa hỏi được trong lúc chạy",
         ),
+        Failure::NotRepeatable => (
+            "A Try cannot do this step twice",
+            "Khối Try không được làm lại bước này",
+        ),
+        Failure::Wait(_) => (
+            "Not every step could be looked at",
+            "Chưa xem được hết các bước",
+        ),
         Failure::Limit | Failure::OverLimit(_) => (
             "The workflow is larger than a run can take",
             "Quy trình lớn hơn mức một lượt chạy nhận được",
@@ -214,133 +218,92 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
     }
 }
 
-/// What the run says when it is asked whether it would begin.
-enum Answer {
-    Begins,
-    /// The first reason for which it would not.
-    Refused(Finding),
-    /// It gave no answer in time, so nobody knows.
-    None,
+/// The values that no run can ask for, at each step that reads one. The runner
+/// takes the answers as given, so it does not name these.
+fn not_asked(draft: &Draft, found: &mut Vec<Finding>) {
+    let inputs = draft.document().variables().iter();
+    let unasked: Vec<_> = inputs
+        .filter(|one| one.scope == lensweft_editor::Scope::Input && !can_ask(one.ty))
+        .collect();
+    let mut pending: Vec<_> = draft.document().body().iter().collect();
+    while let Some(node) = pending.pop().filter(|_| !unasked.is_empty()) {
+        for id in in_memory_run::reads(node) {
+            let Some(one) = unasked.iter().find(|one| one.id == id) else {
+                continue;
+            };
+            let finding = Finding {
+                step: Some(node.id().clone()),
+                field: field_that_reads(node, &id),
+                what: What::CannotAsk(one.name.clone()),
+            };
+            if !found.contains(&finding) {
+                found.push(finding);
+            }
+        }
+        pending.extend(node.arms().flat_map(|(_, nodes)| nodes));
+    }
 }
 
-/// The run is asked itself, so the two never differ. It is stopped at its first
-/// step, gets no file and nobody to ask, and leaves nothing behind.
-fn answer(draft: &Draft, columns: &[(ColumnRef, String)], limit: Duration) -> Answer {
-    if draft.document().body().is_empty() {
-        return Answer::Begins;
-    }
-    let Some((report, unasked)) = ask_the_run(draft, columns, limit) else {
-        return Answer::None;
+fn can_ask(ty: Scalar) -> bool {
+    matches!(
+        ty,
+        Scalar::Text
+            | Scalar::Boolean
+            | Scalar::Integer
+            | Scalar::Date
+            | Scalar::FilePath
+            | Scalar::FolderPath
+    )
+}
+
+/// The first input of the step that is like this, as the form names it.
+fn field_with(
+    node: &Node,
+    fits: impl Fn(&Input) -> bool,
+) -> Option<(Option<&'static str>, &Input)> {
+    let Node::Action { action, .. } = node else {
+        return None;
     };
-    let failure = match report.terminal {
-        // Nobody chose a file yet. That is a question, not a problem.
-        Terminal::Rejected(Failure::File(ReadError::Denied)) => return Answer::Begins,
-        Terminal::Rejected(failure) => failure,
-        // Its first step says that it looked at every step before.
-        _ if !report.events.is_empty() => return Answer::Begins,
-        _ => return Answer::None,
+    let Action::Catalog(catalog) = action else {
+        return None;
     };
-    let node = report.rejected_node.as_ref().and_then(|id| draft.node(id));
-    let (field, what) = match node {
-        Some(node) => refused_at(node, failure, &unasked),
-        None => (None, What::Refused(failure)),
-    };
-    Answer::Refused(Finding {
-        step: report.rejected_node,
+    let mut inputs = catalog.bindings().inputs.iter();
+    let (key, value) = inputs.find(|(_, value)| fits(value))?;
+    let mut fields = binding_entry(action).into_iter().flat_map(|e| e.fields());
+    let field = fields.find(|field| field.key == key);
+    Some((field.map(|field| field.key), value))
+}
+
+fn field_that_reads(node: &Node, id: &Id) -> Option<&'static str> {
+    field_with(
+        node,
+        |value| matches!(value, Input::Variable(one) if one == id),
+    )?
+    .0
+}
+
+/// The runner names the step. What it means there can be said closer.
+fn refused_at(draft: &Draft, finding: &runtime_v1::Finding) -> Finding {
+    let failure = finding.failure;
+    let refused = |field, what| Finding {
+        step: finding.node.clone(),
         field,
         what,
-    })
-}
-
-/// What the run reported until its first step, and the values that no run can
-/// ask for.
-fn ask_the_run<'a>(
-    draft: &'a Draft,
-    columns: &[(ColumnRef, String)],
-    limit: Duration,
-) -> Option<(runtime_v1::RunReport, Vec<&'a lensweft_editor::Variable>)> {
-    let document = draft.document();
-    let wire = draft.portable_test_wire().ok()?;
-    let references = in_memory_run::referenced(document.body());
-    // Any value of the right type: what is typed later is checked then.
-    let inputs = document.variables().iter().filter(|variable| {
-        variable.scope == lensweft_editor::Scope::Input && references.contains(&variable.id)
-    });
-    let mut values = std::collections::HashMap::new();
-    let mut unasked = Vec::new();
-    for input in inputs {
-        let value = match input.ty {
-            Scalar::Text => Value::Text("a".into()),
-            Scalar::Boolean => Value::Boolean(true),
-            Scalar::Integer => Value::Integer(1),
-            Scalar::Date => Value::Date(Date::new(2000, 1, 1)?),
-            Scalar::FilePath => Value::FilePath("a".into()),
-            Scalar::FolderPath => Value::FolderPath("a".into()),
-            // The run refuses the step that reads it, so the step is known.
-            _ => {
-                unasked.push(input);
-                continue;
-            }
-        };
-        values.insert(input.id.clone(), value);
-    }
-    let stop = StopSignal::default();
-    let control = stop.control();
-    let report = runtime_v1::run_with_waits(
-        runtime_v1::Request {
-            workflow: &wire,
-            workflow_id: document.id(),
-            revision: document.revision(),
-            revision_hash: Sha256::digest(&wire).into(),
-            generation: 1,
-            inputs: &values,
-            control: &control,
-            deadline: Deadline::after(limit).ok()?,
-        },
-        runtime_v1::Host {
-            columns,
-            today: crate::today::today(),
-            ..Default::default()
-        },
-        &|_| stop.stop(),
-    );
-    Some((report, unasked))
-}
-
-/// The run names the step. What it means there can be said closer.
-fn refused_at(
-    node: &Node,
-    failure: Failure,
-    unasked: &[&lensweft_editor::Variable],
-) -> (Option<&'static str>, What) {
-    let reads = in_memory_run::referenced(std::slice::from_ref(node));
-    let field = |value: &dyn Fn(&Input) -> bool| {
-        let Node::Action { action, .. } = node else {
-            return None;
-        };
-        let Action::Catalog(catalog) = action else {
-            return None;
-        };
-        let inputs = &catalog.bindings().inputs;
-        let (key, value) = inputs.iter().find(|(_, one)| value(one))?;
-        let key = binding_entry(action)
-            .and_then(|entry| entry.fields().find(|field| field.key == key))
-            .map(|field| field.key);
-        Some((key, value))
+    };
+    let Some(node) = finding.node.as_ref().and_then(|id| draft.node(id)) else {
+        return refused(None, What::Refused(failure));
     };
     match failure {
         Failure::InvalidBinding | Failure::MissingValue => {
-            if let Some(one) = unasked.iter().find(|one| reads.contains(&one.id)) {
-                let from = |value: &Input| matches!(value, Input::Variable(id) if *id == one.id);
-                let key = field(&from).and_then(|(key, _)| key);
-                return (key, What::CannotAsk(one.name.clone()));
-            }
+            let field = finding.variable.as_ref();
+            let field = field.and_then(|id| field_that_reads(node, id));
+            return refused(field, What::Refused(failure));
         }
         Failure::Limit => {
             let long =
                 |value: &Input| matches!(value, Input::Text(text) if text.len() > MAX_TEXT_BYTES);
-            if let Some((key, Input::Text(text))) = field(&long) {
-                return (key, What::TooLong(text.len()));
+            if let Some((field, Input::Text(text))) = field_with(node, long) {
+                return refused(field, What::TooLong(text.len()));
             }
         }
         Failure::UnsupportedOption(key) => {
@@ -349,33 +312,36 @@ fn refused_at(
                 _ => None,
             };
             let mut fields = action.iter().flat_map(|entry| entry.fields());
-            let key = fields.find(|field| field.key == key).map(|field| field.key);
-            return (key, What::Refused(failure));
+            let field = fields.find(|field| field.key == key).map(|field| field.key);
+            return refused(field, What::Refused(failure));
         }
         _ => {}
     }
-    (None, What::Refused(failure))
+    refused(None, What::Refused(failure))
 }
 
-/// Everything there is to say about the workflow.
-#[derive(Debug, Default, PartialEq)]
-struct Look {
-    found: Vec<Finding>,
-    /// The run refused a step, and looked at none after it.
-    refused: bool,
-    /// The run gave no answer.
-    unknown: bool,
-}
-
-fn look(draft: &Draft, columns: &[(ColumnRef, String)], limit: Duration) -> Look {
+/// Everything there is to say about the workflow. The runner is asked itself,
+/// so the two never differ: it goes over every step, opens no file, waits for
+/// nothing and leaves nothing behind.
+fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
     let mut found = Vec::new();
     known(draft, &mut found);
-    let answer = answer(draft, columns, limit);
-    let unknown = matches!(answer, Answer::None);
-    let stopped_there = matches!(answer, Answer::Refused(_));
-    if let Answer::Refused(refused) = answer {
-        let told = |one: &Finding| one.stops() && one.step == refused.step;
-        if !found.iter().any(told) {
+    not_asked(draft, &mut found);
+    let known = found.len();
+    // Studio has no window yet in which a step can ask a person.
+    for finding in runtime_v1::check(draft.document(), columns, false) {
+        let refused = refused_at(draft, &finding);
+        // The list has said it already, with the input that has to change.
+        let same = |one: &Finding| {
+            one.step == refused.step
+                && match (&one.what, finding.failure) {
+                    (What::NothingToFind, Failure::EmptyPattern) => true,
+                    (What::TooLong(_), Failure::Limit) => true,
+                    (What::CannotAsk(_), Failure::InvalidBinding) => true,
+                    _ => one.what == refused.what,
+                }
+        };
+        if !found[..known].iter().any(same) && !found.contains(&refused) {
             found.push(refused);
         }
     }
@@ -385,23 +351,13 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)], limit: Duration) -> Look
         step.and_then(|id| Studio::step_number(draft, id))
     };
     found.sort_by_key(|one| (!one.stops(), place(one)));
-    Look {
-        found,
-        refused: stopped_there,
-        unknown,
-    }
+    found
 }
 
 pub(super) struct Check {
     pin: Option<DraftPin>,
     columns: usize,
     found: Vec<Finding>,
-    refused: bool,
-    unknown: bool,
-    /// How long the run has for its answer.
-    limit: Duration,
-    /// Look again, when it gave none.
-    again: FocusHandle,
     /// "Open the step" of each entry.
     open: Vec<FocusHandle>,
     close: FocusHandle,
@@ -420,10 +376,6 @@ impl Check {
             pressed: None,
             columns: 0,
             found: Vec::new(),
-            refused: false,
-            unknown: false,
-            limit: Duration::from_secs(1),
-            again: cx.focus_handle().tab_stop(true),
             open: Vec::new(),
             close: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -458,23 +410,20 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             self.check.pin = None;
             self.check.found.clear();
-            (self.check.refused, self.check.unknown) = (false, false);
             return;
         };
         let same = self.check.pin.as_ref().is_some_and(|pin| pin.matches(self));
         if same && self.check.columns == self.known_column_count() {
             return;
         }
-        let look = look(draft, &self.run_columns(), self.check.limit);
+        let found = look(draft, &self.run_columns());
         self.check.pin = DraftPin::current(self);
         self.check.columns = self.known_column_count();
-        (self.check.refused, self.check.unknown) = (look.refused, look.unknown);
-        self.check.found = look.found;
+        self.check.found = found;
         let len = self.check.found.len().min(LIMIT);
         let open = &mut self.check.open;
         // An entry that goes away hands the keyboard to the first one.
-        let gone = open.iter().skip(len).any(|open| open.is_focused(w))
-            || (!self.check.unknown && self.check.again.is_focused(w));
+        let gone = open.iter().skip(len).any(|open| open.is_focused(w));
         open.resize_with(len, || cx.focus_handle().tab_stop(true));
         if gone && self.check_open() {
             w.focus(&self.check_focus().clone(), cx);
@@ -586,16 +535,7 @@ impl Studio {
         // An entry about the whole workflow has no button.
         let first = self.check.found.iter().position(|one| one.step.is_some());
         let first = first.and_then(|at| self.check.open.get(at));
-        first.unwrap_or(match self.check.unknown {
-            true => &self.check.again,
-            false => &self.check.close,
-        })
-    }
-
-    fn check_again(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        self.check.pin = None;
-        self.refresh_check(w, c);
-        c.notify();
+        first.unwrap_or(&self.check.close)
     }
 
     /// The panel went away with the list in it, so the list is closed too.
@@ -691,10 +631,7 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let check = &self.check;
         let fix = check.stops();
-        let words = match (check.unknown, check.found.len()) {
-            (true, 0) => say("Not looked at to the end", "Chưa xem được đến cuối").into(),
-            (_, found) => summary(fix, found - fix, locale),
-        };
+        let words = summary(fix, check.found.len() - fix, locale);
         let close = parts
             .button(
                 "check-close",
@@ -753,33 +690,6 @@ impl Studio {
             }
             list = list.child(self.finding_card(at, finding, draft, theme, c));
         }
-        if check.unknown {
-            let words = say(
-                "Studio could not look at every step just now, so there can be more to fix.",
-                "Lúc này Studio chưa xem được hết các bước, nên có thể còn chỗ cần sửa.",
-            );
-            let again = parts
-                .button(
-                    "check-again",
-                    Button::Secondary,
-                    say("Look again", "Xem lại"),
-                    None,
-                )
-                .debug_selector(|| "check-again".into())
-                .flex_none()
-                .self_start()
-                .track_focus(&check.again)
-                .on_click(c.listener(|s, _, w, c| s.check_again(w, c)));
-            list = list.child(note(words.into())).child(again);
-        }
-        if check.refused {
-            // The run stops looking at the first step it refuses.
-            let words = say(
-                "More can show up when this one is fixed.",
-                "Sửa xong chỗ này, có thể còn chỗ khác hiện ra.",
-            );
-            list = list.child(note(words.into()));
-        }
         let more = check.found.len().saturating_sub(LIMIT);
         if more > 0 {
             let more = locale.quantity(more);
@@ -788,7 +698,7 @@ impl Studio {
                 Locale::Vi => format!("Còn {more} chỗ nữa, sẽ hiện ra khi sửa bớt."),
             }));
         }
-        if check.found.is_empty() && !check.unknown {
+        if check.found.is_empty() {
             let words = if draft.document().body().is_empty() {
                 say(
                     "There are no steps yet. Add one, and what needs a look shows up here.",
