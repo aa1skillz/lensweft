@@ -160,9 +160,14 @@ impl<'a> Parts<'a> {
             .min_h(px(self.height()))
             .min_w_0()
             .justify_center()
-            .when(kind == Button::Icon && self.state.available(), |item| {
-                item.w(px(self.height()))
-            })
+            .when(
+                kind == Button::Icon
+                    && !matches!(
+                        self.state,
+                        State::Disabled(_) | State::Busy(_) | State::Error(_)
+                    ),
+                |item| item.w(px(self.height())),
+            )
             .when(kind != Button::Icon, |item| item.px_2())
             .when(kind == Button::Secondary, |item| {
                 item.border_color(rgb(t.control_outline))
