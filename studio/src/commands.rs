@@ -17,7 +17,7 @@ impl Menu {
     fn entries(self, editable: bool) -> &'static [Cmd] {
         use Cmd::*;
         match self {
-            Self::Node => &[Earlier, Later, Delete, Undo, Duplicate],
+            Self::Node => &[Earlier, Later, Delete, Undo],
             // Keep End on the established Save As command.
             Self::File => &[Open, Save, Manager, Templates, SaveAs],
             Self::View if editable => &[
@@ -44,6 +44,26 @@ impl Menu {
 }
 
 impl Studio {
+    fn menu_entries(&self, menu: Menu) -> &'static [Cmd] {
+        let draft = self.document.editable();
+        if menu == Menu::Node
+            && matches!(
+                draft.and_then(Draft::selected_node),
+                Some(Node::IfV2 { .. })
+            )
+        {
+            &[
+                Cmd::Earlier,
+                Cmd::Later,
+                Cmd::Delete,
+                Cmd::Undo,
+                Cmd::Duplicate,
+            ]
+        } else {
+            menu.entries(draft.is_some())
+        }
+    }
+
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
         let controls = self.canvas_controls.borrow();
         let control = self
@@ -360,7 +380,7 @@ impl Studio {
     ) {
         let Some(cmd) = self
             .menu
-            .and_then(|m| m.entries(self.document.editable().is_some()).get(index))
+            .and_then(|m| self.menu_entries(m).get(index))
             .copied()
         else {
             return;
@@ -414,7 +434,7 @@ impl Studio {
             Menu::View => ("view-menu", "ViewMenu"),
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
         };
-        let entries = menu.entries(self.document.editable().is_some());
+        let entries = self.menu_entries(menu);
         let height = metrics::BUTTON.max(shell.line + 4.);
         let content = div()
             .id(id)
