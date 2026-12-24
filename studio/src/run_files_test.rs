@@ -37,6 +37,9 @@ mod run_files_journey {
     }
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        if selector == "runtime-v1-submit" || selector.starts_with("run-file-") {
+            questions::read_first(cx);
+        }
         let at = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"))

@@ -59,6 +59,9 @@ fn open_setup(
 
 #[cfg(test)]
 fn click_on(test: &mut VisualTestContext, selector: &'static str) {
+    if selector == "runtime-v1-submit" {
+        questions::read_first(test);
+    }
     let at = test
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("missing {selector}"));
