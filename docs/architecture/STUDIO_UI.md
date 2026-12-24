@@ -69,6 +69,33 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
 
+## Finding a step (PROPOSED)
+
+**Start with useful work.** Actions and Add action open on steps Studio can add and the
+runtime registry supports. Put everyday file and spreadsheet reads, text cleanup,
+dates, variables and loops ahead of specialist operations. In the picker, promote
+steps that accept the preceding step’s output type. Suggestions never bind a value.
+Keep the catalog identity, version and existing form for every result.
+
+**Browse or type.** Search starts across the catalog, including unavailable items.
+Choosing a family also reveals its whole range. A checked filter is an explicit
+restriction. Clear it to widen the list without losing the query. One family name
+and chevron open one menu. Language belongs in Settings. Keep the action icon,
+name and availability wording consistent in both places. The panel uses compact
+rows for browsing and the picker gives each result a second line.
+
+**Explain limits in words.** “Can add · Cannot run yet” means the step can be
+configured and saved. Properties repeats the limitation after insertion.
+“Cannot add yet” is a reference with no activation. “Runs in this version”
+describes registry support only. The workflow and its inputs still need validation.
+
+**Keep the gap visible.** Open on the roomier side of the insertion point, with
+12 DIP outside the sheet. Limit width to 400 DIP and height to 640 DIP. Shrink
+to the available side at 640 × 430. Keep Search, the insertion location and
+Cancel fixed while results scroll. Focus Search on open. Up and Down visit
+choices, Enter configures and Escape restores the caller. Opening, filtering,
+inspecting and cancelling leave the document and canvas unchanged.
+
 ## Interaction contract (MAIN)
 
 - **One document, several views.** Steps and both Flowchart orientations present one structured document owned by `lensweft-editor`; one committed edit is one Undo.
