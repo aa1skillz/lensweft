@@ -48,6 +48,12 @@ fn join(node: &str, left: &str, right: &str) -> Value {
     })
 }
 
+fn split() -> Value {
+    json!({"kind": "action", "id": "split", "action": "text.split", "version": 1,
+           "inputs": {"text": literal("Text", json!("a,b")), "delimiter": literal("Text", json!(","))},
+           "outputs": {"parts": "parts"}})
+}
+
 fn trim(node: &str) -> Value {
     json!({"kind": "action", "id": node, "action": "text.trim", "version": 1,
            "inputs": {"text": literal("Text", json!(" a "))}, "outputs": {"text": "clean"}})
@@ -61,7 +67,7 @@ fn open(body: Value, with_item: bool) -> WorkflowDraft {
         ("joined", "DataTable", "local"),
         ("unmatched", "DataTable", "local"),
         ("clean", "Text", "local"),
-        ("parts", "List", "input"),
+        ("parts", "List", "local"),
     ]
     .into_iter()
     .map(|(name, ty, scope)| json!({"id": name, "name": name, "type": ty, "scope": scope}))
@@ -71,7 +77,7 @@ fn open(body: Value, with_item: bool) -> WorkflowDraft {
     }
     let bytes = serde_json::to_vec(&json!({
         "schema_version": 1, "workflow_id": "flow", "name": "Copies", "revision": 3,
-        "variables": variables, "resources": [], "subflows": [], "body": body, "layout": {}
+        "variables": variables, "resources": [], "subflows": [], "body": body, "layout": {"positions": {}}
     }))
     .unwrap();
     let OpenedWorkflow::Editable(draft) = decode_for_run(&bytes).unwrap() else {
@@ -163,7 +169,7 @@ fn copied_if_rebinds_bare_and_paired_column_references_to_its_own_tables() {
 #[test]
 fn copied_loop_keeps_the_saved_columns_of_its_table_steps() {
     let mut d = open(
-        json!([{"kind": "for_each", "id": "each", "items": "parts", "item": "word",
+        json!([split(), {"kind": "for_each", "id": "each", "items": "parts", "item": "word",
                 "body": [filter("keep", "rows", "temp")]}]),
         true,
     );
@@ -184,7 +190,7 @@ fn copied_loop_keeps_the_saved_columns_of_its_table_steps() {
     })
     .unwrap();
     assert_eq!(
-        wire(&d)["body"][1]["body"][0],
+        wire(&d)["body"][2]["body"][0],
         filter("keep_2", "rows", "temp")
     );
 }
@@ -193,6 +199,7 @@ fn copied_loop_keeps_the_saved_columns_of_its_table_steps() {
 fn redo_replays_plain_loop_and_if_edits_in_the_order_they_were_undone() {
     let mut d = open(
         json!([
+            split(),
             trim("plain"),
             {"kind": "for_each", "id": "each", "items": "parts", "item": "word", "body": []},
             gate(json!([trim("inner")]))
