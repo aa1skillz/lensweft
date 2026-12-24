@@ -240,6 +240,8 @@ impl Studio {
 
     fn separator(&self, side: Side, width: i32, cx: &Context<Self>) -> impl IntoElement {
         let theme = self.theme();
+        const HIT: f32 = 9.;
+        let gap = crate::workbench::m::GUTTER as f32;
         let (min, max, _) = side.range();
         let label = if side == Side::Left {
             self.locale.label(Msg::ResizeActions)
@@ -259,14 +261,14 @@ impl Studio {
             .absolute()
             .top_0()
             .bottom_0()
-            .w(px(9.))
+            .w(px(HIT))
             // Centred in the ground between two sheets.
-            .when(side == Side::Left, |d| d.right(px(-10.)))
-            .when(side == Side::Right, |d| d.left(px(-10.)))
+            .when(side == Side::Left, |d| d.right(px(-(gap + HIT) / 2.)))
+            .when(side == Side::Right, |d| d.left(px(-(gap + HIT) / 2.)))
             .child(
                 div()
                     .absolute()
-                    .left(px(3.5))
+                    .left(px(HIT / 2. - 1.))
                     .w(px(2.))
                     .top_4()
                     .bottom_4()
@@ -502,15 +504,17 @@ impl Studio {
             .flex_none()
             .w(px(solved.size as f32))
             .bg(rgb(theme.workspace))
-            .rounded(px(metrics::DIALOG_RADIUS))
+            // A docked sheet lies on the ground: only a drawer floats.
             .when(solved.mode == Mode::Docked, |d| {
-                d.mx(px(layout.gutter as f32)).shadow_sm()
+                d.mx(px(layout.gutter as f32))
+                    .rounded(px(metrics::CARD_RADIUS))
             })
             // A docked panel stretches with its row. A percentage height cannot
             // resolve above the Run dock and would end at the panel's content.
             .when(solved.mode == Mode::Overlay, |d| {
                 d.absolute()
                     .overflow_hidden()
+                    .rounded(px(metrics::DIALOG_RADIUS))
                     .top(px(8.))
                     .bottom(px(8.))
                     .shadow_lg()
@@ -625,18 +629,13 @@ impl Studio {
             .ceil();
         let (_, status_height) = shape(status, caption);
         let caption_line = status_height.max(16. * scale).ceil();
-        let height = h;
         let chrome = Chrome {
             // The document name over its saved state.
             tabs: metrics::BAR.max(line + caption_line + 12.).ceil() as i32,
             toolbar: 0,
             subflow: 0,
-            // The ground below the sheets; short windows give it to the Canvas.
-            status: if height < crate::workbench::m::SHORT_H {
-                8
-            } else {
-                crate::workbench::m::GUTTER
-            },
+            // The ground below the sheets.
+            status: crate::workbench::m::GUTTER,
         };
         let strong = |text| shape_with_weight(text, font, FontWeight::SEMIBOLD).0;
         let views = strong(Flowchart.label(self.locale))
@@ -2064,14 +2063,14 @@ mod tests {
     fn adaptive_drag_undock_and_backdrop(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
         let pos = |x| point(px(x), px(200.));
-        cx.simulate_mouse_down(pos(266.), MouseButton::Left, Default::default());
-        cx.simulate_mouse_move(pos(306.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_down(pos(262.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_move(pos(302.), MouseButton::Left, Default::default());
         assert_eq!(
             studio.read_with(cx, |s, _| s.workbench.drag.unwrap().live),
             288
         );
         resize(cx, 900);
-        cx.simulate_mouse_up(pos(306.), MouseButton::Left, Default::default());
+        cx.simulate_mouse_up(pos(302.), MouseButton::Left, Default::default());
         cx.update(|w, c| {
             studio.update(c, |s, c| {
                 assert_eq!(s.workbench, State::default());

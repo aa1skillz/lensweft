@@ -57,8 +57,8 @@ Check both before writing a control. Extract a piece only when a second real con
 ## Rules that are easy to break
 
 - Automatic fit never goes below 75 percent (`READABLE_FIT_MIN`). Only a manual zoom reaches `MIN`, 40.
-- Flow cards are 228 by 52 with a 30 DIP connector and a 24 DIP insertion target. Measured control bounds are
-  inside the 1 DIP border, so tests read 226 by 50.
+- Flow cards are 272 by 60 with a 36 DIP connector and a 24 DIP insertion target. Measured control bounds are
+  inside the 1 DIP border, so tests read 270 by 58.
 - A wide Overview is a docked column and narrows the graph. Closing it can clamp the scroll offset.
 - GPUI panics in debug builds when `hover` is set twice on one element. For a custom hover start from
   `button_base`, not `button`.

@@ -384,6 +384,40 @@ fn nested() -> Vec<u8> {
     )
 }
 
+#[test]
+fn every_line_of_a_loop_names_the_step_it_leaves() {
+    let OpenedWorkflow::Editable(workflow) = decode(&nested()).unwrap() else {
+        panic!("editable")
+    };
+    let draft = Draft::new(workflow);
+    let graph = Graph::new(draft.root(), draft.editor().orientation());
+    let names = |arrows: &[crate::graph::Arrow]| {
+        let name = |source: crate::graph::Source| {
+            source.map_or("start".to_owned(), |node| node.id().as_str().to_owned())
+        };
+        arrows
+            .iter()
+            .map(|arrow| name(arrow.source))
+            .collect::<Vec<_>>()
+    };
+    // Into each card in reading order, then into End.
+    assert_eq!(
+        names(&graph.arrows),
+        [
+            "start",
+            "make_files",
+            "make_lines",
+            "outer",
+            "trim_file",
+            "inner",
+            "outer",
+            "tail"
+        ]
+    );
+    // The way back up belongs to the loop itself.
+    assert_eq!(names(&graph.returns), ["inner", "outer"]);
+}
+
 #[gpui::test]
 fn loop_properties_change_list_and_rename_item(app: &mut TestAppContext) {
     for (locale, extent) in [(Locale::En, SIZES[0]), (Locale::Vi, SIZES[2])] {

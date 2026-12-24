@@ -1157,26 +1157,22 @@ impl Studio {
                 .into_iter()
                 .filter(|(_, group)| !group.is_empty())
                 .map(|(emphasis, group)| {
+                    let ink = emphasis.color(theme);
                     let segments = group
                         .iter()
-                        .flat_map(|e| e.points.windows(2).map(|p| (coord(p[0]), coord(p[1]))))
+                        .flat_map(|e| e.points.windows(2))
+                        .map(|p| ((coord(p[0]), coord(p[1])), ink))
                         .collect();
                     let arrows = group
                         .iter()
                         .filter(|_| super::flowchart_paint::show_arrowheads(z))
                         .filter_map(|e| {
                             let a = terminal_arrow(e, 5., 3.)?;
-                            Some([coord(a.tip), coord(a.base_left), coord(a.base_right)])
+                            let corners = [a.tip, a.base_left, a.base_right].map(coord);
+                            Some((corners, ink))
                         })
                         .collect();
-                    Self::flowchart_paths(
-                        segments,
-                        arrows,
-                        Theme {
-                            meaningful_edge: emphasis.color(theme),
-                            ..theme
-                        },
-                    )
+                    Self::flowchart_paths(segments, arrows)
                 }),
             )
             .into_any_element();
