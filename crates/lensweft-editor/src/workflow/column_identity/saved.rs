@@ -1,6 +1,7 @@
 //! Studio's bounded, non-executing table projection. Generic import and
 //! ordinary catalog construction remain closed. Never restore an issuer,
 //! receipt, row or output authority from persisted configuration.
+use lensweft_catalog::DATA_MAP_COLUMNS_ID;
 use std::{collections::HashSet, path::Path};
 
 use lensweft_catalog::{FieldType, Role};
@@ -215,6 +216,10 @@ pub(in crate::workflow) fn project(
         ),
         group::ID if typed_table::is_typed_table(id, version) => (
             group::ID,
+            lensweft_catalog::TYPED_GROUP_FIELDS.iter().collect(),
+        ),
+        DATA_MAP_COLUMNS_ID if typed_table::is_typed_table(id, version) => (
+            DATA_MAP_COLUMNS_ID,
             lensweft_catalog::TYPED_GROUP_FIELDS.iter().collect(),
         ),
         group::ID => (group::ID, group::group_v1_fields()?.to_vec()),

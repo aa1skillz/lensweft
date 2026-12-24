@@ -67,6 +67,7 @@ fn open(body: Value, with_item: bool) -> WorkflowDraft {
         ("joined", "DataTable", "local"),
         ("unmatched", "DataTable", "local"),
         ("clean", "Text", "local"),
+        ("limit", "Integer", "input"),
         ("parts", "List", "local"),
     ]
     .into_iter()
@@ -315,6 +316,69 @@ fn a_copied_loop_compares_with_its_own_item() {
         wire(&d)["body"][2]["body"][0],
         typed_filter("keep_2", "word_2", "temp")
     );
+    undo_and_redo(&mut d, &before);
+}
+
+/// Map columns of version 2 that puts a variable into a text and calculates
+/// with another one, next to a typed text that is the name of the first.
+fn listed_columns(node: &str, [word, number]: [&str; 2], destination: &str) -> Value {
+    let column = json!({"table_id": "rows", "provider_id": "p", "schema_id": "s",
+        "schema_revision": "r", "column_id": "c"});
+    let compare = json!({"kind": "number", "decimal": ".", "group": ""});
+    json!({
+        "kind": "action", "id": node, "action": "data.map_columns", "version": 2,
+        "inputs": {"table": table("rows"), "options": literal("JSON", json!({
+            "others": "keep", "unfit": "refuse", "columns": [
+                {"name": "Label", "value": {"kind": "text", "parts": [
+                    {"kind": "literal", "value": "word"},
+                    {"kind": "variable", "id": word},
+                    {"kind": "cell", "column": column}]}},
+                {"name": "More", "value": {"kind": "calculation",
+                    "left": {"kind": "cell", "column": column, "compare": compare},
+                    "operator": "add",
+                    "right": {"kind": "variable", "id": number},
+                    "decimals": ""}}]}))},
+        "outputs": {"table": destination}
+    })
+}
+
+#[test]
+fn copied_columns_are_made_from_the_item_of_the_copy() {
+    let step = |node, word| listed_columns(node, [word, "limit"], "temp");
+    let mut d = open(
+        json!([split(), {"kind": "for_each", "id": "each", "items": "parts", "item": "word",
+                "body": [step("keep", "word")]}]),
+        true,
+    );
+    let before = wire(&d);
+    let variables = d.editor().document().variables();
+    let item = variables.iter().find(|var| var.id == id("word")).unwrap();
+    let item = Variable {
+        id: id("word_2"),
+        name: "word 2".into(),
+        ..item.clone()
+    };
+    d.dispatch(Command::DuplicateForEach {
+        slot: slot(&d, Some("each"), None),
+        node_id: id("each"),
+        nodes: vec![(id("each"), id("each_2")), (id("keep"), id("keep_2"))],
+        items: vec![(id("word"), item)],
+    })
+    .unwrap();
+    assert_eq!(wire(&d)["body"][2]["body"][0], step("keep_2", "word_2"));
+    undo_and_redo(&mut d, &before);
+}
+
+#[test]
+fn copied_columns_are_made_from_the_variable_of_a_copied_if() {
+    let step = |node, word, to| listed_columns(node, [word, "limit"], to);
+    let mut gate = gate(json!([trim("then"), step("keep", "clean", "temp")]));
+    gate["else"] = json!([trim("other_way")]);
+    let mut d = open(json!([gate]), false);
+    let before = wire(&d);
+    copy_gate(&mut d, &["gate", "then", "keep", "other_way"], None);
+    let copy = &wire(&d)["body"][1];
+    assert_eq!(copy["then"][1], step("keep_2", "clean_2", "temp_2"));
     undo_and_redo(&mut d, &before);
 }
 

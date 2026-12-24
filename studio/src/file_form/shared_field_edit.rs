@@ -45,7 +45,10 @@ fn shared_entry(nodes: &[(usize, &Node)]) -> Option<&'static Entry> {
         || entry.id == "data.sort"
         || matches!(
             (entry.id, entry.version),
-            ("data.filter" | "data.group" | "data.join", 2)
+            (
+                "data.filter" | "data.group" | "data.join" | "data.map_columns",
+                2
+            )
         )
         || (entry.version == 1
             && matches!(

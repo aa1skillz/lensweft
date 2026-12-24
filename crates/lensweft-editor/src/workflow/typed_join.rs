@@ -392,7 +392,9 @@ impl TypedJoin {
             return Err(E::Table.into());
         }
         let reads = |side: usize| {
-            move |index: usize, kind| self.pairs[index].compare.sides()[side].reads(kind)
+            move |index: usize, kind, nullable: bool| {
+                self.pairs[index].compare.sides()[side].reads(kind) && !nullable
+            }
         };
         verify_typed_columns(document, left, current[0], self.left(), reads(0)).map_err(E::Left)?;
         verify_typed_columns(document, right, current[1], self.right(), reads(1))

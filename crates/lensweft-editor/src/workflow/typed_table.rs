@@ -1,4 +1,4 @@
-//! Sort, Filter and Group version 2: the step itself says how it compares.
+//! Sort, Filter, Group and Map columns version 2: the step itself says how it compares.
 //!
 //! A sort key, a filter rule or a calculation stores its comparison: Text, Number with its
 //! separators, or Date with its pattern. Nothing is taken from the region of a
@@ -26,12 +26,18 @@ use crate::{
     Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, WorkflowDocument,
 };
 
+mod columns;
 mod group;
+pub use columns::{
+    ColumnList, ColumnValue, ListedColumn, Operand, Operator, OtherColumns, RowCalculation,
+    TextPart, UnfitResult, MAX_CALCULATED_DECIMALS, MAX_CALCULATED_DIGITS, MAX_LISTED_COLUMNS,
+    MAX_TEXT_PARTS,
+};
 pub use group::{
     Calculation, EmptyKeys, GroupKey, NamedCalculation, TypedGroup, UnfitCells, Work,
     MAX_AVERAGE_DECIMALS,
 };
-pub use lensweft_catalog::TYPED_TABLE_VERSION;
+pub use lensweft_catalog::{DATA_MAP_COLUMNS_ID, TYPED_TABLE_VERSION};
 /// Sort keys, filter rules, group keys or calculations of one step.
 pub const MAX_TYPED_RULES: usize = 32;
 /// Values of one "is one of" rule.
@@ -178,6 +184,11 @@ impl<'a> ExactNumber<'a> {
                 digits(self).cmp(digits(other))
             })
             .then_with(|| self.fraction.cmp(other.fraction))
+    }
+
+    /// How many digits it has, without needless zeros. 0 for zero.
+    pub fn length(&self) -> usize {
+        self.digits + self.fraction.len()
     }
 
     pub fn is_negative(&self) -> bool {
@@ -461,12 +472,13 @@ pub struct TypedCondition {
     pub rules: Vec<TypedRule>,
 }
 
-/// What a sort, a filter or a group of version 2 is configured with.
+/// What a table step of version 2 is configured with.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedTableConfig {
     Sort(Vec<TypedSortKey>),
     Filter(TypedCondition),
     Group(TypedGroup),
+    Columns(ColumnList),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -678,11 +690,13 @@ impl TypedTableConfig {
             Self::Sort(_) => SORT_ID,
             Self::Filter(_) => FILTER_ID,
             Self::Group(_) => GROUP_ID,
+            Self::Columns(_) => DATA_MAP_COLUMNS_ID,
         }
     }
 
     /// The column and the comparison of each key or rule, then of each
-    /// calculation that has a column.
+    /// calculation that has a column. See `takes_any` for the columns that are
+    /// not compared.
     pub fn columns(&self) -> Vec<(&ColumnRef, CellCompare)> {
         match self {
             Self::Sort(keys) => keys.iter().map(|key| (&key.column, key.compare)).collect(),
@@ -691,13 +705,22 @@ impl TypedTableConfig {
                 rules.map(|rule| (&rule.column, rule.compare)).collect()
             }
             Self::Group(group) => group.columns(),
+            Self::Columns(list) => list.columns(),
         }
+    }
+
+    /// Whether the step only passes on the cells that it uses in this way, so
+    /// that the column can be of any kind.
+    pub fn takes_any(&self, compare: CellCompare) -> bool {
+        matches!(self, Self::Columns(_)) && !matches!(compare, CellCompare::Number(_))
     }
 
     /// The variables that give values to rules, with the type each must have.
     pub fn variables(&self) -> Vec<(&Id, Scalar)> {
-        let Self::Filter(condition) = self else {
-            return Vec::new();
+        let condition = match self {
+            Self::Filter(condition) => condition,
+            Self::Columns(list) => return list.variables(),
+            Self::Sort(_) | Self::Group(_) => return Vec::new(),
         };
         let rules = condition.rules.iter();
         rules
@@ -712,8 +735,10 @@ impl TypedTableConfig {
 
     /// The key, rule or calculation of this place in `columns`.
     fn place(&self, column: usize) -> usize {
-        let Self::Group(group) = self else {
-            return column;
+        let group = match self {
+            Self::Group(group) => group,
+            Self::Columns(list) => return list.place(column),
+            Self::Sort(_) | Self::Filter(_) => return column,
         };
         let calculations = group.calculations.iter().enumerate();
         let with_column = calculations.filter(|(_, one)| one.column().is_some());
@@ -732,6 +757,7 @@ impl TypedTableConfig {
         match self {
             // Counting all rows needs no column.
             Self::Group(group) => group.check()?,
+            Self::Columns(list) => list.check()?,
             _ if !(1..=MAX_TYPED_RULES).contains(&columns.len()) => return Err(E::Count.into()),
             _ => {}
         }
@@ -789,6 +815,7 @@ impl TypedTableConfig {
                 })
             }
             Self::Group(group) => group.to_json(columns),
+            Self::Columns(list) => list.to_json(columns),
         };
         let literal = JsonLiteral::from_projected(value).map_err(|_| TypedTableIssue::Shape)?;
         if literal.compact_wire_bytes() > MAX_CONFIG_BYTES {
@@ -835,6 +862,7 @@ impl TypedTableConfig {
             SORT_ID => sort(literal.as_value()),
             FILTER_ID => filter(literal.as_value()),
             GROUP_ID => TypedGroup::from_json(literal.as_value()).map(Self::Group),
+            DATA_MAP_COLUMNS_ID => ColumnList::from_json(literal.as_value()).map(Self::Columns),
             _ => None,
         }
         .ok_or(E::Shape)?;
@@ -864,12 +892,18 @@ impl TypedTableConfig {
             source,
             proof,
             columns.iter().map(|(column, _)| *column),
-            |index, kind| columns[index].1.reads(kind),
+            |index, kind, nullable| {
+                let compare = columns[index].1;
+                self.takes_any(compare) || compare.reads(kind) && !nullable
+            },
         )
         .map_err(E::Column)?;
         if let Self::Group(group) = self {
             let keys = group.keys.iter();
             group.check_names(keys.filter_map(|key| proof.column_caption(&key.column)))?;
+        }
+        if let Self::Columns(list) = self {
+            list.check_names(proof)?;
         }
         if !writable_table(document, destination) || destination == source {
             return Err(E::Destination.into());
@@ -893,7 +927,7 @@ impl TypedTableConfig {
                 let condition = Input::Json(literal);
                 bindings.inputs.insert("condition".into(), condition);
             }
-            Self::Group(_) => {
+            Self::Group(_) | Self::Columns(_) => {
                 let options = Input::Json(literal);
                 bindings.inputs.insert("options".into(), options);
             }
@@ -909,7 +943,8 @@ impl TypedTableConfig {
 
 /// Whether this exact profile stores its comparison.
 pub fn is_typed_table(id: &str, version: u32) -> bool {
-    version == TYPED_TABLE_VERSION && matches!(id, SORT_ID | FILTER_ID | GROUP_ID)
+    version == TYPED_TABLE_VERSION
+        && matches!(id, SORT_ID | FILTER_ID | GROUP_ID | DATA_MAP_COLUMNS_ID)
 }
 
 /// Read back what a saved step of version 2 is configured with. A fresh proof
@@ -924,7 +959,7 @@ pub fn saved_typed_table(node: &CatalogAction) -> Option<TypedTableConfig> {
     };
     let literal = match node.id {
         FILTER_ID => input("condition")?,
-        GROUP_ID => input("options")?,
+        GROUP_ID | DATA_MAP_COLUMNS_ID => input("options")?,
         _ => node.sort_columns.as_ref()?,
     };
     TypedTableConfig::decode(node.id, literal).ok()
@@ -951,11 +986,20 @@ impl CatalogAction {
         if !self.rule_variables().iter().any(copied) {
             return Ok(());
         }
-        let Some(Input::Json(condition)) = self.bindings.inputs.get_mut("condition") else {
+        let maps = self.id == DATA_MAP_COLUMNS_ID;
+        let key = if maps { "options" } else { "condition" };
+        let Some(Input::Json(condition)) = self.bindings.inputs.get_mut(key) else {
             return Err(EditError::InvalidBinding);
         };
         let mut value = condition.as_value().clone();
-        let rules = value["rules"].as_array_mut().into_iter().flatten();
+        if maps {
+            ColumnList::rebind(&mut value, &|id| {
+                let copy = copies.iter().find(|(old, _)| old.as_str() == id);
+                copy.map(|(_, copy)| copy.as_str().to_owned())
+            });
+        }
+        let rules = value.get_mut("rules").and_then(Value::as_array_mut);
+        let rules = rules.into_iter().flatten();
         let values = rules.filter_map(|rule| rule["values"].as_array_mut());
         for given in values.flatten().filter(|given| given["kind"] == "variable") {
             let copy = copies.iter().find(|(old, _)| given["id"] == old.as_str());

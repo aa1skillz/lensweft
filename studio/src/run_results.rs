@@ -1385,8 +1385,13 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::UnfitCell => label(
             locale,
-            "A column of a calculation has a cell that is not such a number or date. Correct the cell, change how the step reads the column, or let the step pass over such cells.",
-            "Một cột dùng để tính có ô không phải số hoặc ngày theo kiểu đã chọn. Hãy sửa ô đó, đổi cách đọc cột, hoặc cho bước bỏ qua các ô như vậy.",
+            "A column of a calculation has a cell that is not such a number or date, or a calculation would divide by a zero in it. Correct the cell, change how the step reads the column, or let the step pass over such cells.",
+            "Một cột dùng để tính có ô không phải số hoặc ngày theo kiểu đã chọn, hoặc phép tính sẽ chia cho số 0 trong ô đó. Hãy sửa ô đó, đổi cách đọc cột, hoặc cho bước bỏ qua các ô như vậy.",
+        ),
+        Failure::ZeroDivisor => label(
+            locale,
+            "A calculation in this step would divide by zero. Give the value another number, or let the step leave such cells empty.",
+            "Một phép tính trong bước này sẽ chia cho 0. Hãy đổi giá trị đó, hoặc cho bước để trống các ô như vậy.",
         ),
         Failure::UnfitValue => label(
             locale,

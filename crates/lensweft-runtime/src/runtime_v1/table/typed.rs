@@ -1,11 +1,12 @@
 //! Sort, Filter and Group version 2: cells compared as Text, Number or Date, as the
 //! step itself says. A cell that is no such value is never dropped and never
 //! compared in another way. It is counted for the run report.
+use super::columns::columns;
 use super::typed_group::group;
 use super::{caption, like, split, Columns, Failure};
 use crate::csv::{DataTable, Row};
 use crate::portable_date::runtime_v1::parse_format::Pattern;
-use crate::runtime_v1::{KeyCells, Value};
+use crate::runtime_v1::{KeyCells, StepNotes, Value};
 use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
     if_rules::IfRules,
@@ -179,7 +180,7 @@ pub(super) fn folded(text: &str) -> String {
 }
 
 /// A value in the form that rules have for typed ones.
-fn plain(value: Option<&Value>) -> Result<Cow<'_, str>, Failure> {
+pub(super) fn plain(value: Option<&Value>) -> Result<Cow<'_, str>, Failure> {
     match value {
         Some(Value::Text(text)) => Ok(text.into()),
         Some(Value::Integer(number)) => Ok(number.to_string().into()),
@@ -441,9 +442,12 @@ impl Typed {
         if matches!(config, TypedTableConfig::Sort(_)) && !names.iter().all(|n| seen.insert(n)) {
             return Err(Failure::InvalidBinding);
         }
-        // Two columns of a group with one name would be read as one, in the
-        // way of the first.
-        if matches!(config, TypedTableConfig::Group(_)) {
+        // Two columns with one name would be read as one, in the way of the
+        // first.
+        if matches!(
+            config,
+            TypedTableConfig::Group(_) | TypedTableConfig::Columns(_)
+        ) {
             let mut known: HashMap<&str, &ColumnRef> = HashMap::new();
             for (name, (column, _)) in names.iter().zip(config.columns()) {
                 if !known.entry(name).or_insert(column).same_identity(column) {
@@ -458,24 +462,36 @@ impl Typed {
         self.config.variables()
     }
 
-    /// Whether the rows of the result are not those of the source.
+    /// Whether the rows of the result do not share the cells of the source.
     pub(super) fn makes_rows(&self) -> bool {
-        matches!(self.config, TypedTableConfig::Group(_))
+        matches!(
+            self.config,
+            TypedTableConfig::Group(_) | TypedTableConfig::Columns(_)
+        )
     }
 
     pub(super) fn missing_column(&self, table: &DataTable) -> Option<&str> {
         let mut columns = self.names.iter().zip(self.config.columns());
-        let missing = columns.find(|(name, (_, by))| position(table, name, *by).is_err());
+        let missing = columns.find(|(name, (_, by))| {
+            super::position_of(table, name, |kind| {
+                self.config.takes_any(*by) || reads(*by, kind)
+            })
+            .is_err()
+        });
         missing.map(|(name, _)| name.as_str())
     }
 
     pub(super) fn evaluate<'v>(
-        &self,
+        &'v self,
         table: &DataTable,
         value: impl Fn(&Id) -> Option<&'v Value>,
-        cells: &mut Vec<KeyCells>,
+        notes: &mut StepNotes,
         check: &dyn Fn() -> Result<(), Failure>,
     ) -> Result<DataTable, Failure> {
+        if let TypedTableConfig::Columns(list) = &self.config {
+            return columns(table, list, &self.names, value, notes, check);
+        }
+        let cells = &mut notes.cells;
         let columns = self.config.columns();
         let mut places = Vec::with_capacity(columns.len());
         for (name, &(_, compare)) in self.names.iter().zip(&columns) {
@@ -488,6 +504,8 @@ impl Typed {
             });
         }
         let table = match &self.config {
+            // Done above.
+            TypedTableConfig::Columns(_) => return Err(Failure::InvalidBinding),
             TypedTableConfig::Group(step) => group(table, step, &self.names, cells, check)?,
             TypedTableConfig::Sort(keys) => {
                 let keys = keys

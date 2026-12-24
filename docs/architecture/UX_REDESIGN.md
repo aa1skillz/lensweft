@@ -143,10 +143,10 @@ A person receives `orders-december.csv` each month and has to list overdue order
 8. A preview of what a step will do.
 9. Redo, rename a step, rename a workflow, New workflow, copy and paste of steps.
 10. "Any rule", "is one of", "is empty", "is between" in Filter.
-11. A calculated column (amount times rate; text from two columns). No action does this. Needs a contract first.
+11. A calculated column (amount times rate; text from two columns). `data.map_columns` version 2 does it, one calculation for each new column; the form is still to come.
 12. Runs with time, file and counts after a restart; Run again.
 13. Run up to this step; skip a step.
-14. Choose, rename and order columns (`data.map_columns` is in the catalog and does not run) and today's date (`date.now`, the same).
+14. Choose, rename and order columns (`data.map_columns` version 2 runs; the form is still to come) and today's date (`date.now` is in the catalog and does not run).
 15. Drop a file on the window. No code receives dropped files today.
 16. Several files of the same shape as one table, for example every CSV of a folder.
 

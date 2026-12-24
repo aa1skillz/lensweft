@@ -18,6 +18,8 @@ use lensweft_editor::workflow::{
 use lensweft_editor::{CatalogAction, Id, Input, Scalar};
 use std::collections::{HashMap, HashSet};
 
+mod columns;
+mod decimal;
 mod filter;
 mod group;
 mod join;
@@ -249,7 +251,7 @@ impl<'a> TableOperation<'a> {
         let tables = match &self.kind {
             Kind::Typed(step) => {
                 let given = |id: &Id| values.get(id).or_else(|| host.get(id));
-                vec![step.evaluate(source, given, &mut notes.cells, &check)?]
+                vec![step.evaluate(source, given, notes, &check)?]
             }
             Kind::TypedJoin(step) => {
                 let joined = step.evaluate(source, table(1)?, &check)?;
