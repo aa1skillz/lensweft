@@ -44,9 +44,9 @@ struct Bound<'a> {
 }
 
 /// One pass over the document, so a long contract never rescans the workflow.
-fn bound_variables(body: &[Node]) -> HashMap<&Id, Bound<'_>> {
+fn bound_variables(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id, Bound<'_>> {
     let mut bound: HashMap<&Id, Bound<'_>> = HashMap::new();
-    let mut pending: Vec<&Node> = body.iter().rev().collect();
+    let mut pending: Vec<&Node> = document.body().iter().rev().collect();
     while let Some(node) = pending.pop() {
         match node {
             Node::If {
@@ -80,7 +80,8 @@ fn bound_variables(body: &[Node]) -> HashMap<&Id, Bound<'_>> {
             } => {
                 let bindings = action.bindings();
                 // A step counts once, however many of its fields share the variable.
-                let read: HashSet<&Id> = bindings
+                let rules = action.rule_variables();
+                let mut read: HashSet<&Id> = bindings
                     .inputs
                     .values()
                     .filter_map(|input| match input {
@@ -88,6 +89,9 @@ fn bound_variables(body: &[Node]) -> HashMap<&Id, Bound<'_>> {
                         _ => None,
                     })
                     .collect();
+                // The rules of a typed Filter name declared variables too.
+                let declared = document.variables().iter().map(|v| &v.id);
+                read.extend(declared.filter(|id| rules.iter().any(|(rule, _)| rule == *id)));
                 for id in read {
                     bound.entry(id).or_default().readers += 1;
                 }
@@ -234,7 +238,7 @@ impl Studio {
         let locale = self.locale;
         let all = draft.document().variables();
         let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
-        let bound = bound_variables(draft.document().body());
+        let bound = bound_variables(draft.document());
         let section = |scope: Scope, title: Msg| {
             let rows: Vec<_> = all.iter().filter(|row| row.scope == scope).collect();
             let heading = format!("{} ({})", locale.label(title), locale.quantity(rows.len()));
@@ -596,7 +600,7 @@ mod tests {
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
                 let title = draft.localized_title(&draft.document().body()[0], locale);
-                let bound = bound_variables(draft.document().body());
+                let bound = bound_variables(draft.document());
                 let facts = |id: &str| {
                     let row = draft.document().variables().iter();
                     let row = row.into_iter().find(|row| row.id.as_str() == id).unwrap();

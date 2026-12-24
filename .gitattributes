@@ -11,6 +11,7 @@
 docs/audits/evidence/** -text
 
 # These workflow revisions are verified against their exact Git bytes.
+crates/lensweft-editor/tests/fixtures/tables-v1.lwflow -text
 crates/lensweft-runtime/examples/text/trim.lwflow -text
 studio/src/fixtures/wave_m_saved_synthetic.lwflow -text
 

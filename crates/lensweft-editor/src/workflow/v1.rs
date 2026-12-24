@@ -295,12 +295,12 @@ fn project_node(
             lensweft_catalog::resolve(action, Some(version))
                 .map_err(|_| ProjectionError::Unsupported("action ID or version"))?;
             if table_forms
-                && version == 1
                 && (action == super::sort_binding::SORT_ID
                     || super::tabular_successor_requires_active_route(action, version))
             {
-                let action = super::column_identity::saved::project(action, inputs, outputs)
-                    .ok_or(ProjectionError::Unsupported("table configuration"))?;
+                let action =
+                    super::column_identity::saved::project(action, version, inputs, outputs)
+                        .ok_or(ProjectionError::Unsupported("table configuration"))?;
                 return Ok(Node::Action { id, action });
             }
             if action == super::sort_binding::SORT_ID {

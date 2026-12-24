@@ -1,7 +1,7 @@
 //! Copies of saved table steps inside a container, and Redo across edit kinds.
 use lensweft_editor::{
     workflow::{column_identity::saved::decode_for_run, OpenedWorkflow, WorkflowDraft},
-    Branch, BranchStep, Command, Id, InsertionSlot, Variable,
+    Branch, BranchStep, Command, EditError, Id, InsertionSlot, Variable,
 };
 use serde_json::{json, Value};
 
@@ -193,6 +193,170 @@ fn copied_loop_keeps_the_saved_columns_of_its_table_steps() {
         wire(&d)["body"][2]["body"][0],
         filter("keep_2", "rows", "temp")
     );
+}
+
+/// A Filter of version 2 whose one rule reads a variable, next to a typed value
+/// that is the same text.
+fn typed_filter(node: &str, variable: &str, destination: &str) -> Value {
+    json!({
+        "kind": "action", "id": node, "action": "data.filter", "version": 2,
+        "inputs": {"table": table("rows"), "condition": literal("JSON", json!({
+            "match": "all", "rows": "keep", "rules": [{
+                "column": {"table_id": "rows", "provider_id": "p", "schema_id": "s",
+                           "schema_revision": "r", "column_id": "c"},
+                "compare": {"kind": "text", "ignore_case": false},
+                "op": "one_of",
+                "values": [{"kind": "literal", "value": "clean"},
+                           {"kind": "variable", "id": variable}]
+            }]
+        }))},
+        "outputs": {"table": destination}
+    })
+}
+
+fn try_copy_gate(
+    d: &mut WorkflowDraft,
+    nodes: &[&str],
+    next: Option<&str>,
+) -> Result<Vec<String>, EditError> {
+    let declared = d.editor().container_copy_declarations(&id("gate")).unwrap();
+    let locals: Vec<_> = declared
+        .into_iter()
+        .map(|old| {
+            let name = format!("{}_2", old.id.as_str());
+            let fresh = Variable {
+                id: id(&name),
+                name,
+                ..old.clone()
+            };
+            (old.id.clone(), fresh)
+        })
+        .collect();
+    let private = locals.iter().map(|(old, _)| old.as_str().into()).collect();
+    d.dispatch(Command::DuplicateIfV2 {
+        slot: slot(d, Some("gate"), next),
+        node_id: id("gate"),
+        nodes: nodes
+            .iter()
+            .map(|old| (id(old), id(&format!("{old}_2"))))
+            .collect(),
+        locals,
+    })?;
+    Ok(private)
+}
+
+fn copy_gate(d: &mut WorkflowDraft, nodes: &[&str], next: Option<&str>) -> Vec<String> {
+    try_copy_gate(d, nodes, next).unwrap()
+}
+
+fn undo_and_redo(d: &mut WorkflowDraft, before: &Value) {
+    let after = wire(d);
+    d.dispatch(Command::Undo).unwrap();
+    assert_eq!(&wire(d), before);
+    d.redo().unwrap();
+    assert_eq!(wire(d), after);
+    assert!(matches!(
+        decode_for_run(&d.to_bytes().unwrap()).unwrap(),
+        OpenedWorkflow::Editable(_)
+    ));
+}
+
+#[test]
+fn a_copied_if_compares_with_its_own_variable() {
+    // Both branches write "clean", so reading the old one would be accepted.
+    let mut gate = gate(json!([trim("then"), typed_filter("keep", "clean", "temp")]));
+    gate["else"] = json!([trim("other_way")]);
+    let mut d = open(json!([gate]), false);
+    let before = wire(&d);
+    let private = copy_gate(&mut d, &["gate", "then", "keep", "other_way"], None);
+    assert_eq!(private, ["temp", "clean"]);
+    let copy = &wire(&d)["body"][1];
+    assert_eq!(copy["then"][0]["outputs"]["text"], "clean_2");
+    assert_eq!(copy["then"][1], typed_filter("keep_2", "clean_2", "temp_2"));
+    undo_and_redo(&mut d, &before);
+}
+
+#[test]
+fn a_variable_that_a_later_rule_reads_stays_shared_by_a_copied_if() {
+    let mut gate = gate(json!([trim("then")]));
+    gate["else"] = json!([trim("other_way")]);
+    let mut d = open(json!([gate, typed_filter("keep", "clean", "temp")]), false);
+    let before = wire(&d);
+    assert!(copy_gate(&mut d, &["gate", "then", "other_way"], Some("keep")).is_empty());
+    let after = wire(&d);
+    assert_eq!(after["body"][1]["then"][0]["outputs"]["text"], "clean");
+    assert_eq!(after["body"][2], typed_filter("keep", "clean", "temp"));
+    undo_and_redo(&mut d, &before);
+}
+
+#[test]
+fn a_copied_loop_compares_with_its_own_item() {
+    let mut d = open(
+        json!([split(), {"kind": "for_each", "id": "each", "items": "parts", "item": "word",
+                "body": [typed_filter("keep", "word", "temp")]}]),
+        true,
+    );
+    let before = wire(&d);
+    let variables = d.editor().document().variables();
+    let item = variables.iter().find(|var| var.id == id("word")).unwrap();
+    let item = Variable {
+        id: id("word_2"),
+        name: "word 2".into(),
+        ..item.clone()
+    };
+    d.dispatch(Command::DuplicateForEach {
+        slot: slot(&d, Some("each"), None),
+        node_id: id("each"),
+        nodes: vec![(id("each"), id("each_2")), (id("keep"), id("keep_2"))],
+        items: vec![(id("word"), item)],
+    })
+    .unwrap();
+    assert_eq!(
+        wire(&d)["body"][2]["body"][0],
+        typed_filter("keep_2", "word_2", "temp")
+    );
+    undo_and_redo(&mut d, &before);
+}
+
+#[test]
+fn a_copy_that_no_longer_fits_its_settings_is_refused() {
+    let flow = |length: usize| {
+        let mut step = typed_filter("own", "clean", "joined");
+        step["inputs"]["table"] = table("temp");
+        let condition = &mut step["inputs"]["condition"]["value"]["value"];
+        condition["rules"][0]["column"]["table_id"] = json!("temp");
+        let values: Vec<_> = (0..length.div_ceil(1000))
+            .map(|n| "x".repeat((length - n * 1000).min(1000)))
+            .map(|text| json!({"kind": "literal", "value": text}))
+            .collect();
+        condition["rules"][0]["values"] = json!(values);
+        json!([gate(json!([filter("keep", "rows", "temp"), step]))])
+    };
+    // The longest settings that still open; the copy adds two letters.
+    let opens = |length: &usize| {
+        let mut wire = wire(&open(flow(1), false));
+        wire["body"] = flow(*length);
+        let bytes = serde_json::to_vec(&wire).unwrap();
+        matches!(decode_for_run(&bytes), Ok(OpenedWorkflow::Editable(_)))
+    };
+    let (mut fits, mut over) = (1, 64 * 1024);
+    assert!(opens(&fits) && !opens(&over));
+    while over - fits > 1 {
+        let middle = (fits + over) / 2;
+        if opens(&middle) {
+            fits = middle;
+        } else {
+            over = middle;
+        }
+    }
+    assert!(fits > 60_000);
+    let mut d = open(flow(fits), false);
+    let before = wire(&d);
+    let refused = try_copy_gate(&mut d, &["gate", "keep", "own"], None);
+    assert!(refused.is_err());
+    assert_eq!(wire(&d), before);
+    let mut d = open(flow(fits - 2), false);
+    copy_gate(&mut d, &["gate", "keep", "own"], None);
 }
 
 #[test]

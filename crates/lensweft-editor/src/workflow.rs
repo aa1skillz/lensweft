@@ -18,6 +18,7 @@ mod pdf_pages;
 pub mod predicate;
 pub mod selection;
 pub mod sort_binding;
+pub mod typed_table;
 mod v1;
 mod wait_milliseconds;
 pub mod word_session;
@@ -44,11 +45,13 @@ pub use wait_milliseconds::WaitDurationMillis;
 // These exact authoring candidates are bounded configuration only. They are
 // not admitted by generic workflow import or Catalog construction.
 pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) -> bool {
-    version == 1
-        && matches!(
-            id,
-            "data.filter" | "data.validate" | "data.group" | "data.join" | "data.deduplicate"
-        )
+    matches!(
+        (id, version),
+        (
+            "data.filter" | "data.validate" | "data.group" | "data.join" | "data.deduplicate",
+            1
+        ) | ("data.filter", typed_table::TYPED_TABLE_VERSION)
+    )
 }
 
 pub const SCHEMA_VERSION: u64 = 1;

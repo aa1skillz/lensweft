@@ -4,7 +4,9 @@ use super::{
     all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id, Input,
     InsertionSlot, Node, Scalar, Scope, WorkflowDocument,
 };
-use lensweft_catalog::{self as catalog, Effect, Field, FieldType, Kind, Role};
+use lensweft_catalog::{
+    self as catalog, Effect, Field, FieldType, Kind, Role, TYPED_TABLE_VERSION,
+};
 use std::collections::HashSet;
 
 /// Exact editor coordinate for the prior-produced Text source Picker.
@@ -595,6 +597,7 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
             1,
             "table",
         )
+        | ("data.filter" | "data.sort", TYPED_TABLE_VERSION, "table")
         | ("data.join", 1, "left" | "right") => Some(Scalar::DataTable),
         _ => crate::scalar_ops::ScalarOperation::from_identity(action, version).and_then(
             |operation| {
@@ -643,6 +646,7 @@ pub(super) fn structured_producer_type(
             1,
             "table",
         )
+        | ("data.filter" | "data.sort", TYPED_TABLE_VERSION, "table")
         | ("data.validate", 1, "valid" | "errors")
         | ("data.deduplicate", 1, "table" | "duplicates")
         | ("data.join", 1, "table" | "unmatched") => Some(Scalar::DataTable),
@@ -698,13 +702,17 @@ fn guarded_consumer_field(action: &str, version: u32, key: &str) -> bool {
 fn catalog_action_has_read(document: &WorkflowDocument, node: &super::CatalogAction) -> bool {
     node.bindings().inputs.iter().any(|(key, input)| {
         guarded_consumer_field(node.id, node.version, key) && is_produced_reference(document, input)
-    })
+    }) || node
+        .rule_variables()
+        .iter()
+        .any(|(id, _)| is_produced(document, id))
 }
 
 fn is_produced_reference(document: &WorkflowDocument, input: &Input) -> bool {
-    let Input::Variable(id) = input else {
-        return false;
-    };
+    matches!(input, Input::Variable(id) if is_produced(document, id))
+}
+
+fn is_produced(document: &WorkflowDocument, id: &Id) -> bool {
     // Unknown IDs also need the guarded path (the ordinary scope check
     // rejects them); this covers an inline prospective Local as well.
     document
@@ -982,6 +990,19 @@ fn validate_sequence<'a>(
                         return Err(EditError::UnavailableBinding {
                             node: node.id().clone(),
                             variable: source.clone(),
+                        });
+                    }
+                }
+                for (source, ty) in action.rule_variables() {
+                    if !is_produced(document, &source) {
+                        continue;
+                    }
+                    let index = document.variables.by_id.get(&source);
+                    let typed = index.is_some_and(|i| document.variables.ordered[*i].ty == ty);
+                    if !typed || !available.contains(&source) {
+                        return Err(EditError::UnavailableBinding {
+                            node: node.id().clone(),
+                            variable: source,
                         });
                     }
                 }

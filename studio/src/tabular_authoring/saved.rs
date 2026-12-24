@@ -282,6 +282,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
+        if let Some(summary) = self.typed_table_summary(draft, action) {
+            return Some(summary);
+        }
         let (node, sources) = table_sources(action)?;
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;

@@ -2548,6 +2548,12 @@ impl Action {
                 }
             }
         }
+        for (id, ty) in node.rule_variables() {
+            let index = variables.by_id.get(&id).ok_or(EditError::InvalidScope)?;
+            if variables.ordered[*index].ty != ty {
+                return Err(InvalidBinding);
+            }
+        }
         Ok(())
     }
 

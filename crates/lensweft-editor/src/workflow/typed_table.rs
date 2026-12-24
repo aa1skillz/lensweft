@@ -1,0 +1,869 @@
+//! Sort and Filter version 2: the step itself says how it compares.
+//!
+//! A sort key or a filter rule stores its comparison: Text, Number with its
+//! separators, or Date with its pattern. Nothing is taken from the region of a
+//! computer and nothing is guessed when the step runs. This module holds the
+//! saved form and its checks; it reads no table and grants no authority.
+use std::{cmp::Ordering, collections::HashMap};
+
+use serde_json::{json, Map, Value};
+
+use super::{
+    column_identity::{
+        encode_with_names, readable_table, verify_typed_columns, writable_table,
+        AuthenticatedSchema, ColumnIdentityError, ColumnRef, SortDirection,
+    },
+    predicate::FILTER_ID,
+    sort_binding::SORT_ID,
+    JsonLiteral,
+};
+use crate::{
+    Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, WorkflowDocument,
+};
+
+pub use lensweft_catalog::TYPED_TABLE_VERSION;
+/// Sort keys or filter rules of one step.
+pub const MAX_TYPED_RULES: usize = 32;
+/// Values of one "is one of" rule.
+pub const MAX_RULE_VALUES: usize = 1000;
+const MAX_CONFIG_BYTES: usize = 64 * 1024;
+
+/// The date patterns a comparison can name: the ones Parse Date reads.
+pub const DATE_PATTERNS: [&str; 3] = ["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Separator {
+    Dot,
+    Comma,
+}
+
+impl Separator {
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Dot => ".",
+            Self::Comma => ",",
+        }
+    }
+
+    fn byte(self) -> u8 {
+        self.tag().as_bytes()[0]
+    }
+
+    fn from_tag(tag: &str) -> Option<Self> {
+        [Self::Dot, Self::Comma]
+            .into_iter()
+            .find(|s| s.tag() == tag)
+    }
+}
+
+/// How the numbers of a column are written. One sign serves one purpose.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NumberFormat {
+    decimal: Separator,
+    group: Option<Separator>,
+}
+
+impl NumberFormat {
+    /// How a step itself writes a number: `-1234.5`.
+    pub const PLAIN: Self = Self {
+        decimal: Separator::Dot,
+        group: None,
+    };
+
+    pub fn new(decimal: Separator, group: Option<Separator>) -> Option<Self> {
+        (group != Some(decimal)).then_some(Self { decimal, group })
+    }
+
+    pub fn decimal(self) -> Separator {
+        self.decimal
+    }
+
+    pub fn group(self) -> Option<Separator> {
+        self.group
+    }
+}
+
+/// A decimal number of any length, read in place and never rounded.
+///
+/// One leading `-` and ASCII digits. A decimal sign needs a digit on each
+/// side. Group signs are optional, but then each one stands exactly where
+/// thousands end and the number does not start with 0. Everything else,
+/// also a space, a plus sign, an exponent or a currency, is no number.
+#[derive(Clone, Copy, Debug)]
+pub struct ExactNumber<'a> {
+    negative: bool,
+    /// Without leading zeros; it can still hold group signs.
+    integer: &'a [u8],
+    /// The digits in `integer`.
+    digits: usize,
+    /// Without trailing zeros.
+    fraction: &'a [u8],
+}
+
+impl<'a> ExactNumber<'a> {
+    pub fn parse(format: NumberFormat, text: &'a str) -> Option<Self> {
+        let text = text.as_bytes();
+        let (negative, text) = match text {
+            [b'-', rest @ ..] => (true, rest),
+            _ => (false, text),
+        };
+        let numeric = |text: &[u8]| !text.is_empty() && text.iter().all(u8::is_ascii_digit);
+        let decimal = format.decimal.byte();
+        let (mut integer, mut fraction) = match text.iter().position(|&byte| byte == decimal) {
+            Some(at) => (&text[..at], &text[at + 1..]),
+            None => (text, &[][..]),
+        };
+        if integer.len() < text.len() && !numeric(fraction) {
+            return None;
+        }
+        let digits = match format.group.map(Separator::byte) {
+            Some(group) if integer.contains(&group) => {
+                let mut parts = integer.split(|&byte| byte == group);
+                let first = parts.next()?;
+                if !numeric(first) || first.len() > 3 || first[0] == b'0' {
+                    return None;
+                }
+                let mut digits = first.len();
+                for part in parts {
+                    if part.len() != 3 || !numeric(part) {
+                        return None;
+                    }
+                    digits += 3;
+                }
+                digits
+            }
+            _ => {
+                if !numeric(integer) {
+                    return None;
+                }
+                while let [b'0', rest @ ..] = integer {
+                    integer = rest;
+                }
+                integer.len()
+            }
+        };
+        while let [rest @ .., b'0'] = fraction {
+            fraction = rest;
+        }
+        Some(Self {
+            negative: negative && digits + fraction.len() > 0,
+            integer,
+            digits,
+            fraction,
+        })
+    }
+
+    fn size(&self, other: &Self) -> Ordering {
+        let plain = |number: &Self| number.digits == number.integer.len();
+        self.digits
+            .cmp(&other.digits)
+            .then_with(|| {
+                if plain(self) && plain(other) {
+                    return self.integer.cmp(other.integer);
+                }
+                let digits = |number: &Self| {
+                    let bytes = number.integer.iter().copied();
+                    bytes.filter(u8::is_ascii_digit)
+                };
+                digits(self).cmp(digits(other))
+            })
+            .then_with(|| self.fraction.cmp(other.fraction))
+    }
+
+    /// A rough rank below 2^63 for quick sorting: a smaller number never has
+    /// the greater rank. Numbers of one rank still have to be compared.
+    pub fn rank(&self) -> u64 {
+        const DIGITS: usize = 16;
+        const HALF: u64 = 1 << 62;
+        let digits = self.integer.iter().filter(|byte| byte.is_ascii_digit());
+        let digits = digits.chain(self.fraction).copied();
+        let digits = digits.chain(std::iter::repeat(b'0')).take(DIGITS);
+        let size = match u8::try_from(self.digits) {
+            // 10^16 is less than 2^54, so the length stays above the digits.
+            Ok(length) => {
+                digits.fold(0, |sum, digit| sum * 10 + u64::from(digit - b'0'))
+                    | u64::from(length) << 54
+            }
+            Err(_) => HALF - 1,
+        };
+        if self.negative {
+            HALF - 1 - size
+        } else {
+            HALF + size
+        }
+    }
+}
+
+impl Ord for ExactNumber<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (self.negative, other.negative) {
+            (false, false) => self.size(other),
+            (true, true) => other.size(self),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+        }
+    }
+}
+
+impl PartialOrd for ExactNumber<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for ExactNumber<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for ExactNumber<'_> {}
+
+/// How the cells of one column are compared.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CellCompare {
+    /// Exact text. `ignore_case` uses the Unicode default case folding, the
+    /// same on every computer.
+    Text {
+        ignore_case: bool,
+    },
+    Number(NumberFormat),
+    /// One of [`DATE_PATTERNS`].
+    Date(DatePattern),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DatePattern(&'static str);
+
+impl DatePattern {
+    pub fn new(pattern: &str) -> Option<Self> {
+        DATE_PATTERNS.into_iter().find(|p| *p == pattern).map(Self)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl CellCompare {
+    /// The type of a variable that can give a value to compare with.
+    pub fn variable_type(self) -> Scalar {
+        match self {
+            Self::Text { .. } => Scalar::Text,
+            Self::Number(_) => Scalar::Integer,
+            Self::Date(_) => Scalar::Date,
+        }
+    }
+
+    /// A whole number column, such as the count of Group, is only a number.
+    fn reads(self, column: Scalar) -> bool {
+        column == Scalar::Text || column == Scalar::Integer && matches!(self, Self::Number(_))
+    }
+
+    fn to_json(self) -> Value {
+        match self {
+            Self::Text { ignore_case } => json!({"kind": "text", "ignore_case": ignore_case}),
+            Self::Number(NumberFormat { decimal, group }) => json!({
+                "kind": "number",
+                "decimal": decimal.tag(),
+                "group": group.map_or("", Separator::tag),
+            }),
+            Self::Date(pattern) => json!({"kind": "date", "pattern": pattern.0}),
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        match value.get("kind")?.as_str()? {
+            "text" => {
+                let value = closed(value, &["kind", "ignore_case"])?;
+                let ignore_case = value["ignore_case"].as_bool()?;
+                Some(Self::Text { ignore_case })
+            }
+            "number" => {
+                let value = closed(value, &["kind", "decimal", "group"])?;
+                let group = match value["group"].as_str()? {
+                    "" => None,
+                    tag => Some(Separator::from_tag(tag)?),
+                };
+                NumberFormat::new(Separator::from_tag(value["decimal"].as_str()?)?, group)
+                    .map(Self::Number)
+            }
+            "date" => {
+                let value = closed(value, &["kind", "pattern"])?;
+                DatePattern::new(value["pattern"].as_str()?).map(Self::Date)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedSortKey {
+    pub column: ColumnRef,
+    pub direction: SortDirection,
+    pub compare: CellCompare,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuleOperator {
+    Is,
+    IsNot,
+    Less,
+    AtMost,
+    Greater,
+    AtLeast,
+    Between,
+    Contains,
+    StartsWith,
+    EndsWith,
+    OneOf,
+    IsEmpty,
+    IsNotEmpty,
+}
+
+impl RuleOperator {
+    pub const ALL: [Self; 13] = [
+        Self::Is,
+        Self::IsNot,
+        Self::Less,
+        Self::AtMost,
+        Self::Greater,
+        Self::AtLeast,
+        Self::Between,
+        Self::Contains,
+        Self::StartsWith,
+        Self::EndsWith,
+        Self::OneOf,
+        Self::IsEmpty,
+        Self::IsNotEmpty,
+    ];
+
+    fn tag(self) -> &'static str {
+        match self {
+            Self::Is => "eq",
+            Self::IsNot => "ne",
+            Self::Less => "lt",
+            Self::AtMost => "le",
+            Self::Greater => "gt",
+            Self::AtLeast => "ge",
+            Self::Between => "between",
+            Self::Contains => "contains",
+            Self::StartsWith => "starts_with",
+            Self::EndsWith => "ends_with",
+            Self::OneOf => "one_of",
+            Self::IsEmpty => "is_empty",
+            Self::IsNotEmpty => "is_not_empty",
+        }
+    }
+
+    /// Whether this operator looks for a part of a text.
+    pub fn searches(self) -> bool {
+        matches!(self, Self::Contains | Self::StartsWith | Self::EndsWith)
+    }
+
+    /// How many values a rule with this operator has.
+    pub fn values(self) -> std::ops::RangeInclusive<usize> {
+        match self {
+            Self::IsEmpty | Self::IsNotEmpty => 0..=0,
+            Self::Between => 2..=2,
+            Self::OneOf => 1..=MAX_RULE_VALUES,
+            _ => 1..=1,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RuleValue {
+    /// Text as it is, a number as `-1234.5`, or a date as `yyyy-MM-dd`,
+    /// whatever the column looks like.
+    Literal(String),
+    Variable(Id),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedRule {
+    pub column: ColumnRef,
+    pub compare: CellCompare,
+    pub operator: RuleOperator,
+    /// For Between the first and the last value; both belong to the range.
+    pub values: Vec<RuleValue>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RuleMatch {
+    All,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatchingRows {
+    Keep,
+    Remove,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TypedCondition {
+    pub rule_match: RuleMatch,
+    pub rows: MatchingRows,
+    pub rules: Vec<TypedRule>,
+}
+
+/// What a sort or a filter of version 2 is configured with.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypedTableConfig {
+    Sort(Vec<TypedSortKey>),
+    Filter(TypedCondition),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypedTableIssue {
+    Shape,
+    TooLarge,
+    /// No key or rule, or too many.
+    Count,
+    Column(ColumnIdentityError),
+    /// The keys of one step name different states of the table.
+    MixedSnapshot,
+    DuplicateKey,
+    /// The operator does not go with this comparison.
+    Operator,
+    ValueCount,
+    /// A typed value that is not a number or a date in the plain form, or an
+    /// empty text to look for.
+    Value,
+    /// The first value of a range is after the last one.
+    Range,
+    /// A variable that does not exist or has another type.
+    Variable,
+    Table,
+    Destination,
+}
+
+/// What is wrong, and with which key or rule, counted from 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TypedTableError {
+    pub issue: TypedTableIssue,
+    pub at: Option<usize>,
+}
+
+impl From<TypedTableIssue> for TypedTableError {
+    fn from(issue: TypedTableIssue) -> Self {
+        Self { issue, at: None }
+    }
+}
+
+type Checked<T> = Result<T, TypedTableError>;
+
+fn closed<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> {
+    let object = value.as_object()?;
+    let exact = object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key));
+    exact.then_some(object)
+}
+
+/// The tagged form that a List literal stores, from plain JSON.
+fn tagged(value: &Value) -> Value {
+    let (kind, value) = match value {
+        Value::Object(fields) => {
+            let fields = fields.iter().map(|(k, v)| (k.clone(), tagged(v)));
+            ("Record", Value::Object(fields.collect()))
+        }
+        Value::Array(items) => ("List", items.iter().map(tagged).collect()),
+        Value::Bool(_) => ("Boolean", value.clone()),
+        _ => ("Text", value.clone()),
+    };
+    json!({"type": kind, "value": value})
+}
+
+fn untagged(value: &Value) -> Option<Value> {
+    let tagged = closed(value, &["type", "value"])?;
+    let value = &tagged["value"];
+    match tagged["type"].as_str()? {
+        "Record" => {
+            let fields = value.as_object()?.iter();
+            let fields = fields.map(|(k, v)| Some((k.clone(), untagged(v)?)));
+            fields.collect::<Option<Map<_, _>>>().map(Value::Object)
+        }
+        "List" => value.as_array()?.iter().map(untagged).collect(),
+        "Boolean" => value.is_boolean().then(|| value.clone()),
+        "Text" => value.is_string().then(|| value.clone()),
+        _ => None,
+    }
+}
+
+fn column_json(column: &ColumnRef) -> Value {
+    let fields = column.identity_fields().into_iter();
+    Value::Object(fields.map(|(k, v)| (k.to_owned(), v.into())).collect())
+}
+
+fn column_from_json(value: &Value) -> Option<ColumnRef> {
+    let keys = [
+        "table_id",
+        "provider_id",
+        "schema_id",
+        "schema_revision",
+        "column_id",
+    ];
+    let value = closed(value, &keys)?;
+    let field = |key: &str| value[key].as_str();
+    ColumnRef::new(
+        Id::new(field("table_id")?).ok()?,
+        field("provider_id")?.into(),
+        field("schema_id")?.into(),
+        field("schema_revision")?.into(),
+        field("column_id")?.into(),
+    )
+    .ok()
+}
+
+impl TypedRule {
+    fn to_json(&self, column: &ColumnRef) -> Value {
+        let values = self.values.iter().map(|value| match value {
+            RuleValue::Literal(text) => json!({"kind": "literal", "value": text}),
+            RuleValue::Variable(id) => json!({"kind": "variable", "id": id.as_str()}),
+        });
+        json!({
+            "column": column_json(column),
+            "compare": self.compare.to_json(),
+            "op": self.operator.tag(),
+            "values": values.collect::<Vec<_>>(),
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let rule = closed(value, &["column", "compare", "op", "values"])?;
+        let op = rule["op"].as_str()?;
+        let values = rule["values"].as_array()?.iter();
+        let values = values.map(|value| match value.get("kind")?.as_str()? {
+            "literal" => {
+                let text = closed(value, &["kind", "value"])?["value"].as_str()?;
+                Some(RuleValue::Literal(text.to_owned()))
+            }
+            "variable" => {
+                let id = closed(value, &["kind", "id"])?["id"].as_str()?;
+                Some(RuleValue::Variable(Id::new(id).ok()?))
+            }
+            _ => None,
+        });
+        Some(Self {
+            column: column_from_json(&rule["column"])?,
+            compare: CellCompare::from_json(&rule["compare"])?,
+            operator: RuleOperator::ALL.into_iter().find(|o| o.tag() == op)?,
+            values: values.collect::<Option<_>>()?,
+        })
+    }
+
+    fn check(&self) -> Result<(), TypedTableIssue> {
+        use TypedTableIssue as E;
+
+        let is_text = matches!(self.compare, CellCompare::Text { .. });
+        if self.operator.searches() && !is_text {
+            return Err(E::Operator);
+        }
+        if !self.operator.values().contains(&self.values.len()) {
+            return Err(E::ValueCount);
+        }
+        let literals = self.values.iter().filter_map(|value| match value {
+            RuleValue::Literal(text) => Some(text.as_str()),
+            RuleValue::Variable(_) => None,
+        });
+        // Both ends of a range are typed when this finds two values.
+        let ends_in_order = |order: Option<Ordering>| {
+            if self.operator == RuleOperator::Between && order.is_some_and(Ordering::is_gt) {
+                return Err(E::Range);
+            }
+            Ok(())
+        };
+        match self.compare {
+            CellCompare::Text { .. } => {
+                if self.operator.searches() && literals.into_iter().any(str::is_empty) {
+                    return Err(E::Value);
+                }
+                Ok(())
+            }
+            CellCompare::Number(_) => {
+                let numbers: Vec<_> = literals
+                    .map(|text| ExactNumber::parse(NumberFormat::PLAIN, text).ok_or(E::Value))
+                    .collect::<Result<_, _>>()?;
+                ends_in_order(numbers.first().zip(numbers.get(1)).map(|(a, b)| a.cmp(b)))
+            }
+            CellCompare::Date(_) => {
+                let dates: Vec<_> = literals
+                    .map(|text| Date::from_wire(text).map(Date::components).ok_or(E::Value))
+                    .collect::<Result<_, _>>()?;
+                ends_in_order(dates.first().zip(dates.get(1)).map(|(a, b)| a.cmp(b)))
+            }
+        }
+    }
+}
+
+impl TypedTableConfig {
+    pub fn action_id(&self) -> &'static str {
+        match self {
+            Self::Sort(_) => SORT_ID,
+            Self::Filter(_) => FILTER_ID,
+        }
+    }
+
+    /// The column and the comparison of each key or rule.
+    pub fn columns(&self) -> Vec<(&ColumnRef, CellCompare)> {
+        match self {
+            Self::Sort(keys) => keys.iter().map(|key| (&key.column, key.compare)).collect(),
+            Self::Filter(condition) => {
+                let rules = condition.rules.iter();
+                rules.map(|rule| (&rule.column, rule.compare)).collect()
+            }
+        }
+    }
+
+    /// The variables that give values to rules, with the type each must have.
+    pub fn variables(&self) -> Vec<(&Id, Scalar)> {
+        let Self::Filter(condition) = self else {
+            return Vec::new();
+        };
+        let rules = condition.rules.iter();
+        rules
+            .flat_map(|rule| {
+                rule.values.iter().filter_map(|value| match value {
+                    RuleValue::Variable(id) => Some((id, rule.compare.variable_type())),
+                    RuleValue::Literal(_) => None,
+                })
+            })
+            .collect()
+    }
+
+    /// Everything that can be told without a workflow or a table.
+    fn check(&self) -> Checked<()> {
+        use TypedTableIssue as E;
+
+        let columns = self.columns();
+        if !(1..=MAX_TYPED_RULES).contains(&columns.len()) {
+            return Err(E::Count.into());
+        }
+        for (index, (column, _)) in columns.iter().enumerate() {
+            let at = |issue| TypedTableError {
+                issue,
+                at: Some(index),
+            };
+            if !column.same_snapshot(columns[0].0) {
+                return Err(at(E::MixedSnapshot));
+            }
+            let same = |(earlier, _): &&(&ColumnRef, _)| earlier.same_identity(column);
+            if let Some((earlier, _)) = columns[..index].iter().find(same) {
+                if matches!(self, Self::Sort(_)) {
+                    return Err(at(E::DuplicateKey));
+                }
+                // One column has one name.
+                if !earlier.same_column(column) {
+                    return Err(at(E::Column(ColumnIdentityError::InvalidIdentity)));
+                }
+            }
+            if let Self::Filter(condition) = self {
+                condition.rules[index].check().map_err(at)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The one literal this step stores, with these column references.
+    fn encode(&self, columns: &[ColumnRef]) -> Checked<JsonLiteral> {
+        let value = match self {
+            Self::Sort(keys) => {
+                let keys = keys.iter().zip(columns).map(|(key, column)| {
+                    let direction = match key.direction {
+                        SortDirection::Asc => "asc",
+                        SortDirection::Desc => "desc",
+                    };
+                    json!({
+                        "column": column_json(column),
+                        "direction": direction,
+                        "compare": key.compare.to_json(),
+                    })
+                });
+                json!({"kind": "literal", "value": tagged(&keys.collect())})
+            }
+            Self::Filter(condition) => {
+                let rules = condition.rules.iter().zip(columns);
+                json!({
+                    "match": match condition.rule_match {
+                        RuleMatch::All => "all",
+                        RuleMatch::Any => "any",
+                    },
+                    "rows": match condition.rows {
+                        MatchingRows::Keep => "keep",
+                        MatchingRows::Remove => "remove",
+                    },
+                    "rules": rules.map(|(rule, column)| rule.to_json(column)).collect::<Vec<_>>(),
+                })
+            }
+        };
+        let literal = JsonLiteral::from_projected(value).map_err(|_| TypedTableIssue::Shape)?;
+        if literal.compact_wire_bytes() > MAX_CONFIG_BYTES {
+            return Err(TypedTableIssue::TooLarge.into());
+        }
+        Ok(literal)
+    }
+
+    /// Configuration only. It is no proof that a column exists.
+    fn decode(id: &str, literal: &JsonLiteral) -> Checked<Self> {
+        use TypedTableIssue as E;
+
+        if literal.compact_wire_bytes() > MAX_CONFIG_BYTES {
+            return Err(E::TooLarge.into());
+        }
+        let sort = |value: &Value| {
+            let binding = closed(value, &["kind", "value"])?;
+            let keys = untagged(&binding["value"])?;
+            let keys = keys.as_array()?.iter().map(|key| {
+                let key = closed(key, &["column", "direction", "compare"])?;
+                Some(TypedSortKey {
+                    column: column_from_json(&key["column"])?,
+                    direction: SortDirection::parse(key["direction"].as_str()?).ok()?,
+                    compare: CellCompare::from_json(&key["compare"])?,
+                })
+            });
+            let keys = keys.collect::<Option<_>>()?;
+            (binding["kind"] == "literal").then_some(Self::Sort(keys))
+        };
+        let filter = |value: &Value| {
+            let root = closed(value, &["match", "rows", "rules"])?;
+            let rules = root["rules"].as_array()?.iter().map(TypedRule::from_json);
+            Some(Self::Filter(TypedCondition {
+                rule_match: match root["match"].as_str()? {
+                    "all" => RuleMatch::All,
+                    "any" => RuleMatch::Any,
+                    _ => return None,
+                },
+                rows: match root["rows"].as_str()? {
+                    "keep" => MatchingRows::Keep,
+                    "remove" => MatchingRows::Remove,
+                    _ => return None,
+                },
+                rules: rules.collect::<Option<_>>()?,
+            }))
+        };
+        let config = match id {
+            SORT_ID => sort(literal.as_value()),
+            FILTER_ID => filter(literal.as_value()),
+            _ => None,
+        }
+        .ok_or(E::Shape)?;
+        config.check()?;
+        Ok(config)
+    }
+
+    /// Check this configuration against the live columns of `source` and the
+    /// variables of the workflow, then make the step. The caller still has to
+    /// put it into the workflow as one edit.
+    pub(super) fn action(
+        &self,
+        document: &WorkflowDocument,
+        source: &Id,
+        destination: &Id,
+        proof: &AuthenticatedSchema<'_>,
+    ) -> Checked<Action> {
+        use TypedTableIssue as E;
+
+        self.check()?;
+        if !readable_table(document, source) {
+            return Err(E::Table.into());
+        }
+        let columns = self.columns();
+        verify_typed_columns(
+            document,
+            source,
+            proof,
+            columns.iter().map(|(column, _)| *column),
+            |index, kind| columns[index].1.reads(kind),
+        )
+        .map_err(E::Column)?;
+        if !writable_table(document, destination) || destination == source {
+            return Err(E::Destination.into());
+        }
+        for (id, ty) in self.variables() {
+            let mut declared = document.variables().iter().filter(|v| &v.id == id);
+            if declared.next().is_none_or(|variable| variable.ty != ty) {
+                return Err(E::Variable.into());
+            }
+        }
+        let named = proof.with_names(columns.into_iter().map(|(column, _)| column));
+        let literal = encode_with_names(&named, |columns| self.encode(columns))?;
+        let mut bindings = Bindings {
+            inputs: [("table".into(), Input::Variable(source.clone()))].into(),
+            outputs: [("table".into(), destination.clone())].into(),
+        };
+        let mut sort_columns = None;
+        match self {
+            Self::Sort(_) => sort_columns = Some(literal),
+            Self::Filter(_) => {
+                let condition = Input::Json(literal);
+                bindings.inputs.insert("condition".into(), condition);
+            }
+        }
+        Ok(Action::Catalog(Box::new(CatalogAction {
+            id: self.action_id(),
+            version: TYPED_TABLE_VERSION,
+            bindings,
+            sort_columns,
+        })))
+    }
+}
+
+/// Whether this exact profile stores its comparison.
+pub fn is_typed_table(id: &str, version: u32) -> bool {
+    version == TYPED_TABLE_VERSION && matches!(id, SORT_ID | FILTER_ID)
+}
+
+/// Read back what a saved step of version 2 is configured with. A fresh proof
+/// is still needed to change it.
+pub fn saved_typed_table(node: &CatalogAction) -> Option<TypedTableConfig> {
+    if !is_typed_table(node.id, node.version) {
+        return None;
+    }
+    let literal = match node.bindings.inputs.get("condition") {
+        Some(Input::Json(condition)) if node.id == FILTER_ID => condition,
+        None => node.sort_columns.as_ref()?,
+        _ => return None,
+    };
+    TypedTableConfig::decode(node.id, literal).ok()
+}
+
+impl CatalogAction {
+    /// Variables that a step reads inside its configuration, with the type it
+    /// needs. [`Bindings::inputs`] names all the others.
+    pub fn rule_variables(&self) -> Vec<(Id, Scalar)> {
+        let Some(config) = saved_typed_table(self) else {
+            return Vec::new();
+        };
+        let variables = config.variables().into_iter();
+        variables.map(|(id, ty)| (id.clone(), ty)).collect()
+    }
+
+    /// Point the rules of a copied step at the copied variables. Typed values
+    /// stay as saved, also when their text is the name of a variable.
+    pub(crate) fn rebind_rule_variables(
+        &mut self,
+        copies: &HashMap<&Id, &Id>,
+    ) -> Result<(), EditError> {
+        let copied = |(id, _): &(Id, Scalar)| copies.contains_key(id);
+        if !self.rule_variables().iter().any(copied) {
+            return Ok(());
+        }
+        let Some(Input::Json(condition)) = self.bindings.inputs.get_mut("condition") else {
+            return Err(EditError::InvalidBinding);
+        };
+        let mut value = condition.as_value().clone();
+        let rules = value["rules"].as_array_mut().into_iter().flatten();
+        let values = rules.filter_map(|rule| rule["values"].as_array_mut());
+        for given in values.flatten().filter(|given| given["kind"] == "variable") {
+            let copy = copies.iter().find(|(old, _)| given["id"] == old.as_str());
+            if let Some((_, copy)) = copy {
+                given["id"] = copy.as_str().into();
+            }
+        }
+        *condition = JsonLiteral::from_projected(value).map_err(|_| EditError::InvalidBinding)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

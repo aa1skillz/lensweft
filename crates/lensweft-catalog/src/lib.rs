@@ -187,6 +187,43 @@ static DATA_EXTRACT_JSON_V2: LazyLock<Entry> = LazyLock::new(|| {
     }
 });
 
+pub const DATA_SORT_ID: &str = "data.sort";
+pub const DATA_FILTER_ID: &str = "data.filter";
+/// V2 stores in each key and rule how it compares: Text, Number or Date.
+/// It has the fields of V1; only the content of the two settings differs.
+pub const TYPED_TABLE_VERSION: u32 = 2;
+
+fn typed_table(id: &str) -> Entry {
+    let original = lookup(id).expect("table step v1 catalog row");
+    let Kind::Action(action) = &original.kind else {
+        unreachable!("only Actions have a versioned profile");
+    };
+    assert_eq!(action.version, 1);
+    assert_eq!(action.effect, Effect::Pure);
+    assert!(action.capabilities.is_empty());
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: original.title.en,
+            vi: original.title.vi,
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: TYPED_TABLE_VERSION,
+            effect: Effect::Pure,
+            capabilities: action.capabilities,
+            fields: action.fields,
+        }),
+    }
+}
+
+static DATA_SORT_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_SORT_ID));
+static DATA_FILTER_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_FILTER_ID));
+
 pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
 /// Authoring profile only, not permission to prompt or execute.
 pub const SYSTEM_CONFIRM_AUTHORING_VERSION: u32 = 2;
@@ -570,6 +607,12 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == DATA_EXTRACT_JSON_ID && version == Some(DATA_EXTRACT_JSON_POINTER_VERSION) {
         return Ok(&DATA_EXTRACT_JSON_V2);
+    }
+    if id == DATA_SORT_ID && version == Some(TYPED_TABLE_VERSION) {
+        return Ok(&DATA_SORT_V2);
+    }
+    if id == DATA_FILTER_ID && version == Some(TYPED_TABLE_VERSION) {
+        return Ok(&DATA_FILTER_V2);
     }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);

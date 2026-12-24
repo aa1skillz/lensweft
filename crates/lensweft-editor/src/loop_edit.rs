@@ -185,6 +185,9 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
                     {
                         produced.remove(id);
                     }
+                    for (id, _) in action.rule_variables() {
+                        produced.remove(&id);
+                    }
                 }
                 Node::IfV2 {
                     condition: IfV2Condition::Variable(id),
@@ -229,6 +232,9 @@ fn rename_copy(
             let table_step = action.id() == workflow::sort_binding::SORT_ID
                 || workflow::tabular_successor_requires_active_route(action.id(), action.version());
             if let Action::Catalog(action) = action {
+                let typed = workflow::typed_table::saved_typed_table(action).is_some();
+                // Before the tables: their longer names can end the reading.
+                action.rebind_rule_variables(locals)?;
                 if table_step {
                     let literals = action.bindings.inputs.values_mut().filter_map(|input| {
                         if let Input::Json(literal) = input {
@@ -245,6 +251,10 @@ fn rename_copy(
                     if let Input::Variable(source) = input {
                         remap(source);
                     }
+                }
+                // The new names can take the settings over their size.
+                if typed && workflow::typed_table::saved_typed_table(action).is_none() {
+                    return Err(EditError::InvalidBinding);
                 }
                 if rebind_private {
                     action.bindings.outputs.values_mut().for_each(remap);

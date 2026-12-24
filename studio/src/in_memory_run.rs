@@ -945,6 +945,8 @@ impl Studio {
                             references.insert(id.clone());
                         }
                     }
+                    let rules = action.rule_variables().into_iter();
+                    references.extend(rules.map(|(id, _)| id));
                 }
                 Node::IfV2 {
                     condition: lensweft_editor::IfV2Condition::Variable(id),

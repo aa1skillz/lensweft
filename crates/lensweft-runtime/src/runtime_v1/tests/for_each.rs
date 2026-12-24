@@ -265,6 +265,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             revision: 7,
             generation: 12,
             events: &mut events,
+            cells: &mut Vec::new(),
             log: &mut RunLog::default(),
             business_reason: &mut None,
             sink: None,

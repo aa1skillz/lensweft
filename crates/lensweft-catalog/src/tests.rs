@@ -32,6 +32,7 @@ fn catalog_is_unique_sorted_and_versioned() {
                                 Some(DATA_EXTRACT_JSON_POINTER_VERSION)
                             )
                             | (SET_VARIABLE_ID, Some(SET_VARIABLE_SCALAR_VERSION))
+                            | (DATA_SORT_ID | DATA_FILTER_ID, Some(TYPED_TABLE_VERSION))
                             | (EXCEL_READ_CELL_ID, Some(EXCEL_READ_CELL_TYPED_VERSION))
                             | (EXCEL_WRITE_CELL_ID, Some(EXCEL_WRITE_CELL_TYPED_VERSION))
                             | (
@@ -560,4 +561,23 @@ fn extract_json_pointer_v2_has_distinct_directed_field_identity_without_replacin
         availability(DATA_EXTRACT_JSON_ID, Some(3)),
         Availability::UnknownVersion
     );
+}
+
+/// Version 2 differs from version 1 only in what its settings hold.
+#[test]
+fn typed_table_steps_have_the_fields_of_version_1() {
+    for id in [DATA_SORT_ID, DATA_FILTER_ID] {
+        let actions = [1, TYPED_TABLE_VERSION].map(|version| {
+            let entry = resolve(id, Some(version)).unwrap();
+            assert_eq!(entry.id, id);
+            let Kind::Action(action) = &entry.kind else {
+                panic!("an action")
+            };
+            assert_eq!(action.version, version);
+            assert_eq!(action.effect, Effect::Pure);
+            assert!(action.capabilities.is_empty());
+            action
+        });
+        assert!(std::ptr::eq(actions[0].fields, actions[1].fields));
+    }
 }
