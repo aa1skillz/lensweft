@@ -26,6 +26,11 @@ impl Deadline {
         self.0
     }
 
+    /// Moves the deadline by a planned pause, but never past `cap`.
+    pub fn extended(self, pause: Duration, cap: Instant) -> Self {
+        Self(self.0.checked_add(pause).unwrap_or(cap).min(cap))
+    }
+
     /// Adapters can clip each request to the remaining action budget.
     pub fn remaining(self) -> Duration {
         self.0.saturating_duration_since(Instant::now())

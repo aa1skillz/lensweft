@@ -62,7 +62,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
                     outputs: vec![(id("table"), Value::Table(table))],
                 };
                 if offer {
-                    panel.controls.offer_outputs(&finished.outputs, c);
+                    panel.controls.offer_values(&finished, c);
                 }
                 active.report = Some(Arc::new(finished));
                 c.notify();

@@ -174,6 +174,7 @@ fn stop_on_second_iteration_is_fenced_before_its_first_action() {
                 stop.stop()
             }
         }),
+        false,
     );
     assert_eq!(report.terminal, Terminal::Stopped);
     assert!(report.outputs.is_empty());
@@ -254,6 +255,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
         let mut budget = Budget {
             control: &control,
             deadline: deadline(),
+            waits_until: None,
             bytes: 0,
             data: 0,
         };

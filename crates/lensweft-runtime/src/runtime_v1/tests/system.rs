@@ -278,3 +278,163 @@ fn business_reason_ends_run_without_outputs_or_later_steps() {
     assert_eq!(reason.code, "MISSING_ATTACHMENT");
     assert_eq!(reason.message.as_deref(), Some("Review intake"));
 }
+
+fn named(node: &str, duration: u32) -> Node {
+    let duration = DurationLiteral::from_millis(WaitDurationMillis::new(duration).unwrap());
+    step(
+        node,
+        "system.wait",
+        2,
+        &[("duration", Input::Duration(duration))],
+    )
+}
+
+fn when(condition: IfV2Condition, then_body: Vec<Node>, else_body: Vec<Node>) -> Node {
+    Node::IfV2 {
+        id: id("if"),
+        condition,
+        then_body,
+        else_body,
+    }
+}
+
+/// Runs with a working time of 200 ms, as a host that allows waits.
+fn waiting(body: Vec<Node>, control: &WaitControl) -> RunReport {
+    let flag = Variable {
+        ty: Scalar::Boolean,
+        ..variable("flag", Scope::Input)
+    };
+    let uses_flag = body.iter().any(|node| {
+        matches!(node, Node::IfV2 { condition, .. }
+            if matches!(condition, IfV2Condition::Variable(_)))
+    });
+    let bytes = draft(body, vec![flag]).to_bytes().unwrap();
+    let inputs = if uses_flag {
+        HashMap::from([(id("flag"), Value::Boolean(true))])
+    } else {
+        HashMap::new()
+    };
+    run_with_waits(
+        Request {
+            deadline: Deadline::after(Duration::from_millis(200)).unwrap(),
+            ..request(&bytes, &id("labels"), control, &inputs)
+        },
+        Host::default(),
+        &|_| {},
+    )
+}
+
+#[test]
+fn time_inside_a_wait_is_not_working_time_when_the_host_allows_waits() {
+    let control = StopSignal::default().control();
+    let start = Instant::now();
+    let report = waiting(
+        vec![
+            named("one", 300),
+            named("two", 300),
+            log("after", literal("done")),
+        ],
+        &control,
+    );
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.log.entries.len(), 1);
+    assert!(start.elapsed() >= Duration::from_millis(600));
+
+    // The working time itself does not grow.
+    let mut budget = Budget {
+        control: &control,
+        deadline: Deadline::after(Duration::from_millis(40)).unwrap(),
+        waits_until: Instant::now().checked_add(MAX_RUN_TIME),
+        bytes: 0,
+        data: 0,
+    };
+    budget.start_wait(Duration::from_millis(20));
+    assert!(budget.deadline.remaining() <= Duration::from_millis(60));
+    budget.start_wait(MAX_RUN_TIME);
+    assert!(budget.deadline.expires_at() == budget.waits_until.unwrap());
+    thread::sleep(Duration::from_millis(1));
+    assert!(budget.deadline.remaining() < MAX_RUN_TIME);
+}
+
+#[test]
+fn waits_that_cannot_fit_a_day_are_refused_before_any_step() {
+    const HALF: u32 = 12 * 60 * 60 * 1000;
+    let control = StopSignal::default().control();
+    let yes = || IfV2Condition::Literal(true);
+    let flag = || IfV2Condition::Variable(id("flag"));
+    for (body, wait) in [
+        (vec![named("all", WaitDurationMillis::MAX)], "all"),
+        (vec![named("one", HALF), named("two", HALF)], "two"),
+        (
+            vec![
+                named("one", HALF),
+                when(yes(), vec![named("two", HALF)], vec![]),
+            ],
+            "two",
+        ),
+        (
+            vec![
+                named("one", HALF),
+                when(flag(), vec![named("two", HALF)], vec![named("other", HALF)]),
+            ],
+            "two",
+        ),
+    ] {
+        let mut body = body;
+        body.insert(0, log("first", literal("never")));
+        let report = waiting(body, &control);
+        assert_eq!(report.terminal, Terminal::Rejected(Failure::WaitsTooLong));
+        assert_eq!(report.rejected_node, Some(id(wait)));
+        assert!(report.events.is_empty() && report.log.entries.is_empty());
+    }
+    // A wait that some or all runs pass by does not count.
+    for body in [
+        vec![when(
+            IfV2Condition::Literal(false),
+            vec![named("all", WaitDurationMillis::MAX)],
+            vec![],
+        )],
+        vec![when(
+            flag(),
+            vec![],
+            vec![named("all", WaitDurationMillis::MAX)],
+        )],
+    ] {
+        assert_eq!(waiting(body, &control).terminal, Terminal::Succeeded);
+    }
+}
+
+#[test]
+fn stop_ends_a_wait_that_outlasts_the_working_time() {
+    let stop = StopSignal::default();
+    let control = stop.control();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            waiting(
+                vec![named("hour", 3_600_000), log("after", literal("never"))],
+                &control,
+            )
+        });
+        thread::sleep(Duration::from_millis(400));
+        assert!(!worker.is_finished(), "the wait outlasts the working time");
+        let asked = Instant::now();
+        stop.stop();
+        let report = worker.join().unwrap();
+        assert!(asked.elapsed() < Duration::from_millis(500));
+        assert_eq!(report.terminal, Terminal::Stopped);
+        assert!(report.log.entries.is_empty());
+    });
+}
+
+#[test]
+fn a_full_log_keeps_nothing_after_the_first_omitted_entry() {
+    let mut log = RunLog::default();
+    let node = id("log");
+    let long = "x".repeat(MAX_LOG_ENTRY_BYTES);
+    while log.omitted == 0 {
+        log.record(&node, None, &long);
+    }
+    let kept = log.entries.len();
+    log.record(&node, None, "");
+    assert_eq!((log.entries.len(), log.omitted), (kept, 2));
+}

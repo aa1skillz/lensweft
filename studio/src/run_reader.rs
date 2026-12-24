@@ -4,7 +4,6 @@
 use super::*;
 use crate::studio::ActivateChoice;
 use gpui::{Bounds, Modifiers, canvas};
-use lensweft_editor::Id;
 use std::{cell::Cell, ops::Range};
 
 #[path = "run_table.rs"]
@@ -17,10 +16,17 @@ const PAGE_CHARACTERS: usize = 1_200;
 const PAGE_LINES: usize = 40;
 const TRACE_PAGE: usize = 50;
 
+/// What the reader can open: one published output or one entry of the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::studio) enum Subject {
+    Output(usize),
+    Log(usize),
+}
+
 /// Every step names the page it was painted on, so a late event does nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::studio) enum PageStep {
-    Open(usize),
+    Open(Subject),
     Close,
     Read { from: usize, to: usize },
     Trace { from: usize, to: usize },
@@ -81,7 +87,7 @@ impl Shown {
 }
 
 struct Open {
-    output: usize,
+    subject: Subject,
     shown: Shown,
     page: usize,
 }
@@ -89,6 +95,8 @@ struct Open {
 pub(in crate::studio) struct Reader {
     /// By output index. None: the row already shows the complete value.
     offers: Vec<Option<Placed>>,
+    /// The same, by log entry index.
+    log_offers: Vec<Option<Placed>>,
     open: Option<Open>,
     scroll: ScrollHandle,
     close: FocusHandle,
@@ -103,6 +111,7 @@ impl Reader {
     pub(super) fn new(cx: &App) -> Self {
         Self {
             offers: Vec::new(),
+            log_offers: Vec::new(),
             open: None,
             scroll: ScrollHandle::new(),
             close: cx.focus_handle().tab_stop(true),
@@ -139,10 +148,17 @@ pub(super) fn structured(value: &Value) -> Option<String> {
     Some(text)
 }
 
+fn long(text: &str) -> bool {
+    text.chars().nth(TEXT_CHARACTER_LIMIT).is_some()
+}
+
+fn text_needs_reader(text: &str) -> bool {
+    long(text) || text.contains(['\n', '\r'])
+}
+
 fn needs_reader(value: &Value) -> bool {
-    let long = |text: &str| text.chars().nth(TEXT_CHARACTER_LIMIT).is_some();
     match value {
-        Value::Text(text) => long(text) || text.contains(['\n', '\r']),
+        Value::Text(text) => text_needs_reader(text),
         Value::Table(_) => true,
         value => {
             structured(value).is_some_and(|text| long(&text) || text.lines().count() > INLINE_LINES)
@@ -203,11 +219,18 @@ fn paginate(text: &str) -> Vec<Range<usize>> {
 }
 
 impl Controls {
-    /// Call once, for the outputs of the accepted report of this visit.
-    pub(in crate::studio) fn offer_outputs(&mut self, outputs: &[(Id, Value)], cx: &App) {
-        self.reader.offers = outputs
+    /// Call once, for the accepted report of this visit.
+    pub(in crate::studio) fn offer_values(&mut self, report: &RunReport, cx: &App) {
+        self.reader.offers = report
+            .outputs
             .iter()
             .map(|(_, value)| needs_reader(value).then(|| Placed::new(cx)))
+            .collect();
+        self.reader.log_offers = report
+            .log
+            .entries
+            .iter()
+            .map(|entry| text_needs_reader(&entry.text).then(|| Placed::new(cx)))
             .collect();
     }
 
@@ -217,12 +240,12 @@ impl Controls {
 
     pub(in crate::studio) fn export_page(&self) -> Option<super::super::result_export::Page> {
         let open = self.reader.open.as_ref()?;
-        let Shown::Table(pages) = &open.shown else {
+        let (Subject::Output(output), Shown::Table(pages)) = (open.subject, &open.shown) else {
             return None;
         };
         let page = pages.get(open.page)?;
         Some(super::super::result_export::Page {
-            output: open.output,
+            output,
             rows: page.rows.clone(),
             columns: page.columns.clone(),
         })
@@ -249,8 +272,8 @@ impl Controls {
         let keep =
             |more: bool, reading: &FocusHandle| Some(if more { painted } else { reading }.clone());
         match step {
-            PageStep::Open(output) if self.reader.open.is_none() => {
-                let offer = self.reader.offers.get(output)?.as_ref()?;
+            PageStep::Open(subject) if self.reader.open.is_none() => {
+                let offer = self.offer(subject)?;
                 if &offer.focus != painted {
                     return None;
                 }
@@ -258,15 +281,25 @@ impl Controls {
                     pages: paginate(&text),
                     text,
                 };
-                let shown = match &report.outputs.get(output)?.1 {
-                    Value::Text(value) => text(readable(value, false)),
-                    Value::Table(table) => {
-                        Shown::Table(table::pages(table.rows().len(), table.columns().len()))
+                let shown = match subject {
+                    Subject::Log(entry) => {
+                        let entry = report.log.entries.get(entry)?;
+                        let mut value = readable(&entry.text, false);
+                        if entry.truncated {
+                            value.push('…');
+                        }
+                        text(value)
                     }
-                    value => text(readable(&structured(value)?, true)),
+                    Subject::Output(output) => match &report.outputs.get(output)?.1 {
+                        Value::Text(value) => text(readable(value, false)),
+                        Value::Table(table) => {
+                            Shown::Table(table::pages(table.rows().len(), table.columns().len()))
+                        }
+                        value => text(readable(&structured(value)?, true)),
+                    },
                 };
                 self.reader.open = Some(Open {
-                    output,
+                    subject,
                     shown,
                     page: 0,
                 });
@@ -278,7 +311,7 @@ impl Controls {
                 let open = self.reader.open.take()?;
                 // The tab kept its own reading position.
                 self.scroll = self.tab_scrolls[self.section.index()].clone();
-                Some(self.reader.offers[open.output].as_ref()?.focus.clone())
+                Some(self.offer(open.subject)?.focus.clone())
             }
             PageStep::Read { from, to } => {
                 let open = self.reader.open.as_mut()?;
@@ -332,20 +365,25 @@ impl Controls {
         if self.reading_output() {
             return Vec::new();
         }
+        let reader = &self.reader;
+        let outputs = reader.offers.iter().flatten();
+        let log = reader.log_offers.iter().flatten();
         match self.section {
-            NativeTab::Summary | NativeTab::Values => {
-                self.reader.offers.iter().flatten().cloned().collect()
-            }
-            NativeTab::Debugger => vec![
-                self.reader.trace_previous.clone(),
-                self.reader.trace_next.clone(),
-            ],
+            NativeTab::Summary => outputs.chain(log).cloned().collect(),
+            NativeTab::Values => outputs.cloned().collect(),
+            NativeTab::Debugger => log
+                .chain([&reader.trace_previous, &reader.trace_next])
+                .cloned()
+                .collect(),
             NativeTab::History => Vec::new(),
         }
     }
 
-    pub(super) fn offer(&self, output: usize) -> Option<&Placed> {
-        self.reader.offers.get(output)?.as_ref()
+    pub(super) fn offer(&self, subject: Subject) -> Option<&Placed> {
+        match subject {
+            Subject::Output(output) => self.reader.offers.get(output)?.as_ref(),
+            Subject::Log(entry) => self.reader.log_offers.get(entry)?.as_ref(),
+        }
     }
 
     /// The step that Left or Right takes while the reading area has focus.
@@ -427,7 +465,7 @@ fn placed_button(
 
 /// The row under a shortened value: how much is shown, and the way to the rest.
 pub(super) fn offer_row(
-    output: usize,
+    subject: Subject,
     name: &str,
     place: &Placed,
     on_page: &OnPage,
@@ -456,11 +494,14 @@ pub(super) fn offer_row(
                 "run-results-read-output",
                 title,
                 place,
-                Some(PageStep::Open(output)),
+                Some(PageStep::Open(subject)),
                 on_page,
                 theme,
             )
-            .debug_selector(move || format!("run-results-read-{output}"))
+            .debug_selector(move || match subject {
+                Subject::Output(output) => format!("run-results-read-{output}"),
+                Subject::Log(entry) => format!("run-log-read-{}", entry + 1),
+            })
             .aria_label(format!("{title} · {name}")),
         )
 }
@@ -545,14 +586,31 @@ pub(super) fn view(
     theme: Theme,
 ) -> Option<(Stateful<Div>, Stateful<Div>)> {
     let open = controls.reader.open.as_ref()?;
-    if !native.outputs_visible || native.stop != StopProgress::Unrequested {
-        return None;
-    }
-    let (id, value) = native.report.outputs.get(open.output)?;
-    let title = format!("{} · {}", native.output_name(id), output_type(value));
+    let (title, value) = match open.subject {
+        Subject::Output(output) => {
+            if !native.outputs_visible || native.stop != StopProgress::Unrequested {
+                return None;
+            }
+            let (id, value) = native.report.outputs.get(output)?;
+            let title = format!("{} · {}", native.output_name(id), output_type(value));
+            (title, Some(value))
+        }
+        Subject::Log(entry) => {
+            let entry = native.report.log.entries.get(entry)?;
+            if !native.log_visible {
+                return None;
+            }
+            let title = format!(
+                "{} · {}",
+                label(locale, "Run log", "Nhật ký lượt chạy"),
+                native.step_title(&entry.node)
+            );
+            (title, None)
+        }
+    };
     let [previous, next] = controls.arrow_steps(native.report);
     let (place, body) = match (&open.shown, value) {
-        (Shown::Table(pages), Value::Table(table)) => {
+        (Shown::Table(pages), Some(Value::Table(table))) => {
             let page = pages.get(open.page)?;
             (
                 table::place(table, page, locale),
