@@ -5,7 +5,7 @@
 //! No name, alias, ordinal, table value, or saved reference grants authority.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::{Action, Id, Node, Scalar, Scope, WorkflowDocument};
@@ -171,6 +171,54 @@ impl ColumnRef {
             ..self.clone()
         }
     }
+}
+
+/// Point the column references inside a copied step's literal at the copied
+/// tables. References to any other table, and every other value, stay as saved.
+pub(crate) fn rebind_tables(
+    literal: &mut super::JsonLiteral,
+    tables: &HashMap<&Id, &Id>,
+) -> Result<(), crate::EditError> {
+    use serde_json::Value;
+
+    fn visit(value: &mut Value, tables: &HashMap<&Id, &Id>) {
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| visit(item, tables)),
+            Value::Object(fields) => {
+                let is_column = fields.len() == 5
+                    && [
+                        "table_id",
+                        "provider_id",
+                        "schema_id",
+                        "schema_revision",
+                        "column_id",
+                    ]
+                    .iter()
+                    .all(|key| fields.contains_key(*key));
+                if !is_column {
+                    fields.values_mut().for_each(|field| visit(field, tables));
+                    return;
+                }
+                // Predicates keep the bare identifier, key lists a tagged Text.
+                let table = match &mut fields["table_id"] {
+                    Value::Object(tagged) => tagged.get_mut("value"),
+                    bare => Some(bare),
+                };
+                if let Some(Value::String(table)) = table {
+                    if let Some((_, copy)) = tables.iter().find(|(old, _)| old.as_str() == table) {
+                        *table = copy.as_str().to_owned();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut value = literal.as_value().clone();
+    visit(&mut value, tables);
+    *literal =
+        super::JsonLiteral::from_projected(value).map_err(|_| crate::EditError::InvalidBinding)?;
+    Ok(())
 }
 
 fn valid_token(token: &str) -> bool {

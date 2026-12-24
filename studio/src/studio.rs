@@ -250,6 +250,7 @@ actions!(
         Submit,
         Dismiss,
         Undo,
+        RedoIfEdit,
         Open,
         Save,
         SaveAs,
@@ -350,6 +351,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-enter", Submit, Some("SharedFieldEdit")),
         KeyBinding::new("enter", Submit, Some("ActionConfiguration > PickerInput")),
         KeyBinding::new("ctrl-z", Undo, workspace),
+        KeyBinding::new("ctrl-shift-z", RedoIfEdit, step_edits),
         KeyBinding::new("ctrl-o", Open, workspace),
         KeyBinding::new("ctrl-s", Save, workspace),
         KeyBinding::new("ctrl-shift-s", SaveAs, workspace),
@@ -5393,6 +5395,9 @@ impl Render for Studio {
             .on_action(cx.listener(|this, _: &ZoomOut, w, c| this.change_zoom(Some(-0.1), w, c)))
             .on_action(cx.listener(|this, _: &Flowchart, w, c| this.execute(Cmd::Flowchart, w, c)))
             .on_action(cx.listener(|this, _: &Undo, w, c| this.execute(Cmd::Undo, w, c)))
+            .on_action(
+                cx.listener(|this, _: &RedoIfEdit, w, c| this.execute(Cmd::RedoIfEdit, w, c)),
+            )
             .on_action(cx.listener(|this, _: &Vertical, w, c| this.execute(Cmd::Vertical, w, c)))
             .on_action(
                 cx.listener(|this, _: &Horizontal, w, c| this.execute(Cmd::Horizontal, w, c)),

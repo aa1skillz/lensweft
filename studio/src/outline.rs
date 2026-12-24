@@ -459,6 +459,23 @@ impl Studio {
         cx.notify();
     }
 
+    fn open_outline_step_menu(
+        &mut self,
+        target: &TargetNode,
+        anchor: Point<Pixels>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .outline_branch_owner(target, w, cx)
+            .is_some_and(|draft| draft.action_target_for(&target.node).is_some())
+        {
+            return;
+        }
+        self.visit_outline(target, false, w, cx);
+        self.open_node_menu(Some((&target.node, anchor)), w, cx);
+    }
+
     fn insert_after_outline_cursor(
         &mut self,
         target: &TargetNode,
@@ -1003,6 +1020,33 @@ impl Studio {
         }
         let key = e.keystroke.key.as_str();
         let modifiers = e.keystroke.modifiers;
+        if key == "f10"
+            && modifiers.shift
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform
+        {
+            if !e.is_held
+                && let Some(draft) = self.document.editable()
+                && let Some(node) = self.live_outline_cursor().or(draft.selected.as_ref())
+            {
+                let target = TargetNode {
+                    session: self.outline_nav.scope.clone(),
+                    workflow: draft.document().id().clone(),
+                    revision: draft.document().revision(),
+                    node: node.clone(),
+                };
+                self.open_outline_step_menu(
+                    &target,
+                    self.outline_nav.scroll.bounds().center(),
+                    w,
+                    cx,
+                );
+            }
+            w.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if key == "home" && modifiers == Modifiers::control() {
             if let Some(target) = self
                 .document
@@ -1308,6 +1352,7 @@ impl Studio {
                 let pos = position;
                 position += 1;
                 let disclosure = target.clone();
+                let menu_target = target.clone();
                 let folded = self.outline_nav.folded.contains(node.id());
                 let row = button(theme, item_id.clone())
                     .tab_stop(false)
@@ -1347,6 +1392,15 @@ impl Studio {
                             )
                         },
                     )
+                    .when(Draft::supports_step_edits(node), |row| {
+                        row.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |s, e: &gpui::MouseDownEvent, w, c| {
+                                c.stop_propagation();
+                                s.open_outline_step_menu(&menu_target, e.position, w, c);
+                            }),
+                        )
+                    })
                     .on_click(cx.listener(move |s, _, w, c| s.visit_outline(&target, false, w, c)));
                 if !is_container(node) {
                     return row.into_any_element();
@@ -1430,7 +1484,7 @@ impl Studio {
                 "Lên và Xuống để di chuyển; Trái thu gọn và Phải mở rộng các nhánh. Page Up và Page Down để duyệt từng trang. Ctrl+Up và Ctrl+Down di chuyển trong cùng nhánh. Alt+Lên tìm khối Nếu hoặc vòng lặp chứa bước. Alt+Xuống đối chiếu nhánh còn lại hoặc mở Thêm hành động đầu tiên nếu nhánh đó trống. Từ khối Nếu, Ctrl+Right duyệt nhánh Thì; Ctrl+Shift+Right duyệt nhánh Nếu không. Từ vòng lặp, Ctrl+Right duyệt thân vòng lặp. Với nhánh trống, phím tắt mở Thêm hành động đầu tiên. Ctrl+Home tìm bước đã chọn. Enter hiện bước; A chèn sau bước.",
             )))
             .key_context("WorkflowOutline")
-            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown Alt+ArrowUp Alt+ArrowDown Control+ArrowRight Control+Shift+ArrowRight ArrowLeft ArrowRight PageUp PageDown")
+            .aria_keyshortcuts("Control+Home Control+ArrowUp Control+ArrowDown Alt+ArrowUp Alt+ArrowDown Control+ArrowRight Control+Shift+ArrowRight ArrowLeft ArrowRight PageUp PageDown Shift+F10")
             .track_focus(&self.outline_nav.focus)
             .focus_visible(move |style| theme.focus_ring(style))
             .flex_1()

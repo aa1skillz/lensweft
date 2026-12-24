@@ -261,6 +261,9 @@ pub struct WorkflowDraft {
     editor: EditorSession,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
+    applied_edits: Vec<(crate::HistoryStateId, Command)>,
+    redo_edits: Vec<Command>,
+    redo_base: Option<crate::HistoryStateId>,
     native_sort_define: column_identity::authoring_provider::NativeSortDefineState,
 }
 
@@ -279,6 +282,9 @@ impl WorkflowDraft {
             editor,
             metadata: Box::new(metadata),
             source: None,
+            applied_edits: Vec::new(),
+            redo_edits: Vec::new(),
+            redo_base: None,
             native_sort_define: Default::default(),
         }
     }
@@ -301,6 +307,53 @@ impl WorkflowDraft {
     }
 
     pub fn dispatch_with_diagnostic(&mut self, command: Command) -> Result<(), DraftEditError> {
+        self.dispatch_edit(command, false)
+    }
+
+    /// Preserve the unavailable binding's exact variable and consumer IDs.
+    pub fn dispatch_step_edit(&mut self, command: Command) -> Result<(), DraftEditError> {
+        self.dispatch_edit(command, true)
+    }
+
+    fn dispatch_edit(
+        &mut self,
+        command: Command,
+        binding_detail: bool,
+    ) -> Result<(), DraftEditError> {
+        let before = self.editor.history_state();
+        // Every dispatched edit can be redone, so undoing a plain step or a
+        // loop never discards the redo of an If undone before it.
+        let replay = (command != Command::Undo).then(|| command.clone());
+        let mut copied_metadata = match &command {
+            Command::DuplicateIfV2 { nodes, locals, .. } => {
+                let fresh: std::collections::HashSet<_> = nodes
+                    .iter()
+                    .map(|(_, id)| id)
+                    .chain(locals.iter().map(|(_, var)| &var.id))
+                    .collect();
+                let retired = self.editor.undo.iter().any(|(_, entry)| match entry {
+                    crate::UndoEntry::Deletion { node, locals, .. } => {
+                        crate::all_nodes(std::slice::from_ref(node))
+                            .any(|node| fresh.contains(node.id()))
+                            || locals.iter().any(|(_, var)| fresh.contains(&var.id))
+                    }
+                    _ => false,
+                });
+                let group_collision = self
+                    .layout()
+                    .get("groups")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|group| group.get("id").and_then(Value::as_str))
+                    .any(|group| fresh.iter().any(|id| id.as_str() == group));
+                if retired || group_collision {
+                    return Err(DraftEditError::Edit(EditError::InvalidBinding));
+                }
+                Some(self.metadata.with_copied_nodes(nodes))
+            }
+            _ => None,
+        };
         let previous = self.editor.orientation();
         let mut projected_metadata = None;
         let deleted = match &command {
@@ -329,7 +382,10 @@ impl WorkflowDraft {
             _ => None,
         };
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
-        let metadata = projected_metadata.as_ref().unwrap_or(&self.metadata);
+        let metadata = projected_metadata
+            .as_ref()
+            .or(copied_metadata.as_ref())
+            .unwrap_or(&self.metadata);
         // Preserve the existing depth-only authoring contract for these ordinary
         // Inserts; still count the full wire when size and depth both overflow.
         let capacity_only = matches!(
@@ -341,7 +397,7 @@ impl WorkflowDraft {
         );
         let mut wire_too_large = false;
         self.editor
-            .dispatch_with_authoring_wire(command, true, |candidate| {
+            .dispatch_with_authoring_wire(command, true, binding_detail, |candidate| {
                 let checked = if capacity_only {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
@@ -365,9 +421,62 @@ impl WorkflowDraft {
         } else if let Some(state) = undo {
             self.metadata.restore_node(state);
         }
+        let after = self.editor.history_state();
+        if let Some(projected) = copied_metadata.take() {
+            self.metadata.adopt_node_fields(projected);
+        }
+        if let Some(state) = undo {
+            if self
+                .applied_edits
+                .last()
+                .is_some_and(|(edited, _)| *edited == state)
+            {
+                let (_, command) = self.applied_edits.pop().expect("matched edit");
+                if let Command::DuplicateIfV2 { nodes, .. } = &command {
+                    self.metadata.forget_copied_node_fields(nodes);
+                }
+                if self.redo_base != Some(before) {
+                    self.redo_edits.clear();
+                }
+                self.redo_edits.push(command);
+                self.redo_base = Some(after);
+            } else {
+                self.redo_edits.clear();
+                self.redo_base = None;
+            }
+        } else if after != before {
+            self.redo_edits.clear();
+            self.redo_base = None;
+            if let Some(command) = replay {
+                self.applied_edits.push((after, command));
+            }
+        }
         if self.editor.orientation() != previous {
             self.metadata.set_orientation(self.editor.orientation());
         }
+        Ok(())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.redo_base == Some(self.editor.history_state()) && !self.redo_edits.is_empty()
+    }
+
+    /// Replay the most recently undone edit against the current revision.
+    pub fn redo(&mut self) -> Result<(), DraftEditError> {
+        if !self.can_redo() {
+            return Err(DraftEditError::Edit(EditError::InvalidScope));
+        }
+        let mut command = self.redo_edits.last().expect("available redo").clone();
+        let current = self.editor.document().revision();
+        command.retarget(current);
+        let mut pending = std::mem::take(&mut self.redo_edits);
+        if let Err(error) = self.dispatch_step_edit(command) {
+            self.redo_edits = pending;
+            return Err(error);
+        }
+        pending.pop();
+        self.redo_base = Some(self.editor.history_state());
+        self.redo_edits = pending;
         Ok(())
     }
 
@@ -571,6 +680,9 @@ fn decode_owned(
                     editor,
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
+                    applied_edits: Vec::new(),
+                    redo_edits: Vec::new(),
+                    redo_base: None,
                     native_sort_define: Default::default(),
                 }));
             }

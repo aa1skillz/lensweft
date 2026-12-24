@@ -94,7 +94,7 @@ impl Row {
             let item = loop_item(draft, &variable.id);
             if earlier.contains(&&variable.id) && (item || variable.scope == Scope::Output) {
                 let origin = if item {
-                    locale.label(Msg::Source("Loop item", "Mục của vòng lặp"))
+                    locale.label(LOOP_ITEM)
                 } else {
                     locale.label(RESULT)
                 };
@@ -173,6 +173,43 @@ pub(super) fn position(draft: &Draft, id: &Id) -> Option<usize> {
     visit(draft.document().body(), id, &mut 0)
 }
 
+/// Text items proven available at this exact saved field, in declaration order.
+pub(super) fn saved_loop_items<'a>(
+    draft: &'a Draft,
+    entry: &Entry,
+    field: &Field,
+) -> impl Iterator<Item = &'a Variable> {
+    let document = draft.document();
+    let eligible = draft
+        .selected
+        .as_ref()
+        .filter(|_| source(entry, field))
+        .and_then(|node| {
+            draft
+                .editor()
+                .prior_produced_text_sources(
+                    PriorTextTarget::Saved {
+                        workflow: document.id(),
+                        revision: document.revision(),
+                        node,
+                    },
+                    entry.id,
+                    entry.version,
+                    field,
+                    None,
+                )
+                .ok()
+        });
+    document.variables().iter().filter(move |variable| {
+        eligible
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&&variable.id))
+            && loop_item(draft, &variable.id)
+    })
+}
+
+pub(super) const LOOP_ITEM: Msg = Msg::Source("Loop item", "Mục của vòng lặp");
+
 pub(super) fn saved_source(
     draft: &Draft,
     entry: &Entry,
@@ -203,7 +240,9 @@ pub(super) fn saved_source(
     let mut writers = document.body().iter().take_while(|n| n.id()!=node).filter(|n| {
         matches!(n, Node::If { .. }) || matches!(n, Node::Action { action: Action::Catalog(a), .. } if a.bindings().outputs.values().any(|id| id == &variable.id))
     });
-    let origin = if let Some(writer @ Node::Action { .. }) = writers.next()
+    let origin = if loop_item(draft, &variable.id) {
+        locale.label(LOOP_ITEM).to_owned()
+    } else if let Some(writer @ Node::Action { .. }) = writers.next()
         && writers.next().is_none()
         && let Some(row) = position(draft, writer.id())
     {

@@ -29,7 +29,7 @@ pub(super) struct Metadata {
     deleted: Vec<DeletedMetadata>,
 }
 
-// Only deletion changes node metadata. Match the editor's Undo by identity
+// Match deletion to the editor's Undo by identity
 // so intervening binding edits, ID reuse and divergent histories stay safe.
 struct DeletedMetadata {
     state: HistoryStateId,
@@ -70,6 +70,28 @@ impl Metadata {
         };
         projected.take_nodes(ids);
         projected
+    }
+
+    /// Carry authored labels and explicit disabled flags to fresh occurrences.
+    /// New occurrences get automatic placement and their own group membership.
+    pub(super) fn with_copied_nodes(&self, pairs: &[(Id, Id)]) -> Self {
+        let mut projected = self.without_nodes(&[]);
+        for (old, fresh) in pairs {
+            if let Some(fields) = self.nodes.get(old) {
+                projected.nodes.insert(fresh.clone(), fields.clone());
+            }
+        }
+        projected
+    }
+
+    pub(super) fn adopt_node_fields(&mut self, projected: Self) {
+        self.nodes = projected.nodes;
+    }
+
+    pub(super) fn forget_copied_node_fields(&mut self, pairs: &[(Id, Id)]) {
+        for (_, fresh) in pairs {
+            self.nodes.remove(fresh);
+        }
     }
 
     pub(super) fn remove_nodes(&mut self, state: HistoryStateId, ids: &[Id]) {

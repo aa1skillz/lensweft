@@ -343,6 +343,13 @@ pub enum Command {
         nodes: Vec<(Id, Id)>,
         items: Vec<(Id, Variable)>,
     },
+    /// Copy a typed If and its descendants immediately after the source.
+    DuplicateIfV2 {
+        slot: InsertionSlot,
+        node_id: Id,
+        nodes: Vec<(Id, Id)>,
+        locals: Vec<(Id, Variable)>,
+    },
     /// Repeat a saved loop over another list proven at its position.
     SetForEachItems {
         workflow: Id,
@@ -374,6 +381,35 @@ pub enum Command {
     SetOrientation(Orientation),
 }
 
+impl Command {
+    /// Address an already accepted edit to the current revision for Redo.
+    fn retarget(&mut self, current: u64) {
+        match self {
+            Self::InsertAction { slot, .. }
+            | Self::InsertIf { slot, .. }
+            | Self::InsertForEach { slot, .. }
+            | Self::InsertIfV2 { slot, .. }
+            | Self::InsertActionWithLocal { slot, .. }
+            | Self::MoveForEach { slot, .. }
+            | Self::DuplicateForEach { slot, .. }
+            | Self::DuplicateIfV2 { slot, .. }
+            | Self::MoveAction { slot, .. }
+            | Self::MoveIfV2 { slot, .. } => slot.revision = current,
+            Self::AddVariable { revision, .. }
+            | Self::DeclareWorkflowInput { revision, .. }
+            | Self::SetBinding { revision, .. }
+            | Self::EditFields { revision, .. }
+            | Self::SetBindingWithLocal { revision, .. }
+            | Self::DeleteAction { revision, .. }
+            | Self::DeleteIfV2 { revision, .. }
+            | Self::DeleteForEach { revision, .. }
+            | Self::SetForEachItems { revision, .. }
+            | Self::RenameForEachItem { revision, .. } => *revision = current,
+            Self::Undo | Self::SetOrientation(_) => {}
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EditError {
     InvalidId,
@@ -386,6 +422,10 @@ pub enum EditError {
     },
     InvalidScope,
     InvalidBinding,
+    UnavailableBinding {
+        node: Id,
+        variable: Id,
+    },
     /// A new Text literal is longer than one run value may be, in UTF-8 bytes.
     TextLimit {
         max_bytes: usize,
@@ -395,6 +435,15 @@ pub enum EditError {
     NothingToUndo,
     RevisionExhausted,
     HistoryExhausted,
+}
+
+impl EditError {
+    fn without_binding_detail(self) -> Self {
+        match self {
+            Self::UnavailableBinding { .. } => Self::InvalidScope,
+            error => error,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -482,8 +531,8 @@ impl WorkflowDocument {
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(&document)?;
-        prior_text::validate(&document)?;
-        if_v2::validate(&document)?;
+        prior_text::validate(&document).map_err(EditError::without_binding_detail)?;
+        if_v2::validate(&document).map_err(EditError::without_binding_detail)?;
         Ok(document)
     }
 
@@ -633,18 +682,23 @@ impl EditorSession {
     }
 
     pub fn dispatch(&mut self, command: Command) -> Result<(), EditError> {
-        self.dispatch_with_authoring_wire(command, false, workflow::validate_extract_wire)
+        self.dispatch_with_authoring_wire(command, false, false, workflow::validate_extract_wire)
     }
 
     pub(crate) fn dispatch_with_authoring_wire(
         &mut self,
         command: Command,
         persisted_draft: bool,
+        binding_detail: bool,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
     ) -> Result<(), EditError> {
         // Multi-step authoring requires the full persisted workflow encoder,
         // not EditorSession's narrower extract-wire entry point.
-        if matches!(&command, Command::EditFields { .. }) && !persisted_draft {
+        if matches!(
+            &command,
+            Command::EditFields { .. } | Command::DuplicateIfV2 { .. }
+        ) && !persisted_draft
+        {
             return Err(EditError::InvalidBinding);
         }
         // Keep the existing JSON wire guards and check these saved v1 edits
@@ -727,7 +781,7 @@ impl EditorSession {
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
-            Command::EditFields { .. } => true,
+            Command::EditFields { .. } | Command::DuplicateIfV2 { .. } => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
             Command::SetBindingWithLocal { .. } => true,
@@ -950,7 +1004,7 @@ impl EditorSession {
             return self.dispatch_command(command);
         }
 
-        self.preflight_authoring_edit(
+        let result = self.preflight_authoring_edit_inner(
             |candidate| candidate.dispatch_command(command),
             |candidate| {
                 if guarded_excel {
@@ -962,10 +1016,24 @@ impl EditorSession {
                 }
                 validate_wire(candidate)
             },
-        )
+        );
+        if binding_detail {
+            result
+        } else {
+            result.map_err(EditError::without_binding_detail)
+        }
     }
 
     fn preflight_authoring_edit(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
+        validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
+    ) -> Result<(), EditError> {
+        self.preflight_authoring_edit_inner(edit, validate_wire)
+            .map_err(EditError::without_binding_detail)
+    }
+
+    fn preflight_authoring_edit_inner(
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<(), EditError>,
         validate_wire: impl FnOnce(&Self) -> Result<(), EditError>,
@@ -1191,7 +1259,13 @@ impl EditorSession {
                 node_id,
                 nodes,
                 items,
-            } => self.duplicate_for_each(slot, &node_id, nodes, items),
+            } => self.duplicate_container(slot, &node_id, nodes, items, for_each_index),
+            Command::DuplicateIfV2 {
+                slot,
+                node_id,
+                nodes,
+                locals,
+            } => self.duplicate_container(slot, &node_id, nodes, locals, if_v2_index),
             Command::SetForEachItems {
                 workflow,
                 revision,

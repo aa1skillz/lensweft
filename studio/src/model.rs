@@ -2201,8 +2201,7 @@ impl Draft {
     pub fn action_target_for(&self, node_id: &Id) -> Option<ActionTarget> {
         let (sequence, i) = self.root().locate(node_id)?;
         let nodes = sequence.nodes;
-        // A loop moves, copies and deletes as one step with its whole body.
-        if !matches!(nodes[i], Node::Action { .. } | Node::ForEach { .. }) {
+        if !Self::supports_step_edits(&nodes[i]) {
             return None;
         }
         let previous = i.checked_sub(1);
@@ -2220,11 +2219,58 @@ impl Draft {
         })
     }
 
-    fn check_action(&self, target: &ActionTarget) -> Result<(), &'static str> {
+    fn check_action(&self, target: &ActionTarget) -> Result<(), DraftEditError> {
         if self.action_target().as_ref() != Some(target) {
-            return Err("Selection or workflow changed.");
+            return Err(DraftEditError::Edit(EditError::InvalidAnchors));
         }
         Ok(())
+    }
+
+    pub(super) fn step_edit_message(&self, error: DraftEditError, locale: Locale) -> String {
+        let (node, variable) = match error {
+            DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
+                (node, variable)
+            }
+            DraftEditError::WireTooLarge => {
+                return locale
+                    .label(Msg::Source(
+                        "The edit exceeds the saved workflow size limit.",
+                        "Thay đổi vượt quá giới hạn dung lượng quy trình đã lưu.",
+                    ))
+                    .to_owned();
+            }
+            DraftEditError::Edit(
+                EditError::StaleRevision { .. }
+                | EditError::InvalidScope
+                | EditError::InvalidAnchors,
+            ) => {
+                return locale
+                    .label(Msg::Source(
+                        "The insertion point changed. Choose a new + and try again.",
+                        "Vị trí chèn đã thay đổi. Hãy chọn dấu + mới rồi thử lại.",
+                    ))
+                    .to_owned();
+            }
+            _ => {
+                return locale
+                    .label(Msg::Source(
+                        "This step could not be edited. Draft unchanged.",
+                        "Không thể chỉnh sửa bước này. Bản nháp không thay đổi.",
+                    ))
+                    .to_owned();
+            }
+        };
+        let variable = self.variable_name(&variable).unwrap_or(variable.as_str());
+        let consumer = find_node(self.document().body(), &node)
+            .map(|node| self.localized_title(node, locale))
+            .unwrap_or(node.as_str());
+        if locale == Locale::Vi {
+            format!(
+                "Bước «{consumer}» sẽ không đọc được biến «{variable}». Bản nháp không thay đổi."
+            )
+        } else {
+            format!("“{consumer}” would lose its binding to “{variable}”. Draft unchanged.")
+        }
     }
 
     /// Whether the step with this ID is a loop rather than an If or an action.
@@ -2235,29 +2281,27 @@ impl Draft {
         )
     }
 
-    fn selected_loop(&self) -> bool {
-        matches!(self.selected_node(), Some(Node::ForEach { .. }))
+    pub(super) fn supports_step_edits(node: &Node) -> bool {
+        matches!(
+            node,
+            Node::Action { .. } | Node::ForEach { .. } | Node::IfV2 { .. }
+        )
     }
 
-    /// Fresh IDs for a copy of the selected loop and every step inside it.
-    /// Each copied loop declares its own item under the next free name.
-    fn loop_copy(&self, target: &ActionTarget) -> Option<(Id, Command)> {
-        fn collect<'a>(node: &'a Node, nodes: &mut Vec<&'a Id>, items: &mut Vec<&'a Id>) {
+    fn container_copy(&self, target: &ActionTarget) -> Option<(Id, Command)> {
+        fn collect<'a>(node: &'a Node, nodes: &mut Vec<&'a Id>) {
             nodes.push(node.id());
-            if let Node::ForEach { item, .. } = node {
-                items.push(item);
-            }
             for child in node.arms().flat_map(|(_, nodes)| nodes) {
-                collect(child, nodes, items);
+                collect(child, nodes);
             }
         }
-        let source = self
-            .selected_node()
-            .filter(|node| matches!(node, Node::ForEach { .. }))?;
-        let (mut nodes, mut items) = (Vec::new(), Vec::new());
-        collect(source, &mut nodes, &mut items);
+
+        let source = self.selected_node()?;
+        let declarations = self.editor().container_copy_declarations(source.id())?;
+        let mut ids = Vec::new();
+        collect(source, &mut ids);
         let revision = target.after.revision;
-        let nodes: Vec<_> = nodes
+        let nodes: Vec<_> = ids
             .into_iter()
             .enumerate()
             .map(|(n, old)| {
@@ -2266,30 +2310,39 @@ impl Draft {
             })
             .collect();
         let mut names = Vec::new();
-        let items = items
+        let locals = declarations
             .into_iter()
             .enumerate()
-            .map(|(n, old)| {
-                let source = self.document().variables().iter().find(|v| &v.id == old)?;
+            .map(|(n, source)| {
                 let name = self.free_name(&source.name, &names);
                 names.push(name.clone());
-                let item = Variable {
+                let local = Variable {
                     id: self.fresh_authored_id(&format!("item{n}"), revision),
                     name,
                     ..source.clone()
                 };
-                Some((old.clone(), item))
+                (source.id.clone(), local)
             })
-            .collect::<Option<_>>()?;
-        Some((
-            nodes[0].1.clone(),
-            Command::DuplicateForEach {
-                slot: target.after.clone(),
-                node_id: target.node_id.clone(),
+            .collect();
+        let copy = nodes[0].1.clone();
+        let slot = target.after.clone();
+        let node_id = target.node_id.clone();
+        let command = match source {
+            Node::ForEach { .. } => Command::DuplicateForEach {
+                slot,
+                node_id,
                 nodes,
-                items,
+                items: locals,
             },
-        ))
+            Node::IfV2 { .. } => Command::DuplicateIfV2 {
+                slot,
+                node_id,
+                nodes,
+                locals,
+            },
+            _ => return None,
+        };
+        Some((copy, command))
     }
 
     /// `name` itself, or the first free "name 2", "name 3" and so on. An
@@ -2331,26 +2384,26 @@ impl Draft {
         &mut self,
         target: &ActionTarget,
         slot: &InsertionSlot,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), DraftEditError> {
         self.check_action(target)?;
         let (node_id, slot) = (target.node_id.clone(), slot.clone());
-        let command = if self.selected_loop() {
-            Command::MoveForEach { slot, node_id }
-        } else {
-            Command::MoveAction { slot, node_id }
+        let command = match self.selected_node() {
+            Some(Node::ForEach { .. }) => Command::MoveForEach { slot, node_id },
+            Some(Node::IfV2 { .. }) => Command::MoveIfV2 { slot, node_id },
+            _ => Command::MoveAction { slot, node_id },
         };
-        self.workflow.dispatch(command).map_err(edit_message)
+        self.workflow.dispatch_step_edit(command)
     }
 
-    /// Copy one authored step after itself in the same scope. Reuse typed
-    /// bindings and declarations, not a new variable, action kind or runtime.
-    pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+    /// Copy one authored step after itself in the same scope. Containers
+    /// supply new IDs for their descendants and private declarations.
+    pub fn duplicate_action(&mut self, target: &ActionTarget) -> Result<(), DraftEditError> {
         self.check_action(target)?;
-        let loop_copy = self.loop_copy(target);
+        let container_copy = self.container_copy(target);
         let action = match self.selected_node() {
             Some(Node::Action { action, .. }) => Some(action.clone()),
-            _ if loop_copy.is_some() => None,
-            _ => return Err("Selection or workflow changed."),
+            _ if container_copy.is_some() => None,
+            _ => return Err(DraftEditError::Edit(EditError::InvalidAnchors)),
         };
         // Only preserve the source when it was the single action in a branch.
         // Do not choose among siblings, an enclosing condition, or root nodes.
@@ -2362,9 +2415,9 @@ impl Draft {
         let before = self.editor().history_state();
         if let Some(action) = action {
             self.insert_configured(&target.after, action, None)
-                .map_err(edit_message)?;
-        } else if let Some((copy, command)) = loop_copy {
-            self.workflow.dispatch(command).map_err(edit_message)?;
+                .map_err(DraftEditError::Edit)?;
+        } else if let Some((copy, command)) = container_copy {
+            self.workflow.dispatch_step_edit(command)?;
             self.additional_steps.clear();
             self.selected = Some(copy);
         }
@@ -2380,33 +2433,54 @@ impl Draft {
         Ok(())
     }
 
-    pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), &'static str> {
+    pub fn delete_action(&mut self, target: &ActionTarget) -> Result<(), DraftEditError> {
         self.check_action(target)?;
         let (workflow, revision) = (target.after.workflow.clone(), target.after.revision);
         let (scope, node_id) = (target.after.scope.clone(), target.node_id.clone());
-        let command = if self.selected_loop() {
-            Command::DeleteForEach {
+        let command = match self.selected_node() {
+            Some(Node::ForEach { .. }) => Command::DeleteForEach {
                 workflow,
                 revision,
                 scope,
                 node_id,
-            }
-        } else {
-            Command::DeleteAction {
+            },
+            Some(Node::IfV2 { .. }) => Command::DeleteIfV2 {
                 workflow,
                 revision,
                 scope,
                 node_id,
-            }
+            },
+            _ => Command::DeleteAction {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            },
         };
-        self.workflow.dispatch(command).map_err(edit_message)?;
-        // A loop takes its body with it, selected steps included.
+        self.workflow.dispatch_step_edit(command)?;
+        // A container takes its descendants with it, selected steps included.
         let body = self.workflow.editor().document().body();
         self.additional_steps
             .retain(|id| find_node(body, id).is_some());
         self.selected = self
             .take_additional_step()
             .or_else(|| target.survivor.clone());
+        Ok(())
+    }
+
+    pub(super) fn can_redo_if_edit(&self) -> bool {
+        self.workflow.can_redo()
+    }
+
+    pub(super) fn redo_if_edit(&mut self) -> Result<(), DraftEditError> {
+        let survivor = self.action_target().and_then(|target| target.survivor);
+        self.workflow.redo()?;
+        let body = self.workflow.editor().document().body();
+        self.additional_steps
+            .retain(|id| find_node(body, id).is_some());
+        if self.selected_node().is_none() {
+            self.selected = self.take_additional_step().or(survivor);
+        }
         Ok(())
     }
 

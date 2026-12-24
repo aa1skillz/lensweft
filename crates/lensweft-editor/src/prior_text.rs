@@ -974,7 +974,10 @@ fn validate_sequence<'a>(
                             .values()
                             .any(|destination| destination == source)
                     {
-                        return Err(EditError::InvalidScope);
+                        return Err(EditError::UnavailableBinding {
+                            node: node.id().clone(),
+                            variable: source.clone(),
+                        });
                     }
                 }
                 publish_outputs(document, action, available)?;
@@ -991,8 +994,14 @@ fn validate_sequence<'a>(
             } => {
                 // Only known List<Text> producers enter this set. A generic
                 // List declaration or a FilePath list does not qualify.
-                if !available.contains(items) || depth >= crate::MAX_CONTROL_DEPTH {
+                if depth >= crate::MAX_CONTROL_DEPTH {
                     return Err(EditError::InvalidScope);
+                }
+                if !available.contains(items) {
+                    return Err(EditError::UnavailableBinding {
+                        node: id.clone(),
+                        variable: items.clone(),
+                    });
                 }
                 // A later round starts with what the previous one left behind.
                 let mut after = available.clone();
