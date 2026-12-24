@@ -3633,8 +3633,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let key = target.key();
-        let pill = on_line.is_some_and(|(_, zoom)| flowchart_paint::show_detail(zoom))
-            && target.ends_workflow();
+        // A run keeps the workflow still, so nothing asks for a step then.
+        let last = target.ends_workflow() && self.in_memory.is_none();
+        let pill = last && on_line.is_some_and(|(_, zoom)| flowchart_paint::show_detail(zoom));
         // The mark on a line answers the pointer itself. The empty style asks
         // for a new frame when the pointer comes or goes.
         let element = if on_line.is_some() && !pill {
@@ -3649,14 +3650,17 @@ impl Studio {
         let description = target.description(self.locale);
         let click_target = target.clone();
         let palette_target = target.clone();
-        let last = target.ends_workflow();
         let focus = control.focus.clone();
         let add = Msg::Source("Add a step", "Thêm bước");
         let element = self.library_gap(element, target, theme, cx);
         element
             .aria_label(format!(
                 "{}. {description}",
-                self.locale.label(if pill { add } else { Msg::AddAction })
+                self.locale.label(if last && on_line.is_some() {
+                    add
+                } else {
+                    Msg::AddAction
+                })
             ))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
                 this.open_palette(Some(palette_target.clone()), window, cx)
@@ -3824,9 +3828,12 @@ impl Studio {
         };
         element
             .aria_label(accessible_label)
-            .tooltip(move |_, cx| {
-                cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
-                    .into()
+            // A row of Steps has room for its texts, except for the values.
+            .when(row.is_none() || output.is_some(), |element| {
+                element.tooltip(move |_, cx| {
+                    cx.new(|_| rail::RailTip::flow_node(tooltip_label.clone(), theme))
+                        .into()
+                })
             })
             .aria_description(self.locale.label(Msg::Source(
                 "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
@@ -3924,7 +3931,7 @@ impl Studio {
                 if row.is_none() {
                     return flowchart_card::state(element, id.as_str(), selected, mark, zoom, theme);
                 }
-                element.children(mark.map(|mark| mark.view(id.as_str(), 1.)))
+                element.children(mark.map(|mark| mark.view(id.as_str(), 1., theme)))
             })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 this.select_painted_card(event.modifiers(),
@@ -4039,10 +4046,7 @@ impl Studio {
             let (mut x, mut y, mut w, mut h) = (x * z, y * z, w * z, h * z);
             match item.kind {
                 Kind::Slot(ref target) => {
-                    // On the line while the target fits between two cards.
-                    // Farther out it stands beside the line, so a card stays
-                    // selectable along its centre at minimum zoom.
-                    let last = target.ends_workflow();
+                    let last = target.ends_workflow() && self.in_memory.is_none();
                     let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
                     (x, y, w, h) = (place.x, place.y, place.width, place.height);
                 }

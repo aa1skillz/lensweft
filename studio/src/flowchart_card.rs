@@ -23,7 +23,7 @@ pub(super) struct RunMark {
 
 impl RunMark {
     /// The same mark on a card and on a row of Steps.
-    pub(super) fn view(self, step: &str, scale: f32) -> Stateful<Div> {
+    pub(super) fn view(self, step: &str, scale: f32, theme: Theme) -> Stateful<Div> {
         let selector = format!("r4-run-{}-mark-{step}", self.kind);
         let (icon, tone) = self.glyph;
         div()
@@ -40,6 +40,32 @@ impl RunMark {
             .size(px(MARK * scale))
             .bg(gpui::rgba((tone << 8) | 0x18))
             .child(icon.glyph(tone).size(px(12. * scale)))
+            .child(self.word(step, theme))
+    }
+
+    /// The word on hover. A cover lies over the designer during a run and
+    /// takes the pointer, so this alone lies above the cover. It has no ground
+    /// and answers no press.
+    fn word(self, step: &str, theme: Theme) -> impl IntoElement {
+        let id = SharedString::from(format!("run-mark-word-{step}"));
+        canvas(
+            move |bounds, window, cx| {
+                let mut target = div()
+                    .id(id)
+                    .size_full()
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| rail::RailTip::flow_node(self.label.to_owned(), theme))
+                            .into()
+                    })
+                    .into_any_element();
+                target.layout_as_root(bounds.size.into(), window, cx);
+                let visible = window.content_mask();
+                window.defer_draw(target, bounds.origin, 0, Some(visible));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset(px(-4.))
     }
 }
 
@@ -66,7 +92,7 @@ pub(super) fn state(
                 card.child(ended(step, mark.glyph.1, zoom))
             })
             .child(
-                mark.view(step, zoom.clamp(0.75, 1.))
+                mark.view(step, zoom.clamp(0.75, 1.), theme)
                     // Below the number of the step.
                     .when(detailed, |mark| mark.bottom(px(8. * zoom))),
             )

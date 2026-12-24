@@ -95,17 +95,16 @@ impl Render for RailTip {
             .max_w((window.viewport_size().width - px(32.)).clamp(px(1.), px(320.)))
             .text_size(px(metrics::CAPTION))
             .line_height(px(16.))
-            .when(matches!(self.kind, TipKind::DocumentTitle), |tip| {
-                tip.line_clamp(8)
-            })
+            // Without `occlude`: a press goes to the card below the tip.
+            .when(
+                matches!(self.kind, TipKind::DocumentTitle | TipKind::FlowNode),
+                |tip| tip.line_clamp(8),
+            )
             // Hoverable authored metadata can be read without taking focus.
             .when(
                 matches!(
                     self.kind,
-                    TipKind::PropertiesScope
-                        | TipKind::PropertiesBinding
-                        | TipKind::FlowNode
-                        | TipKind::StatusDetail
+                    TipKind::PropertiesScope | TipKind::PropertiesBinding | TipKind::StatusDetail
                 ),
                 |tip| {
                     tip.max_h((window.viewport_size().height - px(32.)).max(px(1.)))

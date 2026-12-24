@@ -58,7 +58,12 @@ enum Widths {
 
 impl<'a> Graph<'a> {
     // The place for a new step on the line, with the arrow below it.
-    pub const GAP: f32 = 36.;
+    const GAP: f32 = 38.;
+    const PLACE: f32 = 28.;
+    /// From a card to the middle of the place after it.
+    pub const MIDDLE: f32 = Self::GAP / 2.;
+    const LAST_LEAD: f32 = 12.;
+    const LAST_WORDS: f32 = 112.;
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {
@@ -90,7 +95,7 @@ impl<'a> Graph<'a> {
             Kind::Start,
         );
         let end = graph.sequence(&root, Self::PAD + terminal_length, center, &mut widths);
-        let end = graph.last_gap(end);
+        let end = graph.last_gap(end, center);
         graph.arrow(end, center);
         graph.push(end, center, terminal_length, terminal_width, Kind::End);
         graph.size = graph.xy(
@@ -191,26 +196,23 @@ impl<'a> Graph<'a> {
 
     fn gap(&mut self, slot: Target, p: f32, c: f32) -> f32 {
         self.line(p, c, p + Self::GAP, c);
-        self.push(p + 4., c, 28., 28., Kind::Slot(slot));
+        let lead = Self::MIDDLE - Self::PLACE / 2.;
+        self.push(p + lead, c, Self::PLACE, Self::PLACE, Kind::Slot(slot));
         p + Self::GAP
     }
 
     /// The gap before End says "Add a step", so it needs room for the words.
-    fn last_gap(&mut self, end: f32) -> f32 {
+    fn last_gap(&mut self, end: f32, c: f32) -> f32 {
         let (length, width) = match self.orientation {
-            Orientation::Vertical => (28., 112.),
-            Orientation::Horizontal => (112., 28.),
+            Orientation::Vertical => (Self::PLACE, Self::LAST_WORDS),
+            Orientation::Horizontal => (Self::LAST_WORDS, Self::PLACE),
         };
         let start = end - Self::GAP;
         let Some(slot) = self.items.pop() else {
             return end;
         };
-        let (_, c) = self.xy(
-            slot.origin.0 + slot.size.0 / 2.,
-            slot.origin.1 + slot.size.1 / 2.,
-        );
-        self.push(start + 12., c, length, width, slot.kind);
-        let end = start + 12. + length + 16.;
+        self.push(start + Self::LAST_LEAD, c, length, width, slot.kind);
+        let end = start + Self::LAST_LEAD + length + 16.;
         self.segments.pop();
         self.line(start, c, end, c);
         end
@@ -272,6 +274,15 @@ impl<'a> Graph<'a> {
             }
         }
         width
+    }
+
+    /// From the last card to the middle of the last place.
+    pub fn last_middle(orientation: Orientation) -> f32 {
+        let length = match orientation {
+            Orientation::Vertical => Self::PLACE,
+            Orientation::Horizontal => Self::LAST_WORDS,
+        };
+        Self::LAST_LEAD + length / 2.
     }
 
     fn branch_label(&mut self, p: f32, c: f32, label: Msg) {

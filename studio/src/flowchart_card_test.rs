@@ -1,10 +1,15 @@
 use super::*;
-use crate::studio::{flowchart_paint::take_gaps, in_memory_run::run_summary::TerminalMark};
+use crate::studio::{
+    flowchart_paint::take_gaps,
+    in_memory_run::{NodeObservationMark, run_summary::TerminalMark},
+};
 use gpui::{Render, TestAppContext, VisualTestContext};
 use lensweft_editor::{
-    Action, EditorSession, Id, WorkflowDocument,
+    Action, Branch, EditorSession, Id, WorkflowDocument,
     workflow::{OpenedWorkflow, WorkflowDraft, decode},
 };
+
+use lensweft_runtime::runtime_v1::Phase;
 
 fn draw(cx: &mut VisualTestContext) {
     cx.run_until_parked();
@@ -42,11 +47,14 @@ fn open(
 
 /// Every mark a run can leave on a step, and no mark.
 fn marks(theme: Theme) -> Vec<(&'static str, Option<RunMark>)> {
-    let live = |label, icon, tone| RunMark {
-        kind: "node",
-        label,
-        glyph: (icon, tone),
-        ended: false,
+    let live = |phase| {
+        let mark = NodeObservationMark(phase);
+        RunMark {
+            kind: "node",
+            label: mark.label(Locale::En),
+            glyph: mark.glyph(theme),
+            ended: false,
+        }
     };
     let after = |mark: TerminalMark| RunMark {
         kind: "terminal",
@@ -56,8 +64,8 @@ fn marks(theme: Theme) -> Vec<(&'static str, Option<RunMark>)> {
     };
     vec![
         ("plain", None),
-        ("running", Some(live("Started", Icon::Start, theme.accent))),
-        ("branch", Some(live("Branch", Icon::Right, theme.accent))),
+        ("running", Some(live(Phase::Started))),
+        ("branch", Some(live(Phase::Selected(Branch::Then)))),
         ("succeeded", Some(after(TerminalMark::Completed))),
         ("failed", Some(after(TerminalMark::Failed))),
         ("raised", Some(after(TerminalMark::Raised))),
@@ -205,12 +213,44 @@ fn a_place_on_the_line_grows_under_the_pointer_and_the_keyboard(cx: &mut TestApp
                 .filter(|side| **side == Some(24.))
                 .count()
         };
-        cx.simulate_mouse_move(ring.bounds.get().center(), None, Default::default());
-        assert_eq!(grown(cx), 1);
+        // A slow pointer first touches the edge. Nothing else asks for a frame.
+        let edge = ring.bounds.get().origin - point(px(0.5), px(0.5));
+        take_gaps();
+        cx.simulate_mouse_move(edge, None, Default::default());
+        cx.run_until_parked();
+        assert!(take_gaps().contains(&Some(24.)), "{orientation:?}");
         cx.simulate_mouse_move(point(px(400.), px(8.)), None, Default::default());
         assert_eq!(grown(cx), 0);
+        cx.simulate_keystrokes("ctrl-0");
         cx.update(|w, c| w.focus(&ring.focus, c));
         assert_eq!(grown(cx), 1);
+        // On the line for as long as it shows, down to the zoom of a fit.
+        let middle = |cx: &mut VisualTestContext, zoom: f32| {
+            studio.update(cx, |s, c| {
+                s.camera = Camera::Manual(zoom);
+                c.notify();
+            });
+            draw(cx);
+            studio.read_with(cx, |s, _| {
+                let all = s.canvas_controls.borrow();
+                let at = |key: &str| {
+                    let bounds = all[key].bounds.get();
+                    match orientation {
+                        Orientation::Vertical => (bounds.center().x, bounds),
+                        Orientation::Horizontal => (bounds.center().y, bounds),
+                    }
+                };
+                let last = all.keys().filter(|key| key.starts_with("insert/"));
+                let last = last.filter(|key| key.matches('/').count() == 1);
+                last.map(|key| (at(key).0 - at("node-intake").0).abs())
+                    .fold(px(0.), Pixels::max)
+            })
+        };
+        for zoom in [0.75, 1., 2.] {
+            assert!(middle(cx, zoom) <= px(1.), "{orientation:?} {zoom}");
+        }
+        assert!(middle(cx, 0.7) > px(10.), "beside the line farther out");
+        middle(cx, 1.);
         cx.simulate_click(ring.bounds.get().center(), Default::default());
         draw(cx);
         studio.read_with(cx, |s, _| assert!(s.picker.is_some()));
@@ -228,6 +268,28 @@ fn a_place_on_the_line_grows_under_the_pointer_and_the_keyboard(cx: &mut TestApp
         assert_eq!(far.iter().flatten().collect::<Vec<_>>(), [&24.], "{far:?}");
         assert_eq!(far.len(), 7);
     }
+}
+
+#[gpui::test]
+fn the_tip_of_a_card_does_not_take_the_press(cx: &mut TestAppContext) {
+    set_up(cx);
+    let (studio, cx) = open(cx, (1440., 900.), Draft::sample());
+    let card = studio.read_with(cx, |s, _| {
+        s.canvas_controls.borrow()["node-accepted"].bounds.get()
+    });
+    cx.simulate_mouse_move(card.center(), None, Default::default());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(600));
+    draw(cx);
+    let tip = cx.debug_bounds("flowchart-node-output-tip").unwrap();
+    let press = card.center() + point(px(6.), px(6.));
+    assert!(tip.contains(&press) && card.contains(&press));
+    cx.simulate_click(press, Default::default());
+    draw(cx);
+    studio.read_with(cx, |s, _| {
+        let selected = &s.document.editable().unwrap().selected;
+        assert_eq!(selected.as_ref().unwrap().as_str(), "accepted");
+    });
 }
 
 #[gpui::test]

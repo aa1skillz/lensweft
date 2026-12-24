@@ -423,7 +423,7 @@ impl Active {
 /// One truthful mark from the latest admitted observation only. The live
 /// event channel can be lossy, so do not infer other nodes' state or timing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct NodeObservationMark(Phase);
+pub(super) struct NodeObservationMark(pub(super) Phase);
 
 impl NodeObservationMark {
     pub(super) fn label(self, locale: Locale) -> &'static str {
@@ -3593,6 +3593,30 @@ mod tests {
                 ("flowchart-ended-after", false),
             ] {
                 assert_eq!(test.debug_bounds(step).is_some(), framed, "{step}");
+            }
+            for step in ["first", "last"] {
+                let mark = format!("r4-run-terminal-mark-{step}").leak();
+                let mark = test.debug_bounds(mark).unwrap();
+                let title = format!("flowchart-title-{step}").leak();
+                assert!(!mark.intersects(&test.debug_bounds(title).unwrap()));
+                // The word of the mark, although a cover takes the pointer.
+                test.simulate_mouse_move(mark.center(), None, Default::default());
+                test.executor().advance_clock(Duration::from_millis(600));
+                draw(test);
+                let word = if fail && step == "last" {
+                    Mark::Failed
+                } else {
+                    Mark::Completed
+                };
+                let word = word.label(locale);
+                let tree = test.update(|w, _| w.debug_a11y_tree_json().unwrap());
+                let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+                assert!(
+                    tree["nodes"].as_object().unwrap().values().any(|node| {
+                        node["aria"]["role"] == "Tooltip" && node["aria"]["label"] == word
+                    }),
+                    "{step}: {word}"
+                );
             }
             show(test, shown);
             test.update(|w, _| {

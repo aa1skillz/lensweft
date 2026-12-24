@@ -37,9 +37,9 @@ pub(super) fn branch_caption(
 ) -> gpui::Div {
     use gpui::{InteractiveElement, ParentElement, Styled, div, px};
     use lensweft_editor::Orientation::*;
-    // Clears the insertion target, which reaches 5 px before the corner at
+    // Clears the insertion target, which reaches 6.4 px before the corner at
     // minimum zoom.
-    const GAP: f32 = 6.;
+    const GAP: f32 = 7.;
     let text = caption_size(11., zoom);
     let place = div()
         .absolute()
@@ -106,7 +106,9 @@ const TARGET: f32 = 28.;
 const RING_DIPS: f32 = 8.;
 const PLUS_DIPS: f32 = 24.;
 
-/// Where a place for a new step lies, after zoom.
+/// Where a place for a new step lies, after zoom: on the line while the target
+/// fits between two cards. Farther out it stands beside the line. There it
+/// reaches a little over both cards, whose middle stays free to press.
 pub(super) fn gap_place(
     (x, y, w, h): (f32, f32, f32, f32),
     zoom: f32,
@@ -122,12 +124,12 @@ pub(super) fn gap_place(
         (side, side)
     };
     let (mut x, mut y) = (x + (w - width) / 2., y + (h - height) / 2.);
-    let room = if last {
-        TARGET + 28.
+    let middle = if last {
+        crate::graph::Graph::last_middle(orientation)
     } else {
-        crate::graph::Graph::GAP
+        crate::graph::Graph::MIDDLE
     };
-    if room * zoom < TARGET {
+    if middle * zoom < TARGET / 2. {
         match orientation {
             Vertical => x += width / 2. + 2.,
             Horizontal => y += height / 2. + 2.,
@@ -157,7 +159,7 @@ pub(super) fn gap(
         move |bounds, hitbox, window, cx| {
             let near = last
                 || hitbox.is_hovered(window)
-                || focus.is_focused(window)
+                || (focus.is_focused(window) && window.last_input_was_keyboard())
                 || cx.has_active_drag();
             if !near && !show_detail(zoom) {
                 #[cfg(test)]
@@ -174,12 +176,15 @@ pub(super) fn gap(
                 )
             };
             let outline = if near { theme.control_outline } else { ink };
-            window.paint_quad(
-                fill(centered(side, side), rgb(theme.node))
-                    .corner_radii(px(side / 2.))
-                    .border_widths(px(if near { 1. } else { 2. }))
-                    .border_color(rgb(outline)),
-            );
+            // Where a drop would land, the ground of the target itself shows.
+            if !(cx.has_active_drag() && hitbox.is_hovered(window)) {
+                window.paint_quad(
+                    fill(centered(side, side), rgb(theme.node))
+                        .corner_radii(px(side / 2.))
+                        .border_widths(px(if near { 1. } else { 2. }))
+                        .border_color(rgb(outline)),
+                );
+            }
             if near {
                 window.paint_quad(fill(centered(10., 1.5), rgb(theme.ink)));
                 window.paint_quad(fill(centered(1.5, 10.), rgb(theme.ink)));
@@ -187,7 +192,9 @@ pub(super) fn gap(
         },
     )
     .absolute()
-    .size_full()
+    // Over the border too: it has to answer the pointer exactly where the
+    // button around it asks for a new frame.
+    .inset(px(-1.))
 }
 
 const DOT_STEP: f32 = 24.;
