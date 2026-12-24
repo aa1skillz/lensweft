@@ -537,9 +537,9 @@ impl Studio {
         }
     }
 
-    /// Another name for the result. It changes no row, so rows that the user did
-    /// not wait for do not start again.
-    pub(super) fn table_form_named(&mut self, cx: &mut Context<Self>) {
+    /// Another name for the result, or what Studio found in a file. The user asked
+    /// for no rows with it, so those that were stopped do not start again.
+    pub(super) fn table_form_settled(&mut self, cx: &mut Context<Self>) {
         let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
         match form {
             Some(form) if matches!(form.preview.state, preview::State::Stopped(_)) => {

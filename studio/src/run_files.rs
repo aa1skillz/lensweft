@@ -400,6 +400,14 @@ impl Files {
         Ok(granted)
     }
 
+    /// The files that are being opened now.
+    pub(in crate::studio) fn opening(&self) -> impl Iterator<Item = Rc<()>> {
+        self.rows.iter().filter_map(|row| match &row.choice {
+            Choice::Opening(ticket) => Some(ticket.clone()),
+            _ => None,
+        })
+    }
+
     /// Like `grant`, and the choices stay for the next time.
     pub(in crate::studio) fn lend(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {
         let mut grants = FileGrants::for_run(run);
@@ -566,7 +574,7 @@ impl Studio {
             if held && let Some((_, focus)) = next {
                 w.focus(&focus, c);
             }
-            self.preview_file_settled(c);
+            self.preview_file_settled(ticket, c);
             return;
         };
         if ready && held {
