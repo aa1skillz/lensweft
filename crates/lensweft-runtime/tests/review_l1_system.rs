@@ -275,9 +275,7 @@ fn nothing_that_can_be_printed_holds_the_text_of_a_log_or_a_reason() {
     );
     let report = result(&wire);
     assert_eq!(report.log.entries[0].text, secret);
-    let printed = format!(
-        "{:?} {:?} {:?}",
-        report.terminal, report.events, report.rejected_node
-    );
+    // Neither the entry, the reason, the event nor the report has a Debug form.
+    let printed = format!("{:?} {:?}", report.terminal, report.rejected_node);
     assert!(!printed.contains(secret));
 }
