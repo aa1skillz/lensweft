@@ -116,6 +116,63 @@ fn stop_ends_the_reading_of_sheets_inside_one_another() {
     assert!(took < Duration::from_secs(1));
 }
 
+/// The time that a thread has worked. How long it waited for a processor, on a
+/// machine with much else to do, says nothing about Stop.
+#[cfg(target_os = "linux")]
+fn worked(thread: &std::path::Path) -> Duration {
+    let stat =
+        std::fs::read_to_string(std::path::Path::new("/proc").join(thread).join("schedstat"));
+    let nanoseconds = stat.unwrap().split(' ').next().unwrap().parse().unwrap();
+    Duration::from_nanos(nanoseconds)
+}
+
+#[cfg(target_os = "linux")]
+fn this_thread() -> std::path::PathBuf {
+    std::fs::read_link("/proc/thread-self").unwrap()
+}
+
+/// Elsewhere all time counts.
+#[cfg(not(target_os = "linux"))]
+fn worked(_: &std::path::Path) -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn this_thread() -> std::path::PathBuf {
+    Default::default()
+}
+
+/// How long the reader works after Stop, which comes when it has worked for
+/// `before`. Without Stop: how long it works for the whole file.
+fn worked_after(bytes: &[u8], before: Option<Duration>) -> (Option<Terminal>, Duration) {
+    let stop = StopSignal::default();
+    let (starts, start) = mpsc::channel();
+    let (ended, end) = mpsc::channel();
+    let (signal, bytes) = (stop.clone(), bytes.to_vec());
+    std::thread::spawn(move || {
+        let thread = this_thread();
+        starts.send((thread.clone(), worked(&thread))).unwrap();
+        let terminal = read_data(bytes, &signal).terminal;
+        let _ = ended.send((terminal, worked(&thread)));
+        // Until then the other side may still ask for this thread.
+        std::thread::sleep(Duration::from_secs(1));
+    });
+    let (thread, mut from) = start.recv().unwrap();
+    if let Some(before) = before {
+        let begun = from;
+        while from < begun + before {
+            std::thread::sleep(Duration::from_millis(1));
+            from = worked(&thread);
+        }
+        stop.stop();
+    }
+    match end.recv_timeout(Duration::from_secs(20)) {
+        Ok((terminal, to)) => (Some(terminal), to.saturating_sub(from)),
+        Err(_) => (None, Duration::MAX),
+    }
+}
+
 /// A full sheet, which takes seconds. Stop comes long before the end.
 #[test]
 fn stop_ends_a_long_read_of_an_old_workbook() {
@@ -127,15 +184,13 @@ fn stop_ends_a_long_read_of_an_old_workbook() {
         }
     }
     let bytes = xls(&[("Data", cells)], &[]);
-    let started = Instant::now();
-    let whole = read_data(bytes.clone(), &StopSignal::default()).terminal;
-    let whole = (whole, started.elapsed());
-    assert_eq!(whole.0, Terminal::Succeeded);
+    let whole = worked_after(&bytes, None);
+    assert_eq!(whole.0, Some(Terminal::Succeeded));
     for part in [10, 4, 2] {
-        let (terminal, took) = stopped_after(bytes.clone(), whole.1 / part);
-        println!("whole {:?}, stopped after 1/{part}: {took:?}", whole.1);
+        let (terminal, work) = worked_after(&bytes, Some(whole.1 / part));
+        println!("whole {:?}, stopped after 1/{part}: {work:?}", whole.1);
         assert_eq!(terminal, Some(Terminal::Stopped));
-        assert!(took < whole.1 / 4, "{took:?} of {:?}", whole.1);
+        assert!(work < whole.1 / 4, "{work:?} of {:?}", whole.1);
     }
 }
 
