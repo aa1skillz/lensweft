@@ -156,3 +156,197 @@ fn if_delete_from_keyboard_can_be_redone_after_two_undos(app: &mut TestAppContex
     keys(cx, "ctrl-shift-z");
     assert_eq!(body(&studio, cx), json!([]));
 }
+
+#[path = "if_editing_review_model.rs"]
+mod model;
+
+#[test]
+fn if_copy_keeps_external_condition_and_remaps_conditions_in_both_copied_arms() {
+    let compare = |id| {
+        json!({
+            "kind":"action","id":id,"action":"text.compare","version":1,
+            "inputs":{"left":literal("Text",json!("a")),"right":literal("Text",json!("b")),
+                      "operator":literal("Text",json!("ne"))},
+            "outputs":{"result":"private_flag"}
+        })
+    };
+    let branch = |suffix: &str| {
+        json!([
+            compare(format!("write_{suffix}")),
+            condition(
+                &format!("read_{suffix}"),
+                reference("private_flag"),
+                json!([]),
+                json!([])
+            )
+        ])
+    };
+    let raw = wire(
+        json!([
+            local("private_flag", "Boolean"),
+            {"id":"external","name":"Input flag","type":"Boolean","scope":"input"}
+        ]),
+        json!([condition(
+            "gate",
+            reference("external"),
+            branch("then"),
+            branch("else")
+        )]),
+    );
+    let mut draft = Draft::new(editable(&raw));
+    let before = draft.workflow_bytes();
+    draft.selected = Some(Id::new("gate").unwrap());
+    draft
+        .duplicate_action(&draft.action_target().unwrap())
+        .unwrap();
+    let after = draft.workflow_bytes();
+    let snapshot: Value = serde_json::from_slice(&after).unwrap();
+    let copy = &snapshot["body"][1];
+    let flag = &copy["then"][0]["outputs"]["result"];
+    assert_ne!(flag, "private_flag");
+    assert_eq!(copy["condition"], reference("external"));
+    for arm in ["then", "else"] {
+        assert_eq!(copy[arm][0]["outputs"]["result"], *flag);
+        assert_eq!(copy[arm][1]["condition"]["id"], *flag);
+    }
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.undo().unwrap();
+    assert_contents(&draft.workflow_bytes(), &before);
+    draft.redo_if_edit().unwrap();
+    assert_contents(&draft.workflow_bytes(), &after);
+    assert_eq!(
+        editable(&draft.workflow_bytes()).to_bytes().unwrap(),
+        draft.workflow_bytes()
+    );
+}
+
+#[test]
+fn if_and_loop_refuse_moves_into_their_own_branches_and_other_scopes() {
+    let raw = wire(
+        json!([list("parts", "Parts"), text("item", "Item")]),
+        json!([
+            split("source", "parts", "one,two"),
+            each(
+                "repeat",
+                "parts",
+                "item",
+                json!([
+                    condition(
+                        "legacy",
+                        literal("Boolean", json!(true)),
+                        json!([]),
+                        json!([])
+                    ),
+                    condition(
+                        "typed",
+                        literal("Boolean", json!(true)),
+                        json!([]),
+                        json!([])
+                    )
+                ])
+            ),
+        ]),
+    );
+    let mut wire: Value = serde_json::from_slice(&raw).unwrap();
+    wire["body"][1]["body"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("version");
+    let mut draft = Draft::new(editable(&serde_json::to_vec(&wire).unwrap()));
+    let before = draft.workflow_bytes();
+    let repeat = Id::new("repeat").unwrap();
+    let typed = Id::new("typed").unwrap();
+    let legacy = Id::new("legacy").unwrap();
+
+    let root = draft.root();
+    let loop_node = &root.nodes[1];
+    let loop_scope = root.branch(
+        &repeat,
+        Branch::Body,
+        loop_node.branch(Branch::Body).unwrap(),
+    );
+    let own_branch = loop_scope.branch(&typed, Branch::Then, &[]).target(0).slot;
+    let legacy_branch = loop_scope.branch(&legacy, Branch::Then, &[]).target(0).slot;
+    let root_slot = root.target(0).slot;
+
+    for (id, slot) in [
+        (&repeat, &own_branch),
+        (&typed, &own_branch),
+        (&typed, &legacy_branch),
+        (&typed, &root_slot),
+    ] {
+        draft.selected = Some(id.clone());
+        let target = draft.action_target().unwrap();
+        assert!(!target.accepts_gap(slot));
+        assert!(draft.move_action(&target, slot).is_err());
+        assert_eq!(draft.selected.as_ref(), Some(id));
+        assert_eq!(draft.workflow_bytes(), before);
+        assert_eq!(draft.editor().undo_depth(), 0);
+    }
+    assert!(draft.action_target_for(&legacy).is_none());
+}
+
+#[gpui::test]
+fn moved_if_runs_the_visible_branch_in_its_new_position(app: &mut TestAppContext) {
+    use lensweft_runtime::runtime_v1::{Event, Request, Terminal, Value as RunValue};
+    use lensweft_wait::{Deadline, StopSignal};
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+
+    let mut sibling = literal_trim("sibling", "last");
+    sibling["inputs"]["text"] = literal("Text", json!("  before the If  "));
+    let mut taken = literal_trim("taken", "last");
+    taken["inputs"]["text"] = literal("Text", json!("  selected branch  "));
+    let raw = wire(
+        output(),
+        json!([
+            condition(
+                "gate",
+                literal("Boolean", json!(false)),
+                json!([literal_trim("skipped", "last")]),
+                json!([taken])
+            ),
+            sibling,
+        ]),
+    );
+    let (studio, cx) = mount(app, &raw, Locale::Vi, SIZES[2], View::Steps);
+    select(&studio, cx, "gate");
+    tab_to_canvas(&studio, cx, "node-gate");
+    keys(cx, "alt-down");
+    assert_eq!(body(&studio, cx)[0]["id"], "sibling");
+    assert_eq!(body(&studio, cx)[1]["id"], "gate");
+    assert!(
+        cx.debug_bounds("node-sibling").unwrap().top()
+            < cx.debug_bounds("node-gate").unwrap().top()
+    );
+    assert_eq!(undo_depth(&studio, cx), 1);
+
+    let bytes = bytes(&studio, cx);
+    let loaded = editable(&bytes);
+    let doc = loaded.editor().document();
+    let stop = StopSignal::default();
+    let report = lensweft_runtime::runtime_v1::run(Request {
+        workflow: &bytes,
+        workflow_id: doc.id(),
+        revision: doc.revision(),
+        revision_hash: Sha256::digest(&bytes).into(),
+        generation: 1,
+        inputs: &Default::default(),
+        control: &stop.control(),
+        deadline: Deadline::after(Duration::from_secs(5)).unwrap(),
+    });
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert!(matches!(&report.outputs[..], [(id, RunValue::Text(value))]
+        if id.as_str() == "last" && value == "selected branch"));
+    assert!(
+        report
+            .events
+            .iter()
+            .all(|Event { node, .. }| node.as_str() != "skipped")
+    );
+    run(cx);
+    assert_eq!(
+        studio.read_with(cx, |s, _| s.run_terminal_mark(&Id::new("taken").unwrap())),
+        Some(run_summary::TerminalMark::Completed)
+    );
+}
