@@ -9,6 +9,7 @@ members = [
     "crates/lensweft-queue",
     "crates/lensweft-wait",
     "crates/lensweft-connections",
+    "crates/lensweft-web",
     "crates/lensweft-runtime",
     "crates/lensweft-reconciliation",
     "test-lab/log-trace",
