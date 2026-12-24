@@ -338,7 +338,7 @@ impl Studio {
             "Find a table or a value",
             "Tìm bảng hoặc giá trị",
         ));
-        let find = cx.new(|cx| TextInput::single_line(self.theme(), "", label, cx));
+        let find = cx.new(|cx| TextInput::single_line(self.theme(), "", label, cx).for_a_search(36.));
         let watch = cx.observe(&find, |_, _, cx| cx.notify());
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {

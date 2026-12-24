@@ -288,20 +288,20 @@ impl Studio {
                     .child(new),
             )
             .child(
-                parts
-                    .text_field(
-                        "data-find",
-                        say(locale, "Find a table or a value", "Tìm bảng hoặc giá trị"),
+                div()
+                    .relative()
+                    .debug_selector(|| "data-find".into())
+                    .child(page.find.clone())
+                    .child(
                         div()
+                            .absolute()
+                            .left(px(12.))
+                            .top_0()
+                            .bottom_0()
                             .flex()
-                            .flex_1()
-                            .min_w_0()
                             .items_center()
-                            .gap_2()
-                            .child(Icon::Search.glyph(theme.ink).flex_none())
-                            .child(div().flex_1().min_w_0().child(page.find.clone())),
-                    )
-                    .debug_selector(|| "data-find".into()),
+                            .child(Icon::Search.glyph(theme.muted)),
+                    ),
             )
     }
 
