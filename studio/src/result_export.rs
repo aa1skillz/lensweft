@@ -5,8 +5,8 @@ use crate::{
     style::Theme,
 };
 use gpui::{
-    App, ClipboardItem, Context, Div, ElementId, FocusHandle, PromptButton, PromptLevel, Stateful,
-    Window, div, prelude::*,
+    App, ClipboardItem, Context, Div, ElementId, FocusHandle, PromptButton, PromptLevel, Role,
+    SharedString, Stateful, Window, div, prelude::*, rgb,
 };
 use lensweft_publication::{Mode, PublicationError, publish};
 use lensweft_runtime::{
@@ -56,11 +56,14 @@ impl Cancellation {
 
 /// Owned by the window. If it closes while staging, the worker discards the stage.
 #[derive(Default)]
-pub(super) struct Job(pub(super) Option<Arc<Cancellation>>);
+pub(super) struct Job {
+    pub(super) active: Option<Arc<Cancellation>>,
+    pub(super) feedback: Option<(SharedString, bool)>,
+}
 
 impl Drop for Job {
     fn drop(&mut self) {
-        if let Some(cancel) = &self.0 {
+        if let Some(cancel) = &self.active {
             cancel.transition(CANCELLED);
         }
     }
@@ -88,6 +91,7 @@ pub(super) type OnAction = Rc<dyn Fn(Action, &FocusHandle, &mut Window, &mut App
 
 pub(super) struct Toolbar {
     pub(super) busy: bool,
+    pub(super) feedback: Option<(SharedString, bool)>,
     pub(super) on_action: OnAction,
 }
 
@@ -156,6 +160,20 @@ impl Toolbar {
                 copy,
                 Action::Copy,
             ))
+            .when_some(self.feedback.clone(), |row, (text, error)| {
+                row.child(
+                    div()
+                        .id("run-export-status")
+                        .debug_selector(|| "run-export-status".into())
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .w_full()
+                        .truncate()
+                        .text_color(rgb(if error { theme.danger } else { theme.muted }))
+                        .tooltip(rail::status_tip(theme, &text))
+                        .child(text),
+                )
+            })
     }
 }
 
@@ -496,19 +514,19 @@ impl Studio {
             Ok((text, formulas)) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
                 let saved = label(self.locale, "Table page copied.", "Đã sao chép trang bảng.");
-                self.set_status(
+                self.set_export_feedback(
                     format!("{saved}{}", formula_notice(self.locale, formulas)),
                     false,
                 );
             }
-            Err(error) if error.kind() == io::ErrorKind::InvalidData => self.set_notice(
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => self.set_export_notice(
                 Msg::Source(
                     "This page contains a NUL character. Use Save as CSV to preserve it.",
                     "Trang này chứa ký tự NUL. Dùng Lưu thành CSV để giữ nguyên ký tự đó.",
                 ),
                 true,
             ),
-            Err(_) => self.set_notice(
+            Err(_) => self.set_export_notice(
                 Msg::Source(
                     "This page exceeds 256 KiB. Use Save as CSV to keep the whole table.",
                     "Trang này vượt 256 KiB. Dùng Lưu thành CSV để giữ toàn bộ bảng.",
@@ -520,10 +538,10 @@ impl Studio {
     }
 
     pub(super) fn cancel_result_save(&mut self, cx: &mut Context<Self>) {
-        if let Some(cancel) = &self.result_export.0
+        if let Some(cancel) = &self.result_export.active
             && cancel.transition(CANCELLED)
         {
-            self.set_notice(
+            self.set_export_notice(
                 Msg::Source("Cancelling CSV save…", "Đang hủy lưu CSV…"),
                 false,
             );
@@ -538,7 +556,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_busy || self.result_export.0.is_some() {
+        if self.file_busy || self.result_export.active.is_some() {
             return;
         }
         let directory = self
@@ -548,7 +566,8 @@ impl Studio {
             .unwrap_or(Path::new(""));
         let selection = cx.prompt_for_new_path(directory, Some("results.csv"));
         let cancel = Arc::new(Cancellation::default());
-        self.result_export.0 = Some(cancel.clone());
+        self.result_export.active = Some(cancel.clone());
+        self.result_export.feedback = None;
         self.file_busy = true;
         cx.notify();
 
@@ -587,7 +606,7 @@ impl Studio {
                 }
                 this.update_in(cx, |s, _, c| {
                     s.file_busy = false;
-                    s.set_notice(Msg::Source("Saving CSV…", "Đang lưu CSV…"), false);
+                    s.set_export_notice(Msg::Source("Saving CSV…", "Đang lưu CSV…"), false);
                     c.notify();
                 })
                 .map_err(|_| SaveError::Cancelled)?;
@@ -605,7 +624,7 @@ impl Studio {
             }
             .await;
             let _ = this.update_in(cx, |s, _, c| {
-                s.result_export = Job::default();
+                s.result_export.active = None;
                 if owns_file_busy {
                     s.file_busy = false;
                 }
@@ -616,23 +635,39 @@ impl Studio {
         .detach();
     }
 
+    fn set_export_feedback(&mut self, text: impl Into<SharedString>, error: bool) {
+        let text = text.into();
+        self.result_export.feedback = Some((text.clone(), error));
+        self.set_status(text, error);
+    }
+
+    fn set_export_notice(&mut self, key: Msg, error: bool) {
+        self.set_export_feedback(self.locale.label(key), error);
+    }
+
     fn show_result_export(&mut self, result: Result<(PathBuf, ExportStats), SaveError>) {
         let l = self.locale;
         let reason = match result {
             Ok((path, stats)) => {
                 let saved = label(l, "CSV saved to", "Đã lưu CSV vào");
-                self.set_status(
+                self.set_export_feedback(
                     format!("{saved} {}.{}", path.display(), stats.notice(l)),
                     false,
                 );
                 return;
             }
             Err(SaveError::Cancelled) => {
-                self.set_notice(Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."), false);
+                self.set_export_notice(
+                    Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."),
+                    false,
+                );
                 return;
             }
             Err(SaveError::Io(error)) if error.kind() == io::ErrorKind::Interrupted => {
-                self.set_notice(Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."), false);
+                self.set_export_notice(
+                    Msg::Source("CSV save cancelled.", "Đã hủy lưu CSV."),
+                    false,
+                );
                 return;
             }
             Err(SaveError::Uncertain { path, error, stats }) => {
@@ -641,7 +676,7 @@ impl Studio {
                     "CSV is visible, but durability could not be confirmed.",
                     "Tệp CSV đã xuất hiện, nhưng chưa xác nhận được lưu bền vững.",
                 );
-                self.set_status(
+                self.set_export_feedback(
                     format!("{message} {} ({error}).{}", path.display(), stats.notice(l)),
                     true,
                 );
@@ -663,7 +698,7 @@ impl Studio {
             Err(SaveError::Dialog(error)) => error,
         };
         let failed = label(l, "Could not save CSV.", "Không thể lưu CSV.");
-        self.set_status(format!("{failed} {reason}"), true);
+        self.set_export_feedback(format!("{failed} {reason}"), true);
     }
 }
 

@@ -2530,7 +2530,8 @@ impl Studio {
                     let owner = c.entity().downgrade();
                     let report = Arc::clone(report);
                     result_export::Toolbar {
-                        busy: self.result_export.0.is_some(),
+                        busy: self.result_export.active.is_some(),
+                        feedback: self.result_export.feedback.clone(),
                         on_action: Rc::new(move |action, painted, w, c| {
                             let _ = owner.update(c, |s, c| {
                                 if !w.is_window_active()

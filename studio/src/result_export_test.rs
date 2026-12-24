@@ -183,6 +183,16 @@ fn exact_csv_and_page_clipboard_limit() {
         ("a\tb\r\n=1+2\t\"a\tb\"\r\n".into(), 1)
     );
 
+    let nul_page = Page {
+        output: 0,
+        rows: 0..1,
+        columns: 2..3,
+    };
+    assert_eq!(
+        copy_page(&table, &nul_page).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+
     for size in [COPY_LIMIT - 5, COPY_LIMIT - 4, COPY_LIMIT + 1] {
         let table = read_table(format!("h\n{}\n", "a".repeat(size)).as_bytes());
         let page = Page {
@@ -266,6 +276,32 @@ fn cancelled_or_failed_stages_leave_existing_file_and_clean_up() {
         assert_eq!(fs::read(&path).unwrap(), b"keep");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
+
+    struct CancelAfterWrite<'a>(&'a mut File, &'a Cancellation);
+    impl Write for CancelAfterWrite<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let size = self.0.write(bytes)?;
+            assert!(self.1.transition(CANCELLED));
+            Ok(size)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("flush after cancellation")
+        }
+    }
+    let cancel = Cancellation::default();
+    let dest = Destination::inspect(path.clone(), &cancel).unwrap();
+    let result = save_with(
+        &dest,
+        &cancel,
+        |file| write_csv(&table, CancelAfterWrite(file, &cancel), &cancel),
+        |_, _, _| panic!("publish after partial write"),
+    );
+    assert!(
+        matches!(result, Err(SaveError::Io(error)) if error.kind() == io::ErrorKind::Interrupted)
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
     let cancel = Cancellation::default();
     let dest = Destination::inspect(path.clone(), &cancel).unwrap();

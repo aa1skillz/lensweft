@@ -92,7 +92,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         let wait_for_save = |test: &mut VisualTestContext| {
             for _ in 0..80 {
                 test.run_until_parked();
-                if studio.read_with(test, |s, _| s.result_export.0.is_none()) {
+                if studio.read_with(test, |s, _| s.result_export.active.is_none()) {
                     return;
                 }
                 test.executor().advance_clock(Duration::from_millis(20));
@@ -149,6 +149,11 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         assert!(!saved.contains("replacement"));
         assert!(notice(test).contains(path.to_str().unwrap()));
         assert!(notice(test).contains("21"));
+        wait_for(test, "run-export-status");
+        test.update(|w, _| {
+            let tree = w.debug_a11y_tree_json().unwrap();
+            assert!(tree.contains(path.to_str().unwrap()));
+        });
 
         // The second Save As still chooses a path, even though the first just used it.
         for replace in [false, true] {
