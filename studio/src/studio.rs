@@ -55,6 +55,8 @@ mod binding_lens_query;
 mod camera;
 #[path = "check.rs"]
 mod check;
+#[path = "data_page.rs"]
+mod data_page;
 #[path = "commands.rs"]
 mod commands;
 #[path = "date_parse_properties.rs"]
@@ -542,6 +544,7 @@ pub struct Studio {
     test_panel: Option<draft_test::Panel>,
     log_recheck: Option<draft_test::LogRecheck>,
     check: check::Check,
+    data: data_page::DataPage,
     variables: Option<variables::Variables>,
     right_tabs: variables_tab::RightTabs,
     flow_summary_focus: FocusHandle,
@@ -973,6 +976,7 @@ impl Studio {
             test_panel: None,
             log_recheck: None,
             check: check::Check::new(cx),
+            data: Default::default(),
             variables: None,
             right_tabs: variables_tab::RightTabs::new(cx),
             flow_summary_focus: cx.focus_handle().tab_stop(true),
@@ -1430,6 +1434,7 @@ impl Studio {
         self.in_memory = None;
         self.results = None;
         self.results_open = false;
+        self.close_data();
         self.run_list = None;
         self.last_answers.clear();
         self.own_runs = Default::default();
@@ -2406,8 +2411,12 @@ impl Studio {
     ) -> Div {
         let gap = shell.layout.chrome.status;
         let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        if self.results_open {
+        if self.page_open() {
             let width = f32::from(window_frame::screen_size(window).width);
+            let page = match self.data_page_view(width, theme, cx) {
+                Some(data) => data,
+                None => self.results_page_view(width, theme, cx),
+            };
             return body
                 .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
                 .child(
@@ -2417,7 +2426,7 @@ impl Studio {
                         .min_h_0()
                         .px(px(gap as f32))
                         .pb(px(gap as f32))
-                        .child(TabPlace::Below.wrap(self.results_page_view(width, theme, cx))),
+                        .child(TabPlace::Below.wrap(page)),
                 );
         }
         let Some(results) = self.results_sheet(window) else {
@@ -5263,6 +5272,7 @@ impl Studio {
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
         self.refresh_check(window, cx);
+        self.refresh_data(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
@@ -5621,7 +5631,7 @@ impl Studio {
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
                 |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
-        if !self.results_open {
+        if !self.page_open() {
             self.canvas_controls
                 .get_mut()
                 .retain(|_, control| control.drawn);

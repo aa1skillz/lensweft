@@ -142,6 +142,11 @@ impl SentInput {
             preview: crate::value_preview::preview_text(value, TEXT_CHARACTER_LIMIT),
         }
     }
+
+    /// What was answered, when it was this one.
+    pub(super) fn answer(&self, id: &lensweft_editor::Id) -> Option<String> {
+        (self.id == *id).then(|| self.preview.text.clone())
+    }
 }
 
 pub(super) fn render_sent_inputs(

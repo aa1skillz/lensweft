@@ -27,7 +27,7 @@ pub(in crate::studio) fn row_words(rows: usize, locale: Locale) -> String {
 }
 
 /// "First 5 of 1,284 rows", or how many there are when it shows them all.
-pub(super) fn first_rows_words(shown: usize, total: usize, locale: Locale) -> String {
+pub(in crate::studio) fn first_rows_words(shown: usize, total: usize, locale: Locale) -> String {
     let all = row_words(total, locale);
     if shown >= total {
         return all;
@@ -73,7 +73,7 @@ pub(super) fn plain_text(value: &Value) -> String {
 }
 
 /// A value as it is read, with every invisible sign spelled out.
-pub(super) fn shown_text(value: &Value, locale: Locale) -> String {
+pub(in crate::studio) fn shown_text(value: &Value, locale: Locale) -> String {
     let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
     match value {
         Value::Text(text) if text.is_empty() => say("An empty text", "Văn bản trống"),

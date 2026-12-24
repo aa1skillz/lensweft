@@ -28,7 +28,7 @@ impl Menu {
                 Actions,
                 Inspector,
                 Focus,
-                Variables,
+                Data,
                 ExecutionSettings,
                 Appearance,
                 Resources,
@@ -83,7 +83,7 @@ fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
         Cmd::SaveAs => Msg::Source("Save as…", "Lưu thành…"),
         Cmd::Actions => Msg::Source("Actions panel", "Bảng Hành động"),
         // The bar calls the same command Data.
-        Cmd::Variables => Msg::Source("Data…", "Dữ liệu…"),
+        Cmd::Data => Msg::Source("Data", "Dữ liệu"),
         Cmd::ExecutionSettings => Msg::Source("Run settings…", "Cài đặt chạy…"),
         Cmd::Appearance => Msg::Source("Settings…", "Cài đặt…"),
         Cmd::Inspector => Msg::Source("Properties panel", "Bảng Thuộc tính"),

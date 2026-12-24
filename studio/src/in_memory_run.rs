@@ -501,6 +501,8 @@ impl Studio {
         if self.check_holds_run(w, c) {
             return;
         }
+        // The run shows on the workflow, and its results come after it.
+        self.close_data();
         let Some(pin) = DraftPin::current(self) else {
             return;
         };

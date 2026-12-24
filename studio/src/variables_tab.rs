@@ -42,78 +42,6 @@ impl RightTabs {
     }
 }
 
-/// Which steps bind one variable, both branches of every If included.
-#[derive(Default)]
-struct Bound<'a> {
-    writers: usize,
-    first_writer: Option<&'a Node>,
-    readers: usize,
-}
-
-/// One pass over the document, so a long contract never rescans the workflow.
-fn bound_variables(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id, Bound<'_>> {
-    let mut bound: HashMap<&Id, Bound<'_>> = HashMap::new();
-    let mut pending: Vec<&Node> = document.body().iter().rev().collect();
-    while let Some(node) = pending.pop() {
-        match node {
-            Node::If {
-                then_body,
-                else_body,
-                ..
-            } => pending.extend(then_body.iter().chain(else_body).rev()),
-            Node::ForEach { items, body, .. } => {
-                bound.entry(items).or_default().readers += 1;
-                for local in node.loop_locals() {
-                    let entry = bound.entry(local).or_default();
-                    entry.writers += 1;
-                    entry.first_writer.get_or_insert(node);
-                }
-                pending.extend(body.iter().rev());
-            }
-            Node::IfV2 {
-                condition,
-                then_body,
-                else_body,
-                ..
-            } => {
-                for id in condition.variables().into_iter().collect::<HashSet<_>>() {
-                    bound.entry(id).or_default().readers += 1;
-                }
-                pending.extend(then_body.iter().chain(else_body).rev());
-            }
-            Node::Action {
-                action: Action::Catalog(action),
-                ..
-            } => {
-                let bindings = action.bindings();
-                // A step counts once, however many of its fields share the variable.
-                let rules = action.rule_variables();
-                let mut read: HashSet<&Id> = bindings
-                    .inputs
-                    .values()
-                    .filter_map(|input| match input {
-                        Input::Variable(id) => Some(id),
-                        _ => None,
-                    })
-                    .collect();
-                // The rules of a typed Filter name declared variables too.
-                let declared = document.variables().iter().map(|v| &v.id);
-                read.extend(declared.filter(|id| rules.iter().any(|(rule, _)| rule == *id)));
-                for id in read {
-                    bound.entry(id).or_default().readers += 1;
-                }
-                for id in bindings.outputs.values().collect::<HashSet<_>>() {
-                    let entry = bound.entry(id).or_default();
-                    entry.writers += 1;
-                    entry.first_writer.get_or_insert(node);
-                }
-            }
-            Node::Action { .. } => {}
-        }
-    }
-    bound
-}
-
 impl Studio {
     fn variables_tab_target(&self) -> Option<VariablesTab> {
         let draft = self.document.editable()?;
@@ -259,7 +187,7 @@ impl Studio {
         let locale = self.locale;
         let all = draft.document().variables();
         let pin = Rc::new(DraftPin::for_draft(&self.document_session, draft));
-        let bound = bound_variables(draft.document());
+        let bound = data_page::uses(draft.document());
         let section = |scope: Scope, title: Msg| {
             let rows: Vec<_> = all.iter().filter(|row| row.scope == scope).collect();
             let heading = format!("{} ({})", locale.label(title), locale.quantity(rows.len()));
@@ -349,11 +277,11 @@ impl Studio {
         &self,
         draft: &Draft,
         variable: &Variable,
-        bound: Option<&Bound<'_>>,
+        bound: Option<&data_page::Uses<'_>>,
     ) -> (Option<String>, Option<String>) {
         let locale = self.locale;
         let source = (variable.scope != Scope::Input).then(|| {
-            match bound.and_then(|bound| Some((bound.first_writer?, bound.writers))) {
+            match bound.and_then(|bound| Some((bound.writers.first()?, bound.writers.len()))) {
                 None => locale
                     .label(Msg::Source("No step fills it", "Chưa có bước ghi"))
                     .to_owned(),
@@ -369,7 +297,7 @@ impl Studio {
                 ),
             }
         });
-        let readers = bound.map_or(0, |bound| bound.readers);
+        let readers = bound.map_or(0, |bound| bound.readers.len());
         let read = if readers > 0 {
             Some(format!(
                 "{}: {}",
@@ -621,7 +549,7 @@ mod tests {
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
                 let title = draft.localized_title(&draft.document().body()[0], locale);
-                let bound = bound_variables(draft.document());
+                let bound = data_page::uses(draft.document());
                 let facts = |id: &str| {
                     let row = draft.document().variables().iter();
                     let row = row.into_iter().find(|row| row.id.as_str() == id).unwrap();

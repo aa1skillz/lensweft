@@ -6,7 +6,7 @@ use crate::ui::rows::{Cells, RowsView};
 use in_memory_run::{ExecutionStatus, run_summary::Summary};
 use lensweft_runtime::{
     run_control::RunIdentity,
-    runtime_v1::{RunReport, Terminal, Value},
+    runtime_v1::{RunReport, StepTable, Terminal, Value},
 };
 use run_results::SentInput;
 use std::{
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use view::{row_words, took_words};
+pub(super) use view::{first_rows_words, row_words, shown_text, took_words};
 #[path = "results_view.rs"]
 mod view;
 
@@ -174,6 +174,14 @@ impl Results {
         }
     }
 
+    /// The variable with the table that the run ended with.
+    pub(super) fn last_table(&self) -> Option<Id> {
+        let whole = self.report.outputs.iter().rev();
+        let whole = whole.filter(|(_, value)| matches!(value, Value::Table(_)));
+        let counted = self.report.tables.iter().rev().map(|table| &table.output);
+        whole.map(|(id, _)| id).chain(counted).next().cloned()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
@@ -279,26 +287,14 @@ impl Results {
     }
 
     fn open_peek(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) {
-        let cut = |text: &lensweft_runtime::runtime_v1::ShortText| {
-            let end = if text.cut { "…" } else { "" };
-            format!("{}{end}", text.text)
-        };
         let tables = self
             .report
             .tables
             .iter()
             .filter(|table| table.node == *step);
         let tables = tables.filter_map(|table| {
-            let few = self.report.first_rows.get(&table.node, &table.output)?;
-            let cells = Cells::Few {
-                names: few.columns.iter().map(cut).collect(),
-                rows: few
-                    .rows
-                    .iter()
-                    .map(|row| row.iter().map(cut).collect())
-                    .collect(),
-            };
-            let words = view::first_rows_words(few.rows.len(), table.rows, locale);
+            let cells = few_cells(&self.report, table)?;
+            let words = view::first_rows_words(cells.count(), table.rows, locale);
             let name = format!("{}. {words}", self.name(&table.output));
             Some((name, RowsView::of(cells, None, locale, window, cx)))
         });
@@ -307,6 +303,25 @@ impl Results {
             tables: tables.collect(),
         });
     }
+}
+
+fn few_cells(report: &RunReport, table: &StepTable) -> Option<Cells> {
+    let cut = |text: &lensweft_runtime::runtime_v1::ShortText| {
+        let end = if text.cut { "…" } else { "" };
+        format!("{}{end}", text.text)
+    };
+    let few = report.first_rows.get(&table.node, &table.output)?;
+    let rows = few.rows.iter().map(|row| row.iter().map(cut).collect());
+    Some(Cells::Few {
+        names: few.columns.iter().map(cut).collect(),
+        rows: rows.collect(),
+    })
+}
+
+/// The first rows that the last step gave to this variable.
+pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
+    let mut tables = report.tables.iter().rev();
+    few_cells(report, tables.find(|table| table.output == *id)?)
 }
 
 /// Names can repeat. Only then the place that a name has in the workflow says
@@ -364,7 +379,10 @@ impl Studio {
     }
 
     /// Undo and the like keep the keyboard in the list that is on screen.
-    pub(super) fn focus_open_result(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(super) fn focus_open_result(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.focus_open_data(window, cx) {
+            return true;
+        }
         let results = self.results.as_ref().filter(|_| self.results_open);
         let focus = results.map(|results| results.first_focus(false, cx));
         if let Some(focus) = &focus {
@@ -392,6 +410,31 @@ impl Studio {
     fn current_results(&self) -> Option<&Results> {
         let results = self.results.as_ref()?;
         results.pin.same_steps(self).then_some(results)
+    }
+
+    /// The last run of this workflow, also when a step changed since then.
+    pub(super) fn last_run(&self) -> Option<(Arc<RunReport>, RunIdentity)> {
+        let results = self.results.as_ref()?;
+        Some((Arc::clone(&results.report), results.identity))
+    }
+
+    /// The last run is from before a change of the workflow.
+    pub(super) fn last_run_is_old(&self) -> bool {
+        self.results.is_some() && self.current_results().is_none()
+    }
+
+    /// The run that filled this table, and where the whole table is. A table
+    /// that another step went on with is kept by its first rows only.
+    pub(super) fn kept_table(&self, id: &Id) -> Option<(Arc<RunReport>, Option<usize>)> {
+        let (report, _) = self.last_run()?;
+        let whole = report.outputs.iter().position(|(output, _)| output == id);
+        let counted = report.tables.iter().any(|table| table.output == *id);
+        (whole.is_some() || counted).then_some((report, whole))
+    }
+
+    /// What the user answered for this input before the last run.
+    pub(super) fn last_answer(&self, id: &Id) -> Option<String> {
+        self.results.as_ref()?.sent_inputs.iter().find_map(|sent| sent.answer(id))
     }
 
     pub(super) fn results_summary(&self) -> Option<&Summary> {
@@ -424,6 +467,7 @@ impl Studio {
         if self.results_open || self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
+        self.close_data();
         self.results_open = true;
         if let Some(results) = &mut self.results {
             results.sheet = false;
@@ -439,7 +483,7 @@ impl Studio {
     }
 
     pub(super) fn leave_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.results_open) {
+        if self.close_data() | std::mem::take(&mut self.results_open) {
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -456,7 +500,7 @@ impl Studio {
 
     /// Escape goes up one level. False when there is nothing to close here.
     pub(super) fn dismiss_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.dismiss_clearing(window, cx) {
+        if self.dismiss_clearing(window, cx) || self.dismiss_data(window, cx) {
             return true;
         }
         if self.results_open {
@@ -473,7 +517,7 @@ impl Studio {
     /// The keyboard is in the view Results or in the sheet, so the keys that
     /// change the chosen step have nothing to do.
     pub(super) fn results_have_keys(&self, window: &Window, cx: &App) -> bool {
-        if self.results_open {
+        if self.page_open() {
             return true;
         }
         let Some(results) = self.results_sheet(window) else {
@@ -558,7 +602,7 @@ impl Studio {
     }
 
     /// Go to the step in the flowchart or in the list of steps.
-    fn show_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_run_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         if self.blocked(cx) || !self.step_is_there(step) {
             return;
         }
@@ -567,6 +611,7 @@ impl Studio {
             draft.selected = Some(step.clone());
         }
         self.results_open = false;
+        self.close_data();
         window.focus(&self.focus, cx);
         cx.notify();
         // The step has to be drawn before it can be scrolled to.

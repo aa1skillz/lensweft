@@ -49,7 +49,7 @@ impl Cells {
         }
     }
 
-    fn names(&self) -> Vec<&str> {
+    pub(crate) fn names(&self) -> Vec<&str> {
         match self {
             Self::Few { names, .. } => names.iter().map(String::as_str).collect(),
             _ => match self.table() {
@@ -59,7 +59,7 @@ impl Cells {
         }
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         match self {
             Self::Few { rows, .. } => rows.len(),
             _ => self.table().map_or(0, |table| table.rows().len()),
