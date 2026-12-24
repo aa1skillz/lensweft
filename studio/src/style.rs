@@ -704,13 +704,13 @@ mod tests {
         for (theme, focus, roles) in [
             (
                 Theme::DARK,
-                0xb4ceff,
-                [0x101114, 0x70bf91, 0xe2b36b, 0x343943, 0x778390, 0x778390],
+                0xff795e,
+                [0x151719, 0x76d6a0, 0xf3b967, 0x252a2c, 0x828e89, 0x828e89],
             ),
             (
                 Theme::LIGHT,
-                0x1543a3,
-                [0xffffff, 0x1d793f, 0x8c5c20, 0xd2d8e0, 0x7a8594, 0x7a8594],
+                0xc82c14,
+                [0xffffff, 0x106437, 0x7a4b0b, 0xdcdfd9, 0x737b77, 0x737b77],
             ),
         ] {
             assert_eq!(

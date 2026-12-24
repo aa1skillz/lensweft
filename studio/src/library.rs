@@ -1333,7 +1333,22 @@ impl Studio {
         let entries = self.library_results(cx);
         let authorable_only = self.library_authoring_filter();
         let runnable_only = self.library_runs_only(cx);
-        let inventory = if self.library_can_fold(cx) || authorable_only || runnable_only {
+        let inventory = if authorable_only {
+            let total = Filter {
+                locale,
+                group: None,
+            }
+            .results("")
+            .iter()
+            .filter(|e| e.can_insert())
+            .count();
+            format!(
+                "{} / {} {}",
+                locale.quantity(entries.len()),
+                locale.quantity(total),
+                locale.label(Msg::Source("actions can be added", "hành động có thể thêm"))
+            )
+        } else if self.library_can_fold(cx) || runnable_only {
             live_status::browse_summary(locale, &entries)
         } else {
             let listed = Filter {
@@ -1548,7 +1563,7 @@ impl Studio {
                             title,
                             (!support.runs()).then(|| locale.label(EDIT_ONLY)),
                         ))
-                        .when(!support.runs(), |row| row.h(px(46.)))
+                        .when(!support.runs(), |row| row.h(px(42.)))
                         .child(Icon::Plus.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
                             this.add_library_entry(entry, revision, w, cx)
@@ -2687,6 +2702,12 @@ mod family_navigation_view_tests {
                         .to_owned()
                 })
             };
+            // Begin on the full catalog before comparing the Can add subset.
+            studio.update(cx, |s, c| {
+                s.library_runs = Some(false);
+                c.notify();
+            });
+            settle(cx);
             let can_add_count = cx.update(|_, c| {
                 let s = studio.read(c);
                 assert!(s.library_search.value(c).is_empty());

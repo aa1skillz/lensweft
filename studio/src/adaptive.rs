@@ -749,6 +749,11 @@ mod tests {
     #[gpui::test]
     fn adaptive_library_moves_between_enabled_rows_and_returns_to_trigger(cx: &mut TestAppContext) {
         let (studio, cx) = setup(cx);
+        studio.update(cx, |s, c| {
+            s.library_runs = Some(false);
+            c.notify();
+        });
+        cx.run_until_parked();
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
         cx.simulate_keystrokes("down down");
         cx.update(|w, c| {
@@ -943,6 +948,7 @@ mod tests {
         let before = studio.update_in(cx, |s, w, c| {
             s.locale = locale;
             s.comfortable = comfortable;
+            s.library_runs = Some(false);
             s.dark = comfortable;
             w.focus(&s.library_trigger, c);
             c.notify();
