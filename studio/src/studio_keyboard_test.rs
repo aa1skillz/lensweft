@@ -1093,6 +1093,11 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
 fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     let focus = studio.read(cx).library_search.focus_handle(cx);
     let before = draft(studio, cx).workflow_bytes();
+    // The drag exercise includes both Log and a passive Desktop row.
+    studio.update(cx, |s, c| {
+        s.library_runs = Some(false);
+        c.notify();
+    });
     exercise_library_drag(studio, window, cx);
     assert_eq!(draft(studio, cx).workflow_bytes(), before);
     let selected = draft(studio, cx).selected.clone();

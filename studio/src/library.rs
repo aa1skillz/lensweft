@@ -14,6 +14,10 @@ mod live_status;
 mod run_support;
 pub(super) use run_support::RunSupport;
 
+#[path = "library/discovery.rs"]
+mod discovery;
+pub(super) use discovery::*;
+
 /// Preserve the original selector when only one profile has a row.
 pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
     if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
@@ -284,11 +288,11 @@ impl LibraryRecovery {
             })
             .results(query)
             .iter()
-            .any(|entry| studio.library_shows(entry))
+            .any(|entry| studio.library_shows(entry, cx))
         {
             return Some((EmptyLibraryAction::AllFamilies, query));
         }
-        if (studio.library_authoring_filter() || studio.library_runnable_only)
+        if (studio.library_authoring_filter() || studio.library_runs_only(cx))
             && !query.trim().is_empty()
             && studio.library_results(cx).is_empty()
             && !studio.library_catalog_results(cx).is_empty()
@@ -364,16 +368,29 @@ impl Studio {
         self.library_authorable_only && self.document.editable().is_some()
     }
 
+    // Only the untouched browse view narrows automatically. A typed query or
+    // a family selection broadens it without rewriting the live search.
+    fn library_runs_only(&self, cx: &App) -> bool {
+        self.library_runs.unwrap_or_else(|| {
+            self.document.editable().is_some()
+                && !self.library_authoring_filter()
+                && self.library_can_fold(cx)
+        })
+    }
+
     pub(super) fn library_results(&self, cx: &App) -> Vec<&'static Entry> {
         let mut entries = self.library_catalog_results(cx);
-        entries.retain(|entry| self.library_shows(entry));
+        entries.retain(|entry| self.library_shows(entry, cx));
+        if self.library_runs_only(cx) && self.library_can_fold(cx) {
+            entries.sort_by_key(|entry| browse_rank(entry));
+        }
         entries
     }
 
     /// The two filters above the list. Neither lets anything run.
-    fn library_shows(&self, entry: &Entry) -> bool {
+    fn library_shows(&self, entry: &Entry, cx: &App) -> bool {
         (!self.library_authoring_filter() || entry.can_insert())
-            && (!self.library_runnable_only || RunSupport::of(entry).runs())
+            && (!self.library_runs_only(cx) || (entry.can_insert() && RunSupport::of(entry).runs()))
     }
 
     fn change_library_runnable_visibility(
@@ -384,11 +401,12 @@ impl Studio {
     ) {
         if !self.library_key_navigation_current(window, cx)
             || !self.library_runnable_focus.is_rendered(window)
-            || self.library_runnable_only != from
+            || self.library_runs_only(cx) != from
         {
             return;
         }
-        self.library_runnable_only = !from;
+        self.library_runs = Some(!from);
+        self.library_authorable_only = false;
         self.library_scroll.set_offset(point(px(0.), px(0.)));
         window.focus(&self.library_runnable_focus, cx);
         cx.notify();
@@ -407,6 +425,7 @@ impl Studio {
             return;
         }
         self.library_authorable_only = !from;
+        self.library_runs = Some(false);
         self.library_scroll.set_offset(point(px(0.), px(0.)));
         // Keep the control focused so repeated activation cannot pick a result.
         // The exact live Hero Search and its selection are never changed.
@@ -580,7 +599,7 @@ impl Studio {
             // This is a scope change, not an edit. The same Hero input keeps
             // its exact query and character selection.
             self.library_authorable_only = false;
-            self.library_runnable_only = false;
+            self.library_runs = None;
         } else if !self.library_search.replace_if_current(
             &recovery.original,
             &recovery.replacement,
@@ -979,7 +998,7 @@ impl Studio {
             query: query.to_owned(),
             locale: self.locale,
             authorable_only: self.library_authoring_filter(),
-            runnable_only: self.library_runnable_only,
+            runnable_only: self.library_runs_only(cx),
         }))
     }
 
@@ -993,7 +1012,7 @@ impl Studio {
             || !offer.draft.matches(self)
             || offer.locale != self.locale
             || offer.authorable_only != self.library_authoring_filter()
-            || offer.runnable_only != self.library_runnable_only
+            || offer.runnable_only != self.library_runs_only(cx)
             || offer.search != self.library_search.focus_handle(cx)
             || !offer.search.is_rendered(window)
             || offer.query.as_str() != self.library_search.value(cx)
@@ -1107,7 +1126,7 @@ impl Studio {
             || offer.query.as_str() != self.library_search.value(cx)
             || offer.locale != self.locale
             || offer.authorable_only != self.library_authoring_filter()
-            || offer.runnable_only != self.library_runnable_only
+            || offer.runnable_only != self.library_runs_only(cx)
             || self.library_folded(offer.entry.group, cx)
         {
             return;
@@ -1256,7 +1275,7 @@ impl Studio {
                     "Only show actions that this version can run.",
                     "Chỉ hiện hành động mà phiên bản này chạy được.",
                 ),
-                self.library_runnable_only,
+                self.library_runs_only(cx),
             ),
             LibraryToggle::CanAdd => (
                 "library-can-add",
@@ -1269,50 +1288,36 @@ impl Studio {
             ),
         };
         let label = self.locale.label(label);
-        button(theme, selector)
-            .debug_selector(move || selector.into())
-            .track_focus(kind.focus(self))
-            .aria_label(label)
-            .aria_description(self.locale.label(detail))
-            .aria_toggled(toggled(on))
-            .tooltip(commands::tip(theme, self.locale.label(detail)))
-            .flex_none()
-            .px_1()
-            .text_size(px(metrics::CAPTION))
-            .border_color(rgb(theme.border))
-            .when(on, |control| {
-                control
-                    .bg(rgb(theme.selection))
-                    .border_color(rgb(theme.accent))
-                    .text_color(rgb(theme.accent))
-            })
-            .when(kind == LibraryToggle::Runs, |control| {
-                // The same mark as on the rows, so the filter explains it.
-                control
-                    .min_w(px(24.))
-                    .justify_center()
-                    .child(Icon::Start.glyph(theme.muted).size(px(12.)))
-            })
-            // Beside Search there is only room for the mark. The name stays in
-            // the accessible label and the tooltip says what it does.
-            .when(!(compact && kind == LibraryToggle::Runs), |control| {
-                control.child(label)
-            })
-            .capture_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
-                if kind.focus(studio).is_focused(w)
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    && !event.keystroke.modifiers.modified()
-                {
-                    // Prevent the stock Click fallback from queuing
-                    // a second activation on release of this key.
-                    w.prevent_default();
-                    c.stop_propagation();
-                    if !event.is_held {
-                        kind.change(studio, on, w, c);
-                    }
+        availability_button(
+            theme,
+            selector,
+            if kind == LibraryToggle::Runs {
+                self.locale.label(RUNS_LABEL)
+            } else {
+                label
+            },
+            on,
+            compact && kind == LibraryToggle::Runs,
+        )
+        .track_focus(kind.focus(self))
+        .aria_label(label)
+        .aria_description(self.locale.label(detail))
+        .tooltip(commands::tip(theme, self.locale.label(detail)))
+        .capture_key_down(cx.listener(move |studio, event: &KeyDownEvent, w, c| {
+            if kind.focus(studio).is_focused(w)
+                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                && !event.keystroke.modifiers.modified()
+            {
+                // Prevent the stock Click fallback from queuing
+                // a second activation on release of this key.
+                w.prevent_default();
+                c.stop_propagation();
+                if !event.is_held {
+                    kind.change(studio, on, w, c);
                 }
-            }))
-            .on_click(cx.listener(move |studio, _, w, c| kind.change(studio, on, w, c)))
+            }
+        }))
+        .on_click(cx.listener(move |studio, _, w, c| kind.change(studio, on, w, c)))
     }
 
     pub(super) fn library(
@@ -1327,31 +1332,9 @@ impl Studio {
         let inline_filter = self.library_inline_filter();
         let entries = self.library_results(cx);
         let authorable_only = self.library_authoring_filter();
-        let runnable_only = self.library_runnable_only;
-        let inventory = if authorable_only || runnable_only {
-            let total = Filter {
-                locale,
-                group: None,
-            }
-            .results("")
-            .iter()
-            .filter(|entry| self.library_shows(entry))
-            .count();
-            format!(
-                "{} / {} {}",
-                locale.quantity(entries.len()),
-                locale.quantity(total),
-                locale.label(if runnable_only {
-                    Msg::Source(
-                        "actions run in this version",
-                        "hành động chạy được ở phiên bản này",
-                    )
-                } else {
-                    Msg::Source("actions can be added", "hành động có thể thêm")
-                }),
-            )
-        } else if self.library_can_fold(cx) {
-            live_status::catalog_inventory(locale)
+        let runnable_only = self.library_runs_only(cx);
+        let inventory = if self.library_can_fold(cx) || authorable_only || runnable_only {
+            live_status::browse_summary(locale, &entries)
         } else {
             let listed = Filter {
                 locale,
@@ -1560,8 +1543,12 @@ impl Studio {
                             locale.label(Msg::InsertAfterSelection)
                         ))
                         .child(library_icon(entry).glyph(theme.muted))
-                        .child(div().flex_1().truncate().child(title))
-                        .child(support.row_mark(theme))
+                        .child(row_text(
+                            theme,
+                            title,
+                            (!support.runs()).then(|| locale.label(EDIT_ONLY)),
+                        ))
+                        .when(!support.runs(), |row| row.h(px(46.)))
                         .child(Icon::Plus.glyph(theme.accent))
                         .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| {
                             this.add_library_entry(entry, revision, w, cx)
@@ -1622,17 +1609,25 @@ impl Studio {
                         .h(px(self.row_height()))
                         .text_color(rgb(theme.muted))
                         .child(library_icon(entry).glyph(theme.muted))
-                        .child(div().flex_1().min_w_0().truncate().child(title))
-                        // The words are in the label and tooltip; here they
-                        // would cut most action names.
-                        .child(Icon::Lock.glyph(theme.muted).size(px(12.))),
+                        .h(px(46.))
+                        .child(row_text(
+                            theme,
+                            title,
+                            Some(if entry.can_insert() {
+                                reason
+                            } else {
+                                locale.label(LOCKED)
+                            }),
+                        )),
                 );
             }
         }
         if entries.is_empty() {
             let hidden_only =
                 (authorable_only || runnable_only) && !self.library_catalog_results(cx).is_empty();
-            let no_match = locale.label(if self.library_family().is_some() && !hidden_only {
+            let no_match = locale.label(if hidden_only && runnable_only {
+                Msg::Source("No matches can run yet.", "Chưa có kết quả chạy được.")
+            } else if self.library_family().is_some() && !hidden_only {
                 Msg::Source(
                     "No actions match in this family.",
                     "Không có hành động phù hợp trong nhóm này.",
@@ -1835,20 +1830,31 @@ impl Studio {
                                 .when(!inline_filter, |row| {
                                     row.w_full().child(self.library_family_filter(theme, cx))
                                 })
-                                .child(self.library_toggle(
-                                    LibraryToggle::Runs,
-                                    inline_filter,
-                                    theme,
-                                    cx,
-                                ))
-                                .when(draft.is_some(), |header| {
-                                    header.child(self.library_toggle(
-                                        LibraryToggle::CanAdd,
-                                        inline_filter,
-                                        theme,
-                                        cx,
-                                    ))
-                                });
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .rounded(px(metrics::CONTROL_RADIUS))
+                                        .bg(rgb(theme.panel))
+                                        .when(!inline_filter, |strip| {
+                                            strip.flex_1().min_w(px(184.))
+                                        })
+                                        .child(self.library_toggle(
+                                            LibraryToggle::Runs,
+                                            inline_filter,
+                                            theme,
+                                            cx,
+                                        ))
+                                        .when(draft.is_some(), |strip| {
+                                            strip.child(self.library_toggle(
+                                                LibraryToggle::CanAdd,
+                                                inline_filter,
+                                                theme,
+                                                cx,
+                                            ))
+                                        }),
+                                );
                             header.child(filters)
                         })
                         .child(
@@ -3472,16 +3478,16 @@ mod family_navigation_view_tests {
             cx.simulate_keystrokes("ctrl-a backspace");
             cx.run_until_parked();
             for (keys, id) in [
-                ("ctrl-pagedown", "system.log"),
-                ("ctrl-pagedown", "file.checksum"),
-                ("ctrl-pageup", "system.log"),
+                ("ctrl-pagedown", "csv.read"),
+                ("ctrl-pagedown", "file.read_text"),
+                ("ctrl-pageup", "csv.read"),
             ] {
                 cx.simulate_keystrokes(keys);
                 cx.run_until_parked();
                 let row = cx
                     .debug_bounds(match id {
-                        "system.log" => "library-system.log",
-                        _ => "library-file.checksum",
+                        "csv.read" => "library-csv.read",
+                        _ => "library-file.read_text",
                     })
                     .unwrap();
                 cx.update(|w, c| {

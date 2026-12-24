@@ -5,25 +5,19 @@ use gpui::{
     accesskit::{Live, Node},
 };
 
-/// Registry inventory is descriptive, not eligibility to insert or run.
-pub(super) fn catalog_inventory(locale: Locale) -> String {
-    use lensweft_catalog::{ENTRIES, Kind};
-    let (actions, controls) =
-        ENTRIES
-            .iter()
-            .fold((0, 0), |(actions, controls), entry| match &entry.kind {
-                Kind::Action(_) => (actions + 1, controls),
-                Kind::Control(_) => (actions, controls + 1),
-            });
-    let noun = |count, one_en, many_en, vi| {
-        locale.label(Msg::Source(if count == 1 { one_en } else { many_en }, vi))
-    };
+/// Describe the current projection, never the unrelated registry total.
+pub(super) fn browse_summary(locale: Locale, entries: &[&Entry]) -> String {
+    let available = entries
+        .iter()
+        .filter(|e| e.can_insert() && RunSupport::of(e).runs())
+        .count();
     format!(
-        "{} {} · {} {}",
-        locale.quantity(actions),
-        noun(actions, "action", "actions", "hành động"),
-        locale.quantity(controls),
-        noun(controls, "control", "controls", "điều khiển"),
+        "{} {}",
+        locale.quantity(available),
+        locale.label(Msg::Source(
+            "run in this version",
+            "chạy được ở phiên bản này"
+        ))
     )
 }
 
@@ -235,7 +229,9 @@ mod tests {
                     d.editor().undo_depth(),
                 )
             });
-            let initial = read_status(cx, &catalog_inventory(locale));
+            let summary =
+                studio.read_with(cx, |s, c| browse_summary(locale, &s.library_results(c)));
+            let initial = read_status(cx, &summary);
             let status = cx.debug_bounds("library-catalog-inventory").unwrap();
             assert!(status.size.height > px(0.) && status.size.width > px(0.));
             cx.simulate_input("text.trim");
@@ -267,7 +263,7 @@ mod tests {
 
             cx.simulate_keystrokes("ctrl-a backspace");
             cx.run_until_parked();
-            assert_eq!(read_status(cx, &catalog_inventory(locale)), initial);
+            assert_eq!(read_status(cx, &summary), initial);
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(search.is_focused(w) && s.picker.is_none());

@@ -531,7 +531,7 @@ pub struct Studio {
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
-    library_runnable_only: bool,
+    library_runs: Option<bool>,
     library_runnable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
@@ -940,7 +940,7 @@ impl Studio {
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
             library_authorable_focus: cx.focus_handle().tab_stop(true),
-            library_runnable_only: false,
+            library_runs: None,
             library_runnable_focus: cx.focus_handle().tab_stop(true),
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()

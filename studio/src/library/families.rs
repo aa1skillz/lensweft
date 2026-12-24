@@ -309,6 +309,7 @@ mod tests {
     #[gpui::test]
     fn folding_a_family_hides_its_rows_from_view_and_keyboard(cx: &mut TestAppContext) {
         let (studio, cx) = mount(cx, Locale::En, (1320., 820.), false);
+        click(cx, "library-runs-here");
         let before = unchanged(&studio, cx);
         let all = studio.read_with(cx, |s, c| s.library_stops(c).count());
         let system = studio.read_with(cx, |s, c| {
@@ -345,6 +346,7 @@ mod tests {
     #[gpui::test]
     fn arrow_keys_fold_and_open_the_focused_family(cx: &mut TestAppContext) {
         let (studio, cx) = mount(cx, Locale::Vi, (1024., 768.), true);
+        click(cx, "library-runs-here");
         cx.update(|w, c| w.focus(&studio.read(c).library_rows[&("system.log", 1)].clone(), c));
         settle(cx);
         press(cx, "left");
@@ -358,6 +360,7 @@ mod tests {
     #[gpui::test]
     fn a_family_heading_is_a_full_keyboard_stop(cx: &mut TestAppContext) {
         let (studio, cx) = mount(cx, Locale::En, (1320., 820.), false);
+        click(cx, "library-runs-here");
         let before = unchanged(&studio, cx);
         let on = |cx: &mut VisualTestContext, group| {
             cx.update(|w, c| studio.read(c).library_families.focused(w) == Some(group))
@@ -443,6 +446,7 @@ mod tests {
     #[gpui::test]
     fn search_shows_matches_inside_a_folded_family(cx: &mut TestAppContext) {
         let (studio, cx) = mount(cx, Locale::En, (1320., 820.), false);
+        click(cx, "library-runs-here");
         click(cx, "library-family-fold-System");
         cx.update(|w, c| w.focus(&studio.read(c).library_search.focus_handle(c), c));
         cx.simulate_input("system.log");

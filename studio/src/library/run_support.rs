@@ -74,12 +74,6 @@ impl RunSupport {
         }
     }
 
-    /// The mark at the end of a Library row. Words here would cut most action
-    /// names; the row's description and tooltip carry the sentence.
-    pub(super) fn row_mark(self, theme: Theme) -> impl IntoElement {
-        self.icon().glyph(theme.muted).size(px(12.))
-    }
-
     /// The line under a step's name in Properties.
     pub(in crate::studio) fn line(self, theme: Theme, locale: Locale) -> Stateful<Div> {
         let text = locale.label(self.sentence());
