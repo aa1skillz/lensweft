@@ -533,3 +533,38 @@ fn a_name_that_no_column_has_is_missing_and_not_unclear() {
     now.define_anew("input", &["Region"]);
     assert_eq!(now.find(0), ["missing", "missing", "found Region"]);
 }
+
+/// A step names two columns that were both called Price, and the table has one
+/// Price now. Which of the two it is, nobody can tell: neither key takes it.
+#[test]
+fn two_saved_columns_of_one_name_do_not_both_become_the_only_one_left() {
+    let two = &[(3, "Price"), (4, "Price")];
+    let mut now = recall(open(
+        &["input", "sorted"],
+        vec![sort("one", "input", "sorted", two)],
+    ));
+    now.define_anew("input", &["Price", "Region"]);
+    assert_eq!(now.find(0), ["ambiguous", "ambiguous"]);
+}
+
+/// The user said what the file brings before a step put a Join back into the
+/// table. Each of those columns and each of the prices is there once.
+#[test]
+fn a_defined_table_replaced_by_its_own_join_has_each_column_once() {
+    let mut now = replaced_by_its_join();
+    let own = now.names("orders").unwrap();
+    for names in [
+        &["Code", "Price"][..],
+        &["Code", "Price", "Unit"],
+        &["Code"],
+    ] {
+        now.define_anew("iprices", names);
+        for table in ["orders", "joined"] {
+            let mut found = now.names(table).unwrap();
+            let all = found.len();
+            found.sort();
+            found.dedup();
+            assert_eq!(found.len(), all, "{table}: {found:?}, at first {own:?}");
+        }
+    }
+}

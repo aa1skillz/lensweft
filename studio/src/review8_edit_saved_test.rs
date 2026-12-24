@@ -688,3 +688,82 @@ fn cancel_restores_the_definition_but_never_an_old_workflow(app: &mut TestAppCon
         }
     }
 }
+
+/// Properties keeps which tables the steps name. After every way to another
+/// draft, the answer on the screen is that of the draft on the screen.
+#[gpui::test]
+fn the_named_tables_are_those_of_the_draft_on_the_screen(app: &mut TestAppContext) {
+    use lensweft_editor::workflow::column_identity::authoring_provider::recalled_tables;
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    let other = folder.path().join("other.lwflow");
+    let wire = |first: &str| {
+        let tables = json!([
+            table("raw", "input"),
+            table("places", "input"),
+            table("aside", "local"),
+            table("result", "output")
+        ]);
+        let body = json!([
+            sort_step("first", first, &[(3, "Region")], "aside"),
+            sort_step("step", "places", &[(9, "Name")], "result")
+        ]);
+        flow(tables, body)
+    };
+    save_flow(&file, &wire("raw"));
+    // The same workflow at the same revision, but no step names `raw`.
+    save_flow(&other, &wire("places"));
+    let (studio, cx) = reopen(app, &file, (Locale::En, false));
+    resize(cx, (1440., 900.));
+    if cx.debug_bounds("properties-scroll").is_none() {
+        keys(cx, "ctrl-alt-b");
+    }
+    let shown = |cx: &mut VisualTestContext, case: &str| -> (Vec<String>, u64) {
+        choose_step(&studio, cx, "step");
+        studio.read_with(cx, |s, _| {
+            let document = s.document.editable().unwrap().document();
+            let named = s.named_tables.borrow();
+            let (pin, tables) = named.as_ref().expect("Properties asked");
+            assert!(pin.matches(s), "{case}: an old draft");
+            assert_eq!(tables, &recalled_tables(document), "{case}");
+            let mut tables: Vec<_> = tables.iter().map(|t| t.as_str().to_owned()).collect();
+            tables.sort();
+            (tables, document.revision())
+        })
+    };
+    let (both, opened) = shown(cx, "opened");
+    assert_eq!(both, ["places", "raw"]);
+    let delete = |cx: &mut VisualTestContext| {
+        choose_step(&studio, cx, "first");
+        studio.update(cx, |s, c| {
+            let draft = s.document.editable_mut().unwrap();
+            let target = draft.action_target().unwrap();
+            draft.delete_action(&target).unwrap();
+            c.notify();
+        });
+        settle(cx);
+    };
+    delete(cx);
+    assert_eq!(shown(cx, "deleted").0, ["places"]);
+    studio.update_in(cx, |s, w, c| s.undo(w, c));
+    settle(cx);
+    assert_eq!(shown(cx, "undone").0, both);
+    delete(cx);
+    assert_eq!(shown(cx, "deleted again").0, ["places"]);
+    for (path, tables) in [(&file, &both[..]), (&other, &both[..1]), (&file, &both[..])] {
+        let bytes = std::fs::read(path).unwrap();
+        let OpenedWorkflow::Editable(next) = decode(&bytes).unwrap() else {
+            panic!("editable fixture");
+        };
+        studio.update_in(cx, |s, w, c| {
+            s.replace_document(Document::Editable(Box::new(Draft::new(next))), "", w, c);
+            c.notify();
+        });
+        settle(cx);
+        assert_eq!(shown(cx, "another file"), (tables.to_vec(), opened));
+    }
+    // A look and its Cancel change neither the draft nor the answer.
+    open_form(&studio, cx, true);
+    keys(cx, "escape");
+    assert_eq!(shown(cx, "looked").0, both);
+}
