@@ -419,3 +419,5 @@ fn csv_streams_a_two_million_cell_table_through_a_small_buffer() {
     assert!(out.0 > 4_000_000);
     assert_eq!(formulas, 1);
 }
+
+include!("review10_export_test.rs");

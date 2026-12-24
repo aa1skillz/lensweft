@@ -3014,6 +3014,7 @@ mod tests {
     include!("review7_run_test.rs");
     include!("in_memory_run_reader_test.rs");
     include!("result_export_mounted_test.rs");
+    include!("review10_export_mounted_test.rs");
     include!("in_memory_run_observer_test.rs");
     include!("run_files_test.rs");
 
