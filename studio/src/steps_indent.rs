@@ -147,7 +147,7 @@ mod mounted {
             assert_eq!(first.size.height, nested.size.height);
             test.update(|w, c| {
                 let s = studio.read(c);
-                let shell = s.measure_shell(w, c.text_scale_factor(), "");
+                let shell = s.measure_shell(w, c.text_scale_factor());
                 let pane = s.scroll.bounds();
                 assert_eq!(shell.layout.canvas.w, pane_width);
                 assert_eq!(pane.size.width, px(pane_width as f32));

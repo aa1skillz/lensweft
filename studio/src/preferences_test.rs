@@ -312,7 +312,7 @@ fn both_orientations_preserve_document_and_history(cx: &mut TestAppContext) {
                     for locale in [Locale::En, Locale::Vi] {
                         s.locale = locale;
                         for scale in [1., 2.25] {
-                            let shell = s.measure_shell(w, scale, "");
+                            let shell = s.measure_shell(w, scale);
                             assert!(shell.layout.canvas.w >= crate::workbench::m::CANVAS_MIN_W);
                             assert!(shell.layout.canvas.h >= crate::workbench::m::CANVAS_MIN_H);
                         }
@@ -677,7 +677,7 @@ fn run_presentation_preview_is_localized_cancelable_and_never_launches_or_rememb
         cx.run_until_parked();
         // Use the real View menu: End preserves Appearance and Up selects
         // the new Execution Settings command next to it.
-        cx.update(|w, c| w.focus(&studio.read(c).view_trigger.clone(), c));
+        cx.update(|w, c| w.focus(&studio.read(c).file_trigger.clone(), c));
         cx.simulate_keystrokes("enter end up enter");
         cx.run_until_parked();
         cx.update(|w, c| {
@@ -762,7 +762,7 @@ fn run_presentation_preview_is_localized_cancelable_and_never_launches_or_rememb
         cx.run_until_parked();
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.settings.is_none() && s.view_trigger.is_focused(w));
+            assert!(s.settings.is_none() && s.file_trigger.is_focused(w));
             assert_eq!(s.run_presentation_preference(), PresentationPreference::Ask);
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });

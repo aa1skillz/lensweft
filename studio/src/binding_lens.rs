@@ -2273,6 +2273,8 @@ impl Studio {
     }
 
     fn binding_lens_dock_available(&self, panel: &Panel, window: &Window) -> bool {
+        // The whole window: the docked lens lies below the bar of the
+        // workbench, which needs no row of its own for the window buttons.
         let viewport = window.viewport_size();
         viewport.width >= px(960.)
             && viewport.height >= px(640.)
@@ -2295,6 +2297,12 @@ impl Studio {
     fn contextual_lens_width(window: &Window) -> i32 {
         let (width, _) = adaptive::viewport(window);
         (width * 34 / 100).clamp(336, 460)
+    }
+
+    /// What the docked lens takes at the right of everything below the bar.
+    pub(super) fn docked_lens_width(&self, window: &Window) -> Option<f32> {
+        let (width, _) = self.contextual_lens_workbench_aperture(window)?;
+        Some((adaptive::viewport(window).0 - width) as f32)
     }
 
     pub(super) fn contextual_lens_workbench_aperture(&self, window: &Window) -> Option<(i32, i32)> {
@@ -2675,46 +2683,54 @@ impl Studio {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let bar = px(self.bar_height.get());
+        let width = px(Self::contextual_lens_width(window) as f32);
+        let scrim = |id: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .absolute()
+                .left_0()
+                .occlude()
+                .on_mouse_down(MouseButton::Left, |_, w, c| {
+                    w.prevent_default();
+                    c.stop_propagation();
+                })
+                .on_mouse_down(MouseButton::Right, |_, w, c| {
+                    w.prevent_default();
+                    c.stop_propagation();
+                })
+        };
         div()
             .id("binding-lens-contextual")
             .debug_selector(|| "binding-lens-contextual".into())
+            .relative()
             .size_full()
-            .flex()
-            .min_w_0()
-            .min_h_0()
+            .overflow_hidden()
+            // The bar goes on over the lens: there is one row at the top.
+            .child(ContextualBackground(workbench))
             .child(
-                div()
-                    .id("binding-lens-authored-workbench")
-                    .debug_selector(|| "binding-lens-authored-workbench".into())
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(ContextualBackground(workbench))
-                    .child(
-                        div()
-                            .id("binding-lens-background-scrim")
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, w, c| {
-                                w.prevent_default();
-                                c.stop_propagation();
-                            })
-                            .on_mouse_down(MouseButton::Right, |_, w, c| {
-                                w.prevent_default();
-                                c.stop_propagation();
-                            }),
-                    ),
+                scrim("binding-lens-bar-scrim")
+                    .top_0()
+                    .right_0()
+                    .h(bar)
+                    .children(self.bar_drag_area()),
+            )
+            .child(
+                scrim("binding-lens-authored-workbench")
+                    .top(bar)
+                    .right(width)
+                    .bottom_0(),
             )
             .child(
                 div()
                     .id("binding-lens-side-dock")
                     .debug_selector(|| "binding-lens-side-dock".into())
-                    .w(px(Self::contextual_lens_width(window) as f32))
-                    .h_full()
-                    .flex_none()
+                    .absolute()
+                    .top(bar)
+                    .right_0()
+                    .bottom_0()
+                    .w(width)
                     .min_h_0()
                     .border_l_1()
                     .border_color(rgb(theme.control_outline))
@@ -2833,8 +2849,8 @@ impl Studio {
         } else {
             format!("{caption} · {}/{}", lens.uses.len(), lens.total)
         };
-        let compact_rows =
-            window.viewport_size().width < px(960.) || window.viewport_size().height < px(640.);
+        let compact_rows = window_frame::screen_size(window).width < px(960.)
+            || window_frame::screen_size(window).height < px(640.);
         let rows = lens
             .uses
             .iter()
@@ -2947,7 +2963,7 @@ impl Studio {
                             }))
                     })
             });
-        let short = window.viewport_size().height < px(400.);
+        let short = window_frame::screen_size(window).height < px(400.);
         let dialog = div()
             .id("binding-lens-dialog")
             .debug_selector(|| "binding-lens-dialog".into())
@@ -3026,7 +3042,7 @@ impl Studio {
             })
             .when_some(declaration, |dialog, _| {
                 dialog
-                    .child(self.lens_authored_summary(panel,theme,window.viewport_size().width<px(600.)))
+                    .child(self.lens_authored_summary(panel,theme,window_frame::screen_size(window).width<px(600.)))
                     .when(!paged, |dialog| {
                         dialog.child(
                             div()

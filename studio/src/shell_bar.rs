@@ -15,17 +15,26 @@ const NOTICE_INSET: f32 = 12.;
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;
 const MARK: f32 = 20.;
-/// Holds every saved state, so the controls beside it stay where they are.
-const TITLE_MIN: f32 = 160.;
+/// Insets, mark for changes and arrow around the name on its button.
+const NAME_FRAME: f32 = 60.;
+/// Enough of the workflow name to know it by.
+const NAME_MIN: f32 = 88.;
+/// The name keeps this much in the narrowest windows.
+const NAME_LEAST: f32 = 44.;
+const ARROW: f32 = 14.;
+const WORDS_MAX: f32 = 200.;
 
 /// How much of the bar is spelled out. Every step keeps the same commands or
 /// leaves them one key or one menu away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Detail {
-    /// Views, File, Search, Check and Run. The rest stays in Search and on its keys.
+    /// The name, views, Search, Check and Run. The rest stays in the menu, in
+    /// Search and on its keys.
     Tiny,
+    /// Icons without Undo and Redo.
+    Slim,
     Icons,
-    /// The views are named; Data and Check are icons.
+    /// The views and Save are named; Data and Check are icons.
     Views,
     Full,
 }
@@ -36,32 +45,56 @@ pub(super) struct BarWidths {
     pub full: f32,
     pub views: f32,
     pub icons: f32,
+    pub slim: f32,
+    /// From here the views stand in the middle of the bar.
+    pub centre: f32,
+}
+
+/// Measured captions, in DIP at the current text size.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Captions {
+    pub views: f32,
+    pub data: f32,
+    pub check: f32,
+    /// The longer of Save and Saved.
+    pub save: f32,
+    /// What is wrong with the file, and whether Save stands beside it.
+    pub trouble: Option<(f32, bool)>,
+    /// The way out of Focus, while it shows.
+    pub exit: Option<f32>,
 }
 
 impl BarWidths {
-    /// `views`, `data`, `check` and `file` are measured caption widths.
-    pub(super) fn measure(views: f32, data: f32, check: f32, file: f32, exit: Option<f32>) -> Self {
-        let exit = exit.map_or(0., |label| label + CAPTION_ROOM + GAP);
+    /// `end` is what the window buttons take at the right.
+    pub(super) fn measure(text: Captions, end: f32) -> Self {
         let run = in_memory_run::EXECUTION_SLOT_WIDTH;
-        let around = 2. * EDGE + 9. * GAP + 2. * 12.;
-        let left = MARK + GAP + TITLE_MIN + 2. * ICON;
-        let named = views + 3. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 6. + 4.;
-        let right = 2. * ICON + run;
+        let around = 2. * EDGE + 10. * GAP + 2. * 12. + end;
+        let name = MARK + GAP + NAME_FRAME;
+        let history = 2. * ICON;
+        let views = text.views + 3. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 6. + 4.;
+        let exit = text.exit.map_or(0., |label| label + CAPTION_ROOM + GAP);
+        let exit_icon = if exit > 0. { ICON + GAP } else { 0. };
+        // Search, then Run or Stop.
+        let right = ICON + run;
+        // Trouble with the file takes its own room, never that of the name.
+        let state = |save: f32| {
+            text.trouble.map_or(save, |(words, saves)| {
+                words_room(words) + if saves { save + GAP } else { 0. }
+            })
+        };
+        let named =
+            around + name + NAME_MIN + state(save_slot(text.save)) + history + views + right;
+        let icons = 3. * ICON + 10. + 2. * ICON;
+        let slim = around + name + NAME_LEAST + state(ICON) + icons + right + exit_icon;
+        let tools = text.data + text.check + 2. * CAPTION_ROOM + exit;
+        let left = name + NAME_MIN + state(save_slot(text.save)) + history + 4. * GAP;
+        let side = left.max(right + tools + 5. * GAP);
         Self {
-            full: around
-                + left
-                + file
-                + 20.
-                + named
-                + right
-                + data
-                + check
-                + 2. * CAPTION_ROOM
-                + exit,
-            views: around + left + file + 20. + named + right + 2. * ICON + exit,
-            icons: around + left + 5. * ICON + 10. + right + ICON - TITLE_MIN
-                + 72.
-                + if exit > 0. { ICON + GAP } else { 0. },
+            centre: 2. * (side + EDGE + 12.) + views + end,
+            full: named + tools,
+            views: named + 2. * ICON + exit,
+            icons: slim + history,
+            slim,
         }
     }
 
@@ -72,15 +105,55 @@ impl BarWidths {
             Detail::Views
         } else if width >= self.icons {
             Detail::Icons
+        } else if width >= self.slim {
+            Detail::Slim
         } else {
             Detail::Tiny
         }
     }
 }
 
+/// Save, Saved and the like share one place, so what follows stays put.
+pub(super) fn save_slot(caption: f32) -> f32 {
+    caption + 22.
+}
+
+/// Words about the file with their insets. Longer ones are cut.
+fn words_room(caption: f32) -> f32 {
+    (caption + 20.).min(WORDS_MAX)
+}
+
+/// How the narrowest bar shows the state of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StateRoom {
+    /// The mark on the name, the notice and the bar about the file remain.
+    #[default]
+    None,
+    /// Save, and a sign with the words for a screen reader and on hover.
+    Icons,
+    Words,
+}
+
 /// Narrowest window that shows Search beside a readable start of the name.
 pub(super) fn has_search(width: f32, exit: bool) -> bool {
     width >= 340. + if exit { ICON + GAP } else { 0. }
+}
+
+pub(super) fn state_room(width: f32, text: Captions) -> StateRoom {
+    let exit = text.exit.map_or(0., |_| ICON + GAP);
+    let (words, icons) = text.trouble.map_or((0., ICON), |(words, saves)| {
+        let save = if saves { ICON + GAP } else { 0. };
+        (words_room(words) + save, ICON + save)
+    });
+    // Everything else on the narrowest bar, with the shortest name.
+    let rest = 396. + exit;
+    if width >= rest + words.max(ICON) {
+        StateRoom::Words
+    } else if width >= rest + icons {
+        StateRoom::Icons
+    } else {
+        StateRoom::None
+    }
 }
 
 /// The latest message, shown once over the Canvas.
@@ -203,40 +276,189 @@ impl Studio {
         )
     }
 
-    fn bar_menu(
-        &self,
-        (menu, label, icon, id): (Menu, &'static str, Icon, &'static str),
-        named: bool,
-        shell: &Shell,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Div {
-        let open = self.menu == Some(menu);
-        let (focus, context) = if menu == Menu::File {
-            (&self.file_trigger, "FileTrigger")
-        } else {
-            (&self.view_trigger, "ViewTrigger")
-        };
-        let trigger = button(theme, id)
-            .debug_selector(move || id.into())
-            .h(px(shell.control()))
-            .key_context(context)
-            .track_focus(focus)
+    /// The workflow name opens the one menu of the bar.
+    fn bar_document(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Div {
+        let open = self.menu == Some(Menu::File);
+        let label = self.document_label();
+        let menu_name = self.locale.label(WORKFLOW_MENU);
+        let dirty =
+            self.document.editable().is_some_and(Draft::is_dirty) || self.inline_changed(cx);
+        let tip_label = label.clone();
+        let name = div()
+            .id("active-document")
+            .debug_selector(|| "active-document".into())
+            .role(Role::Label)
             .aria_label(label)
-            .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
+            .when(!self.blocked(cx), |name| {
+                name.tooltip(move |_, cx| {
+                    cx.new(|_| rail::RailTip::document_title(tip_label.clone(), theme))
+                        .into()
+                })
+            })
+            .flex()
+            .items_center()
+            .min_w_0()
+            .gap(px(6.))
+            .pl_2()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(
+                div()
+                    .debug_selector(|| "active-document-title".into())
+                    .min_w_0()
+                    .truncate()
+                    .child(self.bar_title()),
+            )
+            // The place stays, so an edit never moves what follows.
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(6.))
+                    .mr_2()
+                    .rounded_full()
+                    .when(dirty, |dot| {
+                        dot.debug_selector(|| "active-document-dirty".into())
+                            .bg(rgb(theme.muted))
+                    }),
+            );
+        let trigger = button(theme, "file-trigger")
+            .debug_selector(|| "file-trigger".into())
+            .h(px(shell.control()))
+            .flex_initial()
+            .min_w(px(NAME_LEAST + NAME_FRAME))
+            .max_w(px(280.))
+            .key_context("FileTrigger")
+            .track_focus(&self.file_trigger)
+            .aria_label(menu_name)
             .aria_expanded(open)
             .when(open, |d| d.bg(rgb(theme.selection)))
             .active(move |d| d.bg(rgb(theme.selection)))
-            .when(named, |d| d.px(px(10.)).child(label))
-            .when(!named, |d| {
-                d.w(px(ICON)).justify_center().child(icon.glyph(theme.ink))
-            })
-            .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c)));
+            .child(name)
+            .child(
+                div()
+                    .flex_none()
+                    .pr_2()
+                    .child(Icon::Expanded.glyph(theme.muted).size(px(ARROW))),
+            )
+            .on_click(cx.listener(|this, _, w, c| this.open_menu(Menu::File, w, c)));
         div()
             .relative()
+            .flex()
+            .min_w_0()
+            .child(self.follow_inline_press(trigger, |s, w, c| s.open_menu(Menu::File, w, c), cx))
+            .when(open, |d| {
+                d.child(self.choice_menu(Menu::File, shell, theme, cx))
+            })
+    }
+
+    /// What is wrong with the open file, in a few words for the bar.
+    pub(super) fn file_trouble(&self) -> Option<&'static str> {
+        let text = if self.excel_session_warning().is_some() {
+            Msg::Source("Excel not closed", "Excel chưa đóng")
+        } else if let Some(conflict) = self.disk_conflict_state() {
+            conflict
+        } else if self.document.editable().is_none() {
+            Msg::ReadOnly
+        } else {
+            return None;
+        };
+        Some(self.locale.label(text))
+    }
+
+    /// A value in an open field counts: Save takes it along.
+    pub(super) fn has_unsaved(&self, cx: &App) -> bool {
+        self.document
+            .editable()
+            .is_some_and(|d| d.is_dirty() || d.path().is_none())
+            || self.inline_changed(cx)
+    }
+
+    /// Save while there is something to save, and otherwise what is known about
+    /// the file, in words.
+    fn bar_saved(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let warning = self.excel_session_warning();
+        let full_state = self.document_status();
+        let trouble = self.file_trouble();
+        let to_save = self.has_unsaved(cx);
+        let named = shell.detail >= Detail::Views;
+        let room = if shell.detail > Detail::Tiny {
+            StateRoom::Words
+        } else {
+            shell.state
+        };
+        let ink = if self.document.editable().is_none() {
+            theme.muted
+        } else {
+            theme.warning
+        };
+        div()
+            .id("studio-document-status")
+            .debug_selector(move || {
+                if warning.is_some() {
+                    "excel-session-open-warning".into()
+                } else {
+                    "studio-document-status".into()
+                }
+            })
+            .role(Role::Status)
+            .aria_label(full_state.clone())
+            .flex()
             .flex_none()
-            .child(self.follow_inline_press(trigger, move |s, w, c| s.open_menu(menu, w, c), cx))
-            .when(open, |d| d.child(self.choice_menu(menu, shell, theme, cx)))
+            .items_center()
+            .gap(px(GAP))
+            .when(named, |place| place.min_w(px(shell.save_slot)))
+            .when(to_save && room > StateRoom::None, |place| {
+                let caption = named.then(|| locale.label(SAVE));
+                place.child(
+                    self.bar_command((Cmd::Save, Icon::Save, None), shell, theme, cx)
+                        .aria_keyshortcuts("Control+S")
+                        .when_some(caption, |save, caption| {
+                            save.w_auto()
+                                .px(px(10.))
+                                .border_1()
+                                .border_color(rgb(theme.control_outline))
+                                .bg(rgb(theme.workspace))
+                                .child(caption)
+                        }),
+                )
+            })
+            .when(trouble.is_some() && room == StateRoom::Icons, |place| {
+                place.child(
+                    div()
+                        .id("studio-document-trouble")
+                        .debug_selector(|| "studio-document-trouble".into())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(ICON))
+                        .tooltip(rail::status_tip(theme, &full_state))
+                        .child(Icon::Warning.glyph(ink)),
+                )
+            })
+            .when_some(
+                // Saved is the quiet case and the first to go.
+                trouble.map(|words| (words, ink)).or_else(|| {
+                    (!to_save && shell.detail > Detail::Slim)
+                        .then(|| (locale.label(SAVED), theme.muted))
+                }),
+                |place, (words, ink)| {
+                    place.when(room == StateRoom::Words, |place| {
+                        place.child(
+                            div()
+                                .id("studio-document-words")
+                                .debug_selector(|| "studio-document-words".into())
+                                .min_w_0()
+                                .max_w(px(WORDS_MAX))
+                                .truncate()
+                                .px(px(10.))
+                                .text_size(px(shell.caption))
+                                .text_color(rgb(ink))
+                                .tooltip(rail::status_tip(theme, &full_state))
+                                .child(words),
+                        )
+                    })
+                },
+            )
     }
 
     /// An icon or a named command on the bar. It says why it is unavailable.
@@ -250,6 +472,9 @@ impl Studio {
         let label = cmd.label(self.locale);
         let reason = self.bar_reason(cmd);
         let text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
+        // Save stands in the place of the state of the file, so it tells both.
+        let state =
+            (cmd == Cmd::Save).then(|| format!("{} · {}", text.trim_end(), self.document_status()));
         let ink = if reason.is_some() {
             theme.muted
         } else {
@@ -262,7 +487,10 @@ impl Studio {
             .flex_none()
             .justify_center()
             .aria_label(text.trim_end().to_owned())
-            .tooltip(tip(theme, text.trim_end()))
+            .map(|d| match state {
+                Some(state) => d.tooltip(rail::status_tip(theme, &state)),
+                None => d.tooltip(tip(theme, text.trim_end())),
+            })
             .text_color(rgb(ink))
             .child(
                 icon.glyph(ink)
@@ -423,86 +651,6 @@ impl Studio {
             })
     }
 
-    /// The document name with its saved state beneath.
-    fn bar_document(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let label = self.document_label();
-        let full_state = self.document_status();
-        let warning = self.excel_session_warning();
-        let dirty = self.document.editable().is_some_and(Draft::is_dirty);
-        let state = warning.unwrap_or_else(|| self.document_state());
-        div()
-            .id("active-document")
-            .debug_selector(|| "active-document".into())
-            .role(Role::Label)
-            .aria_label(label.clone())
-            .when(!self.blocked(cx), |name| {
-                name.tooltip(move |_, cx| {
-                    cx.new(|_| rail::RailTip::document_title(label.clone(), theme))
-                        .into()
-                })
-            })
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .max_w(px(280.))
-            // Saving and editing change the words, never the place of File.
-            .when(shell.detail > Detail::Icons, |name| {
-                name.min_w(px(TITLE_MIN))
-            })
-            .px_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .min_w_0()
-                    .gap(px(6.))
-                    .line_height(px(shell.line))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(
-                        div()
-                            .debug_selector(|| "active-document-title".into())
-                            .min_w_0()
-                            .truncate()
-                            .child(self.document.title()),
-                    )
-                    .when(dirty, |row| {
-                        row.child(
-                            div()
-                                .debug_selector(|| "active-document-dirty".into())
-                                .flex_none()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(rgb(theme.muted)),
-                        )
-                    })
-                    .when(!dirty, |row| row.child(div().flex_none().size(px(6.)))),
-            )
-            .child(
-                div()
-                    .id("studio-document-status")
-                    .debug_selector(move || {
-                        if warning.is_some() {
-                            "excel-session-open-warning".into()
-                        } else {
-                            "studio-document-status".into()
-                        }
-                    })
-                    .role(Role::Status)
-                    .aria_label(full_state.clone())
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(shell.caption))
-                    .line_height(px(shell.caption * 4. / 3.))
-                    .text_color(rgb(if warning.is_some() {
-                        theme.warning
-                    } else {
-                        theme.muted
-                    }))
-                    .tooltip(rail::status_tip(theme, &full_state))
-                    .child(state),
-            )
-    }
-
     fn bar_run(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let label = self
             .locale
@@ -648,7 +796,12 @@ impl Studio {
         };
         // The narrowest bar saves its room for the workflow name.
         let gap = if detail == Detail::Tiny { 2. } else { GAP };
-        let document = div()
+        let own_frame = self.own_frame;
+        // On our own title bar whatever acts covers the area that drags.
+        let acts = move |group: Div| {
+            if own_frame { group.occlude() } else { group }
+        };
+        let document = acts(div())
             .debug_selector(|| "designer-toolbar-document".into())
             .relative()
             .flex()
@@ -663,26 +816,15 @@ impl Studio {
                 )
             })
             .child(self.bar_document(shell, theme, cx))
-            .child(self.bar_menu(
-                (
-                    Menu::File,
-                    locale.label(Msg::File),
-                    Icon::File,
-                    "file-trigger",
-                ),
-                named,
-                shell,
-                theme,
-                cx,
-            ))
-            .when(detail > Detail::Tiny, |left| {
+            .child(self.bar_saved(shell, theme, cx))
+            .when(detail > Detail::Slim, |left| {
                 left.child(
-                    self.bar_command((Cmd::Save, Icon::Save, None), shell, theme, cx)
-                        .aria_keyshortcuts("Control+S"),
-                )
-                .child(
                     self.bar_command((Cmd::Undo, Icon::Undo, None), shell, theme, cx)
                         .aria_keyshortcuts("Control+Z"),
+                )
+                .child(
+                    self.bar_command((Cmd::RedoIfEdit, Icon::Redo, None), shell, theme, cx)
+                        .aria_keyshortcuts("Control+Shift+Z"),
                 )
             })
             .when(running, |left| {
@@ -728,13 +870,6 @@ impl Studio {
                     ))
                 },
             )
-            .child(self.bar_menu(
-                (Menu::View, locale.label(MORE), Icon::More, "view-trigger"),
-                false,
-                shell,
-                theme,
-                cx,
-            ))
             .child(
                 self.bar_command(
                     (Cmd::Test, Icon::Check, full.then(|| locale.label(CHECK))),
@@ -759,50 +894,51 @@ impl Studio {
             .items_center()
             .w_full()
             .h(px(shell.layout.chrome.tabs as f32))
-            .px(px(if detail == Detail::Tiny { 6. } else { EDGE }))
+            .relative()
+            .pl(px(if detail == Detail::Tiny { 6. } else { EDGE }))
+            .pr(px(
+                shell.bar_end + if detail == Detail::Tiny { 6. } else { EDGE }
+            ))
             .gap(px(if named { 12. } else { gap }))
             .text_size(px(shell.font))
             .line_height(px(shell.line))
+            .children(self.bar_drag_area())
             .child(div().flex().flex_1().min_w_0().child(document))
-            .child(self.bar_views(shell, theme, cx))
+            .child(
+                acts(div())
+                    .flex_none()
+                    .child(self.bar_views(shell, theme, cx)),
+            )
             .child(
                 div()
                     .flex()
-                    .items_center()
                     .justify_end()
-                    .gap(px(gap))
                     // With room to spare the views stay in the middle.
-                    .when(full, |right| right.flex_1())
-                    .when(!full, |right| right.flex_none())
-                    .when(shell.layout.focus && !running, |right| {
-                        right.child(self.bar_exit_focus(shell, theme, cx))
-                    })
-                    .child(tools)
-                    .children(chip.map(|(element, _, _)| element))
-                    // One slot: Run, or Stop while a run is going on.
-                    .when(
-                        self.document.editable().is_some() && stop.is_none(),
-                        |right| right.child(self.bar_run(shell, theme, cx).ml(px(4.))),
-                    )
-                    .children(stop),
+                    .when(shell.centred, |right| right.flex_1())
+                    .when(!shell.centred, |right| right.flex_none())
+                    .child(
+                        acts(div())
+                            .flex()
+                            .items_center()
+                            .gap(px(gap))
+                            .when(shell.layout.focus && !running, |right| {
+                                right.child(self.bar_exit_focus(shell, theme, cx))
+                            })
+                            .child(tools)
+                            .children(chip.map(|(element, _, _)| element))
+                            // One slot: Run, or Stop while a run is going on.
+                            .when(
+                                self.document.editable().is_some() && stop.is_none(),
+                                |right| right.child(self.bar_run(shell, theme, cx).ml(px(4.))),
+                            )
+                            .children(stop),
+                    ),
             )
-    }
-
-    fn document_state(&self) -> &'static str {
-        self.locale.label(match self.document.editable() {
-            None => Msg::ReadOnly,
-            Some(draft) if draft.is_dirty() => Msg::UnsavedChanges,
-            Some(draft) => self
-                .disk_conflict_state()
-                .unwrap_or(if draft.path().is_some() {
-                    Msg::Source("Saved", "Đã lưu")
-                } else {
-                    Msg::Source("Not saved to a file yet", "Chưa lưu thành tệp")
-                }),
-        })
     }
 }
 
 pub(super) const DATA: Msg = Msg::Source("Data", "Dữ liệu");
 pub(super) const CHECK: Msg = Msg::Source("Check", "Kiểm tra");
-const MORE: Msg = Msg::Source("Panels and settings", "Bảng và cài đặt");
+pub(super) const SAVE: Msg = Msg::Source("Save", "Lưu");
+pub(super) const WORKFLOW_MENU: Msg = Msg::Source("Workflow menu", "Trình đơn quy trình");
+pub(super) const SAVED: Msg = Msg::Source("Saved", "Đã lưu");

@@ -63,30 +63,26 @@ fn large_text_keeps_compact_document_title_and_menu_routes(cx: &mut TestAppConte
         );
         let (title, tab, dirty) = (title.unwrap(), tab.unwrap(), dirty.unwrap());
         assert!(tab.right() <= px(352.) && title.right() <= dirty.left());
+        // The name is the button that opens the one menu.
         let file = test.debug_bounds("file-trigger").unwrap();
-        let view = test.debug_bounds("view-trigger").unwrap();
-        assert_eq!(file.size.width, px(34.));
-        assert_eq!(view.size.width, px(34.));
-        assert!(tab.right() <= file.left() && file.right() < view.left());
+        assert!(file.left() <= tab.left() && tab.right() < file.right());
+        let views = test.debug_bounds("designer-canvas-view-tabs").unwrap();
+        assert!(file.right() < views.left(), "{file:?} {views:?}");
         test.update(|w, c| {
             let s = studio.read(c);
             assert!(s.file_trigger.is_focused(w) && w.is_window_active());
             let ax: serde_json::Value =
                 serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             let nodes = ax["nodes"].as_object().unwrap();
-            for name in [
-                s.locale.label(Msg::File),
-                s.locale
-                    .label(Msg::Source("Panels and settings", "Bảng và cài đặt")),
-            ] {
-                assert!(
-                    nodes
-                        .values()
-                        .any(|node| node["aria"]["role"] == "Button"
-                            && node["aria"]["label"] == name),
-                    "{locale:?}: icon mode must keep the real accessible menu name"
-                );
-            }
+            let name = s
+                .locale
+                .label(Msg::Source("Workflow menu", "Trình đơn quy trình"));
+            assert!(
+                nodes
+                    .values()
+                    .any(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == name),
+                "{locale:?}: the narrow bar must keep the real accessible menu name"
+            );
             assert!(nodes.values().any(|node| node["aria"]["role"] == "Label"
                 && node["aria"]["label"] == ax_title.as_str()));
         });
@@ -97,18 +93,12 @@ fn large_text_keeps_compact_document_title_and_menu_routes(cx: &mut TestAppConte
         test.simulate_keystrokes("escape");
         draw(test);
         test.update(|w, c| assert!(studio.read(c).file_trigger.is_focused(w)));
-        test.simulate_click(view.center(), Default::default());
-        draw(test);
-        assert!(studio.read_with(test, |s, _| s.menu == Some(Menu::View)));
-        test.simulate_keystrokes("escape");
-        draw(test);
-        test.update(|w, c| assert!(studio.read(c).view_trigger.is_focused(w)));
         test.simulate_keystrokes("ctrl-k");
         draw(test);
         assert!(studio.read_with(test, |s, _| s.palette.is_some()));
         test.simulate_keystrokes("escape");
         draw(test);
-        test.update(|w, c| assert!(studio.read(c).view_trigger.is_focused(w)));
+        test.update(|w, c| assert!(studio.read(c).file_trigger.is_focused(w)));
 
         test.simulate_resize(size(px(1280.), px(720.)));
         draw(test);
@@ -116,7 +106,7 @@ fn large_text_keeps_compact_document_title_and_menu_routes(cx: &mut TestAppConte
         test.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            assert!(s.view_trigger.is_focused(w));
+            assert!(s.file_trigger.is_focused(w));
             assert!(s.palette.is_none() && s.menu.is_none());
             assert_eq!(d.workflow_bytes(), wire);
             assert!(d.is_dirty());

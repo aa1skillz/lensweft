@@ -131,15 +131,16 @@ fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
         };
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.menu_items[4].is_focused(w));
+            assert!(s.menu_items[10].is_focused(w));
             assert!(s.menu_scroll.max_offset().y > px(0.));
-            assert_row_visible(s, 4);
+            assert_row_visible(s, 10);
             let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
             let nodes = tree["nodes"].as_object().unwrap();
             let menu = nodes
                 .values()
                 .find(|n| {
-                    n["aria"]["role"] == "Menu" && n["aria"]["label"] == locale.label(Msg::File)
+                    n["aria"]["role"] == "Menu"
+                        && n["aria"]["label"] == locale.label(shell_bar::WORKFLOW_MENU)
                 })
                 .unwrap();
             let item = |command: Cmd| {
@@ -163,7 +164,14 @@ fn compact_menus_follow_focus_and_report_availability(cx: &mut TestAppContext) {
             assert_eq!(blocked["description"], locale.label(Msg::WorkflowReadOnly));
             assert!(blocked["keyboard_shortcut"].is_null() && !clicks(blocked));
         });
-        cx.simulate_keystrokes("enter");
+        // Save as, from the last row.
+        cx.simulate_keystrokes("up up up up up enter");
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.menu_items[5].is_focused(w));
+            assert_row_visible(s, 5);
+        });
         assert!(!cx.did_prompt_for_new_path());
         assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::File)));
         cx.simulate_keystrokes("home");

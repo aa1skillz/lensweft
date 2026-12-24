@@ -65,7 +65,7 @@ impl Preview {
                     .clamp(f32::EPSILON, 1.);
             }
         }
-        let size = window.viewport_size();
+        let size = window_frame::screen_size(window);
         ((f32::from(size.width) - 32.) / self.layout.size.w as f32)
             .min((f32::from(size.height) - 118.) / self.layout.size.h as f32)
             .clamp(MIN_SCALE, 1.)
@@ -563,7 +563,7 @@ impl Studio {
             },
             ..LayoutOpts::default()
         };
-        let size = window.viewport_size();
+        let size = window_frame::screen_size(window);
         let viewport = aperture.unwrap_or(lensweft_flow_layout::Size {
             w: f64::from(f32::from(size.width) - 32.).max(1.),
             h: f64::from(f32::from(size.height) - 118.).max(1.),

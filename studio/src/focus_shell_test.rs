@@ -51,12 +51,12 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
         draw(test);
         test.update(|w, c| {
             let s = studio.read(c);
-            let layout = s.measure_shell(w, c.text_scale_factor(), "").layout;
+            let layout = s.measure_shell(w, c.text_scale_factor()).layout;
             assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
             assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
             assert!(status_visible(w, locale));
             assert!(!s.focus_trigger.is_rendered(w));
-            w.focus(&s.view_trigger.clone(), c);
+            w.focus(&s.file_trigger.clone(), c);
         });
         test.simulate_keystrokes("ctrl-alt-f");
         draw(test);
@@ -129,7 +129,7 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
         draw(test);
         test.update(|w, c| {
             let s = studio.read(c);
-            assert!(!s.focus_trigger.is_rendered(w) && s.view_trigger.is_focused(w));
+            assert!(!s.focus_trigger.is_rendered(w) && s.file_trigger.is_focused(w));
             assert!(
                 status_visible(w, locale),
                 "the original Status belongs to the restored Workspace"
@@ -141,10 +141,10 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
         test.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();
-            let layout = s.measure_shell(w, c.text_scale_factor(), "").layout;
+            let layout = s.measure_shell(w, c.text_scale_factor()).layout;
             assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
             assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
-            assert!(s.view_trigger.is_focused(w) && status_visible(w, locale));
+            assert!(s.file_trigger.is_focused(w) && status_visible(w, locale));
             assert!(Rc::ptr_eq(&s.document_session, &identity));
             assert_eq!(d.workflow_bytes(), wire);
             assert_eq!(d.selected, selection);
@@ -157,7 +157,7 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
         draw(test);
         test.update(|w, c| {
             let s = studio.read(c);
-            assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
+            assert!(!s.workbench.focus && s.file_trigger.is_focused(w));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), wire);
         });
     }

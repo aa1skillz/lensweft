@@ -118,6 +118,26 @@ impl Studio {
         self.inline_field().is_some()
     }
 
+    fn inline_unchanged(&self, cx: &App) -> bool {
+        self.picker
+            .as_ref()
+            .is_some_and(|picker| match &picker.phase {
+                Phase::Bindings(form) => {
+                    !form.composing(cx)
+                        && form
+                            .inline_visit()
+                            .is_some_and(|(visit, row)| !visit.held.differs(row, cx))
+                }
+                Phase::Loop(form) => form.inline_field().is_some() && form.unchanged(cx),
+                _ => false,
+            })
+    }
+
+    /// An open field holds a value that no command has taken yet.
+    pub(in crate::studio) fn inline_changed(&self, cx: &App) -> bool {
+        self.editing_inline() && !self.inline_unchanged(cx)
+    }
+
     /// Open a field from its own Properties row: in place when it holds a plain
     /// value, otherwise in the dialog.
     pub(super) fn open_property_field(
@@ -266,19 +286,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let unchanged = self
-            .picker
-            .as_ref()
-            .is_some_and(|picker| match &picker.phase {
-                Phase::Bindings(form) => {
-                    !form.composing(cx)
-                        && form
-                            .inline_visit()
-                            .is_some_and(|(visit, row)| !visit.held.differs(row, cx))
-                }
-                Phase::Loop(form) => form.inline_field().is_some() && form.unchanged(cx),
-                _ => false,
-            });
+        let unchanged = self.inline_unchanged(cx);
         if unchanged {
             self.close_picker(window, cx);
         }
