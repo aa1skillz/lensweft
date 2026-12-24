@@ -92,6 +92,17 @@ fn group(node: &str, from: &str, to: &str, columns: &[(u64, &str)]) -> Value {
         "outputs":{"table":to}})
 }
 
+fn join(node: &str, [left, right]: [&str; 2], keys: [(u64, &str); 2], to: [&str; 2]) -> Value {
+    let pair = json!({"type":"Record","value":{
+        "left":record(left, keys[0].0, keys[0].1),
+        "right":record(right, keys[1].0, keys[1].1)}});
+    json!({"kind":"action","id":node,"action":"data.join","version":1,
+        "inputs":{"left":variable(left),"right":variable(right),
+            "keys":literal("List", json!([pair])),"mode":literal("Text", json!("inner")),
+            "cardinality":literal("Text", json!("one_to_one"))},
+        "outputs":{"table":to[0],"unmatched":to[1]}})
+}
+
 /// Open a workflow with these tables: `i…` are Inputs, the rest are Local.
 fn open(tables: &[&str], body: Vec<Value>) -> Box<WorkflowDraft> {
     let variables: Vec<_> = tables
@@ -447,4 +458,78 @@ fn a_recall_lends_no_unreadable_table_and_no_old_schema() {
         .columns
         .authenticated_schema(document, &now.session, &visit, &table, &lease)
         .is_err());
+}
+
+/// `orders` is read from a file and joined with the prices. The sorted result
+/// replaces it.
+fn replaced_by_its_join() -> Session {
+    let body = vec![
+        json!({"kind":"action","id":"read","action":"csv.read","version":1,
+            "inputs":{"path":literal("FilePath", json!("/data/orders.csv"))},
+            "outputs":{"table":"orders"}}),
+        join(
+            "join",
+            ["orders", "iprices"],
+            [(4, "Item"), (9, "Code")],
+            ["joined", "left"],
+        ),
+        sort("back", "joined", "orders", &[(20, "Price")]),
+        filter("some", "iprices", "cheap", &[(10, "Price")]),
+        sort("last", "orders", "sorted", &[(30, "Price")]),
+    ];
+    let tables = ["iprices", "orders", "joined", "left", "cheap", "sorted"];
+    recall(open(&tables, body))
+}
+
+/// A table that is replaced by its own Join has the price once, not once for
+/// each round of the derivation.
+#[test]
+fn a_table_replaced_by_its_own_join_does_not_grow() {
+    let now = replaced_by_its_join();
+    for table in ["orders", "joined"] {
+        let names = now.names(table).expect("known columns");
+        let prices = names.iter().filter(|name| *name == "Price").count();
+        assert!(
+            prices <= 2,
+            "{table}: {} columns, {prices} Price",
+            names.len()
+        );
+    }
+}
+
+/// Every saved choice of such a workflow is still found.
+#[test]
+fn a_table_replaced_by_its_own_join_can_still_be_edited() {
+    let now = replaced_by_its_join();
+    assert_eq!(
+        [now.find(2), now.find(4)],
+        [["found Price"], ["found Price"]]
+    );
+}
+
+/// A change of a table that has nothing to do with it does not make it grow.
+#[test]
+fn an_unrelated_change_does_not_make_a_joined_table_grow() {
+    let mut now = replaced_by_its_join();
+    let count = |now: &Session| now.names("joined").map(|names| names.len());
+    let before = count(&now);
+    for names in [&["Zone"][..], &["Zone", "Note"], &["Note"]] {
+        now.define_anew("cheap", names);
+        assert_eq!(count(&now), before, "{names:?}");
+    }
+}
+
+/// A step names two columns that were once called Price. The table has no
+/// Price any more: the choice is missing, and does not fit more than one.
+#[test]
+fn a_name_that_no_column_has_is_missing_and_not_unclear() {
+    let body = vec![sort(
+        "one",
+        "input",
+        "sorted",
+        &[(3, "Price"), (4, "Price"), (5, "Region")],
+    )];
+    let mut now = recall(open(&["input", "sorted"], body));
+    now.define_anew("input", &["Region"]);
+    assert_eq!(now.find(0), ["missing", "missing", "found Region"]);
 }
