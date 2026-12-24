@@ -292,33 +292,34 @@ impl Studio {
         let named = shell.detail >= Detail::Views;
         let running = self.in_memory.is_some();
         let view = self.document.editable().map(|d| d.view);
-        let shape = |id: &'static str, name: &'static str, icon: Icon, selected, enabled| {
-            let ink = if selected { theme.ink } else { theme.muted };
-            button(theme, id)
-                .debug_selector(move || id.into())
-                .role(Role::Tab)
-                .aria_label(name)
-                .aria_selected(selected)
-                .h(px(shell.control() - 4.))
-                .flex_none()
-                .justify_center()
-                .text_color(rgb(ink))
-                .when(named, |d| d.px(px(14.)).child(name))
-                .when(!named, |d| {
-                    d.w(px(ICON)).child(
-                        icon.glyph(ink)
-                            .when(!enabled && !selected, |glyph| glyph.opacity(0.55)),
-                    )
-                })
-                .when(!enabled && !selected && named, |d| d.opacity(0.7))
-                .when(selected, |d| {
-                    d.bg(rgb(theme.workspace))
-                        .hover(move |d| d.bg(rgb(theme.workspace)))
-                        .shadow_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!enabled, |d| d.tab_stop(false).cursor_default())
-        };
+        let shape =
+            |id: &'static str, name: &'static str, icon: Icon, selected: bool, enabled: bool| {
+                let ink = if selected { theme.ink } else { theme.muted };
+                button(theme, id)
+                    .debug_selector(move || id.into())
+                    .role(Role::Tab)
+                    .aria_label(name)
+                    .aria_selected(selected)
+                    .h(px(shell.control() - 4.))
+                    .flex_none()
+                    .justify_center()
+                    .text_color(rgb(ink))
+                    .when(named, |d| d.px(px(14.)).child(name))
+                    .when(!named, |d| {
+                        d.w(px(ICON)).child(
+                            icon.glyph(ink)
+                                .when(!enabled && !selected, |glyph| glyph.opacity(0.55)),
+                        )
+                    })
+                    .when(!enabled && !selected && named, |d| d.opacity(0.7))
+                    .when(selected, |d| {
+                        d.bg(rgb(theme.workspace))
+                            .hover(move |d| d.bg(rgb(theme.workspace)))
+                            .shadow_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!enabled, |d| d.tab_stop(false).cursor_default())
+            };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
             let selected = !running && view == Some(own);
