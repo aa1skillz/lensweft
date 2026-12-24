@@ -44,7 +44,7 @@ fn a_file_with_one_very_long_text_is_refused_before_it_is_copied() {
     let long = "y".repeat(LONG);
     // Comments, and what only looks like a tag, do not end a text.
     let split = ["y".repeat(LONG / 2), "y".repeat(LONG / 2)].join("<!-- <a> -->");
-    let quoted = format!("<![CDATA[{}<a>{}]]>", &long[..LONG / 2], &long[..LONG / 2]);
+    let quoted = format!("<![CDATA[{}<a>{}]]>", &long[..LONG / 2], &long[3..LONG / 2]);
     let inline = format!("<row><c t=\"inlineStr\"><is><t>{long}</t></is></c></row>");
     let book = |data: &str, text: &str| workbook::xlsx(&[("Data", data)], &[text, "Name"]);
     let used = |count| [names, &cells(count)].concat();

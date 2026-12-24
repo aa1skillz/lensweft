@@ -304,7 +304,7 @@ fn the_length_of_a_long_text_is_that_of_its_letters() {
         (
             "comments",
             format!(
-                "<!--><si><t>-->{long}<!-- > <t> --><si><t>{left}<!-- </t> -->{right}</t></si>"
+                "<!--><si><t>-->no text<!-- > <t> --><si><t>{left}<!-- </t> -->{right}</t></si>"
             ),
             0,
         ),

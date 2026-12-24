@@ -5,6 +5,7 @@ use super::{Quantity, ReadError, MAX_TABLE_TEXT};
 use quick_xml::{
     escape::resolve_xml_entity,
     events::{BytesRef, BytesStart, Event},
+    name::{LocalName, QName},
     Reader,
 };
 use std::io::BufRead;
@@ -25,24 +26,27 @@ pub(super) fn need(reader: impl BufRead, root: &str) -> Result<Need, ReadError> 
     let config = reader.config_mut();
     config.check_end_names = false;
     config.check_comments = false;
-    config.expand_empty_elements = true;
     let mut buffer = Vec::new();
     let mut count = Count::default();
     let mut inside = false;
     loop {
         buffer.clear();
-        let event = reader.read_event_into(&mut buffer);
-        let Ok(event) = event else { break };
+        let Ok(event) = reader.read_event_into(&mut buffer) else {
+            break;
+        };
         match &event {
             Event::Eof => break,
             Event::Start(start) if start.local_name().as_ref() == root => inside = true,
             Event::End(end) if inside && end.local_name().as_ref() == root => break,
+            Event::Empty(start) if start.local_name().as_ref() == root => break,
             event if inside => count.event(event)?,
             _ => {}
         }
-        drop(event);
-        count.held(buffer.len());
+        count.buffer(buffer.len());
     }
+    // calamine can fail in the middle of a text too.
+    let unfinished = count.text.as_ref().map_or(0, |text| text.decoded);
+    count.peak(unfinished + count.string.as_ref().map_or(0, Pieces::held));
     Ok(count.need)
 }
 
@@ -52,12 +56,15 @@ struct Count {
     /// calamine has a buffer for each of: elements, strings, texts. None shrinks.
     buffers: [usize; 3],
     string: Option<Pieces>,
+    /// The end tag of the string, and that of the text.
+    string_name: String,
     text: Option<Text>,
+    text_name: String,
 }
 
 /// A shared or inline string, which can be in pieces with their own format.
+#[derive(Default)]
 struct Pieces {
-    name: String,
     rich: bool,
     phonetic: bool,
     length: usize,
@@ -65,8 +72,8 @@ struct Pieces {
 }
 
 /// One text, while it is read.
+#[derive(Default)]
 struct Text {
-    name: String,
     /// White space at both ends does not count.
     trimmed: bool,
     decoded: usize,
@@ -77,65 +84,65 @@ struct Text {
 
 impl Count {
     fn event(&mut self, event: &Event<'_>) -> Result<(), ReadError> {
-        if let Some(text) = &mut self.text {
-            match event {
-                Event::Text(part) => text.add(&part.xml10_content()),
-                Event::CData(part) => text.add(&part.xml10_content()),
-                Event::GeneralRef(entity) => text.entity(entity),
-                Event::End(end) if end.name().as_ref() == text.name => self.end_of_text()?,
-                _ => {}
+        match (event, &mut self.text) {
+            (Event::Start(start), None) => self.start(start),
+            (Event::Empty(start), None) => {
+                self.start(start);
+                return self.end(start.name(), start.local_name());
             }
-            return Ok(());
-        }
-        match event {
-            Event::Start(start) => self.start(start),
-            Event::End(end) => {
-                let name = end.name();
-                match &mut self.string {
-                    Some(string) if name.as_ref() == string.name => {
-                        self.need.kept += size_of::<String>() + string.held();
-                        self.string = None;
-                    }
-                    Some(string) if end.local_name().as_ref() == "rPh" => string.phonetic = false,
-                    _ => {}
-                }
-            }
+            (Event::Empty(start), Some(_)) => return self.end(start.name(), start.local_name()),
+            (Event::End(end), _) => return self.end(end.name(), end.local_name()),
+            (Event::Text(part), Some(text)) => text.add(&part.xml10_content()),
+            (Event::CData(part), Some(text)) => text.add(&part.xml10_content()),
+            (Event::GeneralRef(entity), Some(text)) => text.entity(entity),
             _ => {}
         }
         Ok(())
     }
 
     fn start(&mut self, start: &BytesStart<'_>) {
-        let name = start.name().as_ref().to_owned();
-        let phonetic = self.string.as_ref().is_some_and(|string| string.phonetic);
-        match (start.local_name().as_ref(), &mut self.string) {
-            ("si" | "is", string @ None) => {
-                *string = Some(Pieces {
-                    name,
-                    rich: false,
-                    phonetic: false,
-                    length: 0,
-                    capacity: 0,
-                });
+        let local = start.local_name();
+        match (local.as_ref(), &mut self.string) {
+            ("si" | "is", None) => {
+                self.string = Some(Pieces::default());
+                self.string_name.clear();
+                self.string_name.push_str(start.name().as_ref());
             }
             ("r", Some(string)) => string.rich = true,
             ("rPh", Some(string)) => string.phonetic = true,
-            (kind @ ("t" | "v"), _) if !phonetic => {
+            ("t" | "v", Some(string)) if string.phonetic => {}
+            (kind @ ("t" | "v"), _) => {
                 let space = start.try_get_attribute("xml:space").ok().flatten();
                 let kept = space.is_some_and(|space| space.value.as_ref() == "preserve");
                 self.text = Some(Text {
-                    name,
                     trimmed: kind == "t" && !kept,
-                    decoded: 0,
-                    length: 0,
-                    after: 0,
+                    ..Text::default()
                 });
+                self.text_name.clear();
+                self.text_name.push_str(start.name().as_ref());
             }
             _ => {}
         }
     }
 
-    /// calamine holds the text as it is in the file, decoded, and trimmed.
+    fn end(&mut self, name: QName<'_>, local: LocalName<'_>) -> Result<(), ReadError> {
+        if self.text.is_some() {
+            if name.as_ref() == self.text_name {
+                return self.end_of_text();
+            }
+        } else if let Some(string) = &mut self.string {
+            if name.as_ref() == self.string_name {
+                self.need.kept += size_of::<String>() + string.held();
+                self.string = None;
+            } else if local.as_ref() == "rPh" {
+                string.phonetic = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// calamine holds the text decoded, trimmed, and in its string: never more
+    /// than now, until the next text ends.
     fn end_of_text(&mut self) -> Result<(), ReadError> {
         let Some(text) = self.text.take() else {
             return Ok(());
@@ -144,28 +151,27 @@ impl Count {
         let mut held = text.decoded + text.length;
         if let Some(string) = &mut self.string {
             string.add(text.length);
-            if string.rich {
-                held += string.held();
-            }
+            held += string.held();
         }
         self.peak(held);
         Ok(())
     }
 
-    fn held(&mut self, buffer: usize) {
+    fn buffer(&mut self, length: usize) {
         let place = match (&self.string, &self.text) {
             (_, Some(_)) => 2,
             (Some(_), _) => 1,
             _ => 0,
         };
-        self.buffers[place] = self.buffers[place].max(buffer);
-        let text = self.text.as_ref().map_or(0, |text| text.decoded);
-        self.peak(text + self.string.as_ref().map_or(0, Pieces::held));
+        if length > self.buffers[place] {
+            self.buffers[place] = length;
+        }
     }
 
     fn peak(&mut self, held: usize) {
-        let buffers: usize = self.buffers.iter().sum();
-        self.need.peak = self.need.peak.max(self.need.kept + buffers + held);
+        let [elements, strings, texts] = self.buffers;
+        let held = self.need.kept + elements + strings + texts + held;
+        self.need.peak = self.need.peak.max(held);
     }
 }
 
@@ -224,7 +230,8 @@ impl Text {
     }
 }
 
-/// The length without the escapes of Excel: `_x0041_` is one letter.
+/// The length without the escapes of Excel: `_x0041_` is one letter. One that a
+/// comment or an entity cuts in two is counted as it is written.
 fn unescaped(text: &str) -> usize {
     let mut length = text.len();
     let mut rest = text;
