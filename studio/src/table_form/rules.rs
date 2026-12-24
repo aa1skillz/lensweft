@@ -306,7 +306,7 @@ impl ValueField {
         };
         let mut field = Self::new(field, "", label, cx);
         field._watch = TextInput::observe_committed_changes(&field.input, cx, |studio, cx| {
-            studio.table_form_named(cx);
+            studio.table_form_settled(cx);
         });
         field
     }

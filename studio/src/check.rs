@@ -31,6 +31,7 @@ enum What {
     EmptyText,
     EmptyIf,
     EmptyLoop,
+    EmptyTry,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,7 +46,10 @@ pub(super) struct Finding {
 impl Finding {
     /// The run cannot begin with it.
     fn stops(&self) -> bool {
-        !matches!(self.what, What::EmptyText | What::EmptyIf | What::EmptyLoop)
+        !matches!(
+            self.what,
+            What::EmptyText | What::EmptyIf | What::EmptyLoop | What::EmptyTry
+        )
     }
 
     /// Studio itself holds a run back for these. Everything else the run finds
@@ -62,6 +66,7 @@ impl Finding {
             What::EmptyText => say("The text is empty", "Văn bản đang trống"),
             What::EmptyIf => say("This If has no steps", "If này chưa có bước nào"),
             What::EmptyLoop => say("This loop has no steps", "Vòng lặp này chưa có bước nào"),
+            What::EmptyTry => say("This Try has no steps", "Try này chưa có bước nào"),
             What::CannotAsk(name) => match locale {
                 Locale::En => format!("A run cannot ask for {name}"),
                 Locale::Vi => format!("Lượt chạy chưa hỏi được {name}"),
@@ -89,6 +94,7 @@ impl Finding {
                 "Bước này không có gì để xử lý. Có thể đó là chủ ý.",
             ),
             What::EmptyIf => say("Both ways do nothing.", "Cả hai nhánh đều không làm gì."),
+            What::EmptyTry => say("There is nothing to try.", "Chưa có gì để thử."),
             What::EmptyLoop => say(
                 "It goes over the items and does nothing with them.",
                 "Vòng lặp đi qua các phần tử mà không làm gì.",
@@ -196,6 +202,7 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
                         None,
                         match node {
                             Node::ForEach { .. } => What::EmptyLoop,
+                            Node::Try { .. } => What::EmptyTry,
                             _ => What::EmptyIf,
                         },
                     );

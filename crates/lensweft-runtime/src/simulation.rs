@@ -170,6 +170,10 @@ impl Plan {
                     problems.push(report(Problem::Unsupported(id.clone(), "control.for_each")));
                     continue;
                 }
+                Node::Try { .. } => {
+                    problems.push(report(Problem::Unsupported(id.clone(), "control.try")));
+                    continue;
+                }
                 Node::IfV2 { .. } => {
                     problems.push(report(Problem::Unsupported(id.clone(), "control.if")));
                     continue;

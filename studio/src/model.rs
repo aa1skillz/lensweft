@@ -218,6 +218,8 @@ impl Target {
                 Branch::Body => "/body",
                 Branch::Then => "/then",
                 Branch::Else => "/else",
+                Branch::Try => "/try",
+                Branch::Catch => "/catch",
             });
         }
         key.push('/');
@@ -438,6 +440,7 @@ impl Draft {
         match node {
             Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
             Node::ForEach { .. } => crate::catalog::LOOP_TITLE,
+            Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
         }
     }
@@ -2263,7 +2266,7 @@ impl Draft {
     pub(super) fn supports_step_edits(node: &Node) -> bool {
         matches!(
             node,
-            Node::Action { .. } | Node::ForEach { .. } | Node::IfV2 { .. }
+            Node::Action { .. } | Node::ForEach { .. } | Node::IfV2 { .. } | Node::Try { .. }
         )
     }
 
@@ -2308,6 +2311,12 @@ impl Draft {
         let node_id = target.node_id.clone();
         let command = match source {
             Node::ForEach { .. } => Command::DuplicateForEach {
+                slot,
+                node_id,
+                nodes,
+                items: locals,
+            },
+            Node::Try { .. } => Command::DuplicateTry {
                 slot,
                 node_id,
                 nodes,
@@ -2369,6 +2378,7 @@ impl Draft {
         let command = match self.selected_node() {
             Some(Node::ForEach { .. }) => Command::MoveForEach { slot, node_id },
             Some(Node::IfV2 { .. }) => Command::MoveIfV2 { slot, node_id },
+            Some(Node::Try { .. }) => Command::MoveTry { slot, node_id },
             _ => Command::MoveAction { slot, node_id },
         };
         self.workflow.dispatch_step_edit(command)
@@ -2418,6 +2428,12 @@ impl Draft {
         let (scope, node_id) = (target.after.scope.clone(), target.node_id.clone());
         let command = match self.selected_node() {
             Some(Node::ForEach { .. }) => Command::DeleteForEach {
+                workflow,
+                revision,
+                scope,
+                node_id,
+            },
+            Some(Node::Try { .. }) => Command::DeleteTry {
                 workflow,
                 revision,
                 scope,
@@ -2583,10 +2599,9 @@ pub(super) fn bounded_authoring_error(error: DraftEditError) -> Msg {
                 ),
             }
         }
-        DraftEditError::Edit(EditError::TextLimit { .. }) => Msg::Source(
-            "Use at most 8192 UTF-8 bytes.",
-            "Nhập tối đa 8192 byte UTF-8.",
-        ),
+        DraftEditError::Edit(EditError::TextLimit { .. }) => {
+            Msg::Source("This text is too long.", "Đoạn chữ này quá dài.")
+        }
         DraftEditError::Edit(_) => Msg::FormStale,
     }
 }
@@ -2635,6 +2650,7 @@ pub fn node_detail(node: &Node) -> &str {
             condition: true, ..
         } => "Condition · True",
         Node::ForEach { .. } => "control.for_each",
+        Node::Try { .. } => "control.try",
         Node::If { .. } => "Condition · False",
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Literal(true),
@@ -2652,6 +2668,22 @@ pub fn node_detail(node: &Node) -> &str {
             condition: lensweft_editor::IfV2Condition::Rules(_),
             ..
         } => "Condition · Rules",
+    }
+}
+
+pub(crate) const TRY_ARM: Msg = Msg::Source("Steps to try", "Các bước cần thử");
+pub(crate) const CATCH_ARM: Msg = Msg::Source("If it fails", "Nếu bị lỗi");
+
+/// How often a Try runs its steps, in words.
+pub(super) fn retry_words(retry: lensweft_editor::Retry, locale: Locale) -> String {
+    let (attempts, wait) = (retry.attempts(), retry.wait_seconds());
+    match (locale, attempts, wait) {
+        (Locale::En, 1, _) => "Once".to_owned(),
+        (Locale::Vi, 1, _) => "Một lần".to_owned(),
+        (Locale::En, _, 0) => format!("Up to {attempts} times"),
+        (Locale::Vi, _, 0) => format!("Tối đa {attempts} lần"),
+        (Locale::En, ..) => format!("Up to {attempts} times, {wait} s apart"),
+        (Locale::Vi, ..) => format!("Tối đa {attempts} lần, cách nhau {wait} giây"),
     }
 }
 
@@ -2680,6 +2712,8 @@ impl<'a> Sequence<'a> {
             Some(Branch::Body) => Msg::Source("Loop body", "Thân vòng lặp"),
             Some(Branch::Then) => Msg::ThenBranch,
             Some(Branch::Else) => Msg::ElseBranch,
+            Some(Branch::Try) => TRY_ARM,
+            Some(Branch::Catch) => CATCH_ARM,
             None => Msg::DraftMain,
         }
     }

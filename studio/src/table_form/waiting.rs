@@ -109,18 +109,26 @@ impl Studio {
             .button("table-form-rows-stop", Button::Secondary, words, Some(icon))
             .debug_selector(|| "table-form-rows-stop".into())
             .flex_none()
-            .key_context("ActivateChoice")
+            // Only a click: with a key it comes when the key is let go, so a key
+            // that is held does not press what comes in the place of Stop.
             .track_focus(&form.preview.press)
-            .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.press_preview(w, c)))
             .on_click(cx.listener(|s, _, w, c| s.press_preview(w, c)))
     }
 
     /// Along the top edge, so nothing below it moves. It has the whole width: a
     /// part would look like a share of the work, and nobody knows that share.
-    pub(super) fn waiting_line(&self, form: &TableForm, theme: Theme, cx: &App) -> Option<Div> {
+    pub(super) fn waiting_line(
+        &self,
+        form: &TableForm,
+        theme: Theme,
+        cx: &App,
+    ) -> Option<Stateful<Div>> {
         let stage = form.preview.stage(cx)?;
         let line = div()
+            .id("table-form-line")
             .debug_selector(|| "table-form-line".into())
+            .role(Role::ProgressIndicator)
+            .aria_label(form.preview.work_words(form.place.locale))
             .absolute()
             .top_0()
             .left_0()

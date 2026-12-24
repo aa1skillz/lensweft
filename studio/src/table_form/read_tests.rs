@@ -468,7 +468,10 @@ fn a_long_look_can_be_stopped_and_started_again(app: &mut TestAppContext) {
         assert!(cx.debug_bounds("table-form-stopped").is_some(), "{ahead}");
     }
     hold(cx, Duration::ZERO);
+    // The button acts when the key is let go.
     cx.simulate_keystrokes("enter");
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
     wait(cx);
     assert_eq!(first_row(&studio, cx), ["A-1", "1500"]);
     assert!(cx.debug_bounds("table-form-stopped").is_none());
@@ -479,4 +482,74 @@ fn a_long_look_can_be_stopped_and_started_again(app: &mut TestAppContext) {
         let rows = form.preview.rows().unwrap().focus_handle(c);
         assert!(rows.contains_focused(w, c));
     });
+}
+
+/// The user stops while a file that was chosen before is still being opened. It
+/// arrives later, and nobody asked for its rows.
+#[gpui::test]
+fn a_file_that_opens_after_stop_does_not_start_the_look_again(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order,Amount\nA-1,1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    cx.simulate_input(path.to_str().unwrap());
+    cx.executor().allow_parking();
+    wait(cx);
+    studio.update_in(cx, |s, w, c| {
+        let form = s.table_form().unwrap();
+        let files = form.preview.files.as_ref().unwrap();
+        let confirm = files.controls().next().unwrap().1.clone();
+        s.open_run_file(&confirm, w, c);
+        s.preview_begins(false, c);
+        let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
+        assert_eq!(form.preview.files.as_ref().unwrap().opening().count(), 1);
+        form.preview.halt();
+    });
+    wait(cx);
+    assert!(cx.debug_bounds("table-form-stopped").is_some());
+    let opening = form(&studio, cx, |form, _| {
+        form.preview.files.as_ref().unwrap().opening().count()
+    });
+    assert_eq!(opening, 0, "it is there for the next look");
+    // The step can be added with what Studio found in the file, and a file that
+    // the user picks now shows its rows.
+    browse(cx, &path);
+    assert_eq!(total(&studio, cx), "1 row, 2 columns");
+}
+
+/// Windows repeats a key half a second after it went down, or later.
+#[gpui::test]
+fn a_held_key_on_stop_does_not_start_the_look_again(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order,Amount\nA-1,1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    studio.update(cx, |s, _| {
+        let form = s.picker.as_mut().unwrap().table_form.as_mut().unwrap();
+        form.preview.hold = Duration::from_secs(20);
+    });
+    browse(cx, &path);
+    for key in ["enter", "space"] {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        settle(cx);
+        assert!(cx.debug_bounds("table-form-waits").is_some(), "{key}");
+        let press = form(&studio, cx, |form, _| form.preview.press.clone());
+        cx.update(|w, c| w.focus(&press, c));
+        settle(cx);
+        let keystroke = gpui::Keystroke::parse(key).unwrap();
+        for at in 0..4 {
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: at > 0,
+                prefer_character_input: false,
+            });
+            cx.executor().advance_clock(Duration::from_millis(500));
+            settle(cx);
+        }
+        cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        settle(cx);
+        assert!(cx.debug_bounds("table-form-stopped").is_some(), "{key}");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        click(cx, "table-form-rows-stop");
+    }
 }

@@ -61,6 +61,9 @@ fn bound_variables(document: &lensweft_editor::WorkflowDocument) -> HashMap<&Id,
                 else_body,
                 ..
             } => pending.extend(then_body.iter().chain(else_body).rev()),
+            Node::Try {
+                body, catch_body, ..
+            } => pending.extend(body.iter().chain(catch_body).rev()),
             Node::ForEach { items, body, .. } => {
                 bound.entry(items).or_default().readers += 1;
                 for local in node.loop_locals() {

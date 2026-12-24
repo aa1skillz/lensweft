@@ -402,3 +402,33 @@ fn a_workflow_in_order_says_so_and_what_is_only_worth_a_look_marks_no_card(
     // The list brought the drawer, so the canvas is free again.
     cx.update(|w, c| assert!(!studio.read(c).show_panel(Panel::Properties, w)));
 }
+
+/// Both lanes of a Try are looked at, and one without steps is named as a Try.
+#[test]
+fn the_steps_of_a_try_are_looked_at() {
+    let tried = |id: &str, body: Wire, catch: Wire| {
+        json!({"kind":"try","id":id,"version":1,"attempts":1,"wait_seconds":0,
+            "body":body,"catch":catch})
+    };
+    let found = findings(
+        &draft(json!([
+            tried("nothing", json!([]), json!([])),
+            tried(
+                "both",
+                json!([replace("first", "")]),
+                json!([replace("then", "")])
+            ),
+        ])),
+        &[],
+    );
+    let mut at: Vec<_> = found.iter().map(|one| one.title(Locale::En)).collect();
+    at.sort();
+    assert_eq!(
+        at,
+        [
+            "The text to find is empty",
+            "The text to find is empty",
+            "This Try has no steps"
+        ]
+    );
+}

@@ -290,6 +290,13 @@ fn steps(draft: &Draft, nodes: &[Node], locale: Locale, left: &mut usize) -> Opt
             let kind = match node {
                 Node::Action { .. } => StepKind::Action,
                 Node::ForEach { body, .. } => StepKind::ForEach(steps(draft, body, locale, left)?),
+                Node::Try {
+                    body, catch_body, ..
+                } => StepKind::Try {
+                    body: steps(draft, body, locale, left)?,
+                    catch: steps(draft, catch_body, locale, left)?,
+                    finally: Vec::new(),
+                },
                 Node::If {
                     then_body,
                     else_body,
@@ -391,6 +398,9 @@ impl Studio {
                     } => fits(then_body, left) && fits(else_body, left),
                     Node::Action { .. } => true,
                     Node::ForEach { body, .. } => fits(body, left),
+                    Node::Try {
+                        body, catch_body, ..
+                    } => fits(body, left) && fits(catch_body, left),
                 }
             })
         }

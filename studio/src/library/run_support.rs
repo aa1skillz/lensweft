@@ -40,6 +40,7 @@ impl RunSupport {
             Node::Action { action, .. } => runs_action(action.id(), action.version()),
             Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
             Node::ForEach { .. } => runtime_v1::is_supported_control(crate::catalog::LOOP_ID),
+            Node::Try { .. } => true,
         })
     }
 

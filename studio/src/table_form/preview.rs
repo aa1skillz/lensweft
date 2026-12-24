@@ -149,9 +149,12 @@ pub(super) struct Preview {
     reads: bool,
     /// Stop, and show the rows after all.
     pub(super) press: FocusHandle,
-    /// When it was last pressed: the second half of a double click and a key
-    /// that is held do not undo the first press.
+    /// When it was last pressed: the second half of a double click does not undo
+    /// the first press.
     pub(super) pressed: Option<Instant>,
+    /// The files that were being opened when the user stopped. They stay for
+    /// the next look, and their arrival is no reason for one.
+    left: Vec<Rc<()>>,
     /// How long a test lets the work take.
     #[cfg(test)]
     pub(super) hold: Duration,
@@ -314,6 +317,7 @@ impl Preview {
             reads: true,
             press: cx.focus_handle().tab_stop(true),
             pressed: None,
+            left: Vec::new(),
             #[cfg(test)]
             hold: Duration::ZERO,
         }
@@ -330,6 +334,7 @@ impl Preview {
     /// The user does not want to wait.
     pub(super) fn halt(&mut self) {
         self.stop.stop();
+        self.left = self.files.iter().flat_map(Files::opening).collect();
         (self.state, self.since, self.shown) = (State::Stopped(NOT_WAITED), None, None);
     }
 
@@ -729,12 +734,22 @@ impl Studio {
     }
 
     /// A file was chosen, or could not be opened.
-    pub(in crate::studio) fn preview_file_settled(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::studio) fn preview_file_settled(
+        &mut self,
+        ticket: &Rc<()>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut stopped = false;
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
-            form.preview.selection += 1;
+            let preview = &mut form.preview;
+            preview.selection += 1;
+            stopped = matches!(preview.state, State::Stopped(_))
+                && preview.left.iter().any(|left| Rc::ptr_eq(left, ticket));
         }
         self.allow_read_file(cx);
-        self.refresh_preview(cx);
+        if !stopped {
+            self.refresh_preview(cx);
+        }
     }
 
     /// Make the rows again, a moment after the last change.

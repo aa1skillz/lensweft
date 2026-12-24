@@ -565,6 +565,7 @@ pub struct Studio {
     own_runs: run_list::OwnRuns,
     /// When the user left a run that gave no report.
     run_left: Option<std::time::Instant>,
+    run_key: Option<in_memory_run::RunPress>,
     run_log: Option<Rc<crate::run_log::Keeper>>,
     comfortable: bool,
     locale: Locale,
@@ -992,6 +993,7 @@ impl Studio {
             last_answers: HashMap::new(),
             own_runs: Default::default(),
             run_left: None,
+            run_key: None,
             run_log: None,
             comfortable: false,
             locale: Locale::En,
@@ -3377,6 +3379,11 @@ impl Studio {
                     (label, value)
                 }
                 Node::ForEach { .. } => ("", self.loop_properties(draft, node, theme, cx)),
+                Node::Try { retry, .. } => (
+                    locale.label(Msg::Source("Attempts", "Số lần thử")),
+                    Self::property_value(&crate::model::retry_words(*retry, locale), theme)
+                        .into_any_element(),
+                ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(match condition {
                         lensweft_editor::IfV2Condition::Rules(_) => Msg::ConditionTitle,
@@ -3834,6 +3841,10 @@ impl Studio {
             Node::If { condition, .. } => self.locale.label(flowchart_card::always(*condition)),
             Node::IfV2 { condition, .. } => {
                 words = flowchart_card::condition_words(draft, condition, self.locale);
+                &words
+            }
+            Node::Try { retry, .. } => {
+                words = crate::model::retry_words(*retry, self.locale);
                 &words
             }
             Node::ForEach { items, .. } => {
@@ -5335,11 +5346,8 @@ impl Studio {
                 }));
                 root
             })
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
-                if this.leave_inline(w, c) {
-                    this.run_in_memory(None, w, c)
-                }
-            }))
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.run_key(w, c)))
+            .capture_key_up(cx.listener(Self::run_key_up))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -5678,6 +5686,7 @@ fn node_icon(node: &Node) -> Icon {
     match node {
         Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::ForEach { .. } => library::library_icon(&crate::catalog::LOOP),
+        Node::Try { .. } => library::icons::glyph("control.try").unwrap_or(Icon::Branch),
         Node::Action {
             action: Action::Log { .. },
             ..
@@ -5695,7 +5704,9 @@ fn node_icon(node: &Node) -> Icon {
 /// The family that colours a step's tile and the line leaving it.
 fn node_family(node: &Node) -> crate::style::Family {
     match node {
-        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } => crate::style::Family::Logic,
+        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } => {
+            crate::style::Family::Logic
+        }
         Node::Action { action, .. } => library::icons::family(action.id()),
     }
 }
