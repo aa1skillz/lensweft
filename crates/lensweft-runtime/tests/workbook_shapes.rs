@@ -18,10 +18,12 @@ use std::collections::HashMap;
 use tables::*;
 
 /// MiB that one file may add while it is read, the table included.
+/// A table of two million rows is 198 of them by itself: 104 bytes for each.
 const LIMIT: u64 = 200;
 /// Of the 128 MiB that sheets and strings may unpack into.
 const ROOM: usize = 127 * 1024 * 1024;
 const TEXT: usize = MAX_TABLE_TEXT;
+const WIDTH: usize = 64;
 const CELLS: usize = MAX_TABLE_CELLS - 2;
 
 fn run(bytes: &[u8]) -> Terminal {
@@ -65,6 +67,19 @@ fn fill(text: &str, size: usize) -> String {
     text.repeat(size / text.len())
 }
 
+fn letters(length: usize) -> String {
+    format!("<si><t>{}</t></si>", "a".repeat(length))
+}
+
+/// Almost as many cells as a table may have, in wide rows with a header.
+fn rows(cell: &str) -> String {
+    let header: String = (0..WIDTH)
+        .map(|n| format!(r#"<c t="str"><v>{n}</v></c>"#))
+        .collect();
+    let row = format!("<row>{}</row>", cell.repeat(WIDTH));
+    row.repeat(CELLS / WIDTH - 4) + &format!(r#"<row r="1">{header}</row>"#)
+}
+
 macro_rules! shapes {
     ($($name:ident: $data:expr, $strings:expr;)*) => {
         $(
@@ -80,7 +95,7 @@ macro_rules! shapes {
 
 shapes! {
     empty_strings: "", fill("<si/>", ROOM);
-    long_strings: "", fill(&format!("<si><t>{}</t></si>", "a".repeat(TEXT - 30)), ROOM);
+    long_strings: "", fill(&letters(TEXT - 30), ROOM);
     pieces: "", format!("<si>{}</si>{}", fill("<r><t>abcdefgh</t></r>", 2 * TEXT), fill("<si/>", ROOM - 2 * TEXT));
     escapes: "", fill(&format!("<si><t>{}</t></si>", fill("_x0041_", TEXT - 30)), ROOM);
     line_ends: "", fill(&format!("<si><t>{}</t></si>", fill("a\r", TEXT - 30)), ROOM);
@@ -94,6 +109,11 @@ shapes! {
     long_formula: format!("<row><c><f>{}</f><v>1</v></c></row>", "x".repeat(ROOM)), "";
     strings_and_cells: "<row><c><v>1</v></c></row>".repeat(CELLS), fill("<si/>", ROOM - 27 * CELLS);
     full_table: "<row><c t=\"str\"><v>abcdefghijklmno</v></c></row>".repeat(CELLS), "";
+    long_strings_and_cells: rows("<c><v>1</v></c>"), fill(&letters(TEXT / 2), ROOM - 16 * CELLS);
+    replaced_cells: rows(r#"<c r="A5"><v>1</v></c>"#), fill(&letters(TEXT / 2), ROOM - 23 * CELLS);
+    long_text_and_cells: format!("<row><c t=\"str\"><v>{}</v></c></row>{}",
+        "a".repeat(TEXT - CELLS - 100), rows("<c><v>1</v></c>")),
+        fill(&letters(TEXT / 8), ROOM - TEXT - 15 * CELLS);
     empty_cells: format!("<row><c r=\"A1048576\"><v>1</v></c></row>{}",
         fill("<row r=\"5\"><c t=\"str\"><v/></c></row>", ROOM - 1000)), "";
 }

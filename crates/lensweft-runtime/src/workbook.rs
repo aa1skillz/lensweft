@@ -12,7 +12,6 @@ use crate::{
 use calamine::{Data, ExcelDateTime};
 use lensweft_editor::Scalar;
 use std::{
-    borrow::Cow,
     cell::Cell,
     collections::HashSet,
     io::{self, Cursor, Read, Seek, SeekFrom},
@@ -251,10 +250,27 @@ fn hides_a_workbook(archive: &mut ZipArchive<Checked<'_>>) -> Result<bool, ReadE
     Ok(false)
 }
 
+/// The place of a cell and of its text in the texts of all cells.
+#[derive(Clone, Copy)]
+struct Place {
+    at: (u32, u32),
+    start: u32,
+    end: u32,
+}
+
+impl Place {
+    fn text(self) -> std::ops::Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
+/// Two million texts of their own would take four times the memory, while the
+/// shared strings are still there.
 struct Grid {
     area: Option<Area>,
-    /// Only while the sheet is within the limits.
-    cells: Vec<((u32, u32), String)>,
+    /// Both only while the sheet is within the limits.
+    cells: Vec<Place>,
+    texts: String,
     count: usize,
     text: usize,
     /// The first and last row and column with a value.
@@ -271,6 +287,7 @@ impl Grid {
         Self {
             area,
             cells: Vec::new(),
+            texts: String::new(),
             count: 0,
             text: 0,
             rows: None,
@@ -284,7 +301,7 @@ impl Grid {
         self.area.is_none_or(|area| area.contains(at))
     }
 
-    fn add(&mut self, at: (u32, u32), text: Cow<'_, str>) {
+    fn add(&mut self, at: (u32, u32), text: &str) {
         if text.is_empty() {
             return;
         }
@@ -292,11 +309,18 @@ impl Grid {
         if self.text > MAX_TABLE_TEXT || self.count > MAX_TABLE_CELLS {
             // Only count from here on, to say how large the sheet is.
             self.cells = Vec::new();
+            self.texts = String::new();
         } else {
-            let mut text = text.into_owned();
-            text.shrink_to_fit();
-            self.cells.push((at, text));
+            self.push(at, text);
         }
+    }
+
+    /// The texts are never longer than `MAX_TABLE_TEXT`.
+    fn push(&mut self, at: (u32, u32), text: &str) {
+        let start = self.texts.len() as u32;
+        self.texts.push_str(text);
+        let end = self.texts.len() as u32;
+        self.cells.push(Place { at, start, end });
     }
 
     fn measure(&mut self, at: (u32, u32), length: usize) {
@@ -320,41 +344,39 @@ impl Grid {
         if counting || self.last < Some(at) {
             return Ok(());
         }
-        self.cells.push((at, String::new()));
+        self.push(at, "");
         self.cleared += 1;
         if self.cleared > MAX_TABLE_CELLS / 4 {
             self.settle(check)?;
-            self.cells.retain(|cell| !cell.1.is_empty());
-            self.cleared = 0;
         }
         Ok(())
     }
 
-    /// Of two texts for one cell, the last counts.
+    /// Put the cells in order. Of two texts for one cell, the last counts, and
+    /// an empty one is no value.
     fn settle(&mut self, check: &Check<'_>) -> Result<(), ReadError> {
-        if self.cells.is_sorted_by(|a, b| a.0 < b.0) {
+        if self.cleared == 0 && self.cells.is_sorted_by(|a, b| a.at < b.at) {
             return Ok(());
         }
         // The sort of all finds parts that are in order, and only merges them.
         for part in self.cells.chunks_mut(MAX_TABLE_CELLS / 8) {
             check()?;
-            part.sort_by_key(|cell| cell.0);
+            part.sort_by_key(|cell| cell.at);
         }
         check()?;
-        self.cells.sort_by_key(|cell| cell.0);
+        self.cells.sort_by_key(|cell| cell.at);
         check()?;
-        let mut last = std::mem::take(&mut self.cells);
-        last.reverse();
-        last.dedup_by_key(|cell| cell.0);
-        last.reverse();
-        *self = Self {
-            cells: last,
-            ..Self::new(self.area)
-        };
-        for index in 0..self.cells.len() {
-            let ((row, column), text) = &self.cells[index];
-            let (row, column, length) = (*row, *column, text.len());
-            self.measure((row, column), length);
+        let cells = std::mem::take(&mut self.cells);
+        let texts = std::mem::take(&mut self.texts);
+        *self = Self::new(self.area);
+        self.cells.reserve_exact(cells.len());
+        for (index, cell) in cells.iter().enumerate() {
+            if index % 1024 == 0 {
+                check()?;
+            }
+            if cells.get(index + 1).is_none_or(|next| next.at != cell.at) {
+                self.add(cell.at, &texts[cell.text()]);
+            }
         }
         Ok(())
     }
@@ -363,7 +385,6 @@ impl Grid {
     /// between values are empty text.
     fn table(mut self, check: &Check<'_>) -> Result<DataTable, ReadError> {
         self.settle(check)?;
-        self.cells.retain(|cell| !cell.1.is_empty());
         let (Some((first, last)), Some(columns)) = (self.rows, self.columns) else {
             return Err(ReadError::InvalidHeader);
         };
@@ -382,13 +403,15 @@ impl Grid {
         for row in (first..=last).rev() {
             check()?;
             let mut cells = vec![String::new(); width as usize];
-            while self.cells.last().is_some_and(|((at, _), _)| *at == row) {
-                if let Some(((_, column), text)) = self.cells.pop() {
-                    cells[(column - columns.0) as usize] = text;
-                }
+            while let Some(cell) = self.cells.pop_if(|cell| cell.at.0 == row) {
+                cells[(cell.at.1 - columns.0) as usize] = self.texts[cell.text()].to_owned();
+                self.texts.truncate(cell.start as usize);
             }
             if self.cells.len() < self.cells.capacity() / 2 {
                 self.cells.shrink_to_fit();
+            }
+            if self.texts.len() < self.texts.capacity() / 2 {
+                self.texts.shrink_to_fit();
             }
             rows.push(Row {
                 line: row as usize + 1,

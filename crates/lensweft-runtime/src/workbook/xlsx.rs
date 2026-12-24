@@ -33,6 +33,7 @@ use zip::{
 
 const BROKEN: ReadError = ReadError::InvalidWorkbook;
 const STRANGE: ReadError = ReadError::UnknownStructure;
+const LARGE: usize = 1024 * 1024;
 const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
 
 pub(super) fn read(
@@ -399,6 +400,8 @@ impl<'a, R: BufRead> Xml<'a, R> {
     /// Before every event.
     fn step(&mut self) -> Result<(), ReadError> {
         self.buffer.clear();
+        // What one long text needed is not needed for the next.
+        self.buffer.shrink_to(LARGE);
         self.events = self.events.wrapping_add(1);
         if self.events == 0 {
             (self.check)()?;
@@ -551,11 +554,22 @@ impl<'a, R: BufRead> Xml<'a, R> {
 
 /// XML has one sign for the end of a line, however the file writes it.
 fn lines(mut text: &str, each: &mut dyn FnMut(&str)) {
+    // Short lines go on together, or many of them would take long.
+    let mut short = String::new();
     while let Some((line, rest)) = text.split_once('\r') {
-        each(line);
-        each("\n");
+        if short.len() + line.len() >= 4096 {
+            each(&short);
+            short.clear();
+        }
+        if line.len() >= 4096 {
+            each(line);
+        } else {
+            short.push_str(line);
+        }
+        short.push('\n');
         text = rest.strip_prefix('\n').unwrap_or(rest);
     }
+    each(&short);
     each(text);
 }
 
@@ -799,7 +813,7 @@ impl Sheet {
                 if value.is_empty() {
                     grid.clear(at, check)?;
                 } else {
-                    grid.add(at, value);
+                    grid.add(at, &value);
                 }
             }
             at_row = at_row.saturating_add(1);

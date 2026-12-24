@@ -735,8 +735,8 @@ type Cells = Vec<((u32, u32), String)>;
 /// Of two texts for one place the last counts, and empty ones are not there.
 fn settled(mut grid: Grid) -> Cells {
     grid.settle(&|| Ok(())).unwrap();
-    grid.cells.retain(|cell| !cell.1.is_empty());
-    grid.cells
+    let text = |cell: &Place| (cell.at, grid.texts[cell.text()].to_owned());
+    grid.cells.iter().map(text).collect()
 }
 
 /// The sheet Data as calamine alone reads it.
@@ -746,15 +746,15 @@ fn by_library(bytes: &[u8], sheet: &str) -> Result<Cells, String> {
         let mut cells = book
             .worksheet_cells_reader(sheet)
             .map_err(|e| e.to_string())?;
-        let mut grid = Grid::new(None);
-        grid.last = Some((u32::MAX, u32::MAX));
+        let mut found = std::collections::BTreeMap::new();
         while let Some(cell) = cells.next_cell().map_err(|e| e.to_string())? {
             if !matches!(cell.get_value(), DataRef::Empty) {
                 let text = text(cell.get_value().clone().into());
-                grid.cells.push((cell.get_position(), text));
+                found.insert(cell.get_position(), text);
             }
         }
-        Ok(settled(grid))
+        found.retain(|_, text| !text.is_empty());
+        Ok(found.into_iter().collect())
     };
     catch_unwind(read).unwrap_or(Err("the library ended".into()))
 }
@@ -1096,8 +1096,8 @@ fn the_parts_of_a_workbook_can_have_other_names() {
 #[test]
 fn many_empty_texts_do_not_grow_the_memory() {
     let mut grid = Grid::new(None);
-    grid.add((9, 9), "last".into());
-    grid.add((0, 0), "gone".into());
+    grid.add((9, 9), "last");
+    grid.add((0, 0), "gone");
     for _ in 0..3 {
         for row in 0..MAX_TABLE_CELLS as u32 / 5 {
             grid.clear((row % 9, row), &|| Ok(())).unwrap();
