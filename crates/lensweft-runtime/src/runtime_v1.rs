@@ -41,9 +41,10 @@ use lensweft_editor::{
         typed_table::{CellCompare, RuleValue},
         JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
-    Branch, Date, Id, IfV2Condition, Node, Retry, Scalar, Scope, Variable, WorkflowDocument,
+    Action, Branch, Date, Id, IfV2Condition, Node, Retry, Scalar, Scope, Variable,
+    WorkflowDocument,
 };
-use lensweft_wait::{Deadline, WaitControl, WaitError};
+use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 pub use reads::{
     chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
     FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
@@ -707,10 +708,7 @@ fn made<'a>(steps: &[Step<'a>], into: &mut HashSet<&'a Id>) {
 
 /// The field whose saved value makes every run refuse this step, whatever its
 /// inputs, files and columns are.
-pub fn refused_option(
-    document: &WorkflowDocument,
-    action: &lensweft_editor::Action,
-) -> Option<&'static str> {
+pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'static str> {
     if !registry::has_limited_options(action.id(), action.version()) {
         return None;
     }
@@ -730,9 +728,34 @@ struct Planner<'a, 'b> {
     columns: &'b Columns,
     today: Option<Date>,
     person: bool,
+    /// None for a run, which ends at the first refusal.
+    findings: Option<Vec<Finding>>,
 }
 
 impl<'a> Planner<'a, '_> {
+    /// A check notes the refusal of this step and goes on.
+    fn pass(&mut self, result: Result<(), Failure>, variable: Option<&Id>) -> Result<(), Failure> {
+        match (result, &mut self.findings) {
+            (Err(failure), Some(findings)) if !matches!(failure, Failure::Wait(_)) => {
+                let finding = Finding {
+                    node: self.last_node.cloned(),
+                    failure,
+                    variable: variable.cloned(),
+                };
+                if !findings.contains(&finding) {
+                    findings.push(finding);
+                }
+                Ok(())
+            }
+            (result, _) => result,
+        }
+    }
+
+    fn source(&mut self, source: &Id, kind: Scalar, known: &HashSet<Id>) -> Result<(), Failure> {
+        let result = self.require_source(source, kind, known);
+        self.pass(result, Some(source))
+    }
+
     fn require_source(
         &mut self,
         source: &Id,
@@ -777,30 +800,40 @@ impl<'a> Planner<'a, '_> {
             }
             match node {
                 Node::Action { id, action } => {
-                    let operation = Operation::admit(
+                    let admitted = Operation::admit(
                         action,
                         &self.variables,
                         self.columns,
                         self.today,
                         self.person,
-                    )?;
+                    );
+                    let operation = match admitted {
+                        Ok(operation) => operation,
+                        Err(failure) => {
+                            self.pass(Err(failure), None)?;
+                            // One finding for this step, and none for the ones
+                            // that only wait for what it gives.
+                            if let Action::Catalog(step) = action {
+                                known.extend(step.bindings().outputs.values().cloned());
+                            }
+                            continue;
+                        }
+                    };
                     let outputs = operation.outputs();
                     for &(destination, kind) in &outputs {
-                        let variable = self
-                            .variables
-                            .get(destination)
-                            .ok_or(Failure::InvalidBinding)?;
-                        if variable.ty != kind
-                            || !matches!(variable.scope, Scope::Local | Scope::Output)
-                        {
-                            return Err(Failure::InvalidBinding);
+                        let fits = self.variables.get(destination).is_some_and(|variable| {
+                            variable.ty == kind
+                                && matches!(variable.scope, Scope::Local | Scope::Output)
+                        });
+                        if !fits {
+                            self.pass(Err(Failure::InvalidBinding), Some(destination))?;
                         }
                     }
                     for (source, kind) in operation.references() {
                         if outputs.iter().any(|(id, _)| *id == source) {
-                            return Err(Failure::InvalidBinding);
+                            self.pass(Err(Failure::InvalidBinding), Some(source))?;
                         }
-                        self.require_source(source, kind, known)?;
+                        self.source(source, kind, known)?;
                     }
                     known.extend(outputs.into_iter().map(|(id, _)| id.clone()));
                     plan.push(Step::Action { id, operation });
@@ -816,9 +849,12 @@ impl<'a> Planner<'a, '_> {
                     let kind = match source {
                         Some(Scalar::DataTable) => Scalar::DataTable,
                         _ if cells.is_empty() => Scalar::List,
-                        _ => return Err(Failure::InvalidBinding),
+                        _ => {
+                            self.pass(Err(Failure::InvalidBinding), Some(items))?;
+                            Scalar::DataTable
+                        }
                     };
-                    self.require_source(items, kind, known)?;
+                    self.source(items, kind, known)?;
                     let mut inside = known.clone();
                     for local in node.loop_locals() {
                         let variable = self.variables.get(local);
@@ -826,14 +862,17 @@ impl<'a> Planner<'a, '_> {
                             .is_some_and(|v| v.scope == Scope::Local && v.ty == Scalar::Text)
                             || !inside.insert(local.clone())
                         {
-                            return Err(Failure::InvalidBinding);
+                            self.pass(Err(Failure::InvalidBinding), Some(local))?;
                         }
                     }
-                    let cells = cells.iter().map(|cell| {
-                        let name = table::caption(self.columns, &cell.column)?;
-                        Ok((name, &cell.item))
-                    });
-                    let cells = cells.collect::<Result<_, Failure>>()?;
+                    let mut named = Vec::with_capacity(cells.len());
+                    for cell in cells {
+                        match table::caption(self.columns, &cell.column) {
+                            Ok(name) => named.push((name, &cell.item)),
+                            Err(failure) => self.pass(Err(failure), None)?,
+                        }
+                    }
+                    let cells = named;
                     // Admit even an empty list's body, but never export its facts.
                     let body = self.body(body, &mut inside, depth + 1)?;
                     plan.push(Step::ForEach {
@@ -853,7 +892,7 @@ impl<'a> Planner<'a, '_> {
                     if retry.attempts() > 1 {
                         if let Some(step) = unrepeatable(body) {
                             self.last_node = Some(step);
-                            return Err(Failure::NotRepeatable);
+                            self.pass(Err(Failure::NotRepeatable), None)?;
                         }
                     }
                     let mut caught = known.clone();
@@ -892,21 +931,23 @@ impl<'a> Planner<'a, '_> {
                     match &condition {
                         IfV2Condition::Literal(_) => {}
                         IfV2Condition::Variable(source) => {
-                            self.require_source(source, Scalar::Boolean, known)?;
+                            self.source(source, Scalar::Boolean, known)?;
                         }
                         IfV2Condition::Rules(rules) => {
-                            rules.check().map_err(|_| Failure::InvalidBinding)?;
+                            let sound = rules.check().map_err(|_| Failure::InvalidBinding);
+                            self.pass(sound, None)?;
                             for rule in &rules.rules {
-                                let source = self.variables.get(&rule.source);
-                                let ty = source.ok_or(Failure::InvalidBinding)?.ty;
-                                if !rule.reads(ty) {
-                                    return Err(Failure::InvalidBinding);
-                                }
-                                self.require_source(&rule.source, ty, known)?;
+                                let source = &rule.source;
+                                let ty = self.variables.get(source).map(|variable| variable.ty);
+                                let Some(ty) = ty.filter(|ty| rule.reads(*ty)) else {
+                                    self.pass(Err(Failure::InvalidBinding), Some(source))?;
+                                    continue;
+                                };
+                                self.source(source, ty, known)?;
                                 for value in &rule.values {
                                     if let RuleValue::Variable(id) = value {
                                         let ty = rule.compare.variable_type();
-                                        self.require_source(id, ty, known)?;
+                                        self.source(id, ty, known)?;
                                     }
                                 }
                             }
@@ -1508,6 +1549,7 @@ fn preflight<'a>(
         columns: host.columns,
         today: host.today,
         person: host.person.is_some(),
+        findings: None,
     };
     let plan = match planner.body(document.body(), &mut known, 0) {
         Ok(plan) => plan,
@@ -1523,6 +1565,70 @@ fn preflight<'a>(
     }
     budget.check()?;
     Ok(plan)
+}
+
+/// One reason why a run of the workflow would be refused before its first step.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Finding {
+    /// None when it is about the workflow as a whole.
+    pub node: Option<Id>,
+    pub failure: Failure,
+    /// The variable that is missing or does not fit there.
+    pub variable: Option<Id>,
+}
+
+/// Everything that a run would refuse before its first step, in the order of the
+/// steps. Nothing runs and no file is opened. The answers, the files and the day
+/// of today are taken as given: a run asks for them itself.
+///
+/// `asks` is whether the host can put a question of a step to a person.
+pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<Finding> {
+    let whole = |failure| Finding {
+        node: None,
+        failure,
+        variable: None,
+    };
+    let stop = StopSignal::default();
+    let Ok(deadline) = Deadline::after(Duration::from_secs(30)) else {
+        return vec![whole(Failure::Limit)];
+    };
+    let budget = Budget {
+        control: &stop.control(),
+        deadline,
+        waits_until: None,
+        bytes: 0,
+        data: 0,
+        last: false,
+        person: None,
+    };
+    let inputs = document.variables().iter();
+    let inputs = inputs.filter(|variable| variable.scope == Scope::Input);
+    let mut known = inputs.map(|variable| variable.id.clone()).collect();
+    let mut planner = Planner {
+        variables: document.variables().iter().map(|v| (&v.id, v)).collect(),
+        host_refs: HashSet::new(),
+        count: 0,
+        last_node: None,
+        budget: &budget,
+        columns,
+        today: Date::from_wire("2000-01-01"),
+        person: asks,
+        findings: Some(Vec::new()),
+    };
+    let plan = planner.body(document.body(), &mut known, 0);
+    let mut findings = planner.findings.unwrap_or_default();
+    match plan {
+        Ok(plan) => {
+            if let Err(id) = fixed_waits(&plan, Duration::ZERO) {
+                findings.push(Finding {
+                    node: Some(id.clone()),
+                    ..whole(Failure::WaitsTooLong)
+                });
+            }
+        }
+        Err(failure) => findings.push(whole(failure)),
+    }
+    findings
 }
 
 /// Execute one pinned revision with no mutable editor borrow. The caller must
@@ -2090,6 +2196,7 @@ mod tests {
             columns: &[],
             today: None,
             person: false,
+            findings: None,
         };
         let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
         let mut values = HashMap::new();
@@ -2151,6 +2258,7 @@ mod tests {
             columns: &[],
             today: None,
             person: false,
+            findings: None,
         };
         let reversed = [body[1].clone(), body[0].clone()];
         assert!(matches!(
@@ -2211,6 +2319,7 @@ mod tests {
             columns: &[],
             today: None,
             person: false,
+            findings: None,
         };
         assert!(matches!(
             planner.body(&nodes, &mut HashSet::new(), 0),
