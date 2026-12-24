@@ -1,6 +1,11 @@
 //! Paint geometry for the mounted Flowchart. It operates on device-independent
 //! coordinates after zoom; it does not own graph layout or hit targets.
 
+/// From and to, in DIP after zoom.
+pub(super) type Line = ((f32, f32), (f32, f32));
+/// The tip and the two corners behind it.
+pub(super) type ArrowHead = [(f32, f32); 3];
+
 const WIRE_DIPS: f32 = 2.;
 const MIN_JOIN_DIPS: f32 = 6.;
 const SELECTION_RING: f32 = 2.;

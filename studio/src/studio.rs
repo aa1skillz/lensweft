@@ -4114,8 +4114,8 @@ impl Studio {
     }
 
     fn flowchart_paths(
-        segments: Vec<(((f32, f32), (f32, f32)), u32)>,
-        arrows: Vec<([(f32, f32); 3], u32)>,
+        segments: Vec<(flowchart_paint::Line, u32)>,
+        arrows: Vec<(flowchart_paint::ArrowHead, u32)>,
     ) -> AnyElement {
         canvas(
             |_, _, _| {},
