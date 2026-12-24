@@ -5,6 +5,7 @@ pub mod csv;
 pub mod debugger_observation;
 pub mod file_encoding;
 pub mod file_grants;
+pub mod file_write_plan;
 pub mod folder;
 pub mod limits;
 pub mod live_observation;
