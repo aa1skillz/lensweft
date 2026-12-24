@@ -29,6 +29,9 @@ const MAX_BYTES: usize = 512 * 1024;
 const MAX_NAME: usize = 120;
 /// Another window holds the lock while it flushes one small file twice.
 const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
+/// About a second at most, on a thread that no window waits for.
+const CLOSE_TRIES: u32 = 40;
+const CLOSE_RETRY: Duration = Duration::from_millis(25);
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 30_000 });
 
 /// How a run ended. The caller maps the exact runtime outcome to one of these.
@@ -456,13 +459,25 @@ impl Writer {
                     continue;
                 }
                 Err(Disconnected) => {
-                    if !self.pending.is_empty() {
-                        self.sync();
-                    }
+                    self.sync_at_close();
                     return;
                 }
             }
             problem = self.sync();
+        }
+    }
+
+    /// Nothing comes after this. On Windows a reader, such as another window or
+    /// a virus scanner, can hold the file for a moment and refuse its
+    /// replacement, so one refusal is not the end of the last run.
+    fn sync_at_close(&mut self) {
+        for _ in 0..CLOSE_TRIES {
+            if self.pending.is_empty()
+                || !matches!(self.sync(), Some(Problem::Busy | Problem::Unavailable))
+            {
+                return;
+            }
+            thread::sleep(CLOSE_RETRY);
         }
     }
 
