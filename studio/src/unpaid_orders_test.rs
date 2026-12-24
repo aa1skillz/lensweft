@@ -1,7 +1,7 @@
 /// One piece of work from start to end: which orders are not paid, and which of
-/// them are large? The files are chosen, joined and narrowed in the forms, the
-/// workflow runs, and the answer is saved. Nobody declares a table or an output
-/// for it.
+/// them are large? It begins with an empty workflow. The files are chosen, joined
+/// and narrowed in the forms, the workflow runs, and the answer is saved. Nobody
+/// declares a table or an output for it.
 #[gpui::test]
 fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     use table_form::{Open, PairPart, Part};
@@ -28,45 +28,30 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
         std::fs::write(&path, text).unwrap();
         path
     });
-    let before = std::path::Path::new("/before.csv");
-    let wire = flow(
-        json!([table("orders", "local"), table("payments", "local")]),
-        json!([
-            read_step("read_orders", literal(before), "orders"),
-            read_step("read_payments", literal(before), "payments"),
-        ]),
-    );
+    let wire = flow(json!([]), json!([]));
     app.update(gpui_component::init);
     let (studio, cx) = mount(app, &wire, Locale::En, false);
     resize(cx, (1440., 900.));
-    keys(cx, "alt-3");
-    if cx.debug_bounds("properties-scroll").is_none() {
-        keys(cx, "ctrl-k");
-        cx.simulate_input("view.inspector");
-        keys(cx, "enter");
-    }
     let pause = |cx: &mut VisualTestContext| {
         std::thread::sleep(std::time::Duration::from_millis(10));
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(300));
         settle(cx);
     };
-    for (step, file) in ["read_orders", "read_payments"].into_iter().zip(&files) {
-        studio.update(cx, |s, c| {
-            s.document.editable_mut().unwrap().selected = Some(Id::new(step).unwrap());
-            c.notify();
-        });
-        settle(cx);
-        click(cx, "file-edit-0");
-        click(cx, "path-browse-0");
+    for (file, first) in files.iter().zip(["DH-001", "DH-099"]) {
+        keys(cx, "a");
+        cx.simulate_input("csv.read");
+        keys(cx, "enter");
+        click(cx, "read-browse");
         answer(cx, file);
         for _ in 0..100 {
-            if cx.debug_bounds("csv-check-preview").is_some() {
+            if says(cx, first) {
                 break;
             }
             pause(cx);
         }
-        click(cx, "commit-insert");
+        assert!(says(cx, first), "the rows are there before the step is");
+        assert_eq!(presses::apply(&studio, cx), None);
         for _ in 0..200 {
             if !studio.read_with(cx, |s, _| s.reads_file_columns()) {
                 break;

@@ -281,7 +281,13 @@ impl Studio {
         } else {
             filter.add_rule(locale, cx);
         }
-        self.show_table_form(offer, Kind::Filter(Box::new(filter)), saved, window, cx);
+        self.show_table_form(
+            Place::of(offer),
+            Kind::Filter(Box::new(filter)),
+            saved,
+            window,
+            cx,
+        );
     }
 
     /// The rules as they were saved. A column that is not there any more keeps
@@ -331,7 +337,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let [all, any, add, keep, remove] = &filter.focus;
         let every = filter.rule_match == RuleMatch::All;
@@ -440,7 +446,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let key = rule.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
@@ -457,7 +463,7 @@ impl Studio {
             more_focus,
         ] = &rule.focus;
         let choose_column: Pick = Rc::new(move |form, at, _, cx| {
-            let locale = form.offer.locale;
+            let locale = form.place.locale;
             let Some(Filter { table, rules, .. }) = form.filter_mut() else {
                 return;
             };
@@ -492,7 +498,7 @@ impl Studio {
             },
             parts,
             move |form, way, cx| {
-                let locale = form.offer.locale;
+                let locale = form.place.locale;
                 if let Some(rule) = form.filter_mut().and_then(|filter| filter.rule_mut(key)) {
                     rule.read(way, locale, cx);
                 }
@@ -512,7 +518,7 @@ impl Studio {
             items: questions.iter().map(|one| words(*one)).collect(),
         };
         let choose_operator: Pick = Rc::new(move |form, at, _, cx| {
-            let locale = form.offer.locale;
+            let locale = form.place.locale;
             if let Some((rule, operator)) = form
                 .filter_mut()
                 .and_then(|filter| filter.rule_mut(key))
@@ -592,7 +598,7 @@ impl Studio {
                         .track_focus(more_focus)
                         .on_click(cx.listener(move |studio, _, window, cx| {
                             studio.change_table_form(window, cx, |form, window, cx| {
-                                let locale = form.offer.locale;
+                                let locale = form.place.locale;
                                 let Some(rule) =
                                     form.filter_mut().and_then(|filter| filter.rule_mut(key))
                                 else {
@@ -622,7 +628,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let key = rule.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let field = &rule.values[value];

@@ -82,6 +82,10 @@ impl GivenColumns {
         &self.chosen
     }
 
+    pub(in crate::studio) fn choose_file(&mut self, path: String) {
+        self.chosen.insert(path);
+    }
+
     #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(in crate::studio) fn forget_chosen_files(&mut self) {
         self.chosen.clear();

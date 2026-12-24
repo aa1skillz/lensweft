@@ -46,7 +46,10 @@ impl EditorSession {
             IfV2Target::Insert(slot) => {
                 self.check_target(&slot.workflow, slot.revision)?;
                 if !slot.scope.is_empty()
-                    && !slot.scope.iter().any(|step| step.branch == Branch::Body)
+                    && !slot
+                        .scope
+                        .iter()
+                        .any(|step| !matches!(step.branch, Branch::Then | Branch::Else))
                 {
                     return Err(EditError::InvalidScope);
                 }
@@ -218,6 +221,14 @@ fn facts_after<'a>(
             let mut inside = available.clone();
             facts_after(document, body, &mut inside, depth + 1)?;
             available.retain(|id| inside.contains(id));
+        } else if let Node::Try {
+            body, catch_body, ..
+        } = node
+        {
+            let mut caught = available.clone();
+            facts_after(document, body, available, depth + 1)?;
+            facts_after(document, catch_body, &mut caught, depth + 1)?;
+            available.retain(|id| caught.contains(id));
         } else if let Some((then_body, else_body)) = node.if_branches() {
             let mut other = available.clone();
             facts_after(document, then_body, available, depth + 1)?;
@@ -290,6 +301,23 @@ fn validate_sequence<'a>(
                 observe,
             )?;
             available.retain(|id| inside.contains(id));
+        }
+        if let Node::Try {
+            id,
+            body,
+            catch_body,
+            ..
+        } = node
+        {
+            let mut caught = available.clone();
+            for (branch, nodes, facts) in [
+                (Branch::Try, body, &mut *available),
+                (Branch::Catch, catch_body, &mut caught),
+            ] {
+                let location = Sequence::Branch { parent: id, branch };
+                validate_sequence(document, nodes, facts, location, depth + 1, observe)?;
+            }
+            available.retain(|id| caught.contains(id));
         }
         if let Some((then_body, else_body)) = node.if_branches() {
             let mut then_available = available.clone();

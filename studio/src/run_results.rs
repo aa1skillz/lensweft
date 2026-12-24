@@ -679,6 +679,8 @@ struct AttemptMetadata {
     generation: u64,
     revision: u64,
     terminal: NativeTerminal,
+    /// A Try went on after a failure.
+    passed_errors: bool,
     stop_requested: bool,
 }
 
@@ -696,6 +698,7 @@ impl RunHistory {
                 generation: report.generation,
                 revision: report.revision,
                 terminal: report.terminal,
+                passed_errors: report.caught.iter().any(|caught| caught.gave_up > 0),
                 stop_requested,
             },
         );
@@ -772,6 +775,14 @@ impl RunHistory {
             let (outcome, tone) = match entry.terminal {
                 NativeTerminal::Succeeded if entry.stop_requested => (
                     label(locale, "Succeeded · withheld", "Thành công · đã ẩn"),
+                    theme.warning,
+                ),
+                NativeTerminal::Succeeded if entry.passed_errors => (
+                    label(
+                        locale,
+                        "Succeeded · went on after an error",
+                        "Thành công · đã đi tiếp sau lỗi",
+                    ),
                     theme.warning,
                 ),
                 NativeTerminal::Succeeded => {
@@ -1181,6 +1192,16 @@ pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
                 .unwrap_or_default()
                 .into();
         }
+        Phase::Attempt { number, total } => {
+            return match locale {
+                Locale::En => format!("Attempt {number} of {total}"),
+                Locale::Vi => format!("Lần thử {number}/{total}"),
+            }
+            .into();
+        }
+        Phase::Selected(lensweft_editor::Branch::Try | lensweft_editor::Branch::Catch) => {
+            label(locale, "Went on after an error", "Đã đi tiếp sau lỗi")
+        }
         Phase::Selected(lensweft_editor::Branch::Body) => {
             label(locale, "Loop iteration", "Lượt lặp")
         }
@@ -1420,6 +1441,11 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "The formula of this step gives a number or a date that is too large or too small. Check its values.",
             "Công thức của bước này cho ra số hoặc ngày quá lớn hoặc quá nhỏ. Hãy kiểm tra các giá trị trong đó.",
         ),
+        Failure::NotRepeatable => label(
+            locale,
+            "This step cannot be tried again by itself. Take it out of Try, or let Try run once.",
+            "Bước này không thể tự chạy lại. Hãy đưa bước ra khỏi Thử, hoặc để Thử chạy một lần.",
+        ),
         Failure::NoRow => label(
             locale,
             "No row of the table fits the rules of this step. Check the value it looks for, or let the step give another text when there is no such row.",
@@ -1566,6 +1592,60 @@ fn native_log(
                     .child(text),
             )
         })
+}
+
+/// What a Try did after a failure, without the step. A run that succeeded says
+/// so too: it did not do all of its work.
+pub(super) fn caught_outcome(
+    ended: NativeTerminal,
+    caught: &lensweft_runtime::runtime_v1::Caught,
+    locale: Locale,
+) -> &'static str {
+    let (en, vi) = if caught.gave_up > 0 {
+        (
+            "The run went on after an error",
+            "Lượt chạy đã đi tiếp sau lỗi",
+        )
+    } else if ended == NativeTerminal::Succeeded {
+        ("Worked after trying again", "Đã chạy được sau khi thử lại")
+    } else {
+        // It ended before the next attempt could show anything.
+        ("An attempt failed", "Có lần thử bị lỗi")
+    };
+    label(locale, en, vi)
+}
+
+fn caught_message(
+    native: &NativeReport<'_>,
+    caught: &lensweft_runtime::runtime_v1::Caught,
+    locale: Locale,
+) -> String {
+    let times = locale.quantity(caught.failed);
+    let mut text = format!(
+        "{} · {}. ",
+        caught_outcome(native.report.terminal, caught, locale),
+        native.step_title(&caught.step)
+    );
+    text.push_str(&match locale {
+        Locale::En => format!("Failed attempts: {times}."),
+        Locale::Vi => format!("Số lần thử bị lỗi: {times}."),
+    });
+    let variable = caught.refused_variable.as_ref();
+    let variable = variable.map(|id| native.output_name(id));
+    for (name, refused) in [
+        (label(locale, "File", "Tệp"), &caught.refused_file),
+        (label(locale, "Column", "Cột"), &caught.refused_column),
+        (label(locale, "Variable", "Biến"), &variable),
+    ] {
+        if let Some(refused) = refused {
+            text.push_str(&format!(" {name}: {}.", readable(refused)));
+        }
+    }
+    text.push(' ');
+    text.push_str(&data_message(caught.failure, locale).unwrap_or_else(|| {
+        diagnostic_label(locale, native_diagnostic(Some(caught.failure), false)).to_owned()
+    }));
+    text
 }
 
 fn native_report_details(
@@ -1748,6 +1828,18 @@ fn native_report_details(
                 .id(key)
                 .debug_selector(move || key.into())
                 .role(Role::Label)
+                .aria_label(text.clone())
+                .whitespace_normal()
+                .child(text),
+        );
+    }
+    for (index, caught) in report.caught.iter().enumerate() {
+        let text = caught_message(&native, caught, locale);
+        details = details.child(
+            div()
+                .id(("run-results-caught", index))
+                .debug_selector(move || format!("run-results-caught-{index}"))
+                .role(Role::Status)
                 .aria_label(text.clone())
                 .whitespace_normal()
                 .child(text),
@@ -2483,6 +2575,7 @@ mod tests {
                     events: vec![],
                     log: Default::default(),
                     business_reason: None,
+                    caught: Vec::new(),
                     cells: Vec::new(),
                     tables: Vec::new(),
                     first_rows: Default::default(),
@@ -2517,6 +2610,7 @@ mod tests {
                     generation,
                     revision: generation + 5,
                     terminal: super::NativeTerminal::Succeeded,
+                    passed_errors: false,
                     stop_requested: false,
                 },
             );
@@ -2538,6 +2632,7 @@ mod tests {
                 generation: 10,
                 revision: 99,
                 terminal: super::NativeTerminal::Cancelled,
+                passed_errors: false,
                 stop_requested: true,
             },
         );
@@ -2555,6 +2650,7 @@ mod tests {
                 generation: 11,
                 revision: 0,
                 terminal: super::NativeTerminal::Stopped,
+                passed_errors: false,
                 stop_requested: true,
             },
         );

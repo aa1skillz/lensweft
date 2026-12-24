@@ -1374,7 +1374,7 @@ fn saved_csv_read_table_filter_current(entry: &Entry, draft: &Draft, field: &Fie
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CsvReadOption {
+pub(super) enum CsvReadOption {
     Encoding,
     Delimiter,
 }
@@ -1386,7 +1386,7 @@ impl CsvReadOption {
         Some(option)
     }
 
-    const fn ids(self) -> &'static [&'static str] {
+    pub(super) const fn ids(self) -> &'static [&'static str] {
         use lensweft_runtime::{csv::Delimiter, file_encoding::FileEncoding};
         const ENCODINGS: &[&str] = &[
             FileEncoding::Utf8.id(),
@@ -1423,7 +1423,12 @@ impl CsvReadOption {
         }
     }
 
-    fn choice_label(self, index: usize, locale: Locale) -> &'static str {
+    /// The name of the input that holds it.
+    pub(super) fn key(self) -> &'static str {
+        self.field_identity().key
+    }
+
+    pub(super) fn choice_label(self, index: usize, locale: Locale) -> &'static str {
         locale.label(match (self, index) {
             (Self::Delimiter, 0) => Msg::Source("Default (comma)", "Mặc định (dấu phẩy)"),
             (Self::Delimiter, 1) => Msg::Source("Comma ,", "Dấu phẩy ,"),
@@ -1671,18 +1676,6 @@ fn local_destination(entry: &Entry, field: &Field, vars: &[Variable]) -> Option<
                 && portable_json_draft::offers_factory_local_output(field, vars) =>
         {
             Some(Scalar::Json)
-        }
-        // Fresh CSV workflows can opt in to a typed destination without a
-        // trip to Variables. Do not add a choice to a populated selector.
-        ("csv.read", "table", FieldType::DataTable)
-            if field.required
-                && field.choices == lensweft_catalog::Choices::Unspecified
-                && entry
-                    .fields()
-                    .any(|canonical| std::ptr::eq(field, canonical))
-                && !vars.iter().any(|v| v.validate_reference(field).is_ok()) =>
-        {
-            Some(Scalar::DataTable)
         }
         ("date.boundary", "date", FieldType::Date) if field.required => Some(Scalar::Date),
         ("data.lookup", "record", FieldType::Record)
@@ -5960,6 +5953,13 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme();
+        if matches!(mode, FormMode::Insert) && (entry.id, entry.version) == ("csv.read", 1) {
+            let mut picker = self.picker.iter();
+            if picker.any(|p| p.searching() && !p.is_composing(cx)) {
+                self.open_read_form(window, cx);
+            }
+            return;
+        }
         let Some(draft) = self.document.editable() else {
             return;
         };

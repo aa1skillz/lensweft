@@ -314,10 +314,12 @@ impl Panel {
             Stopping
         } else if active.waiting.is_some() {
             Waiting
-        } else if active
-            .latest()
-            .is_some_and(|u| matches!(u.event.phase, Phase::Started | Phase::Iteration { .. }))
-        {
+        } else if active.latest().is_some_and(|u| {
+            matches!(
+                u.event.phase,
+                Phase::Started | Phase::Iteration { .. } | Phase::Attempt { .. }
+            )
+        }) {
             Running
         } else if active.latest().is_some() {
             AwaitingReport
@@ -442,6 +444,13 @@ impl NodeObservationMark {
             Phase::Iteration { .. } | Phase::Selected(lensweft_editor::Branch::Body) => {
                 ("Loop iteration", "Lượt lặp")
             }
+            Phase::Attempt { .. } | Phase::Selected(lensweft_editor::Branch::Try) => {
+                ("Latest: a new attempt", "Mới nhất: một lần thử mới")
+            }
+            Phase::Selected(lensweft_editor::Branch::Catch) => (
+                "Latest: went on after an error",
+                "Mới nhất: đã đi tiếp sau lỗi",
+            ),
             Phase::Selected(lensweft_editor::Branch::Then) => {
                 ("Latest: took the Yes branch", "Mới nhất: đã chọn nhánh Thì")
             }
@@ -455,7 +464,9 @@ impl NodeObservationMark {
         match self.0 {
             Phase::Completed => (Icon::Check, theme.success),
             Phase::Started => (Icon::Start, theme.accent),
-            Phase::Iteration { .. } | Phase::Selected(_) => (Icon::Right, theme.accent),
+            Phase::Iteration { .. } | Phase::Attempt { .. } | Phase::Selected(_) => {
+                (Icon::Right, theme.accent)
+            }
         }
     }
 }
@@ -3044,6 +3055,7 @@ impl Studio {
                                 Phase::Started => msg("Executing", "Đang chạy"),
                                 Phase::Completed => msg("Step completed", "Đã xong bước"),
                                 Phase::Iteration { .. } => msg("Loop iteration", "Lượt lặp"),
+                                Phase::Attempt { .. } => msg("New attempt", "Lần thử mới"),
                                 Phase::Selected(_) => msg("Branch selected", "Đã chọn nhánh"),
                             };
                             let mut text = format!("{phase} · {stable}");
@@ -3165,6 +3177,7 @@ mod tests {
     include!("in_memory_run_refusal_test.rs");
     include!("in_memory_run_typed_test.rs");
     include!("loop_run_test.rs");
+    include!("try_run_test.rs");
     include!("review2_run_test.rs");
     include!("review3_run_test.rs");
     include!("review7_run_test.rs");

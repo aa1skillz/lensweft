@@ -6573,6 +6573,7 @@ mod tests {
     #[gpui::test]
     fn local_variables_keyboard_output_and_undo(cx: &mut TestAppContext) {
         cx.update(|cx| {
+            crate::ui::init_studio_kit(cx);
             super::super::bind_keys(cx);
             crate::input::bind_keys(cx);
         });
@@ -6664,7 +6665,7 @@ mod tests {
                 Some("tab tab tab space"),
                 Scalar::DataTable,
                 "a c s v",
-                "x tab tab tab tab",
+                "",
                 "csv.read",
                 "table",
             ),
@@ -6727,9 +6728,20 @@ mod tests {
                 assert_eq!((entry.id, entry.version), (action, 1));
             });
             cx.simulate_keystrokes("enter");
-            cx.simulate_keystrokes(field_keys);
             // The first matching variable comes from the sample. Select the new one by ID.
-            add_with_existing_local_output(&studio, cx, action, "space space");
+            if action == "csv.read" {
+                use crate::studio::table_form::{Open, presses};
+                cx.simulate_input(presses::SOME_FILE);
+                cx.update(|w, _| w.activate_window());
+                presses::choose(&studio, cx, Open::Result(0), 1);
+                let add = studio.read_with(cx, |s, _| s.picker.as_ref().unwrap().submit.clone());
+                cx.update(|w, c| w.focus(&add, c));
+                cx.run_until_parked();
+                cx.simulate_keystrokes("enter");
+            } else {
+                cx.simulate_keystrokes(field_keys);
+                add_with_existing_local_output(&studio, cx, action, "space space");
+            }
             studio.read_with(cx, |studio, _| {
                 assert!(studio.picker.is_none());
                 let draft = studio.document.editable().unwrap();

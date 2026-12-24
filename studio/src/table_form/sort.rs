@@ -229,7 +229,13 @@ impl Studio {
         } else {
             sort.add_key(cx);
         }
-        self.show_table_form(offer, Kind::Sort(Box::new(sort)), saved, window, cx);
+        self.show_table_form(
+            Place::of(offer),
+            Kind::Sort(Box::new(sort)),
+            saved,
+            window,
+            cx,
+        );
     }
 
     /// The blocks of the settings, one for each of `Sort::blocks`.
@@ -240,7 +246,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        let say = |en, vi| form.offer.locale.label(Msg::Source(en, vi));
+        let say = |en, vi| form.place.locale.label(Msg::Source(en, vi));
         let source = self.source_block(
             form,
             say("Rows from", "Hàng lấy từ"),
@@ -288,7 +294,7 @@ impl Studio {
         parts: Parts<'static>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let theme = parts.theme;
         let key = row.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));

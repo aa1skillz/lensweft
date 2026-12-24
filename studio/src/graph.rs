@@ -1,7 +1,7 @@
 use crate::catalog::Msg;
 use lensweft_editor::{Branch, Node, Orientation};
 
-use crate::model::{Sequence, Target};
+use crate::model::{CATCH_ARM, Sequence, TRY_ARM, Target};
 
 type Coordinate = (f32, f32);
 
@@ -54,6 +54,52 @@ enum Widths {
     Cached(Vec<(f32, f32)>),
     #[cfg(test)]
     Recursive,
+}
+
+/// One of the two lanes that a card opens.
+struct Lane<'a> {
+    branch: Branch,
+    nodes: &'a [Node],
+    label: Msg,
+}
+
+/// The two lanes beside each other: Then and Else of an If, or the steps of a
+/// Try and what it does after an error.
+fn fork(node: &Node) -> Option<(&lensweft_editor::Id, Lane<'_>, Lane<'_>)> {
+    let lane = |branch, nodes, label| Lane {
+        branch,
+        nodes,
+        label,
+    };
+    match node {
+        Node::If {
+            id,
+            then_body,
+            else_body,
+            ..
+        }
+        | Node::IfV2 {
+            id,
+            then_body,
+            else_body,
+            ..
+        } => Some((
+            id,
+            lane(Branch::Then, then_body, Msg::FlowThen),
+            lane(Branch::Else, else_body, Msg::FlowElse),
+        )),
+        Node::Try {
+            id,
+            body,
+            catch_body,
+            ..
+        } => Some((
+            id,
+            lane(Branch::Try, body, TRY_ARM),
+            lane(Branch::Catch, catch_body, CATCH_ARM),
+        )),
+        Node::Action { .. } | Node::ForEach { .. } => None,
+    }
 }
 
 impl<'a> Graph<'a> {
@@ -125,21 +171,9 @@ impl<'a> Graph<'a> {
             );
             p += node_length;
             self.source = Some(node);
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                let then_seq = sequence.branch(id, Branch::Then, then_body);
-                let else_seq = sequence.branch(id, Branch::Else, else_body);
+            if let Some((id, first, second)) = fork(node) {
+                let then_seq = sequence.branch(id, first.branch, first.nodes);
+                let else_seq = sequence.branch(id, second.branch, second.nodes);
                 let (then_width, else_width) = match widths {
                     Widths::Cached(pairs) => pairs.pop().expect("one width pair per fork"),
                     #[cfg(test)]
@@ -150,8 +184,8 @@ impl<'a> Graph<'a> {
                 let fork = p + 32.;
                 self.line(p, c, fork, c);
                 self.line(fork, then_c, fork, else_c);
-                self.branch_label(fork, then_c, Msg::FlowThen);
-                self.branch_label(fork, else_c, Msg::FlowElse);
+                self.branch_label(fork, then_c, first.label);
+                self.branch_label(fork, else_c, second.label);
                 let then_end = self.sequence(&then_seq, fork, then_c, widths);
                 let then_source = self.source.replace(node);
                 let else_end = self.sequence(&else_seq, fork, else_c, widths);
@@ -223,19 +257,9 @@ impl<'a> Graph<'a> {
     fn measure(&self, nodes: &[Node], widths: &mut Vec<(f32, f32)>) -> f32 {
         let mut width = self.node_size().1;
         for node in nodes.iter().rev() {
-            if let Node::If {
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                let right = self.measure(else_body, widths);
-                let left = self.measure(then_body, widths);
+            if let Some((_, first, second)) = fork(node) {
+                let right = self.measure(second.nodes, widths);
+                let left = self.measure(first.nodes, widths);
                 widths.push((left, right));
                 width = width.max(left + right + Self::PAD);
             } else if let Node::ForEach { body, .. } = node {
@@ -251,21 +275,9 @@ impl<'a> Graph<'a> {
     fn lane_width(&self, sequence: &Sequence<'_>) -> f32 {
         let mut width = self.node_size().1;
         for node in sequence.nodes {
-            if let Node::If {
-                id,
-                then_body,
-                else_body,
-                ..
-            }
-            | Node::IfV2 {
-                id,
-                then_body,
-                else_body,
-                ..
-            } = node
-            {
-                let both = self.lane_width(&sequence.branch(id, Branch::Then, then_body))
-                    + self.lane_width(&sequence.branch(id, Branch::Else, else_body))
+            if let Some((id, first, second)) = fork(node) {
+                let both = self.lane_width(&sequence.branch(id, first.branch, first.nodes))
+                    + self.lane_width(&sequence.branch(id, second.branch, second.nodes))
                     + Self::PAD;
                 width = width.max(both);
             } else if let Node::ForEach { id, body, .. } = node {

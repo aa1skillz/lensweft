@@ -92,6 +92,7 @@ pub(in crate::studio) fn columns(
         live.or(missing.clone()).unwrap_or_default()
     };
     form(studio, cx, |form, _| match &form.kind {
+        Kind::Read(_) => Vec::new(),
         Kind::Filter(filter) => {
             let rules = filter.rules.iter();
             let names = rules.map(|rule| {
@@ -240,3 +241,6 @@ pub(in crate::studio) fn revoke(studio: &Entity<Studio>, cx: &mut VisualTestCont
         c.notify();
     });
 }
+
+/// A path that is whole on this system, for a file that nobody opens.
+pub(in crate::studio) const SOME_FILE: &str = if cfg!(windows) { "C:\\x" } else { "/x" };

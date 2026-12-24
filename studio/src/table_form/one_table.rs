@@ -143,7 +143,7 @@ impl Studio {
         let words = match (at, &chosen.missing) {
             (Some(at), _) => table.columns[at].label.clone().into(),
             (None, Some(missing)) => missing.clone().into(),
-            (None, None) => SharedString::from(form.offer.locale.label(CHOOSE_COLUMN)),
+            (None, None) => SharedString::from(form.place.locale.label(CHOOSE_COLUMN)),
         };
         let offered = table.columns.iter().enumerate();
         let offered: Vec<_> = offered.filter(|(_, c)| offers(c.kind)).collect();
@@ -170,7 +170,7 @@ impl Studio {
         set: impl Fn(&mut TableForm, CellCompare, &mut Context<Self>) + 'static,
         cx: &Context<Self>,
     ) -> Div {
-        let locale = form.offer.locale;
+        let locale = form.place.locale;
         let words = |way: &CellCompare| rules::reading_words(*way, locale).into();
         let choices = Choices {
             place: field.place,
