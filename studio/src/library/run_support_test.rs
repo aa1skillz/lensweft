@@ -107,7 +107,11 @@ fn u1_runs_filter_lists_exactly_what_the_runtime_admits(app: &mut TestAppContext
             settle(cx);
         }
         let before = authored(&studio, cx);
+        let initial = listed(&studio, cx);
+        assert_eq!(initial.0, initial.1);
+        click(cx, "library-runs-here");
         let (all, runnable) = listed(&studio, cx);
+        assert_eq!(initial, (runnable, runnable));
         assert!(runnable > 0 && runnable < all, "both kinds are listed");
 
         let filter = cx.debug_bounds("library-runs-here").unwrap();
@@ -149,7 +153,7 @@ fn u1_runs_filter_lists_exactly_what_the_runtime_admits(app: &mut TestAppContext
         settle(cx);
         assert_eq!(listed(&studio, cx).0, 0);
         click(cx, "library-show-view-only");
-        assert!(!studio.read_with(cx, |s, _| s.library_runnable_only));
+        assert!(!studio.read_with(cx, |s, c| s.library_runs_only(c)));
         assert!(listed(&studio, cx).0 > 0);
         assert_eq!(authored(&studio, cx), before, "looking changes nothing");
     }

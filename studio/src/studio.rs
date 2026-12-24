@@ -182,6 +182,8 @@ mod run_results;
 mod run_rows;
 #[path = "settings.rs"]
 mod settings;
+#[path = "shell_bar.rs"]
+mod shell_bar;
 #[path = "steps_branch_heading.rs"]
 mod steps_branch_heading;
 #[path = "steps_context_menu.rs"]
@@ -465,8 +467,6 @@ pub struct Studio {
     focus: FocusHandle,
     search_trigger: FocusHandle,
     palette: Option<palette::Palette>,
-    workflow_focus: FocusHandle,
-    settings_trigger: FocusHandle,
     settings: Option<settings::Settings>,
     #[cfg(test)]
     lab_run: Option<lab_run::Run>,
@@ -491,7 +491,6 @@ pub struct Studio {
     binding_scroll: binding_lens::Anchors,
     properties_support: file_form::SupportDisclosure,
     debugger: Option<debugger::Panel>,
-    draft_review_trigger: FocusHandle,
     test_trigger: FocusHandle,
     runtime_run_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
@@ -542,7 +541,7 @@ pub struct Studio {
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
-    library_runnable_only: bool,
+    library_runs: Option<bool>,
     library_runnable_focus: FocusHandle,
     library_scroll: ScrollHandle,
     library_rows: HashMap<(&'static str, u32), FocusHandle>,
@@ -561,6 +560,8 @@ pub struct Studio {
     outline: bool,
     outline_nav: outline::Outline,
     status: Notice,
+    notice_epoch: u64,
+    toast: shell_bar::Toast,
     error: bool,
 }
 
@@ -817,6 +818,7 @@ impl Studio {
             .detach();
         cx.on_text_scale_factor_change(|cx| cx.refresh_windows())
             .detach();
+        cx.on_focus_lost(window, Self::keep_keys_alive).detach();
         // Initial activation is not a return from another application. Only
         // probe after a real loss of focus, once per inactive interval.
         let returning = Cell::new(false);
@@ -880,7 +882,6 @@ impl Studio {
             focus,
             search_trigger: cx.focus_handle().tab_stop(true),
             palette: None,
-            settings_trigger: cx.focus_handle().tab_stop(true),
             settings: None,
             #[cfg(test)]
             lab_run: None,
@@ -905,14 +906,12 @@ impl Studio {
             binding_scroll,
             properties_support,
             debugger: None,
-            draft_review_trigger: cx.focus_handle().tab_stop(true),
             test_trigger: cx.focus_handle().tab_stop(true),
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
             in_memory_generation: 0,
             in_memory_history: None,
             comfortable: false,
-            workflow_focus: cx.focus_handle().tab_stop(true),
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
             smart_layout_trigger: cx.focus_handle().tab_stop(true),
@@ -955,7 +954,7 @@ impl Studio {
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
             library_authorable_focus: cx.focus_handle().tab_stop(true),
-            library_runnable_only: false,
+            library_runs: None,
             library_runnable_focus: cx.focus_handle().tab_stop(true),
             library_scroll: ScrollHandle::new(),
             library_rows: Filter::default()
@@ -977,6 +976,8 @@ impl Studio {
             outline: false,
             outline_nav: outline::Outline::new(cx),
             status: Notice::Label(Msg::SampleHint),
+            notice_epoch: 0,
+            toast: Default::default(),
             error: false,
         };
         studio.attach_preferences(source, cx);
@@ -1051,11 +1052,13 @@ impl Studio {
 
     fn set_notice(&mut self, key: Msg, error: bool) {
         self.status = Notice::Label(key);
+        self.notice_epoch += 1;
         self.error = error;
     }
 
     fn set_status(&mut self, status: impl Into<SharedString>, error: bool) {
         self.status = Notice::Detail(status.into());
+        self.notice_epoch += 1;
         self.error = error;
     }
 
@@ -2351,90 +2354,6 @@ impl Studio {
         self.editor_body_above(shell, theme, 0., cx)
     }
 
-    /// Document state and the latest notice. Also shown below the Run dock.
-    fn status_bar(&self, shell: &Shell, theme: Theme) -> Option<Stateful<Div>> {
-        if shell.layout.chrome.status == 0 {
-            return None;
-        }
-        let read_only = matches!(&self.document, Document::ReadOnly { .. });
-        let notice = self.status_text();
-        let has_notice = !notice.trim().is_empty();
-        let document_status = self.document_status();
-        let excel_session_warning = self.excel_session_warning();
-        Some(
-            div()
-                .id("studio-status")
-                .debug_selector(|| "studio-status".into())
-                .role(Role::Status)
-                .aria_label(if has_notice {
-                    format!("{notice} · {document_status}")
-                } else {
-                    document_status.clone()
-                })
-                .flex()
-                .items_center()
-                .h(px(shell.layout.chrome.status as f32))
-                .flex_none()
-                .px_3()
-                .gap_2()
-                .bg(rgb(theme.titlebar))
-                .border_t_1()
-                .border_color(rgb(theme.border))
-                .text_size(px(shell.caption))
-                .line_height(px(shell.layout.chrome.status as f32 - 4.))
-                .text_color(rgb(theme.muted))
-                .when(read_only, |bar| bar.child(Icon::Lock.glyph(theme.muted)))
-                // No anonymous information glyph or empty
-                // tooltip when no actual notice exists.
-                .when(has_notice, |bar| {
-                    bar.child(
-                        Icon::Info
-                            .glyph(if self.error {
-                                theme.danger
-                            } else {
-                                theme.muted
-                            })
-                            .size(px(14.)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(rgb(if self.error {
-                                theme.danger
-                            } else {
-                                theme.muted
-                            }))
-                            .id("status-message")
-                            .debug_selector(|| "status-message".into())
-                            .tooltip(rail::status_tip(theme, &notice))
-                            .child(notice),
-                    )
-                })
-                .child(
-                    div()
-                        .id("studio-document-status")
-                        .debug_selector(move || {
-                            if excel_session_warning.is_some() {
-                                "excel-session-open-warning".into()
-                            } else {
-                                "studio-document-status".into()
-                            }
-                        })
-                        .ml_auto()
-                        .min_w_0()
-                        // Reserve meaningful space for the real notice
-                        // in narrow layouts, but keep the full document
-                        // status (including any workbook warning) readable.
-                        .when(has_notice, |state| state.max_w(gpui::relative(0.48)))
-                        .truncate()
-                        .tooltip(rail::status_tip(theme, &document_status))
-                        .child(document_status),
-                ),
-        )
-    }
-
     /// The same body with `reserve` DIP kept free below the Canvas only, so a
     /// Run dock can sit in the centre column while both panels keep full height.
     fn editor_body_above(
@@ -2459,6 +2378,7 @@ impl Studio {
                     .min_h_0()
                     .min_w_0()
                     .overflow_hidden()
+                    .pb(px(layout.chrome.status as f32))
                     .when(layout.panel(Side::Left).mode == Mode::Docked, |body| {
                         body.child(self.panel_view(Panel::Actions, layout, theme, cx))
                     })
@@ -2523,7 +2443,8 @@ impl Studio {
                             theme,
                             cx,
                         ))
-                    }),
+                    })
+                    .children(self.notice_view(shell, reserve, theme, cx)),
             )
     }
 
@@ -2568,13 +2489,7 @@ impl Studio {
             .debug_selector(move || selector.into())
             .flex_none()
             .w(px(width))
-            .bg(rgb(theme.panel))
-            .when(side == Side::Left, |d| {
-                d.border_r_1().border_color(rgb(theme.border))
-            })
-            .when(side == Side::Right, |d| {
-                d.border_l_1().border_color(rgb(theme.border))
-            })
+            .px(px(2.))
             .when(layout.panel(side).mode != Mode::Overlay, |d| {
                 d.child(
                     button(theme, format!("{toggle}-strip"))
@@ -2659,12 +2574,9 @@ impl Studio {
             .flex()
             .items_center()
             .flex_none()
-            .h(px(38.))
-            .px_3()
-            // R4: header rows use the panel tone, panel bodies the workspace.
-            .bg(rgb(theme.panel))
-            .border_b_1()
-            .border_color(rgb(theme.border))
+            .h(px(44.))
+            .pl_3()
+            .pr(px(6.))
             .child(
                 div()
                     .flex_1()
@@ -2737,7 +2649,6 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .bg(rgb(theme.workspace))
             // R4 keeps one header row: the views name the panel themselves.
             .child(self.panel_header(
                 if draft.is_some() {
@@ -3259,7 +3170,6 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .bg(rgb(theme.workspace))
                 .child(self.panel_header(
                     self.right_panel_tabs(theme, cx),
                     Panel::Properties,
@@ -3275,7 +3185,6 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .bg(rgb(theme.workspace))
                 .child(self.panel_header(
                     self.right_panel_tabs(theme, cx),
                     Panel::Properties,
@@ -3557,7 +3466,6 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .bg(rgb(theme.workspace))
             .child(self.panel_header(
                 self.right_panel_tabs(theme, cx),
                 Panel::Properties,
@@ -3911,7 +3819,8 @@ impl Studio {
                 let icon=node_icon(node);
                 let size=px(16.*zoom.max(0.75));
                 let selector=format!("designer-glyph-{}-{}",id.as_str(),icon.asset());
-                let tint = if selected || row.is_none() { theme.accent } else { theme.muted };
+                let tone = theme.tone(node_family(node));
+                let tint = tone.ink;
                 let glyph = div().id(selector.clone()).debug_selector(move || selector)
                     .flex_none().size(size)
                     .child(icon.glyph(tint).size(size));
@@ -3922,7 +3831,7 @@ impl Studio {
                     div().flex_none().flex().items_center().justify_center()
                         .size(px(34. * zoom.max(0.6)))
                         .rounded(px(metrics::CARD_RADIUS * zoom))
-                        .bg(rgb(theme.selection))
+                        .bg(rgb(tone.fill))
                         .child(glyph)
                         .into_any_element()
                 }
@@ -4398,17 +4307,11 @@ impl Studio {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let mut zoom = None;
-        let step_count;
         let mut indexed_rows = None;
         self.steps_scroll_rows.borrow_mut().take();
         let view = match draft.view {
             View::Flowchart => {
                 let graph = Graph::new(draft.root(), draft.editor().orientation());
-                step_count = graph
-                    .items
-                    .iter()
-                    .filter(|item| matches!(item.kind, Kind::Node(..)))
-                    .count();
                 let z = self
                     .camera
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
@@ -4424,10 +4327,6 @@ impl Studio {
                     draft.root(),
                     steps_indent::Indent::root(shell.layout.canvas.w),
                 );
-                step_count = projected
-                    .iter()
-                    .filter(|row| matches!(row, steps_projection::Row::Node { .. }))
-                    .count();
                 if projected.len() > 80 {
                     let index = steps_projection::ScrollRows::new(
                         DraftPin::for_draft(&self.document_session, draft),
@@ -4459,7 +4358,7 @@ impl Studio {
         let scroll_height = if draft.view == View::Flowchart {
             self.graph_viewport_with_overview(shell).1
         } else {
-            (pane_height - shell.designer_header()).max(0.)
+            pane_height
         };
         let side_width = self.overview_side_width(shell);
         let scroll = div()
@@ -4473,9 +4372,6 @@ impl Studio {
             .min_w_0()
             .min_h_0()
             .h(px(scroll_height))
-            .when(draft.view == View::Steps, |scroll| {
-                scroll.bg(rgb(theme.canvas))
-            })
             .overflow_scroll()
             .track_scroll(&self.scroll)
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
@@ -4516,7 +4412,6 @@ impl Studio {
                 .w(px(width))
                 .h(px(height))
                 .overflow_hidden()
-                .bg(rgb(theme.canvas))
                 .child(flowchart_paint::grid(width, height, theme))
                 .child(scroll)
                 .into_any_element()
@@ -4533,9 +4428,11 @@ impl Studio {
             .min_w_0()
             .min_h_0()
             .max_h(px(pane_height))
-            .pt(px(shell.designer_header()))
             .bg(rgb(theme.canvas))
-            .child(self.designer_view_header(draft, step_count, shell, theme, cx))
+            .when(!shell.layout.focus, |sheet| {
+                sheet.rounded(px(metrics::DIALOG_RADIUS))
+            })
+            .children(self.canvas_tools(draft, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {
                 // Keep the floating controls anchored within their own chrome
                 // sibling, never in the scroll view that owns graph paint and hit tests.
@@ -4547,8 +4444,6 @@ impl Studio {
                         .flex_none()
                         .w_full()
                         .h(px(shell.canvas_bar()))
-                        .border_t_1()
-                        .border_color(rgb(theme.border))
                         .child(self.canvas_layout(zoom, shell, theme, cx)),
                 )
             })
@@ -5132,6 +5027,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_notice(cx);
         self.reconcile_typed_condition(window, cx);
         if self
             .in_memory
@@ -5175,7 +5071,7 @@ impl Render for Studio {
             && !self.variables_over_workbench()
         {
             return self
-                .variables_view(form, self.theme(), cx)
+                .variables_view(form, self.theme(), window, cx)
                 .into_any_element();
         }
         if let Some(panel) = &self.live_presentation {
@@ -5260,9 +5156,9 @@ impl Render for Studio {
             .size_full()
             .relative()
             .flex()
-            .bg(rgb(theme.workspace))
+            .bg(rgb(theme.ground))
             .text_color(rgb(theme.ink))
-            .font_family(adaptive::FAMILY)
+            .font(crate::style::interface_font())
             .text_size(px(metrics::BODY))
             .line_height(px(18.))
             .track_focus(&self.focus)
@@ -5447,9 +5343,6 @@ impl Render for Studio {
                 cx.listener(|this, _: &FocusWorkflow, window, cx| this.focus_workflow(window, cx)),
             )
             .flex_row()
-            .when(!shell.layout.focus, |root| {
-                root.child(self.rail(theme, shell.layout.rail, cx))
-            })
             .child(
                 div()
                     .flex()
@@ -5457,12 +5350,10 @@ impl Render for Studio {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.file_bar(theme, &shell, cx))
-                    .child(self.toolbar(&shell, theme, cx))
+                    .child(self.shell_bar(&shell, theme, cx))
                     .child(self.editor_body(&shell, theme, cx))
                     .children(log_recheck)
-                    .children(run_recheck)
-                    .children(self.status_bar(&shell, theme)),
+                    .children(run_recheck),
             )
             .when(self.menu.is_some(), |root| {
                 root.child(
@@ -5516,7 +5407,7 @@ impl Render for Studio {
                     div()
                         .absolute()
                         .inset_0()
-                        .child(self.variables_view(form, theme, cx)),
+                        .child(self.variables_view(form, theme, window, cx)),
                 )
                 .into_any_element()
         } else {
@@ -5530,21 +5421,7 @@ fn button(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 fn button_base(theme: Theme, id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .focusable()
-        .tab_stop(true)
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(px(metrics::BUTTON))
-        .flex_none()
-        .rounded(px(metrics::CONTROL_RADIUS))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .cursor_pointer()
-        .focus_visible(move |style| theme.focus_ring(style))
+    ui::parts::action_base(theme, id)
 }
 
 fn toggled(active: bool) -> Toggled {
@@ -5588,6 +5465,15 @@ fn node_icon(node: &Node) -> Icon {
             ..
         } => crate::catalog::registered_entry(action.id(), action.version())
             .map(library::library_icon)
+            .or_else(|| library::icons::glyph(action.id()))
             .unwrap_or(Icon::Actions),
+    }
+}
+
+/// The family that colours a step's tile and the line leaving it.
+fn node_family(node: &Node) -> crate::style::Family {
+    match node {
+        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } => crate::style::Family::Logic,
+        Node::Action { action, .. } => library::icons::family(action.id()),
     }
 }

@@ -110,12 +110,11 @@ fn opened_status_uses_the_language_at_each_keyboard_open(cx: &mut gpui::TestAppC
             assert_eq!(studio.read(app).status_text().as_ref(), expected);
             let tree: serde_json::Value =
                 serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
-            let prefix = format!("{expected} · ");
             assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
                 node["aria"]["role"] == "Status"
                     && node["aria"]["label"]
                         .as_str()
-                        .is_some_and(|label| label.starts_with(&prefix))
+                        .is_some_and(|label| label == expected)
             }));
         });
     };
@@ -188,8 +187,8 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
         assert!(!draft(studio, cx).editor().can_undo());
         window.refresh();
         window.draw(cx).clear(cx);
-        // Only Workflows and Settings enter the rail Tab order.
-        let workflows = studio.read(cx).workflow_focus.clone();
+        // Views, Search, Data, then the panels menu, in the order they read.
+        let steps = studio.read(cx).steps_focus.clone();
         let original_size = window.viewport_size();
         for viewport in [
             size(px(911.), px(512.)),
@@ -199,18 +198,25 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window.resize(viewport);
             window.bounds_changed(cx);
             assert_eq!(window.viewport_size(), viewport);
+            press(window, cx, &["shift-tab", "shift-tab"]);
+            assert!(studio.read(cx).search_trigger.is_focused(window));
             press(window, cx, &["shift-tab"]);
-            assert!(studio.read(cx).file_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
-            assert!(studio.read(cx).settings_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
-            assert!(workflows.is_focused(window));
+            assert!(steps.is_focused(window));
             press(window, cx, &["tab", "tab", "tab"]);
             assert!(trigger.is_focused(window));
             press(
                 window,
                 cx,
-                &["tab", "enter", "tab", "shift-tab", "x", "x", "enter"],
+                &[
+                    "shift-tab",
+                    "shift-tab",
+                    "enter",
+                    "tab",
+                    "shift-tab",
+                    "x",
+                    "x",
+                    "enter",
+                ],
             );
             assert!(studio.read(cx).palette.is_some());
             assert!(studio.read(cx).picker.is_none());
@@ -221,7 +227,7 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(studio.read(cx).picker.is_some());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"]);
+            press(window, cx, &["tab", "tab"]);
             assert!(trigger.is_focused(window));
         }
         press(
@@ -234,7 +240,10 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
                 if dark { "enter" } else { "space" },
             ],
         );
-        assert!(studio.read(cx).focus.is_focused(window));
+        // Three stops back is the Steps view; it keeps the keyboard there.
+        assert!(studio.read(cx).steps_focus.is_focused(window));
+        let canvas = studio.read(cx).focus.clone();
+        window.focus(&canvas, cx);
         let slot = studio.read(cx).canvas_controls.borrow()["insert/intake_valid/else/~"].clone();
         let before = slot.bounds.get();
         assert!(before.size.width > px(0.));
@@ -591,7 +600,6 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     input.update(cx, |input, cx| {
         input.replace_text_in_range(None, prefix, window, cx)
     });
-    let workflows = studio.read(cx).workflow_focus.clone();
     let original_size = window.viewport_size();
     window.resize(size(px(911.), px(512.)));
     window.bounds_changed(cx);
@@ -599,8 +607,8 @@ fn exercise_literal_round_trip(studio: &Entity<Studio>, window: &mut Window, cx:
     assert!(studio.read(cx).palette.is_none());
     assert!(input.focus_handle(cx).is_focused(window));
     assert_eq!(input.read(cx).value(), prefix);
-    window.focus(&workflows, cx);
-    press(window, cx, &["enter"]);
+    window.focus(&studio.read(cx).focus.clone(), cx);
+    studio.update(cx, |s, cx| s.focus_workflow(window, cx));
     window.resize(original_size);
     window.bounds_changed(cx);
     assert!(input.focus_handle(cx).is_focused(window));
@@ -897,9 +905,11 @@ fn press(window: &mut Window, cx: &mut App, keys: &[&'static str]) {
 
 fn apply_other_language(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     let prior = studio.read(cx).locale;
-    let gear = studio.read(cx).settings_trigger.clone();
+    let gear = studio.read(cx).view_trigger.clone();
     window.focus(&gear, cx);
-    press(window, cx, &["space"]);
+    studio.update(cx, |s, cx| s.open_settings(window, cx));
+    window.refresh();
+    window.draw(cx).clear(cx);
     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
     window.focus(&controls[usize::from(prior == super::Locale::En)], cx);
     press(window, cx, &["space"]);
@@ -916,7 +926,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
     use super::Locale;
     let original = window.viewport_size();
     press(window, cx, &["alt-3"]);
-    let gear = studio.read(cx).settings_trigger.clone();
+    let gear = studio.read(cx).view_trigger.clone();
     let snapshot = |cx: &App| {
         let d = draft(studio, cx);
         (
@@ -966,8 +976,11 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
             for dark in [true, false] {
                 for comfortable in [true, false] {
                     let before = snapshot(cx);
+                    // Appearance is an entry of the menu at this control.
                     window.focus(&gear, cx);
-                    press(window, cx, &["space"]);
+                    studio.update(cx, |s, cx| s.open_settings(window, cx));
+                    window.refresh();
+                    window.draw(cx).clear(cx);
                     let controls = studio.read(cx).settings.as_ref().unwrap().controls.clone();
                     if controls[1].is_focused(window) {
                         press(window, cx, &["shift-tab"]);
@@ -1057,7 +1070,8 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                         "Appearance {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {bounds:?} scroll={:?}",
                         state.scroll.offset()
                     );
-                    press(window, cx, &["enter", "tab", "space", "escape"]);
+                    studio.update(cx, |s, cx| s.open_settings(window, cx));
+                    press(window, cx, &["tab", "space", "escape"]);
                     assert!(gear.is_focused(window));
                     assert_eq!(studio.read(cx).locale, locale);
                     assert_eq!(before, snapshot(cx));
@@ -1070,11 +1084,11 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
     assert!(!studio.read(cx).show_panel(super::Panel::Actions, window));
     window.focus(&gear, cx);
     // The final configuration is English, light and compact.
+    studio.update(cx, |s, cx| s.open_settings(window, cx));
     press(
         window,
         cx,
         &[
-            "enter",
             "tab",
             "space",
             "shift-tab",
@@ -1093,6 +1107,11 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
 fn exercise_library(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     let focus = studio.read(cx).library_search.focus_handle(cx);
     let before = draft(studio, cx).workflow_bytes();
+    // The drag exercise includes both Log and a passive Desktop row.
+    studio.update(cx, |s, c| {
+        s.library_runs = Some(false);
+        c.notify();
+    });
     exercise_library_drag(studio, window, cx);
     assert_eq!(draft(studio, cx).workflow_bytes(), before);
     let selected = draft(studio, cx).selected.clone();

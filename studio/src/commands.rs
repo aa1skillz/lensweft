@@ -644,267 +644,17 @@ impl Studio {
         deferred(surface).with_priority(1)
     }
 
-    pub(super) fn file_bar(
-        &self,
-        theme: Theme,
-        shell: &Shell,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let trigger = |menu,
-                       label: &'static str,
-                       icon: Icon,
-                       focus: &FocusHandle,
-                       context,
-                       id: &'static str| {
-            div()
-                .relative()
-                .flex_none()
-                .child(
-                    button(theme, id)
-                        .debug_selector(move || id.into())
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .key_context(context)
-                        .track_focus(focus)
-                        .aria_label(label)
-                        .when(self.menu.is_none(), |d| d.tooltip(tip(theme, label)))
-                        .aria_expanded(self.menu == Some(menu))
-                        .when(self.menu == Some(menu), |d| d.bg(rgb(theme.selection)))
-                        .active(move |d| d.bg(rgb(theme.selection)))
-                        .when(shell.icon_title_menus, |trigger| {
-                            trigger
-                                .w(px(adaptive::TITLE_MENU_ICON_WIDTH))
-                                .justify_center()
-                                .child(icon.glyph(theme.muted))
-                        })
-                        .when(!shell.icon_title_menus, |trigger| {
-                            trigger.px_2().child(label)
-                        })
-                        .on_click(cx.listener(move |this, _, w, c| this.open_menu(menu, w, c))),
-                )
-                .when(self.menu == Some(menu), |d| {
-                    d.child(self.choice_menu(menu, shell, theme, cx))
-                })
-        };
-        let document_label = self.document_label();
-        let focused = self.workbench.focus;
-        let focus_label = if focused {
-            self.locale
-                .label(Msg::Source("Exit Focus Mode", "Thoát chế độ tập trung"))
-        } else {
-            Cmd::Focus.label(self.locale)
-        };
-        let focus_tooltip = format!("{focus_label} · Ctrl+Alt+F");
-        let visible_focus = self.locale.label(if focused {
-            Msg::Source("Exit Focus", "Thoát tập trung")
-        } else {
-            Msg::Source("Focus", "Tập trung")
-        });
-        div()
-            .id("studio-document-titlebar")
-            .debug_selector(|| "studio-document-titlebar".into())
-            .flex()
-            .items_center()
-            .text_size(px(shell.font))
-            .line_height(px(shell.line))
-            .h(px(shell.layout.chrome.tabs as f32))
-            .flex_none()
-            .when(shell.icon_title_menus, |bar| bar.px_1().gap(px(2.)))
-            .when(!shell.icon_title_menus, |bar| bar.px_3().gap_1())
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .child(trigger(
-                Menu::File,
-                self.locale.label(Msg::File),
-                Icon::File,
-                &self.file_trigger,
-                "FileTrigger",
-                "file-trigger",
-            ))
-            .child(trigger(
-                Menu::View,
-                self.locale.label(Msg::View),
-                Icon::ViewMenu,
-                &self.view_trigger,
-                "ViewTrigger",
-                "view-trigger",
-            ))
-            .when(!shell.icon_title_menus, |bar| {
-                bar.child(self.search_button(theme, shell))
-            })
-            .when(shell.icon_title_menus, |bar| {
-                let title = self.locale.label(Msg::SearchCommands);
-                bar.child(
-                    button(theme, "search-commands")
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .w(px(adaptive::TITLE_MENU_ICON_WIDTH))
-                        .justify_center()
-                        .key_context("SearchTrigger")
-                        .track_focus(&self.search_trigger)
-                        .aria_label(title)
-                        .aria_keyshortcuts("Control+K")
-                        .tooltip(tip(theme, &format!("{title} Ctrl+K")))
-                        .child(Icon::Lookup.glyph(theme.muted))
-                        .on_click(|_, w, c| w.dispatch_action(Box::new(SearchCommands), c)),
-                )
-            })
-            .child(
-                div()
-                    .id("active-document")
-                    .debug_selector(|| "active-document".into())
-                    .role(Role::Tab)
-                    .aria_selected(true)
-                    .aria_label(document_label.clone())
-                    .when(!self.blocked(cx), |tab| {
-                        tab.tooltip(move |_, cx| {
-                            cx.new(|_| rail::RailTip::document_title(document_label.clone(), theme))
-                                .into()
-                        })
-                    })
-                    .h_full()
-                    .flex()
-                    .min_w(px(if shell.compact_files { 0. } else { 112. }))
-                    .max_w(px(260.))
-                    .items_center()
-                    .when(shell.compact_files, |tab| tab.gap_1().px_2())
-                    .when(!shell.compact_files, |tab| tab.gap_2().px_3())
-                    .border_b_2()
-                    .border_color(rgb(theme.accent))
-                    .bg(rgb(theme.workspace))
-                    // Spend compact width on the title, not its decorative glyph.
-                    .when(!shell.compact_files, |tab| {
-                        tab.child(Icon::File.glyph(theme.muted))
-                    })
-                    .child(
-                        div()
-                            .debug_selector(|| "active-document-title".into())
-                            .min_w_0()
-                            .truncate()
-                            .child(self.document.title()),
-                    )
-                    .when(
-                        self.document.editable().is_some_and(Draft::is_dirty),
-                        |tab| {
-                            tab.child(
-                                div()
-                                    .debug_selector(|| "active-document-dirty".into())
-                                    .flex_none()
-                                    .size(px(8.))
-                                    .rounded_full()
-                                    .bg(rgb(theme.accent)),
-                            )
-                        },
-                    ),
-            )
-            .child(
-                button(theme, "view.focus")
-                    .ml_auto()
-                    .debug_selector(|| "view.focus".into())
-                    .key_context("FocusTrigger")
-                    .track_focus(&self.focus_trigger)
-                    .aria_label(focus_label)
-                    .aria_keyshortcuts("Control+Alt+F")
-                    .tooltip(tip(theme, &focus_tooltip))
-                    .aria_toggled(toggled(focused))
-                    .w(px(shell.title_focus_width))
-                    .h(px(metrics::BUTTON.max(shell.line + 4.).max(28.)))
-                    .flex_none()
-                    .justify_center()
-                    .when(focused, |d| d.bg(rgb(theme.selection)))
-                    .child(
-                        if focused { Icon::Close } else { Icon::Focus }.glyph(if focused {
-                            theme.accent
-                        } else {
-                            theme.muted
-                        }),
-                    )
-                    .when(shell.title_focus_label, |d| {
-                        d.px_2().child(
-                            div()
-                                .id("studio-title-focus-label")
-                                .debug_selector(|| "studio-title-focus-label".into())
-                                .min_w_0()
-                                .child(visible_focus),
-                        )
-                    })
-                    // A press here first saves an open field, then acts.
-                    .when(!self.blocked(cx) || self.editing_inline(), |d| {
-                        d.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(cx.listener(|this, _, w, c| this.toggle_focus(w, c)))
-                    })
-                    .when(self.blocked(cx), |d| d.tab_stop(false).cursor_default()),
-            )
-    }
-
-    fn shell_command_control(
-        &self,
-        (cmd, icon, selected, show): (Cmd, Icon, Option<bool>, bool),
-        (id, height, theme): (&'static str, f32, Theme),
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let label = cmd.label(self.locale);
-        let reason = if self.in_memory.is_some() {
-            Some(self.locale.label(Msg::Source(
-                "Close Run before editing",
-                "Đóng lượt chạy trước khi sửa",
-            )))
-        } else {
-            self.reason(cmd)
-        };
-        let mut text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
-        if reason.is_none() && matches!(cmd, Cmd::Steps | Cmd::Flowchart) {
-            text.push_str(self.locale.label(Msg::StepNavigation));
-        }
-        let active = selected == Some(true);
-        button(theme, id)
-            .debug_selector(move || id.into())
-            .h(px(height))
-            .px_2()
-            .aria_label(text.clone())
-            .tooltip(tip(theme, &text))
-            .when_some(selected, |d, value| {
-                if matches!(cmd, Cmd::Flowchart | Cmd::Steps) {
-                    let tab = d.role(Role::Tab).aria_label(label).aria_selected(value);
-                    if cmd == Cmd::Steps {
-                        tab.aria_keyshortcuts("Alt+3")
-                    } else {
-                        tab
-                    }
-                } else {
-                    d.aria_toggled(toggled(value))
-                }
-            })
-            .when(active, |d| {
-                d.bg(rgb(theme.selection)).text_color(rgb(theme.accent))
-            })
-            .when(reason.is_some(), |d| {
-                d.tab_stop(false)
-                    .cursor_default()
-                    .text_color(rgb(theme.muted))
-            })
-            .child(icon.glyph(if active { theme.accent } else { theme.muted }))
-            .when(show, |d| d.child(label))
-            .when(reason.is_none(), |d| {
-                d.on_click(cx.listener(move |this, _, w, c| {
-                    if this.reason(cmd).is_none() {
-                        this.execute(cmd, w, c)
-                    }
-                }))
-            })
-    }
-
-    pub(super) fn designer_view_header(
+    /// Quiet controls over the top right corner of the Canvas: where the
+    /// selected step is, a way along a long flow and the layout preview.
+    pub(super) fn canvas_tools(
         &self,
         draft: &Draft,
-        step_count: usize,
         shell: &Shell,
         theme: Theme,
         cx: &Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Option<impl IntoElement + use<>> {
         let width = shell.layout.canvas.w;
         let flowchart = draft.view == View::Flowchart;
-
-        let view_labels = shell.designer_view_labels();
         let authored_scope = if width >= 900 {
             draft.selected.as_ref().and_then(|node| {
                 if draft.sequence_edge(node, false)?.scope.is_empty() {
@@ -916,414 +666,66 @@ impl Studio {
         } else {
             None
         };
-        let view_tab = |cmd, icon, active, id| {
-            self.shell_command_control(
-                (cmd, icon, Some(active), view_labels),
-                (id, shell.designer_header_control(), theme),
-                cx,
-            )
-            .rounded(px(0.))
-            .h(px(shell.designer_header() - 1.))
-            .bg(rgb(theme.panel))
-            .relative()
-            .when(active, |tab| {
-                tab.border_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(super::run_rows::tab_mark(theme))
-            })
-            .when(self.reason(cmd).is_none(), |tab| {
-                tab.key_context("ActivateChoice").on_action(cx.listener(
-                    move |this, _: &ActivateChoice, w, c| {
-                        if this.reason(cmd).is_none() {
-                            this.execute(cmd, w, c);
-                        }
-                    },
-                ))
-            })
-        };
-        div()
-            .id("designer-canvas-header")
-            .debug_selector(|| "designer-canvas-header".into())
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .h(px(shell.designer_header()))
-            .flex()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .text_size(px(shell.font))
-            .line_height(px(shell.line))
-            .child(
-                div()
-                    .id("designer-canvas-view-tabs")
-                    .debug_selector(|| "designer-canvas-view-tabs".into())
-                    .role(Role::TabList)
-                    .aria_label(
-                        self.locale
-                            .label(Msg::Source("Canvas view", "Chế độ khung vẽ")),
-                    )
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        view_tab(Cmd::Steps, Icon::Steps, !flowchart, "designer-canvas-steps")
-                            .track_focus(&self.steps_focus),
-                    )
-                    .child(view_tab(
-                        Cmd::Flowchart,
-                        Icon::Canvas,
-                        flowchart,
-                        "designer-canvas-flowchart",
-                    )),
-            )
-            .when(width >= 470, |header| {
-                let count = match (self.locale, step_count) {
-                    (Locale::En, 1) => "1 step".to_owned(),
-                    (Locale::En, n) => format!("{n} steps"),
-                    (Locale::Vi, n) => format!("{n} bước"),
-                };
-                header.child(
-                    div().flex_1().min_w_0().flex().justify_end().child(
-                        div()
-                            .debug_selector(|| "designer-step-count".into())
-                            .truncate()
-                            .text_size(px(shell.caption))
-                            .text_color(rgb(theme.muted))
-                            .child(count),
-                    ),
-                )
-            })
-            .when(flowchart, |header| {
-                header.child(self.smart_layout_preview_trigger(
-                    width >= 720,
-                    shell.designer_header_control(),
-                    theme,
-                    cx,
-                ))
-            })
-            .when_some(
-                self.compact_flow_continuation(shell, theme, cx),
-                |header, control| header.child(control),
-            )
-            .when_some(authored_scope, |header, (node, label)| {
-                let paint = ElementId::Name(
-                    format!(
-                        "canvas-scope-{:p}-{}-{}-{}",
-                        Rc::as_ptr(&self.document_session),
-                        draft.document().revision(),
-                        node.as_str(),
-                        self.locale.name(),
-                    )
-                    .into(),
-                );
-                header.child(
-                    div()
-                        .id(paint)
-                        .debug_selector(|| "designer-canvas-authored-scope".into())
-                        .role(Role::Label)
-                        .aria_label(label.clone())
-                        .min_w_0()
-                        .flex_1()
-                        .whitespace_nowrap()
-                        .text_ellipsis_start()
-                        .overflow_hidden()
-                        .text_size(px(shell.caption))
-                        .text_color(rgb(theme.muted))
-                        .child(label.clone())
-                        .hoverable_tooltip(move |_, cx| {
-                            cx.new(|_| rail::RailTip::scope(label.clone(), theme))
-                                .into()
-                        }),
-                )
-            })
-    }
-
-    fn toolbar_review_available(&self, c: &App) -> bool {
-        !self.blocked(c)
-            && self.reason(Cmd::Debugger).is_none()
-            && self.debugger.is_none()
-            && self.test_panel.is_none()
-            && self.variables.is_none()
-            && self.binding_lens.is_none()
-            && self.live_presentation.is_none()
-    }
-
-    fn open_toolbar_draft_review(&mut self, pin: &DraftPin, w: &mut Window, c: &mut Context<Self>) {
-        if !pin.matches(self)
-            || !self.toolbar_review_available(c)
-            || !self.draft_review_trigger.is_rendered(w)
-        {
-            return;
+        if !flowchart && authored_scope.is_none() {
+            return None;
         }
-        w.focus(&self.draft_review_trigger, c);
-        self.open_debugger(w, c);
-    }
-
-    pub(super) fn toolbar(
-        &self,
-        shell: &Shell,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let full = shell.layout.toolbar == "full";
-        let modes = full || shell.layout.toolbar == "overflow";
-        // In the icon-only band, reserve the row for controls and its edge inset.
-        // The separators are decorative; do not shrink the existing hit targets.
-        let separators = shell.layout.toolbar != "icons" && !shell.compact_focus_tools;
-        let control = |cmd: Cmd, icon: Icon, selected: Option<bool>, show: bool| {
-            self.shell_command_control(
-                (cmd, icon, selected, show),
-                (cmd.id(), metrics::BUTTON.max(shell.line + 4.), theme),
-                cx,
-            )
-        };
-        let divider = || div().h_5().w(px(1.)).mx_1().bg(rgb(theme.border));
-        let group = |id: &'static str, label| {
+        Some(
             div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(Role::Group)
-                .aria_label(self.locale.label(label))
+                .id("designer-canvas-header")
+                .debug_selector(|| "designer-canvas-header".into())
+                .absolute()
+                .top_2()
+                .right_2()
+                .max_w(px((width as f32 * 0.6).max(0.)))
                 .flex()
-                .flex_none()
                 .items_center()
                 .gap_1()
-        };
-        let viewport_width = shell.layout.canvas.x
-            + shell.layout.canvas.w
-            + if shell.layout.panel(Side::Right).mode == Mode::Docked {
-                shell.layout.panel(Side::Right).size
-            } else {
-                0
-            };
-        // Keep existing measured control order below the reference wide band,
-        // in Focus Mode, or when larger type needs the available width.
-        let grouped = full && viewport_width >= 1360 && shell.font <= metrics::BODY * 1.25;
-        let document = || {
-            group(
-                "designer-toolbar-document",
-                Msg::Source("Document", "Tài liệu"),
-            )
-            .child(control(Cmd::Save, Icon::Save, None, full).aria_keyshortcuts("Control+S"))
-            .child(control(Cmd::Undo, Icon::Undo, None, false).aria_keyshortcuts("Control+Z"))
-        };
-        let insert = || control(Cmd::Insert, Icon::Plus, None, full);
-        let run = || {
-            let label = self
-                .locale
-                .label(Msg::Source("Run in memory", "Chạy trong bộ nhớ"));
-            let caption = self.locale.label(Msg::Source("Run", "Chạy"));
-            let pin = DraftPin::current(self).map(Rc::new);
-            let paint = pin.as_ref().map_or_else(
-                || "runtime-v1-run-readonly".to_owned(),
-                |pin| {
-                    format!(
-                        "runtime-v1-run-{:p}-{}-{:?}",
-                        Rc::as_ptr(&pin.session),
-                        pin.revision,
-                        pin.orientation
+                .text_size(px(shell.font))
+                .line_height(px(shell.line))
+                .when_some(authored_scope, |header, (node, label)| {
+                    let paint = ElementId::Name(
+                        format!(
+                            "canvas-scope-{:p}-{}-{}-{}",
+                            Rc::as_ptr(&self.document_session),
+                            draft.document().revision(),
+                            node.as_str(),
+                            self.locale.name(),
+                        )
+                        .into(),
+                    );
+                    header.child(
+                        div()
+                            .id(paint)
+                            .debug_selector(|| "designer-canvas-authored-scope".into())
+                            .role(Role::Label)
+                            .aria_label(label.clone())
+                            .min_w_0()
+                            .px_2()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .overflow_hidden()
+                            .text_size(px(shell.caption))
+                            .text_color(rgb(theme.muted))
+                            .child(label.clone())
+                            .hoverable_tooltip(move |_, cx| {
+                                cx.new(|_| rail::RailTip::scope(label.clone(), theme))
+                                    .into()
+                            }),
                     )
-                },
-            );
-            let run_button = button_base(theme, paint)
-                .debug_selector(|| "runtime-v1-run".into())
-                .track_focus(&self.runtime_run_trigger)
-                .key_context("ActivateChoice")
-                .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                .aria_label(label)
-                .aria_keyshortcuts("Control+F5")
-                .tooltip(tip(theme, &format!("{label} · Ctrl+F5")))
-                .hover(|d| d.bg(rgb(PRIMARY_HOVER)))
-                .bg(rgb(PRIMARY))
-                .text_color(rgb(PRIMARY_TEXT))
-                .w(px(in_memory_run::EXECUTION_SLOT_WIDTH))
-                .flex_none()
-                .justify_center()
-                .child(Icon::Start.glyph(PRIMARY_TEXT))
-                .child(caption);
-            let run_button = self.follow_inline_press(
-                run_button,
-                |s, w, c| {
-                    if w.is_window_active() && s.runtime_run_trigger.is_rendered(w) {
-                        w.focus(&s.runtime_run_trigger, c);
-                        s.run_in_memory(None, w, c);
-                    }
-                },
-                cx,
-            );
-            if let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) {
-                let click = pin.clone();
-                run_button
-                    .on_click(cx.listener(move |s, _, w, c| {
-                        if w.is_window_active()
-                            && click.matches(s)
-                            && s.can_open_in_memory(c)
-                            && s.runtime_run_trigger.is_rendered(w)
-                        {
-                            w.focus(&s.runtime_run_trigger, c);
-                            s.run_in_memory(Some(&click), w, c);
-                        }
-                    }))
-                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                        s.run_in_memory(Some(&pin), w, c);
-                    }))
-            } else {
-                run_button.tab_stop(false).cursor_default()
-            }
-        };
-        let chip = self.toolbar_runtime_chip(
-            full && viewport_width >= 1180 && shell.font <= metrics::BODY * 1.25,
-            metrics::BUTTON.max(shell.line + 4.),
-            theme,
-            cx,
-        );
-        let (mut status_chip, chip_width, chip_clickable) = match chip {
-            Some((element, width, clickable)) => (Some(element), width, clickable),
-            None => (None, 0., false),
-        };
-        let draft_controls = || {
-            let check = control(Cmd::Test, Icon::Check, None, modes)
-                .track_focus(&self.test_trigger)
-                .into_any_element();
-            // At reference widths there is room for a direct authored
-            // Review action. Compact keeps Check Draft and Command Search.
-            let review = (full
-                && shell.layout.canvas.w >= 700
-                && shell.font <= metrics::BODY * 1.25
-                && self.document.editable().is_some())
-            .then(|| DraftPin::current(self))
-            .flatten();
-            if let Some(pin) = review {
-                let enabled = self.toolbar_review_available(cx);
-                let label = Cmd::Debugger.label(self.locale);
-                let pin = Rc::new(pin);
-                let click_pin = Rc::clone(&pin);
-                group(
-                    "designer-toolbar-draft-checks",
-                    Msg::Source("Draft checks", "Kiểm tra bản nháp"),
-                )
-                .child(
-                    button(theme, "designer-toolbar-draft-review")
-                        .debug_selector(|| "designer-toolbar-draft-review".into())
-                        .key_context("ActivateChoice")
-                        .track_focus(&self.draft_review_trigger)
-                        .h(px(metrics::BUTTON.max(shell.line + 4.)))
-                        .w(px(metrics::BUTTON))
-                        .justify_center()
-                        .aria_label(label)
-                        .tooltip(tip(theme, label))
-                        .child(Icon::Log.glyph(if enabled { theme.accent } else { theme.muted }))
-                        .when(enabled, |button| {
-                            button
-                                .on_click(cx.listener(move |this, _, w, c| {
-                                    this.open_toolbar_draft_review(&click_pin, w, c)
-                                }))
-                                .on_action(cx.listener(move |this, _: &ActivateChoice, w, c| {
-                                    this.open_toolbar_draft_review(&pin, w, c)
-                                }))
-                        })
-                        .when(!enabled, |button| button.tab_stop(false).cursor_default()),
-                )
-                .child(check)
-                .into_any_element()
-            } else {
-                if grouped {
-                    group(
-                        "designer-toolbar-draft-checks",
-                        Msg::Source("Draft checks", "Kiểm tra bản nháp"),
-                    )
-                    .child(check)
-                    .into_any_element()
-                } else {
-                    check
-                }
-            }
-        };
-        let stop = self.toolbar_stop_control(metrics::BUTTON.max(shell.line + 4.), theme, cx);
-        let has_execution_slot = stop.is_some();
-        let unlocked = if has_execution_slot {
-            in_memory_run::EXECUTION_SLOT_WIDTH
-        } else {
-            0.
-        } + if chip_clickable {
-            chip_width + if has_execution_slot { 4. } else { 0. }
-        } else {
-            0.
-        };
-        let bar = div()
-            .relative()
-            .debug_selector(|| "designer-toolbar".into())
-            .flex()
-            .items_center()
-            .text_size(px(shell.font))
-            .line_height(px(shell.line))
-            .h(px(shell.layout.chrome.toolbar as f32))
-            .flex_none()
-            .px_3()
-            .gap_1()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.workspace));
-        let bar = if grouped {
-            bar.child(document())
-                .child(divider())
-                .child(
-                    group(
-                        "designer-toolbar-authoring",
-                        Msg::Source("Authoring", "Soạn thảo"),
-                    )
-                    .child(insert()),
-                )
-                .child(div().flex_1())
-                .child(divider())
-                .child(draft_controls())
-                .children(status_chip.take())
-                .when(
-                    self.document.editable().is_some() && self.in_memory.is_none(),
-                    |bar| bar.child(run()),
-                )
-        } else {
-            // The middle band keeps Save as an icon; only the icon band drops it.
-            bar.when(modes, |bar| bar.child(document()))
-                .when(!modes, |bar| {
-                    bar.child(control(Cmd::Undo, Icon::Undo, None, false))
                 })
-                .child(insert())
-                .when(separators, |bar| bar.child(divider()))
-                .child(div().flex_1())
-                .child(draft_controls())
-                .children(status_chip.take())
-                .when(
-                    self.document.editable().is_some() && self.in_memory.is_none(),
-                    |bar| bar.child(run()),
+                .when_some(
+                    self.compact_flow_continuation(shell, theme, cx),
+                    |header, control| header.child(control),
                 )
-        };
-        bar.children(stop).when(self.in_memory.is_some(), |bar| {
-            bar.child(
-                div()
-                    .id("runtime-v1-toolbar-authoring-scrim")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .right(px(if unlocked > 0. { unlocked + 12. } else { 0. }))
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, w, c| {
-                        w.prevent_default();
-                        c.stop_propagation();
-                    })
-                    .on_mouse_down(MouseButton::Right, |_, w, c| {
-                        w.prevent_default();
-                        c.stop_propagation();
-                    }),
-            )
-        })
+                .when(flowchart, |header| {
+                    header.child(self.smart_layout_preview_trigger(
+                        false,
+                        shell.control(),
+                        theme,
+                        cx,
+                    ))
+                }),
+        )
     }
 }
 
@@ -1439,7 +841,7 @@ mod tests {
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["aria"]["role"] == "Tab" && node["aria"]["label"] == full_label
+                    node["aria"]["role"] == "Label" && node["aria"]["label"] == full_label
                 }));
             });
             // An overlay keeps its own focus; the covered tab cannot expose a tip.
@@ -1494,7 +896,10 @@ mod tests {
                 w.refresh();
                 w.draw(c).clear(c);
                 let s = studio.read(c);
-                assert_eq!(s.measure_shell(w, 1., "").compact_files, compact);
+                assert_eq!(
+                    s.measure_shell(w, 1., "").detail == shell_bar::Detail::Tiny,
+                    compact
+                );
                 assert!(s.file_trigger.is_focused(w));
                 let draft = s.document.editable().unwrap();
                 assert_eq!(s.document.title(), title);
@@ -1509,15 +914,16 @@ mod tests {
                 "DV21-A2 {locale:?} dark={dark} {width}x{height} compact={compact}: tab={tab:?} title={title:?} dirty={dirty:?}"
             );
             assert!(tab.left() >= px(0.) && tab.right() <= px(width));
-            assert!(tab.size.width <= px(260.));
-            assert_eq!(dirty.size, size(px(8.), px(8.)));
+            assert!(tab.size.width <= px(280.));
+            assert_eq!(dirty.size, size(px(6.), px(6.)));
             assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
             if compact {
                 compact_geometry = Some((tab, title, dirty));
             } else {
-                assert!(
-                    title.left() - tab.left() >= px(32.),
-                    "ordinary tab retains icon and spacing"
+                assert_eq!(
+                    title.left() - tab.left(),
+                    px(8.),
+                    "the name starts at the same inset at every width"
                 );
             }
         }
@@ -1552,34 +958,25 @@ mod tests {
                 c.notify();
             });
             test.run_until_parked();
-            let toolbar = test.debug_bounds("designer-toolbar").unwrap();
+            let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
             let groups = [
                 "designer-toolbar-document",
-                "designer-toolbar-authoring",
-                "designer-toolbar-draft-checks",
+                "designer-canvas-view-tabs",
+                "designer-toolbar-tools",
             ]
-            .map(|id| {
-                test.debug_bounds(id)
-                    .expect("R4 toolbar group remains functional")
-            });
+            .map(|id| test.debug_bounds(id).expect("one bar, three groups"));
             assert!(groups.iter().all(|g| toolbar.contains(&g.center())));
             assert!(groups.windows(2).all(|g| g[0].right() < g[1].left()));
+            // With room to spare the views sit in the middle of the window.
+            assert!((groups[1].center().x - toolbar.center().x).abs() <= px(2.));
             for (cmd, index) in [
                 (Cmd::Save, 0),
                 (Cmd::Undo, 0),
-                (Cmd::Insert, 1),
+                (Cmd::Variables, 2),
                 (Cmd::Test, 2),
             ] {
                 assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
             }
-            assert!(
-                groups[2].contains(
-                    &test
-                        .debug_bounds("designer-toolbar-draft-review")
-                        .unwrap()
-                        .center()
-                )
-            );
             // R4's actual primary is the admitted in-memory Run entry;
             // Check Draft remains a distinct secondary F5 command. The old
             // R3 primary-check wrapper is intentionally absent, not hidden.
@@ -1621,6 +1018,10 @@ mod tests {
             for removed in [
                 "designer-toolbar-view",
                 "designer-toolbar-inspection",
+                "designer-toolbar",
+                "designer-toolbar-draft-review",
+                Cmd::Insert.id(),
+                Cmd::Focus.id(),
                 Cmd::Actions.id(),
                 Cmd::Inspector.id(),
             ] {
@@ -1629,28 +1030,30 @@ mod tests {
                     "R4 duplicate control: {removed}"
                 );
             }
-            let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
-            let focus = test.debug_bounds(Cmd::Focus.id()).unwrap();
-            assert!(titlebar.contains(&focus.center()) && !toolbar.contains(&focus.center()));
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            assert!(test.debug_bounds("designer-toolbar-authoring").is_none());
-            assert!(
-                test.debug_bounds("designer-toolbar-primary-check")
-                    .is_none()
-            );
-            assert!(test.debug_bounds(Cmd::Test.id()).is_some());
+            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Variables.id()] {
+                assert!(test.debug_bounds(gone).is_none(), "{gone}");
+            }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
             assert!(test.debug_bounds("toggle-actions").is_some());
             let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
-            let focus = test.debug_bounds(Cmd::Focus.id()).unwrap();
-            assert!(titlebar.contains(&focus.center()) && focus.right() <= titlebar.right());
+            for kept in [
+                Cmd::Test.id(),
+                "file-trigger",
+                "view-trigger",
+                "search-commands",
+                "runtime-v1-run",
+            ] {
+                let kept = test.debug_bounds(kept).expect(kept);
+                assert!(titlebar.contains(&kept.center()) && kept.right() <= titlebar.right());
+            }
         }
     }
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn wide_draft_toolbar_opens_review_and_restores_exact_focus_without_checking(
+    fn draft_review_opens_from_commands_and_restores_focus_without_checking(
         cx: &mut TestAppContext,
     ) {
         cx.update(|app| {
@@ -1675,14 +1078,10 @@ mod tests {
                     d.selected.clone(),
                 )
             });
-            let group = cx
-                .debug_bounds("designer-toolbar-draft-checks")
-                .expect("R3 wide Draft Review and Check Draft command group is missing");
-            let review = cx.debug_bounds("designer-toolbar-draft-review").unwrap();
-            let check = cx.debug_bounds(Cmd::Test.id()).unwrap();
-            assert!(group.contains(&review.center()) && group.contains(&check.center()));
-            assert!(review.right() < check.left());
-            cx.simulate_click(review.center(), gpui::Modifiers::default());
+            assert!(cx.debug_bounds("designer-toolbar-draft-review").is_none());
+            cx.simulate_keystrokes("ctrl-k");
+            cx.simulate_input(Cmd::Debugger.id());
+            cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             studio.read_with(cx, |s, _| {
                 assert!(s.debugger.is_some() && s.test_panel.is_none())
@@ -1694,16 +1093,8 @@ mod tests {
                 assert!(s.debugger.is_none() && s.test_panel.is_none());
                 assert!(w.focused(c).is_some_and(|focus| focus.is_rendered(w)));
             });
-            cx.simulate_keystrokes("space");
-            cx.run_until_parked();
-            studio.read_with(cx, |s, _| {
-                assert!(s.debugger.is_some() && s.test_panel.is_none())
-            });
-            cx.simulate_keystrokes("escape");
-            cx.run_until_parked();
             cx.simulate_resize(size(px(352.), px(320.)));
             cx.run_until_parked();
-            assert!(cx.debug_bounds("designer-toolbar-draft-review").is_none());
             assert!(cx.debug_bounds(Cmd::Test.id()).is_some());
             studio.read_with(cx, |s, _| {
                 let d = s.document.editable().unwrap();
@@ -1746,9 +1137,9 @@ mod tests {
                 .debug_bounds("designer-toolbar-document")
                 .expect("wide document group");
             let tab = test.debug_bounds("active-document").unwrap();
-            let focus = test.debug_bounds("view.focus").unwrap();
-            assert!((px(112.)..=px(260.)).contains(&tab.size.width));
-            assert!(focus.left() - tab.right() > px(100.));
+            let views = test.debug_bounds("designer-canvas-view-tabs").unwrap();
+            assert!((px(112.)..=px(280.)).contains(&tab.size.width));
+            assert!(views.left() - tab.right() > px(100.));
             let save = test.debug_bounds(Cmd::Save.id()).expect("wide Save");
             let undo = test.debug_bounds(Cmd::Undo.id()).expect("wide Undo");
             assert!(group.contains(&save.center()) && group.contains(&undo.center()));
@@ -1768,9 +1159,8 @@ mod tests {
             assert_eq!(saved.editable().unwrap().document(), &edited);
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            assert!(test.debug_bounds("designer-toolbar-document").is_none());
             assert!(test.debug_bounds(Cmd::Save.id()).is_none());
-            assert!(test.debug_bounds(Cmd::Undo.id()).is_some());
+            assert!(test.debug_bounds(Cmd::Undo.id()).is_none());
             assert!(test.debug_bounds(Cmd::Test.id()).is_some());
         }
     }
@@ -1793,26 +1183,37 @@ mod tests {
             for width in (352..=1440).step_by(16) {
                 test.simulate_resize(size(px(width as f32), px(430.)));
                 test.run_until_parked();
-                let mode =
-                    test.update(|w, c| studio.read(c).measure_shell(w, 1., "").layout.toolbar);
-                modes.insert(mode);
-                let toolbar = test.debug_bounds("designer-toolbar").unwrap();
-                let save = test.debug_bounds(Cmd::Save.id());
-                assert_eq!(save.is_some(), mode != "icons", "{locale:?} {width} {mode}");
-                let row: Vec<_> = save
-                    .into_iter()
-                    .chain(
-                        [
-                            Cmd::Undo.id(),
-                            Cmd::Insert.id(),
-                            Cmd::Test.id(),
-                            "runtime-v1-run",
-                        ]
-                        .map(|id| test.debug_bounds(id).expect(id)),
+                let (mode, tiny) = test.update(|w, c| {
+                    let shell = studio.read(c).measure_shell(w, 1., "");
+                    (
+                        shell.layout.toolbar,
+                        shell.detail == shell_bar::Detail::Tiny,
                     )
-                    .collect();
+                });
+                modes.insert(mode);
+                let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
+                let save = test.debug_bounds(Cmd::Save.id());
+                assert_eq!(save.is_some(), !tiny, "{locale:?} {width} {mode}");
+                let title = test.debug_bounds("active-document-title").unwrap();
+                assert!(title.size.width >= px(44.), "{locale:?} {width}: {title:?}");
+                let row: Vec<_> = [
+                    "active-document",
+                    "file-trigger",
+                    Cmd::Save.id(),
+                    Cmd::Undo.id(),
+                    "designer-canvas-view-tabs",
+                    "search-commands",
+                    Cmd::Variables.id(),
+                    "view-trigger",
+                    Cmd::Test.id(),
+                    "runtime-v1-run",
+                ]
+                .into_iter()
+                .filter_map(|id| test.debug_bounds(id))
+                .collect();
+                assert_eq!(row.len(), if tiny { 7 } else { 10 });
                 assert!(
-                    row.windows(2).all(|pair| pair[0].right() < pair[1].left())
+                    row.windows(2).all(|pair| pair[0].right() <= pair[1].left())
                         && row[0].left() >= toolbar.left()
                         && row[row.len() - 1].right() <= toolbar.right(),
                     "{locale:?} {width} {mode}: {row:?}"
@@ -1880,22 +1281,24 @@ mod tests {
             };
             let before = studio.read_with(test, snapshot);
             for (anchor, keyboard, expected) in [
-                ("designer-canvas-flowchart", "shift-tab enter", View::Steps),
-                ("designer-canvas-steps", "tab space", View::Flowchart),
+                ("designer-canvas-flowchart", "tab enter", View::Steps),
+                ("designer-canvas-steps", "shift-tab space", View::Flowchart),
             ] {
                 let bounds = test.debug_bounds(anchor).expect("mounted keyboard anchor");
                 test.simulate_click(bounds.center(), gpui::Modifiers::default());
                 settle(test);
                 test.simulate_keystrokes(keyboard);
                 settle(test);
-                let header = test.debug_bounds("designer-canvas-header").unwrap();
                 test.update(|w, app| {
                     let s = studio.read(app);
                     assert!(
                         s.document.editable().unwrap().view == expected,
                         "CANVAS_VIEW_TAB_KEY_NOT_ACTIVATED: {keyboard}"
                     );
-                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert_eq!(
+                        s.scroll.bounds().top(),
+                        px(s.measure_shell(w, 1., "").layout.canvas.y as f32)
+                    );
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
                 });
@@ -1936,7 +1339,7 @@ mod tests {
                     let tree: serde_json::Value =
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     let nodes = tree["nodes"].as_object().unwrap();
-                    let label = locale.label(Msg::Source("Canvas view", "Chế độ khung vẽ"));
+                    let label = locale.label(Msg::Source("Workflow view", "Chế độ xem quy trình"));
                     let list = nodes
                         .values()
                         .find(|node| {
@@ -1944,7 +1347,8 @@ mod tests {
                         })
                         .expect("R3 active canvas has one named native tab list");
                     let children = list["children"].as_array().unwrap();
-                    assert_eq!(children.len(), 2);
+                    // Results joins the two views once there is room to name it.
+                    assert_eq!(children.len(), if width < 600. { 2 } else { 3 });
                     for cmd in [Cmd::Flowchart, Cmd::Steps] {
                         let tab = children
                             .iter()
@@ -2009,8 +1413,7 @@ mod tests {
                 )
             };
             settle(test);
-            let focus = test.debug_bounds("view.focus").unwrap();
-            test.simulate_click(focus.center(), Default::default());
+            test.simulate_keystrokes("ctrl-alt-f");
             settle(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -2037,8 +1440,8 @@ mod tests {
                     .expect("CANVAS_AUTHORED_BRANCH_SCOPE_MISSING");
                 let header = test.debug_bounds("designer-canvas-header").unwrap();
                 assert!(header.contains(&caption.center()) && caption.size.width > px(0.));
-                let step = test.debug_bounds("designer-canvas-steps").unwrap();
-                assert!(caption.left() >= step.right());
+                let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+                assert!(caption.top() >= bar.bottom());
                 let expected = studio.read_with(test, |s, c| {
                     let d = s.document.editable().unwrap();
                     assert_eq!(d.selected.as_ref().unwrap().as_str(), id);
@@ -2089,7 +1492,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     #[gpui::test]
-    fn canvas_view_header_switches_views_and_reserves_only_its_own_band(cx: &mut TestAppContext) {
+    fn view_tabs_switch_views_and_the_canvas_starts_below_the_one_bar(cx: &mut TestAppContext) {
         cx.update(|app| {
             bind_keys(app);
             crate::input::bind_keys(app);
@@ -2111,33 +1514,18 @@ mod tests {
                 });
             };
             settle(test);
-            let header = test
-                .debug_bounds("designer-canvas-header")
-                .expect("R3 Shell B canvas top line must be mounted");
-            assert_eq!(header.size.height, px(37.));
+            let header = test.debug_bounds("studio-document-titlebar").unwrap();
+            assert_eq!(header.size.height, px(metrics::BAR));
             test.update(|w, c| {
-                let mut large = studio.read(c).measure_shell(w, 2.25, "");
-                if width >= 1440. {
-                    let measured_min = (large.designer_view_label_width.ceil() as i32).max(470);
-                    large.layout.canvas.w = measured_min - 1;
-                    assert!(!large.designer_view_labels());
-                    large.layout.canvas.w = measured_min;
-                    assert!(large.designer_view_labels());
-                }
-                assert!(large.designer_header() > f32::from(header.size.height));
-                assert!(large.designer_header_control() >= large.line + 4.);
-                assert!(large.designer_header() - large.designer_header_control() >= 5.);
+                let large = studio.read(c).measure_shell(w, 2.25, "");
+                assert!(large.layout.chrome.tabs as f32 > f32::from(header.size.height));
+                assert!(large.control() >= large.line + 4.);
                 let (_, viewport_height) = large.graph_viewport();
                 assert_eq!(
                     viewport_height,
-                    (large.layout.canvas.h as f32 - large.designer_header() - large.canvas_bar())
-                        .max(0.)
+                    (large.layout.canvas.h as f32 - large.canvas_bar()).max(0.)
                 );
             });
-            assert_eq!(
-                test.debug_bounds("designer-step-count").is_some(),
-                width >= 470.
-            );
             assert!(
                 test.debug_bounds(Cmd::Steps.id()).is_none(),
                 "R3_DUPLICATE_STEPS_COMMAND"
@@ -2170,7 +1558,10 @@ mod tests {
                 test.update(|w, app| {
                     let s = studio.read(app);
                     assert!(s.document.editable().unwrap().view == view);
-                    assert_eq!(s.scroll.bounds().top(), header.bottom());
+                    assert_eq!(
+                        s.scroll.bounds().top(),
+                        px(s.measure_shell(w, 1., "").layout.canvas.y as f32)
+                    );
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
                 });
@@ -2226,10 +1617,7 @@ mod tests {
                     node["aria"]["role"] == "Button" && node["aria"]["label"] == label
                 }));
             });
-            let toolbar = cx.debug_bounds("designer-toolbar").unwrap();
-            let controls = [Cmd::Undo, Cmd::Insert, Cmd::Test]
-                .map(|cmd| cx.debug_bounds(cmd.id()).expect("retained toolbar control"));
-            let test = controls[2];
+            let toolbar = cx.debug_bounds("studio-document-titlebar").unwrap();
             // R4: each side panel owns its toggle, in its header or edge strip.
             for id in ["toggle-actions", "toggle-properties"] {
                 let edge = cx.debug_bounds(id).expect("panel-owned toggle");
@@ -2237,35 +1625,25 @@ mod tests {
                 assert!(edge.left() >= px(0.) && edge.right() <= px(width));
                 assert!(edge.size.width >= px(24.) && edge.size.height >= px(24.));
             }
-            let canvas_header = cx.debug_bounds("designer-canvas-header").unwrap();
-            // R4 order: Steps, then Flowchart.
-            let view_controls = ["designer-canvas-steps", "designer-canvas-flowchart"]
-                .map(|id| cx.debug_bounds(id).expect("relocated Canvas view target"));
-            assert!(toolbar.bottom() <= canvas_header.top());
-            assert!(view_controls.iter().all(|control| {
-                control.size.width >= px(32.)
-                    && control.size.height >= px(32.)
-                    && canvas_header.contains(&control.origin)
-                    && control.right() <= canvas_header.right()
-                    && control.bottom() <= canvas_header.bottom()
-            }));
-            assert!(view_controls[0].right() < view_controls[1].left());
+            let controls = [
+                "file-trigger",
+                "designer-canvas-flowchart",
+                "designer-canvas-steps",
+                "view-trigger",
+                Cmd::Test.id(),
+                "runtime-v1-run",
+            ]
+            .map(|id| {
+                cx.debug_bounds(id)
+                    .expect("retained control on the one bar")
+            });
             assert!(cx.debug_bounds(Cmd::Flowchart.id()).is_none());
             assert!(cx.debug_bounds(Cmd::Steps.id()).is_none());
-            let first_gap = controls[1].left() - controls[0].right();
-            let second_gap = controls[2].left() - controls[1].right();
-            eprintln!(
-                "DV21-A3 {locale:?} dark={dark} {width}x{height} {mode}: {}",
-                format_args!(
-                    "toolbar={toolbar:?} test={test:?} group gaps={first_gap:?},{second_gap:?}"
-                )
-            );
             assert!(toolbar.left() >= px(0.) && toolbar.right() <= px(width));
             assert!(controls.iter().all(|control| {
-                control.size.width >= px(32.)
-                    && control.size.height >= px(32.)
+                control.size.width >= px(28.)
+                    && control.size.height >= px(28.)
                     && toolbar.contains(&control.origin)
-                    && control.right() <= toolbar.right()
                     && control.bottom() <= toolbar.bottom()
             }));
             assert!(
@@ -2274,18 +1652,9 @@ mod tests {
                     .all(|pair| pair[0].right() < pair[1].left())
             );
             assert!(
-                toolbar.right() - test.right() >= px(10.),
+                toolbar.right() - controls[4].right() >= px(10.),
                 "the Test target must keep its trailing safety inset"
             );
-            if mode == "icons" {
-                assert_eq!(first_gap, px(4.));
-                assert!(
-                    second_gap >= px(4.),
-                    "the far toolbar cluster must not overlap"
-                );
-            } else {
-                assert!(first_gap >= px(4.) && second_gap >= px(16.));
-            }
         }
     }
 

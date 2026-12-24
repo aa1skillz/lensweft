@@ -7320,8 +7320,8 @@ mod tests {
             assert!(action.left() >= px(0.) && action.right() <= viewport.width);
             assert!(action.top() >= px(0.) && action.bottom() <= viewport.height);
             // The notice takes its height from the Canvas, which must not
-            // grow over the Designer header instead.
-            let header = cx.debug_bounds("designer-canvas-header").unwrap();
+            // grow over the bar instead.
+            let header = cx.debug_bounds("studio-document-titlebar").unwrap();
             let canvas = cx.debug_bounds("designer-scroll").unwrap();
             assert!(
                 canvas.top() >= header.bottom(),

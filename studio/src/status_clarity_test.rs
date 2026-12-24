@@ -2,7 +2,7 @@ use super::*;
 use gpui::TestAppContext;
 
 #[gpui::test]
-fn r4_status_bar_keeps_real_notice_and_document_identity_readable_without_empty_controls(
+fn a_notice_over_the_canvas_and_the_saved_state_stay_readable_without_empty_controls(
     cx: &mut TestAppContext,
 ) {
     cx.update(|app| {
@@ -35,21 +35,29 @@ fn r4_status_bar_keeps_real_notice_and_document_identity_readable_without_empty_
             .debug_bounds("studio-document-status")
             .expect("document state");
         assert!(msg.size.width > px(0.) && doc.size.width > px(0.));
-        assert!(bar.contains(&msg.center()) && bar.contains(&doc.center()));
-        assert!(msg.right() <= doc.left());
+        let shell_bar = test.debug_bounds("studio-document-titlebar").unwrap();
+        assert!(bar.contains(&msg.center()) && shell_bar.contains(&doc.center()));
+        assert!(doc.bottom() <= bar.top());
         assert!(msg.top() >= bar.top() && msg.bottom() <= bar.bottom());
         test.update(|w, c| {
             let s = studio.read(c);
             let tree: serde_json::Value =
                 serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            assert!(tree["nodes"].as_object().unwrap().values().any(|n| {
-                n["aria"]["role"] == "Status"
-                    && n["aria"]["label"].as_str().is_some_and(|label| {
-                        label.contains(locale.label(Msg::SaveExternalChange))
-                            && label.contains(&s.document_status())
-                    })
-            }));
+            for (role, label) in [
+                ("Alert", locale.label(Msg::SaveExternalChange).to_owned()),
+                ("Status", s.document_status()),
+            ] {
+                assert!(tree["nodes"].as_object().unwrap().values().any(|n| {
+                    n["aria"]["role"] == role && n["aria"]["label"] == label.as_str()
+                }));
+            }
         });
+        // A problem stays until it is closed; news leaves by itself.
+        test.executor()
+            .advance_clock(std::time::Duration::from_secs(60));
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("status-message").is_some());
         // Hover exact clipped document status: full tooltip remains
         // available and separate from the actual error notice.
         test.simulate_mouse_move(doc.center(), None, Default::default());
@@ -70,6 +78,23 @@ fn r4_status_bar_keeps_real_notice_and_document_identity_readable_without_empty_
                     .any(|n| n["aria"]["role"] == "Tooltip" && n["aria"]["label"] == expected)
             );
         });
+        let close = test.debug_bounds("studio-status-close").unwrap();
+        test.simulate_click(close.center(), Default::default());
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("studio-status").is_none());
+        studio.update_in(test, |s, _, c| {
+            s.set_notice(Msg::UpdatedLog, false);
+            c.notify();
+        });
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("status-message").is_some());
+        test.executor()
+            .advance_clock(std::time::Duration::from_secs(7));
+        test.run_until_parked();
+        test.update(|w, c| w.draw(c).clear(c));
+        assert!(test.debug_bounds("studio-status").is_none());
         studio.update_in(test, |s, _, c| {
             s.set_status("", false);
             c.notify();

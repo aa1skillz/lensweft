@@ -53,6 +53,7 @@ No document was deleted. No audit, evidence file, ADR or normative contract was 
 | [`docs/architecture/ARCHITECTURE.md`](../architecture/ARCHITECTURE.md) | CURRENT | Architecture V2.1 map, crate dependency graph, Studio module map, boundaries, PROPOSED direction. |
 | [`docs/architecture/ACTION_FACTORY.md`](../architecture/ACTION_FACTORY.md) | CURRENT | Action Factory SDK contract, real consumers, PROPOSED V2.1 additions. |
 | [`docs/architecture/STUDIO_UI.md`](../architecture/STUDIO_UI.md) | CURRENT | UI V2.1, actual GPUI Kit / HeroGPUI / Lensweft reuse and pins; future adoption marked PROPOSED. |
+| [`docs/architecture/UX_REDESIGN.md`](../architecture/UX_REDESIGN.md) | PROPOSED | Verdict for every Studio screen, main journeys, ranked functions and work packages. Nothing in it is built or accepted. |
 | [`docs/guides/ACTION_RECIPES.md`](../guides/ACTION_RECIPES.md) | CURRENT | Action development recipes. |
 | [`docs/guides/BUILD_TEST.md`](../guides/BUILD_TEST.md) | CURRENT | Build, test and integration guide for contributors. |
 | [`docs/operations/RECOVERY.md`](../operations/RECOVERY.md) | CURRENT | Disaster recovery, cold-start checklist and the public-source read-only drill. |

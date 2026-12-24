@@ -8,6 +8,9 @@ pub mod m {
     pub const RAIL: i32 = 78;
     pub const RAIL_COMPACT: i32 = 48;
     pub const R4_SIDE_STRIP: i32 = 32;
+    /// Ground shown around every docked sheet and below the Canvas.
+    pub const GUTTER: i32 = 12;
+    pub const BAR: i32 = 52;
     pub const CANVAS_MIN_W: i32 = 360;
     pub const CANVAS_MIN_H: i32 = 240;
     pub const TABS: i32 = 36;
@@ -175,6 +178,8 @@ pub struct Layout {
     pub drawer: Option<Side>,
     pub focus: bool,
     side_strip: i32,
+    /// Ground on both sides of a docked sheet. Zero in the reference vectors.
+    pub gutter: i32,
 }
 impl Layout {
     pub fn panel(&self, s: Side) -> Panel {
@@ -229,22 +234,31 @@ impl State {
         full: i32,
         overflow: i32,
     ) -> Layout {
-        self.solve_with_strip(w, h, chrome, full, overflow, 0)
+        let rail = if self.focus {
+            0
+        } else if Band::of(w.max(0)).docks_side() {
+            m::RAIL
+        } else {
+            m::RAIL_COMPACT
+        };
+        self.solve_with_strip(w, h, chrome, (full, overflow), (rail, 0, 0))
     }
     pub fn solve_r4(&self, w: i32, h: i32) -> Layout {
         self.solve_r4_measured(
             w,
             h,
             Chrome {
-                tabs: m::TABS,
-                toolbar: m::TOOLBAR,
-                subflow: m::SUBFLOW,
-                status: m::STATUS,
+                tabs: m::BAR,
+                toolbar: 0,
+                subflow: 0,
+                status: m::GUTTER,
             },
-            1200 - m::RAIL,
-            1080 - m::RAIL,
+            1200,
+            1080,
         )
     }
+    /// One bar, no rail: sheets lie on the ground with a gutter around them.
+    /// `chrome.status` is the ground below the sheets, not a status row.
     pub fn solve_r4_measured(
         &self,
         w: i32,
@@ -253,28 +267,27 @@ impl State {
         full: i32,
         overflow: i32,
     ) -> Layout {
-        self.solve_with_strip(w, h, chrome, full, overflow, m::R4_SIDE_STRIP)
+        let gutter = if self.focus { 0 } else { m::GUTTER };
+        self.solve_with_strip(
+            w,
+            h,
+            chrome,
+            (full, overflow),
+            (0, m::R4_SIDE_STRIP, gutter),
+        )
     }
     fn solve_with_strip(
         &self,
         w: i32,
         h: i32,
         mut chrome: Chrome,
-        full: i32,
-        overflow: i32,
-        requested_strip: i32,
+        (full, overflow): (i32, i32),
+        (rail, requested_strip, gutter): (i32, i32, i32),
     ) -> Layout {
         let (w, h) = (w.max(0), h.max(0));
         let b = Band::of(w);
         let focus = self.focus;
-        let rail = if focus {
-            0
-        } else if b.docks_side() {
-            m::RAIL
-        } else {
-            m::RAIL_COMPACT
-        }
-        .min(w);
+        let rail = rail.min(w);
         if focus || h < m::SHORT_H {
             chrome.subflow = 0;
         }
@@ -314,8 +327,15 @@ impl State {
                 && (matches!(b, Band::Wide | Band::Medium)
                     || (b == Band::Narrow && !self.pref(Side::Right).open));
             let used = |p: &[Panel; 3], dl: bool, dr: bool| {
-                (if dl { p[l].size } else { side_strip })
-                    + (if dr { p[r].size } else { side_strip })
+                (if dl {
+                    p[l].size + 2 * gutter
+                } else {
+                    side_strip
+                }) + (if dr {
+                    p[r].size + 2 * gutter
+                } else {
+                    side_strip
+                })
             };
             if dock_l && avail - used(&p, dock_l, dock_r) < m::CANVAS_MIN_W {
                 p[l].size = (p[l].size - (m::CANVAS_MIN_W - (avail - used(&p, dock_l, dock_r))))
@@ -372,12 +392,12 @@ impl State {
             }
         }
         let lw = if p[l].mode == Mode::Docked {
-            p[l].size
+            p[l].size + 2 * gutter
         } else {
             side_strip
         };
         let rw = if p[r].mode == Mode::Docked {
-            p[r].size
+            p[r].size + 2 * gutter
         } else {
             side_strip
         };
@@ -402,6 +422,7 @@ impl State {
             drawer,
             focus,
             side_strip,
+            gutter,
         }
     }
 
@@ -698,7 +719,7 @@ mod r4_strip_tests {
         assert_eq!(solved.canvas.w, 1288 - solved.rail - 64);
         assert_eq!(
             solved.canvas.w - opened.canvas.w,
-            opened.panel(Side::Left).size + opened.panel(Side::Right).size - 64
+            opened.panel(Side::Left).size + opened.panel(Side::Right).size + 4 * m::GUTTER - 64
         );
         let focused = closed.toggle_focus().solve_r4(1288, 712);
         assert_eq!(focused.canvas.w, 1288);

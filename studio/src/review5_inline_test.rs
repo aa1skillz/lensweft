@@ -197,8 +197,11 @@ fn one_click(cx: &mut TestAppContext, selector: &'static str, done: fn(&Studio) 
 }
 
 #[gpui::test]
-fn review5_one_click_on_focus_mode_from_an_open_field(cx: &mut TestAppContext) {
-    one_click(cx, "view.focus", |s| s.workbench.focus);
+fn review5_one_click_on_the_view_menu_from_an_open_field(cx: &mut TestAppContext) {
+    // Focus mode moved into this menu.
+    one_click(cx, "view-trigger", |s| {
+        s.menu == Some(super::super::Menu::View)
+    });
 }
 
 #[gpui::test]

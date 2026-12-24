@@ -27,7 +27,7 @@ impl Studio {
                 + self.overview_bottom_height(shell)
                 + 12.))
         } else {
-            place.top(px(shell.designer_header() + 72.))
+            place.top(px(72.))
         };
         Some(
             place.px_3().child(

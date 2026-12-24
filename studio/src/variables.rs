@@ -9,6 +9,9 @@ use lensweft_editor::{
 };
 use std::{collections::HashSet, rc::Rc};
 
+#[path = "variables/data.rs"]
+mod data;
+
 #[path = "variables/schema_columns.rs"]
 mod schema_columns;
 pub(super) use schema_columns::HeaderDialog;
@@ -2691,6 +2694,7 @@ impl Studio {
         &self,
         form: &Variables,
         theme: Theme,
+        window: &Window,
         cx: &Context<Self>,
     ) -> gpui::AnyElement {
         if let Some(schema) = &form.schema_columns {
@@ -2705,6 +2709,9 @@ impl Studio {
         }
         let locale = self.locale;
         let parked = form.format_record_review.as_ref();
+        let viewport = window.viewport_size();
+        let wide = parked.is_none() && viewport.width >= px(940.) && viewport.height >= px(682.);
+        let parts = crate::parts::Parts::new(theme, crate::parts::Density::Comfortable);
         let workflow_input = form.scope == Scope::Input;
         let title = locale.label(if workflow_input {
             Msg::VariableInputTitle
@@ -2740,6 +2747,7 @@ impl Studio {
             .flat_map(|draft| draft.document().variables())
             .filter(|variable| variable.scope == form.scope)
             .filter(|_| parked.is_none_or(|review| review.pin.matches(self)));
+        let current = declarations.clone().nth(form.selected);
         let count = declarations.clone().count();
         let is_empty = count == 0;
         let duplicate = self
@@ -2782,7 +2790,11 @@ impl Studio {
                 .aria_position_in_set(i)
                 .aria_selected(selected)
                 .when(selected, |row| {
-                    row.aria_active_descendant().bg(rgb(theme.selection))
+                    row.aria_active_descendant().when_else(
+                        wide,
+                        |r| r.bg(rgb(theme.workspace)).shadow_sm(),
+                        |r| r.bg(rgb(theme.selection)),
+                    )
                 })
                 .when(!selected, |row| {
                     row.hover(move |style| style.bg(rgb(theme.hover)))
@@ -2794,28 +2806,58 @@ impl Studio {
                 .gap_2()
                 .px_2()
                 .h(px(DECLARATION_ROW_HEIGHT))
-                .border_b_1()
-                .border_color(rgb(theme.border))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .child(declaration_heading(&variable.name, variable.ty, theme))
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(rgb(theme.muted))
-                                .text_size(px(metrics::CAPTION))
-                                .child(id.as_str().to_owned()),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(rgb(theme.accent))
-                        .child(if parked.is_some() { "" } else { "Data Lens" }),
+                .when_else(
+                    wide,
+                    |row| {
+                        let tile = data::tile(variable.ty);
+                        row.rounded(px(metrics::CONTROL_RADIUS))
+                            .gap(px(11.))
+                            .child(parts.tile(tile.icon, tile.family))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(variable.name.clone()),
+                                    )
+                                    .child(parts.caption(format!(
+                                        "{}  ·  {}",
+                                        type_label(variable.ty),
+                                        id.as_str()
+                                    ))),
+                            )
+                            .when(schema_table.is_none(), |row| {
+                                row.child(crate::style::Icon::Collapsed.glyph(theme.muted))
+                            })
+                    },
+                    |row| {
+                        row.border_b_1()
+                            .border_color(rgb(theme.border))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(declaration_heading(&variable.name, variable.ty, theme))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_color(rgb(theme.muted))
+                                            .text_size(px(metrics::CAPTION))
+                                            .child(id.as_str().to_owned()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(rgb(theme.accent))
+                                    .child(if parked.is_some() { "" } else { "Data Lens" }),
+                            )
+                    },
                 )
                 .when_some(schema_table, |row, table| {
                     let define = locale.label(DEFINE_COLUMNS);
@@ -2865,14 +2907,25 @@ impl Studio {
                 ("variable-local", Msg::VariableScopeLocal)
             };
             let label = locale.label(label);
+            let shortcut = if scope == Scope::Input {
+                "Alt+I"
+            } else {
+                "Alt+L"
+            };
+            let caption = label.split(" · ").next().unwrap_or(label);
             button(theme, id)
+                .aria_keyshortcuts(shortcut)
+                .tooltip(super::commands::tip(theme, label))
                 .debug_selector(move || id.into())
                 .track_focus(&form.scopes[i])
                 .aria_label(label)
                 .aria_toggled(toggled(form.scope == scope))
                 .when(form.scope == scope, |item| {
-                    item.bg(rgb(theme.selection))
-                        .border_color(rgb(theme.accent))
+                    item.when_else(
+                        wide,
+                        |d| d.bg(rgb(theme.workspace)).shadow_sm(),
+                        |d| d.bg(rgb(theme.selection)).border_color(rgb(theme.accent)),
+                    )
                 })
                 // The standard button is flex-none. Let both labels share the
                 // available width even in a compact Vietnamese dialog.
@@ -2881,7 +2934,7 @@ impl Studio {
                 .justify_center()
                 .text_size(px(metrics::CAPTION))
                 .px_1()
-                .child(div().min_w_0().truncate().child(label))
+                .child(div().min_w_0().truncate().child(caption))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_variable_scope(scope, window, cx)
                 }))
@@ -2966,206 +3019,277 @@ impl Studio {
                 ),
             )
             .child(type_choices);
-        let dialog = div()
-            .id("local-variables")
-            .debug_selector(|| "local-variables".into())
-            .role(Role::Dialog)
-            .aria_label(title)
-            .when(recover_duplicate && workflow_input, |dialog| {
-                dialog.aria_description(input_hint)
-            })
+
+        let list = div()
+            .id("local-variable-list")
+            .debug_selector(|| "local-variable-list".into())
+            .role(Role::ListBox)
+            .aria_size_of_set(count)
+            .aria_label(existing)
             .flex()
             .flex_col()
-            .gap_1()
-            .w(px(440.))
-            .max_w_full()
-            .max_h_full()
-            .p_2()
-            .bg(rgb(theme.workspace))
-            .border_1()
-            .border_color(rgb(theme.control_outline))
-            .rounded(px(metrics::DIALOG_RADIUS))
-            .shadow_lg()
-            .on_key_down(cx.listener(Self::variable_keys))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(metrics::HEADING))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .when(
-                        parked.is_none() && self.variables_find_ready(form, cx),
-                        |heading| {
-                            let label = locale.label(Msg::Source("Find · Ctrl+F", "Tìm · Ctrl+F"));
-                            let trigger = form.find_trigger.clone();
-                            heading.child(
-                                button(theme, "variables-find-trigger")
-                                    .debug_selector(|| "variables-find-trigger".into())
-                                    // Ctrl+F is the keyboard entry. Keep the established
-                                    // authoring Tab cycle and explicit Add routes intact.
-                                    .track_focus(&form.find_trigger)
-                                    .tab_stop(false)
-                                    .h(px(24.))
-                                    .aria_label(label)
-                                    .px_2()
-                                    .child(label)
-                                    .on_click(cx.listener(move |studio, _, window, cx| {
-                                        studio.open_variables_find(Some(&trigger), window, cx);
-                                    })),
-                            )
-                        },
-                    ),
+            .track_focus(&form.list)
+            .focus_visible(move |style| theme.focus_ring(style))
+            .min_h_0()
+            // A scope restore must reveal the selected painted row.
+            // scroll_to_item aligns a row taller than its aperture to
+            // the top, which cannot reveal its center in a tiny list.
+            .when(keep_declaration_row, |list| {
+                list.min_h(px(DECLARATION_ROW_HEIGHT + DECLARATION_LIST_BORDER))
+            })
+            .when_else(
+                wide,
+                |list| list.flex_1().gap_1().p_1(),
+                |list| list.max_h(px(120.)),
             )
-            .when(parked.is_none(), |dialog| {
-                dialog.child(div().flex().flex_none().gap_1().children(scopes))
-            })
-            .when(parked.is_some(), |dialog| {
-                dialog
-                    .debug_selector(|| "format-record-variables-review".into())
-                    .child(
-                        div()
-                            .text_size(px(metrics::CAPTION))
-                            .child(locale.label(Msg::Source(
-                                "Review this variable. No value is read or changed.",
-                                "Xem biến này. Không đọc hoặc thay đổi giá trị.",
-                            ))),
-                    )
-            })
-            // Keep Local validation and actions together; only the fields
-            // absorb compact height pressure.
-            .when_some(
-                form.error.filter(|_| local_validation_error),
-                |dialog, error| dialog.child(validation_alert(error)),
-            )
-            .when(parked.is_none(), |dialog| {
-                dialog.child(
-                    div()
-                        .id("variable-form-fields")
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        // Keep the footer visible when the type choices and a
-                        // validation alert don't fit. Also leave room for declaration recovery.
-                        .when(fields_may_scroll, |fields| {
-                            fields
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .track_scroll(&form.fields_scroll)
-                        })
-                        .when(!fields_may_scroll, |fields| fields.flex_none())
-                        .child(div().flex_none().child(name).child(form.name.clone()))
-                        .child(type_section)
-                        .when_some(
-                            form.error.filter(|_| !local_validation_error),
-                            |dialog, error| dialog.child(validation_alert(error)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(metrics::CAPTION))
-                                .line_height(px(16.))
-                                .child(if workflow_input { input_hint } else { existing }),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .id("local-variable-list")
-                    .debug_selector(|| "local-variable-list".into())
-                    .role(Role::ListBox)
-                    .aria_size_of_set(count)
-                    .aria_label(existing)
-                    .flex()
-                    .flex_col()
-                    .track_focus(&form.list)
-                    .focus_visible(move |style| theme.focus_ring(style))
-                    .min_h_0()
-                    // A scope restore must reveal the selected painted row.
-                    // scroll_to_item aligns a row taller than its aperture to
-                    // the top, which cannot reveal its center in a tiny list.
-                    .when(keep_declaration_row, |list| {
-                        list.min_h(px(DECLARATION_ROW_HEIGHT + DECLARATION_LIST_BORDER))
-                    })
-                    .max_h(px(120.))
-                    .overflow_y_scroll()
-                    .track_scroll(&form.scroll)
-                    .bg(rgb(theme.canvas))
+            .overflow_y_scroll()
+            .track_scroll(&form.scroll)
+            .when(!wide, |list| {
+                list.bg(rgb(theme.canvas))
                     .border_1()
                     .border_color(rgb(theme.border))
-                    .rounded(px(metrics::CONTROL_RADIUS))
-                    .children(rows)
-                    .when(is_empty, |list| {
-                        list.child(div().p_2().text_color(rgb(theme.muted)).child(empty))
-                    }),
-            )
+            })
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .children(rows)
+            .when(is_empty, |list| {
+                list.child(div().p_2().text_color(rgb(theme.muted)).child(empty))
+            });
+        let footer = crate::ui::dialog::footer()
             .child(
-                crate::ui::dialog::footer()
-                    .child(
-                        crate::ui::dialog::secondary(theme, button(theme, "cancel-variable"))
-                            .debug_selector(|| "cancel-variable".into())
-                            .track_focus(&form.cancel)
-                            .aria_label(cancel)
-                            .px_3()
-                            .child(cancel)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_variables(window, cx);
+                crate::ui::dialog::secondary(theme, button(theme, "cancel-variable"))
+                    .debug_selector(|| "cancel-variable".into())
+                    .track_focus(&form.cancel)
+                    .aria_label(cancel)
+                    .px_3()
+                    .child(cancel)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.close_variables(window, cx);
+                    })),
+            )
+            .when_some(inspect, |footer, request| {
+                let label = locale.label(Msg::Source("Add and view uses", "Thêm và xem nơi dùng"));
+                let caption = locale.label(Msg::Source("Add + view", "Thêm + xem"));
+                footer.child(
+                    button(theme, &form.add_inspect)
+                        .debug_selector(|| "add-and-inspect-variable".into())
+                        .track_focus(&form.add_inspect)
+                        .aria_label(label)
+                        .tooltip(super::commands::tip(theme, label))
+                        .min_w_0()
+                        .px_2()
+                        .child(div().min_w_0().truncate().child(caption))
+                        .on_click(cx.listener(move |this, _, w, c| {
+                            this.add_and_inspect_variable(&request, w, c);
+                        })),
+                )
+            })
+            .when(parked.is_none(), |footer| {
+                footer.child(
+                    crate::ui::dialog::primary(theme, button_base(theme, "add-variable"))
+                        .debug_selector(|| "add-variable".into())
+                        .track_focus(&form.add)
+                        .aria_label(add)
+                        .child(add)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.add_variable(window, cx);
+                        })),
+                )
+            })
+            .when_some(duplicate, |footer, (focus, target)| {
+                let label = locale.label(Msg::Source("Select existing", "Chọn biến có sẵn"));
+                footer.child(
+                    button(theme, &focus)
+                        .debug_selector(|| "variable-select-existing".into())
+                        .track_focus(&focus)
+                        .aria_label(label)
+                        .px_2()
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_existing_declaration(&focus, &target, window, cx);
+                        })),
+                )
+            });
+        let fields = div()
+            .id("variable-form-fields")
+            .flex()
+            .flex_col()
+            .gap(px(if wide {
+                metrics::SPACE_14
+            } else {
+                metrics::SPACE_4
+            }))
+            // Keep the footer visible when the type choices and a
+            // validation alert don't fit. Also leave room for declaration recovery.
+            .when(fields_may_scroll, |fields| {
+                fields
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&form.fields_scroll)
+            })
+            .when(!fields_may_scroll, |fields| fields.flex_none())
+            .when_else(
+                wide,
+                |d| {
+                    d.child(parts.field_group("variable-name-group", name, form.name.clone(), None))
+                },
+                |d| d.child(div().flex_none().child(name).child(form.name.clone())),
+            )
+            .child(type_section)
+            .when_some(
+                form.error.filter(|_| !local_validation_error),
+                |dialog, error| dialog.child(validation_alert(error)),
+            )
+            .when(!wide || workflow_input, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(metrics::CAPTION))
+                        .line_height(px(16.))
+                        .child(if workflow_input { input_hint } else { existing }),
+                )
+            });
+        if wide {
+            let data = locale.label(Msg::Source("Data", "Dữ liệu"));
+            let find = locale.label(Msg::Source("Find data", "Tìm dữ liệu"));
+            let aside = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(parts.heading(data).px_1())
+                .when(self.variables_find_ready(form, cx), |d| {
+                    let trigger = form.find_trigger.clone();
+                    d.child(
+                        parts
+                            .button(
+                                "variables-find-trigger",
+                                crate::parts::Button::Secondary,
+                                find,
+                                Some(crate::style::Icon::Lookup),
+                            )
+                            .debug_selector(|| "variables-find-trigger".into())
+                            .bg(rgb(theme.workspace))
+                            .justify_start()
+                            .track_focus(&form.find_trigger)
+                            .tab_stop(false)
+                            .aria_keyshortcuts("Ctrl+F")
+                            .child(div().flex_1())
+                            .child(parts.caption("Ctrl F"))
+                            .on_click(cx.listener(move |s, _, w, c| {
+                                s.open_variables_find(Some(&trigger), w, c)
                             })),
                     )
-                    .when_some(inspect, |footer, request| {
-                        let label =
-                            locale.label(Msg::Source("Add and view uses", "Thêm và xem nơi dùng"));
-                        let caption = locale.label(Msg::Source("Add + view", "Thêm + xem"));
-                        footer.child(
-                            button(theme, &form.add_inspect)
-                                .debug_selector(|| "add-and-inspect-variable".into())
-                                .track_focus(&form.add_inspect)
-                                .aria_label(label)
-                                .tooltip(super::commands::tip(theme, label))
+                })
+                .child(parts.segments("scopes", title).children(scopes))
+                .child(list);
+            let detail = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(metrics::SPACE_14))
+                .when_some(current, |d, variable| {
+                    d.child(self.declaration_summary(form, variable, parts))
+                })
+                .child(div().flex_1().min_h_0())
+                .child(parts.divider())
+                .child(parts.section("new-declaration", add))
+                .when_some(form.error.filter(|_| local_validation_error), |d, error| {
+                    d.child(validation_alert(error))
+                })
+                .child(fields)
+                .child(footer);
+            let dialog = parts
+                .split_dialog("local-variables", data, aside, detail)
+                .debug_selector(|| "local-variables".into())
+                .w(px(1080.).min(viewport.width - px(48.)))
+                .h(px(700.).min(viewport.height - px(32.)))
+                .on_key_down(cx.listener(Self::variable_keys));
+            return variables_backdrop(dialog, self.variables_over_workbench(), theme)
+                .into_any_element();
+        }
+        let dialog =
+            div()
+                .id("local-variables")
+                .debug_selector(|| "local-variables".into())
+                .role(Role::Dialog)
+                .aria_label(title)
+                .when(recover_duplicate && workflow_input, |dialog| {
+                    dialog.aria_description(input_hint)
+                })
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w(px(440.))
+                .max_w_full()
+                .max_h_full()
+                .p_2()
+                .bg(rgb(theme.workspace))
+                .border_1()
+                .border_color(rgb(theme.control_outline))
+                .rounded(px(metrics::DIALOG_RADIUS))
+                .shadow_lg()
+                .on_key_down(cx.listener(Self::variable_keys))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .flex_none()
+                        .child(
+                            div()
+                                .flex_1()
                                 .min_w_0()
-                                .px_2()
-                                .child(div().min_w_0().truncate().child(caption))
-                                .on_click(cx.listener(move |this, _, w, c| {
-                                    this.add_and_inspect_variable(&request, w, c);
-                                })),
+                                .truncate()
+                                .text_size(px(metrics::HEADING))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(title),
                         )
-                    })
-                    .when(parked.is_none(), |footer| {
-                        footer.child(
-                            crate::ui::dialog::primary(theme, button_base(theme, "add-variable"))
-                                .debug_selector(|| "add-variable".into())
-                                .track_focus(&form.add)
-                                .aria_label(add)
-                                .child(add)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.add_variable(window, cx);
-                                })),
-                        )
-                    })
-                    .when_some(duplicate, |footer, (focus, target)| {
-                        let label =
-                            locale.label(Msg::Source("Select existing", "Chọn biến có sẵn"));
-                        footer.child(
-                            button(theme, &focus)
-                                .debug_selector(|| "variable-select-existing".into())
-                                .track_focus(&focus)
-                                .aria_label(label)
-                                .px_2()
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_existing_declaration(&focus, &target, window, cx);
-                                })),
-                        )
-                    }),
-            );
+                        .when(
+                            parked.is_none() && self.variables_find_ready(form, cx),
+                            |heading| {
+                                let label = locale.label(Msg::Source("Find", "Tìm"));
+                                let trigger = form.find_trigger.clone();
+                                heading.child(
+                                    button(theme, "variables-find-trigger")
+                                        .debug_selector(|| "variables-find-trigger".into())
+                                        // Ctrl+F is the keyboard entry. Keep the established
+                                        // authoring Tab cycle and explicit Add routes intact.
+                                        .track_focus(&form.find_trigger)
+                                        .tab_stop(false)
+                                        .aria_keyshortcuts("Ctrl+F")
+                                        .h(px(24.))
+                                        .aria_label(label)
+                                        .px_2()
+                                        .child(label)
+                                        .on_click(cx.listener(move |studio, _, window, cx| {
+                                            studio.open_variables_find(Some(&trigger), window, cx);
+                                        })),
+                                )
+                            },
+                        ),
+                )
+                .when(parked.is_none(), |dialog| {
+                    dialog.child(div().flex().flex_none().gap_1().children(scopes))
+                })
+                .when(parked.is_some(), |dialog| {
+                    dialog
+                        .debug_selector(|| "format-record-variables-review".into())
+                        .child(div().text_size(px(metrics::CAPTION)).child(locale.label(
+                            Msg::Source(
+                                "Review this variable. No value is read or changed.",
+                                "Xem biến này. Không đọc hoặc thay đổi giá trị.",
+                            ),
+                        )))
+                })
+                // Keep Local validation and actions together; only the fields
+                // absorb compact height pressure.
+                .when_some(
+                    form.error.filter(|_| local_validation_error),
+                    |dialog, error| dialog.child(validation_alert(error)),
+                )
+                .when(parked.is_none(), |dialog| dialog.child(fields))
+                .child(list)
+                .child(footer);
         variables_backdrop(dialog, self.variables_over_workbench(), theme).into_any_element()
     }
 }
@@ -3180,7 +3304,7 @@ fn variables_backdrop(dialog: impl IntoElement, over: bool, theme: Theme) -> imp
         .p_1()
         .when(!over, |backdrop| backdrop.bg(rgb(theme.canvas)))
         .text_color(rgb(theme.ink))
-        .font_family(super::adaptive::FAMILY)
+        .font(crate::style::interface_font())
         .text_size(px(metrics::BODY))
         .line_height(px(18.))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -3626,9 +3750,11 @@ mod tests {
                 });
             }
         };
-        for (locale, width, height, expected) in
-            [(Locale::En, 1320., 820., 2), (Locale::Vi, 352., 320., 1)]
-        {
+        for (locale, width, height, expected) in [
+            (Locale::En, 1320., 820., 10),
+            (Locale::En, 800., 600., 2),
+            (Locale::Vi, 352., 320., 1),
+        ] {
             let OpenedWorkflow::Editable(workflow) = decode(&bytes).unwrap() else {
                 panic!("SETUP: typed declarations");
             };
@@ -6372,7 +6498,7 @@ mod tests {
         let (studio, cx) = cx.add_window_view(Studio::new);
         cx.simulate_resize(size(px(1320.), px(820.)));
         cx.run_until_parked();
-        let node = "designer-step-count";
+        let node = "designer-canvas-header";
         let behind = cx.debug_bounds(node).unwrap();
         let state = |s: &Studio| {
             let draft = s.document.editable().unwrap();
@@ -6387,12 +6513,15 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds(node), Some(behind));
         let dialog = cx.debug_bounds("local-variables").unwrap();
-        assert!(dialog.left() > px(200.) && dialog.right() < px(1120.));
+        assert_eq!(dialog.left(), px(120.));
+        assert_eq!(dialog.right(), px(1200.));
+        assert_eq!(dialog.size.height, px(700.));
         // Neither the pointer nor a workbench shortcut goes through.
         let search = studio.read_with(cx, |s, c| s.library_search.focus_handle(c));
         for at in [
             behind.center(),
-            gpui::point(px(150.), px(180.)),
+            gpui::point(px(60.), px(180.)),
+            gpui::point(px(1260.), px(180.)),
             gpui::point(px(400.), px(130.)),
         ] {
             cx.simulate_click(at, Modifiers::default());

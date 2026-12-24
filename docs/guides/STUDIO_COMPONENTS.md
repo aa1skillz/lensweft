@@ -1,7 +1,9 @@
 # Studio components, tokens and how to add UI
 
-Short working reference for the R4 native Studio. The approved R4 design decides *what*; this page says
-which existing piece to use. Update it when a piece gains or loses a consumer.
+Short working reference for the native Studio. Start with
+[Building a screen from the parts](../architecture/STUDIO_UI.md#building-a-screen-from-the-parts): new and
+moved screens use `parts::Parts`. The pieces below are the ones existing screens still share. Update this page
+when a piece gains or loses a consumer.
 
 ## Tokens (`studio/src/style.rs`)
 
@@ -12,9 +14,9 @@ which existing piece to use. Update it when a piece gains or loses a consumer.
 | Lines | `border` (decorative), `control_outline` (meaningful, 3:1) | |
 | State | `accent`, `selection`, `hover`, `focus`, `success`, `warning`, `danger` | |
 | Primary action | `PRIMARY`, `PRIMARY_TEXT`, `PRIMARY_HOVER` | one primary per surface |
-| Type | `metrics::CAPTION` 12, `BODY` 13, `TITLE` 15, `HEADING` 16 | family `adaptive::FAMILY` |
-| Height | `BUTTON` 32, `TOOLBAR` 44, `DOCUMENT_TABS` 36 | dense row `run_rows::ROW` 28, target floor 24 |
-| Radius | `CONTROL_RADIUS` 6, `CARD_RADIUS` 8, `DIALOG_RADIUS` 10 | |
+| Type | `metrics::CAPTION` 12, `BODY` 13, `TITLE` 16, `HEADING` 20 | family `style::FAMILY`, headings `style::DISPLAY` |
+| Height | `BAR` 52, `BUTTON` 32, `FIELD` 36, `TILE` 26 | dense row `run_rows::ROW` 28, target floor 24 |
+| Radius | `CONTROL_RADIUS` 8, `CARD_RADIUS` 10, `DIALOG_RADIUS` 12 | |
 | Spacing | 4 px grid: `gap_1` 4, `gap_2` 8, `gap_3` 12 | |
 
 Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-strength glyph.
@@ -25,7 +27,7 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 |---|---|---|---|
 | `button`, `button_base` | `studio.rs` | all surfaces | `button` already sets `hover`; both set `focus_visible` |
 | `Theme::focus_ring`, `primary_focus_ring` | `style.rs` | every focusable | inset, no layout change |
-| `Icon::glyph` | `style.rs` | all | 16 px body, 20 px rail masters |
+| `Icon::glyph` | `style.rs` | all | 16 px body |
 | `commands::tip` | `commands.rs` | icon-only controls | pair with `aria_label` |
 | `dialog_shell` | `settings.rs` | Settings, results fixture | modal frame |
 | `run_rows::heading` / `note` | `run_rows.rs` | Steps, Inputs, Outputs, Locals, Trace, Attempts | title plus quiet note |
@@ -37,9 +39,9 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `file_form::field_anatomy` | `file_form/` | Properties, Edit all fields | label, requirement and type from the SDK descriptor |
 | `Studio::changed_heading` | `file_form/saved_values.rs` | Edit all fields | "Changed" in words beside a reset for that one field; staged state only |
 | `flowchart_node_output::caption` | `flowchart_node_output.rs` | flow cards | `source → destination`, names only |
-| `ExecutionStatus` (`label`, `detail`, `icon`, `tone`) | `in_memory_run.rs` | toolbar chip, dock head, compact line | the only source of run state text |
+| `ExecutionStatus` (`label`, `detail`, `icon`, `tone`) | `in_memory_run.rs` | bar chip, dock head, compact line | the only source of run state text |
 | `panel_header` | `studio.rs` | Library, Properties | one row; takes any element as the title, so tabs can name the panel |
-| `status_bar` | `studio.rs` | workbench, under the Run dock | document state and latest notice; 6 DIP shorter below 600 high |
+| `shell_bar`, `notice_view` | `shell_bar.rs` | workbench, run view | the one bar with its narrow levels; the latest notice over the canvas |
 | `shared_field_edit` | `file_form/` | Edit across steps | one typed field for several selected steps, one undo |
 | `saved_local_ui` | `file_form/` | saved Output fields | creates and binds a Local in one undo |
 | `library::semantic_icon` | `library.rs` | Library, picker, Steps, Flowchart, Properties | the only map from a catalog icon name to a mask |
@@ -63,7 +65,7 @@ Check both before writing a control. Extract a piece only when a second real con
 - `on_next_frame` runs before that frame paints, so `FocusHandle::is_rendered` is still false there.
   Verify the painted control in the handler itself, then act.
 - The Run dock is painted above the read-only scrim. Anything that must stay usable during a run belongs
-  in the dock or the toolbar slot, not in the panels.
+  in the dock or the one bar, not in the panels.
 - A Text input may read an earlier step's Output. `validate_reference` alone rejects that; the editor
   admits it (`prior_text.rs`). Use `binding_lens_query::readable_reference` when showing accepted uses.
 - Canvas keys such as Delete act on the selected step from anywhere in Studio. A new focusable surface

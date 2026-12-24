@@ -22,7 +22,7 @@ Run both preparation scripts before Cargo reads the workspace. Distribution noti
 | GPUI core | The whole Studio shell, `studio/src/input.rs` (the native message and property input adapts GPUI's Apache-2.0 example input) and every view. | Official GPUI only. |
 | GPUI Kit (`gpui_component`) | `studio/src/ui/code_editor.rs` (JavaScript/Python code editor), `studio/src/ui/inspection.rs` (inspection table), `gpui_component::init` in `studio/src/main.rs`, and the standalone `lensweft-inspection` and `lensweft-authoring` binaries. | Used for the two specialized surfaces only. Studio does not launch the standalone binaries. No Kit umbrella crate or driver. |
 | HeroGPUI | `studio/src/ui/mod.rs`: the action-picker search field (`Input`, `InputState`) and the theme provider, kept in step with Studio's theme. | HeroGPUI edits the search query only. Studio owns picker commands, draft state, shortcuts, language, theme tokens and workflow history. The message form and property editor keep Studio's own input. |
-| Lensweft-owned UI | `style.rs`, `i18n.rs`, `locales/en.json` and `vi.json`, `assets/`, `adaptive.rs`, `workbench.rs`, `rail.rs`, `palette.rs`, `file_form.rs`, `ui/inspection.rs` wrappers. | Source of truth for tokens, localization, focus routing and layout. |
+| Lensweft-owned UI | `style.rs`, `i18n.rs`, `locales/en.json` and `vi.json`, `assets/`, `adaptive.rs`, `workbench.rs`, `shell_bar.rs`, `rail.rs` (tooltips), `palette.rs`, `file_form.rs`, `ui/inspection.rs` wrappers. | Source of truth for tokens, localization, focus routing and layout. |
 
 Reuse rule: reuse an existing component, token or command route before writing a new one; record the real consumer. A component that only appears in a mockup or lab is not reuse.
 
@@ -30,21 +30,23 @@ Reuse rule: reuse an existing component, token or command route before writing a
 
 Studio is a tool people keep open all day. It should read as calm and finished: the work is prominent, the chrome is quiet, and every sentence is one a person would say. Tokens live in `studio/src/style.rs` (`metrics`, `Theme`); use them instead of new numbers or colours. The earlier R3 and R4 drawings no longer bind the look. Their behaviour rules (shared model, typed commands, stable IDs, one undo per change, previews that change nothing) still do.
 
-**Type.** One family, three sizes, three weights.
+**Type.** Segoe UI Variable Text and Display use Windows fallback fonts for each script. The app ships no fonts. Allow a longer label to wrap at the same line height before reducing its size. Keep shortcuts in menus, tooltips and accessible descriptions.
 
 | Use | Token | Weight |
 |---|---|---|
-| The one thing a panel is about (selected step) | `TITLE` 15 | Semibold |
-| Dialog title | `HEADING` 16 | Semibold |
-| Step names on cards, active tabs, group names | `BODY` 13 | Semibold |
-| Values, rows, buttons, field names | `BODY` 13 | Regular; field names Medium |
-| Help, counts, types, status | `CAPTION` 12, muted | Regular |
+| The one thing a panel is about (selected step) | `TITLE` 16/22 | Semibold |
+| Dialog title | `HEADING` 20/28 | Semibold |
+| Step names on cards, active tabs, group names | `BODY` 13/20 | Semibold |
+| Values, rows, buttons, field names | `BODY` 13/20 | Regular; field names Medium |
+| Help, counts, types, status | `CAPTION` 12/16, muted | Regular |
 
 Text on the canvas follows zoom but never falls below 11.
 
-**Space and density.** Steps of 4: 4 inside a pair, 8 between related items, 12 at panel edges. Controls are 32 high, list rows 30 (compact) or 36 (comfortable), hit targets at least 24. Two chrome rows at most above the work area. Never add a row that only repeats what the screen already shows.
+**Space and density.** Compact controls start at 32 DIP and comfortable controls at 36. Allow 5 DIP from a field to its label or supporting line, 14 between groups, 12 at sheet edges and 16 to 24 inside dialogs. Keep hit targets at least 24 DIP.
 
-**Shape.** Controls `CONTROL_RADIUS` 6, cards and rail tiles `CARD_RADIUS` 8, dialogs `DIALOG_RADIUS` 10. Only cards, menus and dialogs cast a shadow.
+**Shape.** Use `CONTROL_RADIUS` 8, `CARD_RADIUS` 10 and `DIALOG_RADIUS` 12. Use light shadows for selected rows, panels and cards, and stronger shadows for floating layers.
+
+**Parts.** Build screens with `crate::parts::Parts` and a density; [the table below](#building-a-screen-from-the-parts) says which part to use. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
 
 **Colour roles.**
 
@@ -52,7 +54,9 @@ Text on the canvas follows zoom but never falls below 11.
 |---|---|
 | `workspace`, `panel`, `titlebar`, `canvas` | Content, header rows, outer frame, work area. Neighbouring surfaces differ by tone, so most need no line. |
 | `ink`, `muted` | What to read first; what supports it. |
-| `accent`, `selection` | Something to press, or the selected thing. Not decoration. |
+| `ink`, `selection` | Choice, keyboard focus and insertion point. |
+| `run`, `on_run` | Emerald Run button and its white label, the same in both themes. Reserve green for Run and success. Stop is a secondary button. |
+| `LOGO` | Vermilion brand mark only. |
 | `success`, `warning`, `danger` | Outcome. Always with an icon or a word, never colour alone. |
 | `border` | A hairline between regions. |
 | `control_outline` | The edge of a field or secondary button; at least 3:1. |
@@ -61,13 +65,96 @@ Text meets WCAG AA (4.5:1) on every surface in both themes and control edges mee
 
 **Borders.** A line separates regions or marks something editable. Rows, badges and tabs use tone or space instead. No box inside a box.
 
-**States.** Hover changes tone. Focus draws the 2 DIP focus ring. Selection is accent plus tint; a selected step card has a ring outside its border, so the border stays free for the run state and nothing moves. Disabled controls say why in their tooltip and description.
+**States.** Hover changes the tone of clickable controls and darkens field outlines. Keyboard focus draws a 2 DIP ink outline with a 2 DIP surface gap. Leave clearance so the ring stays visible without changing the layout. Disabled controls explain why in their tooltip and accessible description. Static tiles, sheets and captions have no pointer states.
 
 **Marks on values.** A pencil means "type here", a down chevron means "choose from a list". An arrow to the right is kept for controls that open another view.
 
 **Step cards.** Icon tile, name, then what goes in and what comes out: `Typed text → Trimmed order`. A card names the kind of a typed value and never shows the value.
 
 **Words.** Say what happened and what to do next. Do not use internal terms (preflight, declaration, authored, runtime, observed) in the interface. Do not claim more than is known: a lost connection is "the result is not known", not a failure. English and Vietnamese are written together.
+
+## Shell layout
+
+One 52 DIP bar runs across the top. Below it, the panels and the canvas are rounded sheets on the `titlebar` ground, 12 DIP apart (`workbench::metrics::GUTTER`). There is no icon rail, second toolbar or status strip.
+
+- **Left of the bar:** workflow name with its saved state, File, Save and Undo.
+- **Centre:** Flowchart, Steps and Results. One of them is always selected.
+- **Right:** Search, Data, Panels and settings, Check, then the green Run button. It becomes Stop while a run is going on, and Run again after it. The state of the last run is quiet text beside it.
+- **Narrow windows:** `shell_bar::BarWidths` measures the labels and picks a `Detail` level. Labels go first, then Data, Save, Undo and Results, which menus, Search or a key also reach. File, Search, Check and Run stay down to 340 DIP.
+- **Notices** float above the lower edge of the canvas. News goes away after six seconds. An error stays until it is closed or replaced.
+- **Focus mode** hides the panels and shows one named button to leave.
+
+`workbench::Layout` owns every rectangle. A screen fills the sheet it is given and never offsets itself for the bar.
+
+## Building a screen from the parts
+
+`studio/src/ui/parts.rs` and `studio/src/ui/compositions.rs` draw every control. A screen supplies words, stable IDs, focus handles and commands. Start each view with one `Parts` value:
+
+```rust
+let parts = Parts::new(theme, Density::Compact); // Comfortable in dialogs and forms
+```
+
+`state(..)` returns a copy for one control: `parts.state(State::Error("Enter a number"))`. The part then sets colours, border, pointer states, tooltip and accessible description. With `Disabled(reason)` or `Busy(reason)`, leave out `on_click`.
+
+| You need | Use | Example |
+|---|---|---|
+| The one main action of a dialog or panel | `button`, `Button::Primary` | `parts.button("add", Button::Primary, "Add", Some(Icon::Plus)).on_click(..)` |
+| Any other action with an edge | `button`, `Button::Secondary` | `parts.button("cancel", Button::Secondary, "Cancel", None)` |
+| An action inside a row or header | `button`, `Button::Quiet` | `parts.button("change", Button::Quiet, "Change", None)` |
+| A symbol everyone knows | `button`, `Button::Icon`; the label is its accessible name | `parts.button("close", Button::Icon, "Close", Some(Icon::Close))` |
+| Start a run, nowhere else | `button`, `Button::Run` | `parts.button("run", Button::Run, "Run", Some(Icon::Play))` |
+| Two to four views of one thing | `segments` with `segment` or `counted_segment` | `parts.segments("views", "View").child(parts.segment("rows", "Rows", true))` |
+| Yes or no; one of a few | `toggle` with `Check`, `Switch` or `Radio` | `parts.toggle("header", Toggle::Check, "First row has names", true)` |
+| A field with its name and help | `labeled` around any field | `parts.labeled("name", "Name", None, field, Some("Shown on the card".into()))` |
+| Typing | `text_field`, `number_field`, `date_field` around the native editor | `parts.text_field("name-field", "Name", editor)` |
+| Choosing from a list; choosing a file | `choice_field`; `file_field` | `parts.choice_field("type", "Type", "Text", open)` |
+| Several fields | `fields` keeps 14 DIP between them | `parts.fields().child(name).child(kind)` |
+| A named group | `section` | `parts.section("saved", "Saved data").child(count)` |
+| An item with a tile, a name and one line | `list_item`; add `row_action` for a hover button | `parts.list_item("orders", ListItem { tile: Tile::new(Icon::Table, Family::Table), name: "Orders", detail: "4 columns", value: None, selected })` |
+| A line that opens or folds | `disclosure` | `parts.disclosure("more", "More options", open)` |
+| A menu entry | `menu_item` in a `Surface::Menu` | `parts.menu_item("save", Icon::Save, "Save", Some("Ctrl+S"), MenuMark::None)` |
+| Rows and columns | `table` with `table_row`; the screen keeps virtualization | `parts.table("rows", "Rows", header, body)` |
+| A short fact beside a name | `badge` | `parts.badge("kind", "Text")` |
+| Supporting words | `caption` | `parts.caption("Last saved today")` |
+| Nothing here yet | `empty`, with the action that fills it | `parts.empty("none", tile, "No data yet", add)` |
+| How far along | `progress` | `parts.progress("copy", "Copying", 40)` |
+| A floating or framed layer | `surface`, `split_dialog`, `dialog_header`, `dialog_footer`, `toast` | `parts.surface("options", Surface::Dialog, "Options")` |
+| A step in a list | `step` with a `StepStatus` and its word | `parts.step("s1", item, StepStatus::Failed, "Failed")` |
+
+The Data screen (`studio/src/variables.rs`) is the worked example: master list, detail form, empty states and footer.
+
+**Family colours.** `library::icons::family(id)` gives the family of an action and `node_family(node)` that of a step. Table, Text, Number, File and Logic each have one tone; use `theme.tone(family)` and never pick a tint by hand.
+
+**Moving an existing screen.** Keep its IDs, debug selectors, focus handles, key contexts and accessible names; only the drawing changes. Do not wrap a part to restyle it. If no part fits, extend `ui/` in its own commit and add a row above.
+
+**Check it.** Look at light and dark, at 1440x900 and 640x430, with a longer label in place of the English one. Walk through it once with only the keyboard.
+
+## Finding a step (PROPOSED)
+
+**Start with useful work.** Actions and Add action open on steps Studio can add and the
+runtime registry supports. Put everyday file and spreadsheet reads, text cleanup,
+dates, variables and loops ahead of specialist operations. In the picker, promote
+steps that accept the preceding step’s output type. Suggestions never bind a value.
+Keep the catalog identity, version and existing form for every result.
+
+**Browse or type.** Search starts across the catalog, including unavailable items.
+Choosing a family also reveals its whole range. A checked filter is an explicit
+restriction. Clear it to widen the list without losing the query. One family name
+and chevron open one menu. Language belongs in Settings. Keep the action icon,
+name and availability wording consistent in both places. The panel uses compact
+rows for browsing and the picker gives each result a second line.
+
+**Explain limits in words.** “Can add · Cannot run yet” means the step can be
+configured and saved. Properties repeats the limitation after insertion.
+“Cannot add yet” is a reference with no activation. “Runs in this version”
+describes registry support only. The workflow and its inputs still need validation.
+
+**Keep the gap visible.** Open on the roomier side of the insertion point, with
+12 DIP outside the sheet. Limit width to 400 DIP and height to 640 DIP. Shrink
+to the available side at 640 × 430. Keep Search, the insertion location and
+Cancel fixed while results scroll. Focus Search on open. Up and Down visit
+choices, Enter configures and Escape restores the caller. Opening, filtering,
+inspecting and cancelling leave the document and canvas unchanged.
 
 ## Interaction contract (MAIN)
 

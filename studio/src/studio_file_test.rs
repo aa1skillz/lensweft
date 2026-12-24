@@ -649,7 +649,7 @@ fn native_read_only_save_shortcuts_explain_refusal_without_selecting_a_path(
             serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
         tree["nodes"].as_object().unwrap().values().any(|node| {
             let aria = &node["aria"];
-            aria["role"] == "Status"
+            (aria["role"] == "Status" || aria["role"] == "Alert")
                 && aria["label"]
                     .as_str()
                     .is_some_and(|label| label.starts_with(message))

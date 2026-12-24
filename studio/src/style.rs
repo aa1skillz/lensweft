@@ -5,29 +5,48 @@ use gpui::{AssetSource, BoxShadow, SharedString, StyleRefinement, Styled, Svg, p
 // Studio design tokens. Rules of use: docs/architecture/STUDIO_UI.md, Design rules.
 // Logical dimensions. Text scaling and OS display scaling remain independent.
 pub mod metrics {
+    pub const BAR: f32 = 52.;
+    pub const TILE: f32 = 26.;
+    pub const FIELD: f32 = 36.;
     pub const RAIL: f32 = 78.;
     pub const COMPACT_RAIL: f32 = 48.;
     pub const BUTTON: f32 = 32.;
-    pub const CONTROL_RADIUS: f32 = 6.;
+    pub const CONTROL_RADIUS: f32 = 8.;
     pub const GLYPH: f32 = 16.;
     pub const RAIL_GLYPH: f32 = 20.;
-    pub const CARD_RADIUS: f32 = 8.;
-    pub const DIALOG_RADIUS: f32 = 10.;
+    pub const CARD_RADIUS: f32 = 10.;
+    pub const DIALOG_RADIUS: f32 = 12.;
     pub const TOOLBAR: f32 = 44.;
     pub const DOCUMENT_TABS: f32 = 36.;
     pub const FOCUS: f32 = 2.;
+    pub const SPACE_4: f32 = 4.;
+    pub const SPACE_8: f32 = 8.;
+    pub const SPACE_10: f32 = 10.;
+    pub const SPACE_14: f32 = 14.;
+    pub const SPACE_16: f32 = 16.;
+    pub const SPACE_20: f32 = 20.;
+    pub const SPACE_24: f32 = 24.;
+    pub const FIELD_GAP: f32 = 5.;
     pub const SPACE_12: f32 = 12.;
     pub const ROW_COMFORTABLE: f32 = 36.;
     pub const ROW_COMPACT: f32 = 30.;
     pub const CAPTION: f32 = 12.;
     pub const BODY: f32 = 13.;
     /// The one name a panel is about, such as the selected step.
-    pub const TITLE: f32 = 15.;
-    pub const HEADING: f32 = 16.;
+    pub const TITLE: f32 = 16.;
+    pub const HEADING: f32 = 20.;
+    pub const CAPTION_LINE: f32 = 16.;
+    pub const BODY_LINE: f32 = 20.;
+    pub const TITLE_LINE: f32 = 22.;
+    pub const HEADING_LINE: f32 = 28.;
 }
 
 #[derive(Clone, Copy)]
 pub struct Theme {
+    pub ground: u32,
+    pub run: u32,
+    pub run_hover: u32,
+    pub on_run: u32,
     pub workspace: u32,
     pub panel: u32,
     pub titlebar: u32,
@@ -52,84 +71,152 @@ pub struct Theme {
 
 impl Theme {
     pub const DARK: Self = Self {
-        workspace: 0x1c1f25,
-        panel: 0x181b20,
-        titlebar: 0x14171b,
-        canvas: 0x131519,
-        border: 0x2d323b,
-        ink: 0xe6e9ef,
-        muted: 0xa3abb8,
-        accent: 0x78a4ff,
-        selection: 0x253852,
-        danger: 0xf08080,
-        node: 0x23272e,
-        edge: 0x778390,
-        hover: 0x2a2f38,
-        focus: 0xb4ceff,
-        accent_on: 0x101114,
-        success: 0x70bf91,
-        warning: 0xe2b36b,
-        grid: 0x343943,
-        control_outline: 0x778390,
-        meaningful_edge: 0x778390,
+        ground: 0x0f1112,
+        run: 0x087f5b,
+        run_hover: 0x077350,
+        on_run: 0xffffff,
+        workspace: 0x1d2123,
+        panel: 0x252a2c,
+        titlebar: 0x0f1112,
+        canvas: 0x151819,
+        border: 0x353b3c,
+        ink: 0xeef0ec,
+        muted: 0xabb4af,
+        accent: 0xeef0ec,
+        selection: 0x343b3d,
+        danger: 0xff899e,
+        node: 0x1d2123,
+        edge: 0x838d89,
+        hover: 0x2c3234,
+        focus: 0xeef0ec,
+        accent_on: 0x151719,
+        success: 0x76d6a0,
+        warning: 0xf3b967,
+        grid: 0x252a2c,
+        control_outline: 0x828e89,
+        meaningful_edge: 0x828e89,
     };
-
     pub const LIGHT: Self = Self {
+        ground: 0xe9ebe7,
+        run: 0x087f5b,
+        run_hover: 0x077350,
+        on_run: 0xffffff,
         workspace: 0xffffff,
-        panel: 0xf7f8fa,
-        titlebar: 0xf2f4f7,
-        canvas: 0xf4f6f9,
-        border: 0xe2e6ec,
-        ink: 0x1f2530,
-        muted: 0x596373,
-        accent: 0x2563d9,
-        selection: 0xe8f0ff,
-        danger: 0xb92f37,
+        panel: 0xf4f5f2,
+        titlebar: 0xe9ebe7,
+        canvas: 0xf1f2ef,
+        border: 0xdcdfd9,
+        ink: 0x151719,
+        muted: 0x535a57,
+        accent: 0x151719,
+        selection: 0xe4e8e3,
+        danger: 0xaa143d,
         node: 0xffffff,
-        edge: 0x8994a4,
-        hover: 0xecf0f5,
-        focus: 0x1543a3,
-        accent_on: 0xFFFFFF,
-        success: 0x1d793f,
-        warning: 0x8c5c20,
-        grid: 0xd2d8e0,
-        control_outline: 0x7a8594,
-        meaningful_edge: 0x7a8594,
+        edge: 0x737b77,
+        hover: 0xedefeb,
+        focus: 0x151719,
+        accent_on: 0xffffff,
+        success: 0x106437,
+        warning: 0x7a4b0b,
+        grid: 0xdcdfd9,
+        control_outline: 0x737b77,
+        meaningful_edge: 0x737b77,
     };
-}
 
-pub const PRIMARY: u32 = 0x2563d9;
-pub const PRIMARY_TEXT: u32 = 0xffffff;
-pub const PRIMARY_HOVER: u32 = 0x1f54b8;
+    pub fn primary_hover(self) -> u32 {
+        if self.ink == Self::DARK.ink {
+            0xd8ded9
+        } else {
+            PRIMARY_HOVER
+        }
+    }
 
-impl Theme {
-    // GPUI paints the existing border over inset shadows. Match its color
-    // without changing border widths, padding or the control's hit box.
-    pub fn focus_ring(self, style: StyleRefinement) -> StyleRefinement {
-        let color = rgb(self.focus);
-        style.border_color(color).shadow(vec![
-            BoxShadow::new(px(0.), px(0.), color.into())
-                .spread_radius(px(metrics::FOCUS))
-                .inset(),
+    pub fn run_pressed(self) -> u32 {
+        0x066449
+    }
+
+    /// Reserve space outside these parts for a two-pixel gap and outline.
+    pub fn outline(self, style: StyleRefinement) -> StyleRefinement {
+        style.shadow(vec![
+            BoxShadow::new(px(0.), px(0.), rgb(self.focus).into())
+                .spread_radius(px(metrics::FOCUS * 2.)),
+            BoxShadow::new(px(0.), px(0.), rgb(self.workspace).into())
+                .spread_radius(px(metrics::FOCUS)),
         ])
     }
 
-    // On a light surface, the dark focus token and blue primary fill alone
-    // are only 1.64:1 apart. Paint a 1 DIP keyline underneath the existing
-    // 2 DIP ring. Both layers stay inside the control, independent of layout.
-    pub fn primary_focus_ring(self, style: StyleRefinement) -> StyleRefinement {
-        let mut focused = self.focus_ring(style);
-        if self.focus == Self::LIGHT.focus
-            && let Some(shadows) = &mut focused.box_shadow
-        {
-            shadows.insert(
-                0,
-                BoxShadow::new(px(0.), px(0.), rgb(PRIMARY_TEXT).into())
-                    .spread_radius(px(metrics::FOCUS + 1.))
-                    .inset(),
-            );
+    pub fn tone(self, family: Family) -> Tone {
+        let (ink, fill) = match (self.ink == Self::DARK.ink, family) {
+            (false, Family::Table) => (0x07665f, 0xdcf0ec),
+            (false, Family::Text) => (0x3847ab, 0xe6e8fa),
+            (false, Family::Logic) => (0x803689, 0xf5e5f6),
+            (false, Family::File) => (0x804d00, 0xfaeed7),
+            (false, Family::Number) => (0x366018, 0xe7f1dd),
+            (true, Family::Table) => (0x5fd0c4, 0x143532),
+            (true, Family::Text) => (0xa5afff, 0x262b52),
+            (true, Family::Logic) => (0xe29bea, 0x3b2140),
+            (true, Family::File) => (0xeab35c, 0x3a2b10),
+            (true, Family::Number) => (0xa3d07c, 0x24331a),
+            (_, Family::Neutral) => (self.muted, self.panel),
+        };
+        Tone { ink, fill }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Table,
+    Text,
+    Logic,
+    File,
+    Number,
+    Neutral,
+}
+
+#[derive(Clone, Copy)]
+pub struct Tone {
+    pub ink: u32,
+    pub fill: u32,
+}
+
+pub const FAMILY: &str = if cfg!(windows) {
+    "Segoe UI Variable Text"
+} else {
+    "DejaVu Sans"
+};
+pub const DISPLAY: &str = if cfg!(windows) {
+    "Segoe UI Variable Display"
+} else {
+    FAMILY
+};
+
+pub fn interface_font() -> gpui::Font {
+    // Keep the native platform's per-script fallback after Segoe UI.
+    #[cfg(windows)]
+    {
+        static FALLBACK: std::sync::LazyLock<gpui::FontFallbacks> =
+            std::sync::LazyLock::new(|| gpui::FontFallbacks::from_fonts(vec!["Segoe UI".into()]));
+        gpui::Font {
+            fallbacks: Some(FALLBACK.clone()),
+            ..gpui::font(FAMILY)
         }
-        focused
+    }
+    #[cfg(not(windows))]
+    gpui::font(FAMILY)
+}
+
+pub const LOGO: u32 = 0xea361b;
+pub const PRIMARY: u32 = 0x151719;
+pub const PRIMARY_TEXT: u32 = 0xffffff;
+pub const PRIMARY_HOVER: u32 = 0x323638;
+
+impl Theme {
+    pub fn focus_ring(self, style: StyleRefinement) -> StyleRefinement {
+        self.outline(style)
+    }
+
+    pub fn primary_focus_ring(self, style: StyleRefinement) -> StyleRefinement {
+        self.outline(style)
     }
 }
 
@@ -213,6 +300,18 @@ pub enum Icon {
     CannotRun,
     Plus,
     Close,
+    Filter,
+    Sort,
+    Group,
+    Combine,
+    Deduplicate,
+    Calculator,
+    Equal,
+    List,
+    Toggle,
+    More,
+    Mark,
+    Search,
 }
 
 impl Icon {
@@ -298,6 +397,19 @@ impl Icon {
             Self::CannotRun => "play-off.svg",
             Self::Plus => "plus.svg",
             Self::Close => "close.svg",
+            Self::Filter => "filter.svg",
+            Self::Sort => "sort.svg",
+            Self::Group => "group.svg",
+            Self::Combine => "combine.svg",
+            Self::Deduplicate => "deduplicate.svg",
+            Self::Calculator => "calculator.svg",
+            Self::Equal => "equal.svg",
+            Self::List => "list.svg",
+            Self::Toggle => "toggle.svg",
+            Self::More => "ellipsis.svg",
+            Self::Mark => "mark.svg",
+            // Lucide, from the pinned gpui-kit-assets.
+            Self::Search => "search.svg",
         }
     }
 
@@ -421,6 +533,18 @@ assets!(
     "play-off.svg",
     "plus.svg",
     "close.svg",
+    "filter.svg",
+    "sort.svg",
+    "group.svg",
+    "combine.svg",
+    "deduplicate.svg",
+    "calculator.svg",
+    "equal.svg",
+    "list.svg",
+    "toggle.svg",
+    "ellipsis.svg",
+    "mark.svg",
+    "search.svg",
 );
 
 #[cfg(test)]
@@ -489,6 +613,24 @@ mod tests {
                 ("hover", t.hover),
                 ("selection", t.selection),
             ];
+            for family in [
+                Family::Table,
+                Family::Text,
+                Family::Logic,
+                Family::File,
+                Family::Number,
+                Family::Neutral,
+            ] {
+                let tone = t.tone(family);
+                assert!(contrast(tone.ink, tone.fill) >= 4.5, "{family:?} tile");
+                assert!(contrast(tone.ink, t.canvas) >= 3., "{family:?} connector");
+            }
+            for fill in [t.run, t.run_hover, t.run_pressed()] {
+                assert!(contrast(t.on_run, fill) >= 4.5);
+            }
+            // At rest Run stands out from the bar and the Canvas. Under the
+            // pointer it goes darker and its white label carries it.
+            assert!(contrast(t.canvas, t.run) >= 3. && contrast(t.titlebar, t.run) >= 3.);
             for (on, surface) in surfaces {
                 for (role, text) in [
                     ("ink", t.ink),
@@ -566,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_focus_separates_light_fill_without_moving_controls_or_changing_dark() {
+    fn primary_focus_separates_fill_without_moving_controls_in_both_themes() {
         let base = StyleRefinement::default()
             .border_1()
             .px_3()
@@ -580,11 +722,11 @@ mod tests {
         assert_eq!(focused.background, base.background);
         assert_eq!(focused.border_color, normal.border_color);
         let layers = focused.box_shadow.unwrap();
-        assert_eq!(&layers[1..], normal.box_shadow.unwrap());
-        assert!(layers[0].inset);
-        assert_eq!(layers[0].color, rgb(PRIMARY_TEXT).into());
-        assert_eq!(layers[0].spread_radius, px(3.));
-        assert_eq!(layers[0].blur_radius, px(0.));
+        assert_eq!(layers, normal.box_shadow.unwrap());
+        assert!(!layers[1].inset);
+        assert_eq!(layers[1].color, rgb(PRIMARY_TEXT).into());
+        assert_eq!(layers[1].spread_radius, px(2.));
+        assert_eq!(layers[1].blur_radius, px(0.));
         let dark = Theme::DARK.primary_focus_ring(base.clone());
         let normal = Theme::DARK.focus_ring(base);
         assert_eq!(dark.border_color, normal.border_color);
@@ -608,13 +750,13 @@ mod tests {
         for (theme, focus, roles) in [
             (
                 Theme::DARK,
-                0xb4ceff,
-                [0x101114, 0x70bf91, 0xe2b36b, 0x343943, 0x778390, 0x778390],
+                0xeef0ec,
+                [0x151719, 0x76d6a0, 0xf3b967, 0x252a2c, 0x828e89, 0x828e89],
             ),
             (
                 Theme::LIGHT,
-                0x1543a3,
-                [0xffffff, 0x1d793f, 0x8c5c20, 0xd2d8e0, 0x7a8594, 0x7a8594],
+                0x151719,
+                [0xffffff, 0x106437, 0x7a4b0b, 0xdcdfd9, 0x737b77, 0x737b77],
             ),
         ] {
             assert_eq!(
@@ -628,7 +770,7 @@ mod tests {
                 ],
                 roles
             );
-            assert_ne!(theme.focus, theme.accent);
+            assert_eq!(theme.focus, theme.ink);
             let base = StyleRefinement::default()
                 .border_1()
                 .px_2()
@@ -637,15 +779,85 @@ mod tests {
             assert_eq!(focused.border_widths, base.border_widths);
             assert_eq!(focused.padding, base.padding);
             assert_eq!(focused.size, base.size);
-            assert_eq!(focused.border_color, Some(rgb(focus).into()));
+            assert_eq!(focused.border_color, base.border_color);
             let ring = focused.box_shadow.unwrap();
-            assert_eq!(ring.len(), 1);
-            assert!(ring[0].inset);
+            assert_eq!(ring.len(), 2);
+            assert!(!ring[0].inset && !ring[1].inset);
+            assert_eq!(ring[1].color, rgb(theme.workspace).into());
+            assert_eq!(ring[1].spread_radius, px(2.));
             assert_eq!(ring[0].color, rgb(focus).into());
-            assert_eq!(ring[0].spread_radius, px(2.));
+            assert_eq!(ring[0].spread_radius, px(4.));
             assert_eq!(ring[0].blur_radius, px(0.));
         }
         assert_eq!(PRIMARY_TEXT, 0xffffff);
         assert_ne!(PRIMARY_TEXT, Theme::DARK.accent_on);
+    }
+}
+
+#[cfg(test)]
+mod adoption {
+    use std::path::Path;
+
+    // Track the remaining pre-design-system values, including nested modules.
+    // The limits only decrease as screens adopt components.
+    #[test]
+    fn screen_style_budget() {
+        fn walk(dir: &Path, radius: &mut usize, text: &mut usize) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if !path.ends_with("ui") {
+                        walk(&path, radius, text);
+                    }
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("style.rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                // Test data is not a screen; a seed may look like a colour.
+                let screen = !path.to_string_lossy().ends_with("_test.rs");
+                for (index, line) in source.lines().enumerate() {
+                    let code = line.split("//").next().unwrap().replace(' ', "");
+                    for suffix in code.split("0x").skip(1) {
+                        let hex = suffix
+                            .chars()
+                            .take_while(|c| c.is_ascii_hexdigit() || *c == '_')
+                            .filter(|c| *c != '_')
+                            .count();
+                        // Filesystem identifiers are not colours.
+                        if screen
+                            && matches!(hex, 6 | 8)
+                            && !(path.ends_with("csv_receipt.rs") && code.contains("fstatfs("))
+                        {
+                            panic!(
+                                "{}:{}: move the colour to style.rs",
+                                path.display(),
+                                index + 1
+                            );
+                        }
+                    }
+                    for (needle, count) in [
+                        (".rounded(px(", &mut *radius),
+                        (".text_size(px(", &mut *text),
+                    ] {
+                        *count += code
+                            .split(needle)
+                            .skip(1)
+                            .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+                            .count();
+                    }
+                    *radius += code.matches(".rounded_md()").count();
+                }
+            }
+        }
+        let (mut radius, mut text) = (0, 0);
+        walk(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut radius,
+            &mut text,
+        );
+        assert!(radius <= 4, "{radius} raw radii");
+        assert!(text <= 3, "{text} raw text sizes");
     }
 }

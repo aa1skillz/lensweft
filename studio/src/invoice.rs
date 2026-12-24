@@ -616,7 +616,8 @@ impl Render for InvoiceDemo {
             .text_size(px(metrics::BODY))
             .child(
                 div()
-                    .text_size(px(metrics::HEADING))
+                    .text_size(px(metrics::TITLE))
+                    .line_height(px(metrics::TITLE_LINE))
                     .child(l.label(Msg::InvoiceTitle)),
             )
             .child(

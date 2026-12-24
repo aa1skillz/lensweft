@@ -410,6 +410,8 @@ struct Active {
     requested_stop: bool,
     disconnected: bool,
     report: Option<Arc<RunReport>>,
+    /// When the report came and Run took the place of Stop on the bar.
+    ended: Option<Instant>,
 }
 
 impl Active {
@@ -462,6 +464,8 @@ struct LiveReveal {
     focus: FocusHandle,
 }
 
+/// Longer than a double click and the reaction to a button that changed.
+const RUN_AFTER_STOP: Duration = Duration::from_millis(700);
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
 
 impl Studio {
@@ -527,8 +531,8 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .border_1()
-                    .border_color(rgb(theme.border))
+                    .rounded(px(metrics::CONTROL_RADIUS))
+                    .bg(rgb(theme.selection))
                     .text_color(rgb(theme.muted))
                     .child(label)
                     .into_any_element(),
@@ -577,6 +581,46 @@ impl Studio {
             }))
             .into_any_element(),
         )
+    }
+
+    /// Run keeps its place on the bar through a visit. It starts what Run setup
+    /// shows, or runs the draft again once there is a report. Without one it is
+    /// not known what the run did, so the person closes that visit first.
+    pub(super) fn bar_run_ready(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            panel.current(self)
+                && match &panel.active {
+                    Some(active) => active.report.is_some(),
+                    None => panel.authored_check.is_none() && !panel.unsupported_inputs,
+                }
+        })
+    }
+
+    pub(super) fn run_from_bar(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if !w.is_window_active()
+            || !self.runtime_run_trigger.is_rendered(w)
+            || !self.bar_run_ready()
+            || self.stop_was_just_here(c)
+        {
+            return;
+        }
+        if self.in_memory.as_ref().is_some_and(|p| p.active.is_none()) {
+            self.start_in_memory(w, c);
+        } else {
+            self.close_in_memory(w, c);
+            self.run_in_memory(None, w, c);
+        }
+    }
+
+    /// Run and Stop share one place. A press meant for Stop, or the second half
+    /// of a double click on it, can come just after the run ended by itself.
+    fn stop_was_just_here(&self, c: &Context<Self>) -> bool {
+        self.in_memory
+            .as_ref()
+            .and_then(|panel| panel.active.as_ref()?.ended)
+            .is_some_and(|ended| {
+                c.background_executor().now().duration_since(ended) < RUN_AFTER_STOP
+            })
     }
 
     fn toolbar_can_expand_dock(&self) -> bool {
@@ -631,12 +675,13 @@ impl Studio {
                 .items_center()
                 .justify_center()
                 .min_w_0()
-                .gap_1()
+                .gap(px(6.))
                 .child(div().flex_none().child(phase.mark()))
                 .when(wide, |row| {
                     row.child(
                         div()
                             .debug_selector(|| "designer-runtime-caption".into())
+                            .text_color(rgb(theme.muted))
                             .min_w_0()
                             .truncate()
                             .child(title),
@@ -661,10 +706,7 @@ impl Studio {
                     .w(px(width))
                     .flex_none()
                     .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(theme.control_outline))
-                    .bg(rgb(theme.workspace))
+                    .when(wide, |d| d.justify_end().px_2())
                     .text_color(rgb(phase.tone(theme)))
                     .child(contents())
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -700,10 +742,7 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(rgb(theme.control_outline))
-                    .bg(rgb(theme.workspace))
+                    .when(wide, |d| d.justify_end().px_2())
                     .tooltip(super::commands::tip(theme, title))
                     .child(contents())
                     .into_any_element(),
@@ -1139,6 +1178,23 @@ impl Studio {
         }
     }
 
+    /// Whether a view tab may close this visit: never while work is running.
+    pub(super) fn can_leave_results(&self) -> bool {
+        self.in_memory.as_ref().is_some_and(|panel| {
+            panel.current(self)
+                && panel
+                    .active
+                    .as_ref()
+                    .is_none_or(|active| active.report.is_some() || active.disconnected)
+        })
+    }
+
+    pub(super) fn leave_results(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        if w.is_window_active() && self.can_leave_results() {
+            self.close_in_memory(w, c);
+        }
+    }
+
     fn invoke_in_memory_back(
         &mut self,
         painted: &FocusHandle,
@@ -1374,6 +1430,7 @@ impl Studio {
             requested_stop: false,
             disconnected: false,
             report: None,
+            ended: None,
         });
         let stop = panel.stop.clone();
         #[cfg(test)]
@@ -1544,6 +1601,7 @@ impl Studio {
                 .map(|draft| run_summary::Summary::capture(draft, &finished, self.locale, c));
             panel.controls.offer_values(&finished, c);
             active.report = Some(Arc::new(finished));
+            active.ended = Some(c.background_executor().now());
             w.focus(
                 if compact {
                     &panel.controls.back
@@ -2049,6 +2107,9 @@ impl Studio {
         if self.toolbar_can_expand_dock() {
             order.push(panel.dock_chip.clone());
         }
+        if self.bar_run_ready() {
+            order.push(self.runtime_run_trigger.clone());
+        }
         if !compact && self.live_reveal_receipt(panel).is_some() {
             order.push(panel.reveal_observation.clone());
         }
@@ -2078,8 +2139,7 @@ impl Studio {
         // padding back for the Canvas, which has the least room there.
         let status = match shell.layout.chrome.status {
             full if !shared || full == 0 => 0,
-            full if height >= 600. => full,
-            full => full - 6,
+            full => full,
         };
         if shared {
             if !centred {
@@ -2112,12 +2172,12 @@ impl Studio {
             shell.layout.canvas.h = upper_height.floor() as i32;
             shell.layout.canvas.w = width;
         }
-        let rail = if shared && !shell.layout.focus {
-            shell.layout.rail
-        } else {
-            0
-        };
-        let (dock_left, dock_width) = (shell.layout.canvas.x - rail, shell.layout.canvas.w);
+        let (dock_left, dock_width) = (shell.layout.canvas.x, shell.layout.canvas.w);
+        // Ground between the Canvas and a dock that shares its column.
+        let gap = if centred { status as f32 } else { 0. };
+        if centred {
+            shell.layout.canvas.h = (shell.layout.canvas.h - status).max(0);
+        }
         // R4 Run phases share the real
         // Designer; the incumbent run visit stays locked until Back.
         // Neither a focus traversal nor a pointer on the upper preview
@@ -2128,8 +2188,13 @@ impl Studio {
             .for_each(|control| control.drawn = false);
         let draft = self.document.editable().expect("current run draft");
         let designer = if shared {
-            self.editor_body_above(&shell, theme, if centred { dock_height } else { 0. }, c)
-                .into_any_element()
+            self.editor_body_above(
+                &shell,
+                theme,
+                if centred { dock_height + gap } else { 0. },
+                c,
+            )
+            .into_any_element()
         } else {
             self.designer(draft, &shell, theme, c).into_any_element()
         };
@@ -2159,9 +2224,6 @@ impl Studio {
                 )
         };
 
-        let mut status_bar = shared.then(|| self.status_bar(&shell, theme)).flatten();
-        let centre_status = status_bar.take_if(|_| centred);
-
         let dock = div()
             .id("runtime-v1-run-dock")
             .debug_selector(|| "runtime-v1-run-dock".into())
@@ -2175,8 +2237,12 @@ impl Studio {
             .h(px(dock_height))
             .min_w_0()
             .bg(rgb(theme.workspace))
-            .border_t_1()
-            .border_color(rgb(theme.border))
+            .when(centred && !shell.layout.focus, |dock| {
+                dock.rounded(px(metrics::DIALOG_RADIUS)).shadow_sm()
+            })
+            .when(!centred || shell.layout.focus, |dock| {
+                dock.border_t_1().border_color(rgb(theme.border))
+            })
             .when(tools_shown, |dock| {
                 dock.children(self.run_tool_strip(panel, theme, c))
             })
@@ -2327,7 +2393,7 @@ impl Studio {
             (
                 Some(
                     dock.absolute()
-                        .bottom_0()
+                        .bottom(px(status as f32))
                         .left(px(dock_left as f32))
                         .w(px(dock_width as f32)),
                 ),
@@ -2343,7 +2409,7 @@ impl Studio {
             .flex()
             .flex_col()
             .min_h_0()
-            .bg(rgb(theme.workspace))
+            .bg(rgb(theme.ground))
             // The Run host is an alternate top-level render path, not a
             // child of Studio's normal themed root. Inherit the same actual
             // design tokens here in every phase; otherwise GPUI defaults
@@ -2457,15 +2523,6 @@ impl Studio {
                     .min_h_0()
                     .overflow_hidden()
                     .children(Self::run_dock_theme_probe(c, true))
-                    .when(shared && !shell.layout.focus, |upper| {
-                        upper.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .child(self.rail(theme, shell.layout.rail, c))
-                                .child(scrim("runtime-v1-readonly-rail-scrim")),
-                        )
-                    })
                     .child(
                         div()
                             .relative()
@@ -2475,19 +2532,13 @@ impl Studio {
                             .min_h_0()
                             .min_w_0()
                             .when(height >= 430., |upper| {
-                                upper
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_none()
-                                            .child(self.file_bar(theme, &shell, c))
-                                            .child(scrim("runtime-v1-readonly-filebar-scrim")),
-                                    )
-                                    .child(self.toolbar(&shell, theme, c))
+                                upper.child(self.shell_bar(&shell, theme, c))
                             })
                             .child(
                                 div()
                                     .relative()
+                                    .flex()
+                                    .flex_col()
                                     .flex_1()
                                     .min_h_0()
                                     .min_w_0()
@@ -2507,12 +2558,10 @@ impl Studio {
                                     .child(scrim("runtime-v1-readonly-designer-scrim"))
                                     // Above the scrim: the only live surface.
                                     .children(centre_dock),
-                            )
-                            .children(centre_status),
+                            ),
                     ),
             )
             .when_some(full_dock, |root, dock| root.child(dock))
-            .children(status_bar)
             .into_any_element()
     }
 
@@ -2800,6 +2849,7 @@ impl Studio {
             .flex()
             .flex_col()
             .bg(rgb(theme.workspace))
+            .rounded_b(px(metrics::DIALOG_RADIUS))
             .on_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
                 if e.keystroke.modifiers == Modifiers::shift() && e.keystroke.key == "f5" {
                     // Only the exact, still-rendered Stop control can request
@@ -3037,10 +3087,10 @@ impl Studio {
                                 })
                                 .when(!stopping, |control| {
                                     control
-                                        .bg(rgb(PRIMARY))
-                                        .text_color(rgb(PRIMARY_TEXT))
-                                        .hover(|style| style.bg(rgb(PRIMARY_HOVER)))
-                                        .child(Icon::Start.glyph(PRIMARY_TEXT))
+                                        .bg(rgb(theme.run))
+                                        .text_color(rgb(theme.on_run))
+                                        .hover(move |style| style.bg(rgb(theme.run_hover)))
+                                        .child(Icon::Start.glyph(theme.on_run))
                                 })
                                 .child(action_label)
                                 .on_click(c.listener(move |s, _, w, c| {
@@ -3903,7 +3953,7 @@ mod tests {
                 });
                 assert!(test.debug_bounds("runtime-v1-run-dock").is_some());
                 assert!(test.debug_bounds("designer-runtime-status").is_some());
-                assert!(test.debug_bounds("runtime-v1-run").is_none());
+                assert!(test.debug_bounds("runtime-v1-run").is_some());
                 hold.set(true);
                 let limit = studio.read_with(test, |s, _| {
                     s.in_memory
@@ -4003,7 +4053,7 @@ mod tests {
                     (p.active.as_ref().unwrap().identity, p.stop.clone())
                 });
                 if toolbar_stop {
-                    let toolbar = test.debug_bounds("designer-toolbar").unwrap();
+                    let toolbar = test.debug_bounds("studio-document-titlebar").unwrap();
                     let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
                     assert!(
                         toolbar.contains(&stop.center())
@@ -4065,7 +4115,7 @@ mod tests {
                     Some(ExecutionStatus::Withheld)
                 );
                 assert!(test.debug_bounds("designer-runtime-status").is_some());
-                assert!(test.debug_bounds("runtime-v1-run").is_none());
+                assert!(test.debug_bounds("runtime-v1-run").is_some());
                 if marks {
                     assert!(
                         test.debug_bounds("r4-run-node-mark-replace_order")
@@ -4159,9 +4209,9 @@ mod tests {
                 let actual_body = test
                     .debug_bounds("runtime-terminal-shared-workbench")
                     .expect("normal editor_body actually hosted above terminal dock");
-                let rail = test
-                    .debug_bounds("r4-rail-item-workflows")
-                    .expect("incumbent workbench navigation");
+                let bar = test
+                    .debug_bounds("studio-document-titlebar")
+                    .expect("the one bar above the workbench");
                 let properties = test
                     .debug_bounds("toggle-properties")
                     .expect("incumbent Properties panel or edge");
@@ -4171,8 +4221,8 @@ mod tests {
                 let dock = test.debug_bounds("runtime-v1-run-dock").unwrap();
                 assert!(
                     upper.contains(&actual_body.center())
-                        && upper.contains(&rail.center())
-                        && rail.right() <= actual_body.left()
+                        && upper.contains(&bar.center())
+                        && bar.bottom() <= actual_body.top()
                 );
                 assert!(
                     actual_body.contains(&properties.center())
@@ -4221,7 +4271,7 @@ mod tests {
                     .expect("actual Return to editing");
                 // One way back: the toolbar offers no second button for it.
                 assert!(test.debug_bounds("runtime-v1-toolbar-return").is_none());
-                assert!(test.debug_bounds("runtime-v1-run").is_none());
+                assert!(test.debug_bounds("runtime-v1-run").is_some());
                 assert!(test.debug_bounds("runtime-v1-toolbar-stop").is_none());
                 let retired_back = studio.read_with(test, |s, _| {
                     s.in_memory.as_ref().unwrap().controls.back.clone()
@@ -4440,7 +4490,7 @@ mod tests {
                     .debug_bounds("designer-runtime-open")
                     .expect("actual collapsed Run status chip");
                 assert!(
-                    test.debug_bounds("designer-toolbar")
+                    test.debug_bounds("studio-document-titlebar")
                         .unwrap()
                         .contains(&hit.center())
                 );
@@ -4789,6 +4839,54 @@ mod tests {
                 assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
                 assert!(s.in_memory.as_ref().unwrap().active.is_some());
             });
+            // Run on the bar is still Run, and does the same. The bar needs
+            // more height than the last size above.
+            test.simulate_resize(size(px(640.), px(430.)));
+            draw(test);
+            let run = test.debug_bounds("runtime-v1-run").unwrap().center();
+            // Until now Stop was in this place: a late press starts nothing.
+            test.simulate_click(run, Modifiers::default());
+            test.simulate_click(run, Modifiers::default());
+            draw(test);
+            studio.read_with(test, |s, _| {
+                assert_eq!(s.in_memory_generation, fresh.run.get() + 1);
+            });
+            test.executor().advance_clock(RUN_AFTER_STOP);
+            test.simulate_click(run, Modifiers::default());
+            for _ in 0..12 {
+                test.executor().advance_clock(Duration::from_millis(20));
+                draw(test);
+                if test.debug_bounds("run-results-reading").is_some() {
+                    break;
+                }
+            }
+            studio.read_with(test, |s, _| {
+                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                assert_eq!(active.identity.run.get(), fresh.run.get() + 2);
+                assert!(active.report.is_some());
+            });
+            // A visit that lost its worker has no report: nobody knows what it
+            // did, so one press on the bar does not run the draft again.
+            test.executor().advance_clock(RUN_AFTER_STOP);
+            studio.update_in(test, |s, _, c| {
+                let panel = s.in_memory.as_mut().unwrap();
+                let active = panel.active.as_mut().unwrap();
+                (active.report, active.ended, active.summary) = (None, None, None);
+                active.disconnected = true;
+                c.notify();
+            });
+            draw(test);
+            let run = test.debug_bounds("runtime-v1-run").unwrap().center();
+            test.simulate_click(run, Modifiers::default());
+            draw(test);
+            studio.read_with(test, |s, _| {
+                assert!(!s.bar_run_ready());
+                assert_eq!(s.in_memory_generation, fresh.run.get() + 2);
+                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+                assert!(active.disconnected);
+            });
+            test.simulate_resize(size(px(352.), px(320.)));
+            draw(test);
             test.simulate_keystrokes("escape");
             draw(test);
             assert_eq!(studio.read_with(test, snapshot), before);
@@ -5650,7 +5748,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_none());
+            // The same button is Stop while this large value is still running.
+            studio.read_with(test, |s, _| {
+                let panel = s.in_memory.as_ref().unwrap();
+                assert!(panel.active.is_some(), "{:?}", panel.execution_status(s));
+            });
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
                 before.2 + 1,
@@ -5794,7 +5896,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_none());
+            // The same button is Stop while this large value is still running.
+            studio.read_with(test, |s, _| {
+                let panel = s.in_memory.as_ref().unwrap();
+                assert!(panel.active.is_some(), "{:?}", panel.execution_status(s));
+            });
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
                 before.2 + 1,

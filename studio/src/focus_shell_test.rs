@@ -55,10 +55,10 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
             assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
             assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
             assert!(status_visible(w, locale));
-            assert!(s.focus_trigger.is_rendered(w));
-            w.focus(&s.focus_trigger.clone(), c);
+            assert!(!s.focus_trigger.is_rendered(w));
+            w.focus(&s.view_trigger.clone(), c);
         });
-        test.simulate_keystrokes("enter");
+        test.simulate_keystrokes("ctrl-alt-f");
         draw(test);
         test.simulate_resize(size(px(352.), px(320.)));
         draw(test);
@@ -66,15 +66,16 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
             let s = studio.read(c);
             assert!(s.workbench.focus && s.workbench.drawer.is_none());
             assert!(s.focus_trigger.is_rendered(w));
-            assert!(!status_visible(w, locale));
+            // The name and its saved state stay on the one bar.
+            assert!(status_visible(w, locale));
         });
 
         let check = test
             .debug_bounds("draft.test")
             .expect("actual Check Draft control");
         let bar = test
-            .debug_bounds("designer-toolbar")
-            .expect("actual Focus toolbar");
+            .debug_bounds("studio-document-titlebar")
+            .expect("actual Focus bar");
         eprintln!("A97 Focus {locale:?}: toolbar={bar:?} check={check:?}");
         assert!(
             check.right() <= bar.right() - px(12.),
@@ -84,7 +85,7 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
             .debug_bounds("view.focus")
             .expect("actual Exit Focus control");
         let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
-        assert!(titlebar.contains(&exit.center()) && !bar.contains(&exit.center()));
+        assert!(titlebar.contains(&exit.center()) && exit.right() < check.left());
         assert!(exit.right() <= titlebar.right() && exit.size.width == px(34.));
         test.update(|w, c| {
             let s = studio.read(c);
@@ -128,7 +129,7 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
         draw(test);
         test.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.focus_trigger.is_rendered(w) && s.focus_trigger.is_focused(w));
+            assert!(!s.focus_trigger.is_rendered(w) && s.view_trigger.is_focused(w));
             assert!(
                 status_visible(w, locale),
                 "the original Status belongs to the restored Workspace"
@@ -143,7 +144,7 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
             let layout = s.measure_shell(w, c.text_scale_factor(), "").layout;
             assert_eq!(layout.panel(Side::Left).mode, Mode::Docked);
             assert_eq!(layout.panel(Side::Right).mode, Mode::Docked);
-            assert!(s.focus_trigger.is_focused(w) && status_visible(w, locale));
+            assert!(s.view_trigger.is_focused(w) && status_visible(w, locale));
             assert!(Rc::ptr_eq(&s.document_session, &identity));
             assert_eq!(d.workflow_bytes(), wire);
             assert_eq!(d.selected, selection);
@@ -156,14 +157,14 @@ fn compact_focus_keeps_exit_and_check_targets_inside_and_restores_docked_workspa
         draw(test);
         test.update(|w, c| {
             let s = studio.read(c);
-            assert!(!s.workbench.focus && s.focus_trigger.is_focused(w));
+            assert!(!s.workbench.focus && s.view_trigger.is_focused(w));
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), wire);
         });
     }
 }
 
 #[gpui::test]
-fn r4_title_focus_caption_wide_and_single_accessible_compact_control(app: &mut TestAppContext) {
+fn focus_shows_one_named_way_out_and_nothing_before_it(app: &mut TestAppContext) {
     app.update(|c| {
         crate::ui::init_studio_kit(c);
         bind_keys(c);
@@ -189,58 +190,43 @@ fn r4_title_focus_caption_wide_and_single_accessible_compact_control(app: &mut T
                 s.workbench.prefs,
             )
         });
-        let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
-        let tab = test.debug_bounds("active-document").unwrap();
-        let focus = test.debug_bounds("view.focus").unwrap();
-        let label = test
-            .debug_bounds("studio-title-focus-label")
-            .expect("actual visible wide Focus label");
-        assert!(focus.size.height >= px(28.) && focus.size.width > px(34.));
-        assert!(focus.contains(&label.center()) && titlebar.contains(&focus.center()));
-        assert!(label.right() <= focus.right() && tab.right() <= focus.left());
-        test.update(|w, c| {
+        assert!(test.debug_bounds("view.focus").is_none());
+        for (width, height, named) in [(1440., 900., true), (352., 320., false)] {
+            test.simulate_resize(size(px(width), px(height)));
+            test.simulate_keystrokes("ctrl-alt-f");
+            draw(test);
+            let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
+            let tab = test.debug_bounds("active-document").unwrap();
+            let exit = test.debug_bounds("view.focus").unwrap();
+            assert!(exit.size.height >= px(28.) && titlebar.contains(&exit.center()));
+            assert!(tab.right() <= exit.left() && tab.size.width >= px(44.));
+            assert_eq!(
+                test.debug_bounds("studio-title-focus-label").is_some(),
+                named
+            );
+            test.update(|w, c| {
+                let s = studio.read(c);
+                assert!(s.workbench.focus && s.focus_trigger.is_rendered(w));
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let name = s
+                    .locale
+                    .label(Msg::Source("Exit Focus Mode", "Thoát chế độ tập trung"));
+                let actual = tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|n| n["aria"]["role"] == "Button" && n["aria"]["label"] == name)
+                    .count();
+                assert_eq!(actual, 1);
+            });
+            test.simulate_click(exit.center(), Default::default());
+            draw(test);
+            assert!(!studio.read_with(test, |s, _| s.workbench.focus));
+            assert!(test.debug_bounds("view.focus").is_none());
+        }
+        test.update(|_, c| {
             let s = studio.read(c);
-            let shell = s.measure_shell(w, c.text_scale_factor(), "");
-            assert!(shell.title_focus_label);
-            assert_eq!(focus.size.width, px(shell.title_focus_width));
-            let tree = w.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains(s.locale.label(Msg::Focus)));
-        });
-        test.simulate_click(focus.center(), Default::default());
-        draw(test);
-        let active = test.debug_bounds("view.focus").unwrap();
-        let active_label = test.debug_bounds("studio-title-focus-label").unwrap();
-        assert_eq!(focus.size.width, active.size.width);
-        assert!(active.contains(&active_label.center()));
-        assert!(studio.read_with(test, |s, _| s.workbench.focus));
-        // Exit via the incumbent shortcut, preserving same single title control.
-        test.simulate_keystrokes("ctrl-alt-f");
-        draw(test);
-        assert!(!studio.read_with(test, |s, _| s.workbench.focus));
-        test.simulate_resize(size(px(352.), px(320.)));
-        draw(test);
-        let compact_focus = test.debug_bounds("view.focus").unwrap();
-        let compact_title = test.debug_bounds("studio-document-titlebar").unwrap();
-        let compact_tab = test.debug_bounds("active-document").unwrap();
-        assert_eq!(compact_focus.size.width, px(34.));
-        assert!(
-            compact_focus.size.height >= px(28.) && compact_title.contains(&compact_focus.center())
-        );
-        assert!(compact_tab.right() <= compact_focus.left() && compact_tab.size.width >= px(44.));
-        assert!(test.debug_bounds("studio-title-focus-label").is_none());
-        test.update(|w, c| {
-            let s = studio.read(c);
-            let tree: serde_json::Value =
-                serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-            let name = s.locale.label(Msg::Focus);
-            let actual = tree["nodes"]
-                .as_object()
-                .unwrap()
-                .values()
-                .filter(|node| node["aria"]["role"] == "Button" && node["aria"]["label"] == name)
-                .count();
-            assert_eq!(actual, 1);
-            assert!(s.focus_trigger.is_rendered(w));
             let d = s.document.editable().unwrap();
             assert_eq!(
                 (

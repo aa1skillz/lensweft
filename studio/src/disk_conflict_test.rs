@@ -18,7 +18,7 @@ fn click(cx: &mut VisualTestContext, selector: &'static str) {
 }
 
 fn regions(cx: &mut VisualTestContext) -> [(&'static str, gpui::Bounds<Pixels>); 2] {
-    ["designer-step-count", "designer-camera-strip"].map(|part| {
+    ["designer-canvas-header", "designer-camera-strip"].map(|part| {
         let bounds = cx.debug_bounds(part);
         (part, bounds.unwrap_or_else(|| panic!("missing {part}")))
     })
@@ -110,14 +110,11 @@ fn a_changed_file_is_kept_and_offers_a_copy_or_a_confirmed_reload(app: &mut Test
         for ((part, before), (_, now)) in whole.iter().zip(&after) {
             assert_eq!(before.size.width, now.size.width, "{part}");
         }
-        assert_eq!(after[0].1.size, whole[0].1.size, "the Designer header");
+        assert_eq!(after[0].1.size, whole[0].1.size, "the Canvas tools");
         assert!(after[0].1.top() >= bar.bottom());
-        let header = cx.debug_bounds("designer-canvas-header").unwrap();
+        // The Canvas tools float over its corner now. The whole sheet moves.
         let canvas = cx.debug_bounds("designer-scroll").unwrap();
-        assert!(
-            canvas.top() >= header.bottom(),
-            "{canvas:?} over {header:?}"
-        );
+        assert!(canvas.top() >= bar.bottom(), "{canvas:?} under {bar:?}");
         assert_eq!(after[1].1, whole[1].1, "the camera strip stays put");
 
         // Cancel keeps the draft and the choices.
@@ -292,10 +289,7 @@ fn the_solved_canvas_is_where_it_is_painted_under_the_bar(app: &mut TestAppConte
         cx.update(|w, app| {
             let s = studio.read(app);
             let shell = s.measure_shell(w, app.text_scale_factor(), &s.document_status());
-            assert_eq!(
-                s.scroll.bounds().top(),
-                px(shell.layout.canvas.y as f32 + shell.designer_header())
-            );
+            assert_eq!(s.scroll.bounds().top(), px(shell.layout.canvas.y as f32));
         });
     };
     painted_as_solved(cx);

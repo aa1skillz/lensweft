@@ -5,6 +5,8 @@ pub(super) const EDGE: f32 = 8.;
 pub(super) const VERTICAL_SPACE: f32 = 5.;
 const LABEL_WIDTH: f32 = 640.;
 const FRAME_CAP: f32 = 148.;
+/// Icon, gap and the longest usual name. Below this the icons stand alone.
+const LABEL_ROOM: f32 = 112.;
 
 pub(super) struct Footer {
     pub(super) cell: f32,
@@ -31,7 +33,6 @@ impl Footer {
         let reset = if dense { 42. } else { 52. };
         let separate_reset = pane >= 440.;
         let layout = cell;
-        let framing_labels = pane >= LABEL_WIDTH;
         // The framing group has at most four controls. Even if some are
         // currently unavailable, reserve their slots so label changes never
         // move a right-anchored target into another row or over the pane edge.
@@ -43,10 +44,10 @@ impl Footer {
             + if return_to_previous { framing_icon } else { 0. }
             + parent_width
             + 3.; // existing separator and panel border
+        let share = ((pane - 2. * EDGE - fixed) / 4.).floor();
+        let framing_labels = pane >= LABEL_WIDTH && share >= LABEL_ROOM;
         let framing = if framing_labels {
-            ((pane - 2. * EDGE - fixed) / 4.)
-                .floor()
-                .clamp(framing_icon, FRAME_CAP)
+            share.min(FRAME_CAP)
         } else {
             framing_icon
         };

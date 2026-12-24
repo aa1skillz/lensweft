@@ -71,6 +71,11 @@ fn drag(
 #[gpui::test]
 fn library_drag_stages_exact_gap_then_inserts_once(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
+    // Include authoring-only actions in this mixed drag exercise.
+    studio.update_in(cx, |s, w, c| {
+        s.change_library_runnable_visibility(true, w, c)
+    });
+    cx.run_until_parked();
     for (action, keys, view) in [
         ("system.log", "x enter", "alt-1"),
         ("file.checksum", "x tab tab space tab tab enter", "alt-2"),

@@ -48,6 +48,7 @@ mod saved_date_parse;
 mod studio;
 pub mod style;
 mod ui;
+pub use ui::parts;
 mod wave_k_presentation;
 mod workbench;
 
