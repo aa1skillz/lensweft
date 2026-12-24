@@ -14,8 +14,8 @@ use serde_json::{json, Map, Value};
 
 use super::{
     column_identity::{
-        encode_with_names, readable_table, verify_typed_columns, writable_table,
-        AuthenticatedSchema, ColumnIdentityError, ColumnRef, SortDirection,
+        encode_with_names, readable_table, verify_typed_columns, writes_table, AuthenticatedSchema,
+        ColumnIdentityError, ColumnRef, SortDirection,
     },
     group_join::group::ID as GROUP_ID,
     predicate::FILTER_ID,
@@ -23,7 +23,8 @@ use super::{
     JsonLiteral,
 };
 use crate::{
-    Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, Scope, WorkflowDocument,
+    Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, Scope, Variable,
+    WorkflowDocument,
 };
 
 mod columns;
@@ -910,6 +911,7 @@ impl TypedTableConfig {
         document: &WorkflowDocument,
         source: &Id,
         destination: &Id,
+        declare: &[Variable],
         proof: &AuthenticatedSchema<'_>,
     ) -> Checked<Action> {
         use TypedTableIssue as E;
@@ -939,7 +941,7 @@ impl TypedTableConfig {
         }
         let (output, writable) = match self {
             Self::Lookup(_) => ("value", writable_text(document, destination)),
-            _ => ("table", writable_table(document, destination)),
+            _ => ("table", writes_table(document, declare, destination)),
         };
         if !writable || destination == source {
             return Err(E::Destination.into());

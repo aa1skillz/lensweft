@@ -5,7 +5,7 @@ use lensweft_editor::{Id, InsertionSlot};
 use std::collections::HashSet;
 
 pub(super) struct Press {
-    source: ActionTarget,
+    pub(super) source: ActionTarget,
     selection: Option<Id>,
     steps: Option<StepsHold>,
 }
@@ -225,6 +225,7 @@ impl Studio {
         &self,
         element: Stateful<Div>,
         target: &Target,
+        lands: Option<steps_place::Lands>,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -234,13 +235,16 @@ impl Studio {
         let drop_slot = slot.clone();
         element
             .drag_over::<DragNode>(move |style, drag, _, c| {
-                if studio.read(c).valid_reorder(drag, &slot, c) {
-                    style
-                        .bg(rgb(theme.selection))
-                        .border_color(rgb(theme.accent))
-                } else {
-                    style
+                if !studio.read(c).valid_reorder(drag, &slot, c) {
+                    return style;
                 }
+                if let Some(lands) = &lands {
+                    lands.set(true);
+                    return style;
+                }
+                style
+                    .bg(rgb(theme.selection))
+                    .border_color(rgb(theme.accent))
             })
             .on_drop(cx.listener(move |s, drag: &DragNode, w, c| {
                 if w.is_window_active() {

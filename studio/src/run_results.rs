@@ -1157,9 +1157,7 @@ fn supported_actions(locale: Locale) -> String {
             // The catalog currently carries v1 and v2 profiles for the same ID.
             [1, 2]
                 .into_iter()
-                .filter(move |&version| {
-                    lensweft_runtime::runtime_v1::is_supported(entry.id, version)
-                })
+                .filter(move |&version| super::library::runs_action(entry.id, version))
                 .map(move |version| format!("{} v{version}", entry.id))
         })
         .collect::<Vec<_>>()
@@ -1187,10 +1185,10 @@ pub(super) fn phase_label(phase: Phase, locale: Locale) -> gpui::SharedString {
             label(locale, "Loop iteration", "Lượt lặp")
         }
         Phase::Selected(lensweft_editor::Branch::Then) => {
-            label(locale, "Then selected", "Đã chọn nhánh Thì")
+            label(locale, "Took Yes", "Đã chọn nhánh Thì")
         }
         Phase::Selected(lensweft_editor::Branch::Else) => {
-            label(locale, "Else selected", "Đã chọn nhánh Khác")
+            label(locale, "Took No", "Đã chọn nhánh Khác")
         }
     }
     .into()
@@ -1618,6 +1616,11 @@ fn native_report_details(
             locale,
             "Studio could not find out today's date here. Check the date, time and time zone in the settings of Windows, then run again.",
             "Studio không xác định được ngày hôm nay trên máy này. Hãy kiểm tra ngày giờ và múi giờ trong cài đặt Windows rồi chạy lại.",
+        )),
+        NativeTerminal::Rejected(Failure::NoPerson) => Some(label(
+            locale,
+            "This version of Studio cannot show a question while a workflow runs yet. Remove this step to run the workflow.",
+            "Phiên bản Studio này chưa hiện được câu hỏi trong lúc chạy. Hãy bỏ bước này để chạy quy trình.",
         )),
         NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
             locale,

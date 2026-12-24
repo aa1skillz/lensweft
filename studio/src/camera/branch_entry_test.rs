@@ -94,7 +94,7 @@ fn search_enters_exact_then_or_else_without_supposing_conditions_or_editing(
             if locale == Locale::Vi {
                 "Đến bước đầu nhánh Nếu sai"
             } else {
-                "Go to first Else step"
+                "Go to first No step"
             },
         );
         assert!(test.debug_bounds("command-active").is_some());
@@ -124,7 +124,7 @@ fn search_enters_exact_then_or_else_without_supposing_conditions_or_editing(
             if locale == Locale::Vi {
                 "Đến bước đầu nhánh Nếu đúng"
             } else {
-                "Go to first Then step"
+                "Go to first Yes step"
             },
         );
         test.simulate_keystrokes("enter");
@@ -153,7 +153,7 @@ fn branch_search_has_no_empty_arm_fallback_and_refuses_retired_if(cx: &mut TestA
     });
     let (studio, test) = mount(cx, Locale::En, 1320., 780.);
     test.simulate_keystrokes("left");
-    choose(test, "Go to first Else step");
+    choose(test, "Go to first No step");
     assert!(test.debug_bounds("command-active").is_some());
     studio.update_in(test, |s, _, c| {
         // Same workflow and revision; model an If selection replacement
@@ -167,7 +167,7 @@ fn branch_search_has_no_empty_arm_fallback_and_refuses_retired_if(cx: &mut TestA
     draw(test);
 
     test.simulate_keystrokes("end left");
-    choose(test, "Go to first Else step");
+    choose(test, "Go to first No step");
     assert!(test.debug_bounds("command-empty").is_some());
     test.simulate_keystrokes("enter escape");
     draw(test);

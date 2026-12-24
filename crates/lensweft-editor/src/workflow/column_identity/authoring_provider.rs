@@ -40,7 +40,7 @@ pub use predicate_visit::{
     NativeGroupingOperation, NativePredicateOperation, PredicateApplyIssue, PredicateConsumerVisit,
     PredicateSavedStage, PredicateSchemaLease, PredicateStage, PredicateTargets, RowColumn,
     RowLoopIssue, RowLoopStage, RowLoopTarget, SavedTableTarget, StagedGrouping, StagedPredicate,
-    StagedRowLoop, StagedSavedGrouping, StagedSavedPredicate, StagedTypedTable,
+    StagedRowLoop, StagedSavedGrouping, StagedSavedPredicate, StagedTypedTable, StagedWire,
     TypedTableApplyIssue, TypedTableLease, TypedTableStage, TypedTableTarget, TypedTableVisit,
 };
 mod sort_visit;
@@ -532,8 +532,9 @@ impl WorkflowDraft {
 
 impl NativeSortSchemaAttachment {
     // Only a successful, closed table transaction can carry unchanged input
-    // definitions to its immediate successor. Undo, replacement, unrelated
-    // edits and cold Open still require a fresh explicit Define.
+    // definitions to its immediate successor. After Undo, replacement and
+    // unrelated edits the host gives them again (`define_columns_again`), and
+    // a cold Open has only what the steps name.
     fn finish_tabular_edit(&mut self, draft: &mut WorkflowDraft) {
         self.invalidate_sort_visits();
         let revision = draft.editor.document().revision();

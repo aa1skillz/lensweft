@@ -52,6 +52,8 @@ pub(super) struct Slot {
     current: RefCell<Option<Rc<Visit>>>,
     retired: RefCell<Option<FocusHandle>>,
     toggle: OnceCell<FocusHandle>,
+    /// The canvas is large enough for a map, open or not.
+    room: Cell<bool>,
 }
 
 /// The open map while a zoom retires everything else.
@@ -448,24 +450,10 @@ impl Studio {
             || (self.menu.is_some() || self.navigation.pinch.is_some()) && self.overview_has_room()
     }
 
+    /// Room comes from the layout of the frame that is drawn. The measured size
+    /// of the canvas is still the one from before when a docked map closes.
     fn overview_has_room(&self) -> bool {
-        self.flow_bounds().is_some_and(|b| {
-            let (reserved_width, reserved_height) = self
-                .navigation
-                .overview
-                .current
-                .borrow()
-                .as_ref()
-                .map_or((0., 0.), |visit| visit.placement.reserved());
-            let width = f32::from(b.size.width) + reserved_width;
-            let height = f32::from(b.size.height) + reserved_height;
-            width >= MIN_WIDTH
-                && if width <= BOTTOM_MAX_CANVAS {
-                    height >= BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
-                } else {
-                    height >= MIN_HEIGHT
-                }
-        })
+        self.navigation.overview.room.get()
     }
 
     pub(in crate::studio) fn overview_bottom_height(&self, shell: &Shell) -> f32 {
@@ -1094,7 +1082,10 @@ impl Studio {
     fn overview_caller<'a>(&self, p: &'a Paint) -> Option<&'a OverviewCaller> {
         let caller = p.visit.caller.as_ref()?;
         let selected = p.selection.as_ref()?;
-        if selected.id != caller.selection.id
+        // A zoom leaves the map open, but the place it came from is gone, even
+        // when a later zoom brings the same size back.
+        if !Rc::ptr_eq(&caller.source.visit, &self.navigation.fit_visit)
+            || selected.id != caller.selection.id
             || !Rc::ptr_eq(&selected.epoch, &caller.selection.epoch)
             || (p.viewport != caller.viewport && {
                 let (width, height) = p.visit.placement.reserved();
@@ -1186,7 +1177,7 @@ impl Studio {
     pub(super) fn overview_hud(
         &self,
         flow: bool,
-        width: f32,
+        (width, height): (f32, f32),
         bar_height: Pixels,
         cell: f32,
         theme: Theme,
@@ -1194,6 +1185,15 @@ impl Studio {
     ) -> Option<(Stateful<Div>, Option<Stateful<Div>>)> {
         let slot = &self.navigation.overview;
         let placement = OverviewPlacement::for_width(width);
+        slot.room.set(
+            width >= MIN_WIDTH
+                && height
+                    >= if placement == OverviewPlacement::Bottom {
+                        BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH
+                    } else {
+                        MIN_HEIGHT
+                    },
+        );
         if !flow || width < MIN_WIDTH || !self.overview_shows(cx) {
             slot.close();
             return None;

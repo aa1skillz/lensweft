@@ -163,6 +163,19 @@ pub(super) struct Toast {
     hidden: bool,
 }
 
+/// Two masks of one size, one over the other. The colour of the wing belongs
+/// to the logo alone.
+fn logo(theme: Theme) -> Div {
+    let part = |icon: Icon, ink| icon.glyph(ink).absolute().inset_0().size(px(MARK));
+    div()
+        .debug_selector(|| "designer-logo".into())
+        .relative()
+        .flex_none()
+        .size(px(MARK))
+        .child(part(Icon::MarkBody, theme.ink))
+        .child(part(Icon::MarkWing, theme.wing))
+}
+
 impl Studio {
     /// Show a new message once. News leaves by itself; a problem stays until
     /// it is closed or replaced.
@@ -808,13 +821,7 @@ impl Studio {
             .items_center()
             .min_w_0()
             .gap(px(gap))
-            .when(detail > Detail::Tiny, |left| {
-                left.child(
-                    div()
-                        .flex_none()
-                        .child(Icon::Mark.glyph(crate::style::LOGO).size(px(MARK))),
-                )
-            })
+            .when(detail > Detail::Tiny, |left| left.child(logo(theme)))
             .child(self.bar_document(shell, theme, cx))
             .child(self.bar_saved(shell, theme, cx))
             .when(detail > Detail::Slim, |left| {

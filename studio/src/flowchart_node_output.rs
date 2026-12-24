@@ -19,7 +19,24 @@ fn literal_source(input: &lensweft_editor::Input) -> Option<Msg> {
     })
 }
 
-pub(super) fn caption(draft: &Draft, node: &Node, locale: Locale) -> Option<String> {
+/// What a step uses and the results it names.
+pub(super) struct Named {
+    pub(super) sources: Option<String>,
+    pub(super) results: Vec<(String, lensweft_editor::Scalar)>,
+}
+
+impl Named {
+    pub(super) fn caption(&self) -> String {
+        let results: Vec<_> = self.results.iter().map(|(name, _)| name.as_str()).collect();
+        let results = results.join(" · ");
+        match &self.sources {
+            Some(sources) => format!("{sources} → {results}"),
+            None => results,
+        }
+    }
+}
+
+pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named> {
     let Node::Action {
         action: action @ Action::Catalog(step),
         ..
@@ -44,12 +61,11 @@ pub(super) fn caption(draft: &Draft, node: &Node, locale: Locale) -> Option<Stri
         if matches.next().is_some() || v.validate_reference(field).is_err() {
             return None;
         }
-        destinations.push(file_form::variable_label(v, &counts));
+        destinations.push((file_form::variable_label(v, &counts), v.ty));
     }
     if destinations.is_empty() || destinations.len() != bindings.outputs.len() {
         return None;
     }
-    let destination = destinations.join(" · ");
     // Show only authored references. Never inspect literal content or run values.
     let mut sources = Vec::new();
     for field in entry
@@ -85,10 +101,9 @@ pub(super) fn caption(draft: &Draft, node: &Node, locale: Locale) -> Option<Stri
             .and_then(literal_source);
         sources.extend(first.map(|kind| locale.label(kind).to_owned()));
     }
-    Some(if sources.is_empty() {
-        destination
-    } else {
-        format!("{} → {destination}", sources.join(" · "))
+    Some(Named {
+        sources: (!sources.is_empty()).then(|| sources.join(" · ")),
+        results: destinations,
     })
 }
 

@@ -344,3 +344,120 @@ fn review2_run_inputs_of_one_type_have_their_own_names(app: &mut TestAppContext)
     assert_eq!(names.len(), 2, "{names:?}");
     assert_ne!(names[0], names[1], "SAME_ACCESSIBLE_NAME");
 }
+
+/// Which branches of the present Steps list say that they did not run.
+fn review2_not_run(studio: &Entity<Studio>, test: &mut VisualTestContext) -> Vec<String> {
+    studio.update(test, |s, c| {
+        s.document.editable_mut().unwrap().view = View::Steps;
+        c.notify();
+    });
+    test.run_until_parked();
+    test.update(|w, c| {
+        w.refresh();
+        w.draw(c).clear(c);
+    });
+    let keys: Vec<_> = studio.read_with(test, |s, _| {
+        let controls = s.canvas_controls.borrow();
+        let heading = |key: &&String| key.starts_with("steps-heading-");
+        controls.keys().filter(heading).cloned().collect()
+    });
+    let mut said: Vec<_> = keys
+        .into_iter()
+        .filter(|key| {
+            let word = format!("{key}-summary");
+            test.debug_bounds(word.leak()).is_some()
+        })
+        .map(|key| key.replace("steps-heading-insert/", ""))
+        .collect();
+    said.sort();
+    said
+}
+
+fn review2_if(key: &str, answer: bool, yes: Vec<Node>, no: Vec<Node>) -> Node {
+    Node::IfV2 {
+        id: Id::new(key).unwrap(),
+        condition: lensweft_editor::IfV2Condition::Literal(answer),
+        then_body: yes,
+        else_body: no,
+    }
+}
+
+fn review2_text(key: &str, find: &str) -> Node {
+    review2_action(
+        key,
+        "text.replace",
+        &[
+            ("text", Input::Text("aaaa".into())),
+            ("from", Input::Text(find.into())),
+            // Over the limit for one text when "a" is found.
+            ("to", Input::Text("x".repeat(4096))),
+        ],
+        ("text", "clean"),
+    )
+}
+
+#[gpui::test]
+fn steps_say_which_branches_the_run_did_not_take(app: &mut TestAppContext) {
+    let step = |key: &str| review2_text(key, "b");
+    // Empty and filled branches, one condition inside another.
+    let body = vec![
+        review2_if("one", true, vec![step("a")], vec![]),
+        review2_if(
+            "two",
+            false,
+            vec![review2_if("inner", true, vec![step("b")], vec![])],
+            vec![review2_if("three", true, vec![], vec![step("c")])],
+        ),
+        step("last"),
+    ];
+    let vars = review2_loop(vec![]).variables().to_vec();
+    let id = Id::new("branches").unwrap();
+    let doc = WorkflowDocument::with_variables(id, 0, body, vars.clone()).unwrap();
+    let (studio, test) = review2_setup(app, doc);
+    review2_run(test);
+    assert_eq!(
+        review2_not_run(&studio, test),
+        [
+            "one/else/~",
+            "two/else/three/else/~",
+            "two/then/inner/else/~",
+            "two/then/inner/then/~",
+            "two/then/~",
+        ]
+    );
+    // The words of a place to add a step go during a visit, their room stays.
+    let last = |test: &mut VisualTestContext| test.debug_bounds("steps-row-node-last").unwrap();
+    let (key, during) = ("insert/one/then/a", last(test));
+    let height = |test: &mut VisualTestContext| {
+        let row = test.debug_bounds(format!("steps-row-{key}").leak());
+        row.unwrap().size.height
+    };
+    let held = height(test);
+    studio.update_in(test, |s, w, c| s.close_in_memory(w, c));
+    assert_eq!(review2_not_run(&studio, test), Vec::<String>::new());
+    assert_eq!(height(test), held);
+    assert_eq!(last(test).top(), during.top());
+}
+
+#[gpui::test]
+fn steps_claim_nothing_about_a_branch_the_run_did_not_reach(app: &mut TestAppContext) {
+    // The step in the first condition fails, so the second is never asked.
+    let body = vec![
+        review2_if("one", true, vec![review2_text("fails", "a")], vec![]),
+        review2_if("two", true, vec![review2_text("b", "b")], vec![]),
+    ];
+    let vars = review2_loop(vec![]).variables().to_vec();
+    let id = Id::new("failed").unwrap();
+    let doc = WorkflowDocument::with_variables(id, 0, body, vars).unwrap();
+    let (studio, test) = review2_setup(app, doc);
+    review2_run(test);
+    assert_eq!(review2_not_run(&studio, test), ["one/else/~"]);
+}
+
+#[gpui::test]
+fn steps_do_not_judge_an_empty_branch_by_the_last_item_of_a_loop(app: &mut TestAppContext) {
+    let around = review2_if("around", true, vec![review2_text("b", "b")], vec![]);
+    let (studio, test) = review2_setup(app, review2_loop_over("x,y".into(), vec![around]));
+    review2_run(test);
+    assert_eq!(review2_not_run(&studio, test), Vec::<String>::new());
+}

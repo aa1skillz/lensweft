@@ -347,6 +347,7 @@ fn time_inside_a_wait_is_not_working_time_when_the_host_allows_waits() {
         waits_until: Instant::now().checked_add(MAX_RUN_TIME),
         bytes: 0,
         data: 0,
+        person: None,
     };
     budget.start_wait(Duration::from_millis(20));
     assert!(budget.deadline.remaining() <= Duration::from_millis(60));

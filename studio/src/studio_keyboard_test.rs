@@ -1069,7 +1069,7 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     // The existing inset canvas probe excludes the 1 DIP border.
                     assert_eq!(
                         bounds.size.height + px(2.),
-                        px(if comfortable { 36. } else { 28. })
+                        px(if comfortable { 48. } else { 40. })
                     );
                     eprintln!(
                         "Appearance {viewport:?} {locale:?} dark={dark} comfortable={comfortable} {bounds:?} scroll={:?}",

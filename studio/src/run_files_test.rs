@@ -701,6 +701,85 @@ mod run_files_journey {
         })
     }
 
+    /// Choosing the file of Read CSV once is enough: later steps offer its
+    /// columns, also after other edits, Undo, and for each of two files.
+    #[gpui::test]
+    fn a_chosen_csv_file_gives_its_columns_to_later_steps(app: &mut TestAppContext) {
+        let directory = folder();
+        let orders = directory.path().join("orders.csv");
+        let payments = directory.path().join("payments.csv");
+        std::fs::write(&orders, "Order,Khách hàng,Amount\nDH-001,An,5\n").unwrap();
+        std::fs::write(&payments, "Date;For order\n2026-12-01;DH-001\n").unwrap();
+        let wire = flow(
+            json!([table("orders", "local"), table("payments", "local")]),
+            json!([
+                read_step("read", literal(std::path::Path::new("/before.csv")), "orders"),
+                read_step("second", literal(std::path::Path::new("/before.csv")), "payments"),
+            ]),
+        );
+        let (studio, cx) = mount(app, &wire, Locale::En, false);
+        keys(cx, "alt-o home enter alt-3");
+        if cx.debug_bounds("properties-scroll").is_none() {
+            keys(cx, "ctrl-k");
+            cx.simulate_input("view.inspector");
+            keys(cx, "enter");
+        }
+        let offered = |cx: &mut VisualTestContext, name: &str| {
+            let table = Id::new(name).unwrap();
+            for _ in 0..200 {
+                let waits = studio.read_with(cx, |s, _| s.reads_file_columns());
+                if !waits {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                settle(cx);
+            }
+            studio.update_in(cx, |s, w, c| {
+                s.open_variables(w, c);
+                let seed = s.begin_define_columns(&table).unwrap();
+                s.close_variables(w, c);
+                let columns = seed.columns.into_iter();
+                columns.map(|column| column.1.caption).collect::<Vec<_>>()
+            })
+        };
+        let choose = |cx: &mut VisualTestContext, step: &str, file: &PathBuf| {
+            studio.update(cx, |s, c| {
+                s.document.editable_mut().unwrap().selected = Some(Id::new(step).unwrap());
+                c.notify();
+            });
+            settle(cx);
+            click(cx, "file-edit-0");
+            click(cx, "path-browse-0");
+            let file = file.clone();
+            cx.simulate_path_prompt_response(move |_| Some(vec![file]));
+            for _ in 0..100 {
+                if cx.debug_bounds("csv-check-preview").is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                settle(cx);
+            }
+            click(cx, "commit-insert");
+        };
+        choose(cx, "read", &orders);
+        let first = ["Order", "Khách hàng", "Amount"];
+        assert_eq!(offered(cx, "orders"), first);
+        // The step takes the semicolon that the check has found.
+        choose(cx, "second", &payments);
+        assert_eq!(offered(cx, "payments"), ["Date", "For order"]);
+        assert_eq!(offered(cx, "orders"), first);
+        // The second step takes the file of the first, and Undo takes it back.
+        // It keeps its semicolon, and a run finds this one column too.
+        choose(cx, "second", &orders);
+        assert_eq!(offered(cx, "payments"), ["Order,Khách hàng,Amount"]);
+        studio.update_in(cx, |s, w, c| s.undo(w, c));
+        settle(cx);
+        assert_eq!(offered(cx, "payments"), ["Date", "For order"]);
+        let bytes = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+        let bytes = String::from_utf8(bytes).unwrap();
+        assert!(!bytes.contains("Khách hàng"), "names stay out of the draft");
+    }
+
     #[gpui::test]
     fn csv_browse_previews_applies_and_runs_utf16_and_tab_exports(app: &mut TestAppContext) {
         let directory = folder();

@@ -421,7 +421,11 @@ fn only_a_table_that_one_step_reads_from_a_file_has_a_header() {
         let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
             panic!("editable fixture");
         };
-        table_header(draft.editor().document(), &id("out"))
+        let document = draft.editor().document();
+        let header = table_header(document, &id("out"));
+        let path = table_path(document, &id("out"));
+        assert_eq!(path, header.as_ref().map(|_| "/a.csv"));
+        header
     };
     assert!(table(vec![read("one", "/a.csv", "out")]).is_some());
     assert_eq!(table(vec![]), None);

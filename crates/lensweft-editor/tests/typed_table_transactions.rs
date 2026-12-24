@@ -166,6 +166,17 @@ impl Form {
         destination: &str,
         config: TypedTableConfig,
     ) -> Result<(), TypedTableApplyIssue> {
+        self.put_new(source, target, destination, vec![], config)
+    }
+
+    fn put_new(
+        &mut self,
+        source: &str,
+        target: TypedTableTarget,
+        destination: &str,
+        declare: Vec<Variable>,
+        config: TypedTableConfig,
+    ) -> Result<(), TypedTableApplyIssue> {
         let (columns, session) = (&mut self.columns, &self.session);
         let visit = columns
             .begin_typed_table_visit(&self.draft, session, &id(source))
@@ -176,10 +187,18 @@ impl Form {
         let request = TypedTableStage {
             target: target.clone(),
             destination: id(destination),
+            declare,
             config,
         };
         let staged = columns.stage_typed_table(&self.draft, session, &visit, &lease, request)?;
-        columns.apply_typed_table(&mut self.draft, session, &visit, &lease, &target, staged)
+        // The preview reads what the edit is going to save, and changes nothing.
+        let before = self.draft.to_bytes().unwrap();
+        let wire = columns.typed_table_wire(&self.draft, session, &visit, &lease, &staged)?;
+        assert_eq!(self.draft.to_bytes().unwrap(), before);
+        columns.apply_typed_table(&mut self.draft, session, &visit, &lease, &target, staged)?;
+        assert_eq!(self.draft.to_bytes().unwrap(), wire.bytes);
+        assert_eq!(self.draft.editor().document().revision(), wire.revision);
+        Ok(())
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -230,6 +249,15 @@ fn at_most(column: &ColumnRef, value: RuleValue) -> TypedTableConfig {
             values: vec![value],
         }],
     })
+}
+
+fn new_table(name: &str) -> Variable {
+    Variable {
+        id: id(name),
+        name: name.into(),
+        ty: Scalar::DataTable,
+        scope: Scope::Local,
+    }
 }
 
 fn graph(bytes: &[u8]) -> Value {
@@ -1309,4 +1337,152 @@ fn a_refused_lookup_changes_nothing() {
     for (at, change) in changes.into_iter().enumerate() {
         assert!(!understood(change), "{at}");
     }
+}
+
+#[test]
+fn a_step_declares_its_result_in_the_same_edit_and_undo() {
+    let mut form = Form::new();
+    let empty = form.bytes();
+    let amount = form.choices("rows")[0].clone();
+    let config = || by(&amount, plain());
+    form.put_new(
+        "rows",
+        form.end(),
+        "fresh",
+        vec![new_table("fresh")],
+        config(),
+    )
+    .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    assert_eq!(form.choices("fresh").len(), 2);
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&empty));
+
+    // The same tables again after Undo, and then what is refused.
+    form = Form::new();
+    let amount = form.choices("rows")[0].clone();
+    let config = || by(&amount, plain());
+    form.put("rows", form.end(), "sorted", config()).unwrap();
+    let (before, depth) = (form.bytes(), form.draft.editor().undo_depth());
+    let renamed = |name: &str| Variable {
+        name: name.into(),
+        ..new_table("fresh")
+    };
+    let of_kind = |ty| Variable {
+        ty,
+        ..new_table("fresh")
+    };
+    let output = Variable {
+        scope: Scope::Output,
+        ..new_table("fresh")
+    };
+    for (target, destination, declare) in [
+        // No step writes it.
+        (form.end(), "sorted", vec![new_table("fresh")]),
+        (
+            form.end(),
+            "fresh",
+            vec![new_table("fresh"), new_table("other")],
+        ),
+        // Declared twice, or already there.
+        (
+            form.end(),
+            "fresh",
+            vec![new_table("fresh"), new_table("fresh")],
+        ),
+        (form.end(), "sorted", vec![new_table("sorted")]),
+        (form.end(), "step1", vec![new_table("step1")]),
+        (form.end(), "fresh", vec![renamed("Sorted")]),
+        (form.end(), "fresh", vec![renamed(" ")]),
+        (form.end(), "fresh", vec![of_kind(Scalar::Text)]),
+        (form.end(), "fresh", vec![output]),
+        // A saved step keeps the tables it has.
+        (form.saved("step0"), "fresh", vec![new_table("fresh")]),
+        // Not declared at all.
+        (form.end(), "fresh", vec![]),
+    ] {
+        form.put_new("rows", target, destination, declare, config())
+            .unwrap_err();
+        assert_eq!(form.bytes(), before);
+        assert_eq!(form.draft.editor().undo_depth(), depth);
+    }
+}
+
+#[test]
+fn undo_after_later_declarations_takes_only_the_new_table() {
+    let mut form = Form::new();
+    let amount = form.choices("rows")[0].clone();
+    let config = by(&amount, plain());
+    form.put_new(
+        "rows",
+        form.end(),
+        "fresh",
+        vec![new_table("fresh")],
+        config,
+    )
+    .unwrap();
+    let with_step = form.bytes();
+    let document = form.draft.editor().document();
+    let later = Command::AddVariable {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        variable: new_table("another"),
+    };
+    form.draft.dispatch(later).unwrap();
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&with_step));
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(
+        graph(&form.bytes()),
+        graph(&Form::new().draft.to_bytes().unwrap())
+    );
+}
+
+#[test]
+fn a_staged_step_is_refused_after_another_edit_or_with_another_form() {
+    let mut form = Form::new();
+    let amount = form.choices("rows")[0].clone();
+    let target = form.end();
+    let (columns, session) = (&mut form.columns, &form.session);
+    let visit = columns
+        .begin_typed_table_visit(&form.draft, session, &id("rows"))
+        .unwrap();
+    let lease = columns
+        .typed_table_lease(&form.draft, session, &visit)
+        .unwrap();
+    let request = TypedTableStage {
+        target: target.clone(),
+        destination: id("fresh"),
+        declare: vec![new_table("fresh")],
+        config: by(&amount, plain()),
+    };
+    let staged = columns
+        .stage_typed_table(&form.draft, session, &visit, &lease, request)
+        .unwrap();
+
+    let next = columns
+        .begin_typed_table_visit(&form.draft, session, &id("rows"))
+        .unwrap();
+    let next_lease = columns
+        .typed_table_lease(&form.draft, session, &next)
+        .unwrap();
+    columns
+        .typed_table_wire(&form.draft, session, &next, &next_lease, &staged)
+        .unwrap_err();
+
+    let document = form.draft.editor().document();
+    let other = Command::AddVariable {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        variable: new_table("other"),
+    };
+    form.draft.dispatch(other).unwrap();
+    let before = form.draft.to_bytes().unwrap();
+    columns
+        .typed_table_wire(&form.draft, session, &visit, &lease, &staged)
+        .unwrap_err();
+    columns
+        .apply_typed_table(&mut form.draft, session, &visit, &lease, &target, staged)
+        .unwrap_err();
+    assert_eq!(form.draft.to_bytes().unwrap(), before);
 }

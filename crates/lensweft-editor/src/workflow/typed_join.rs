@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use super::{
     column_identity::{
         authoring_provider::MAX_SESSION_SCHEMA_COLUMNS, encode_with_names, readable_table,
-        verify_distinct_writable_tables, verify_listed_columns, verify_typed_columns,
-        AuthenticatedSchema, ColumnIdentityError, ColumnRef,
+        verify_listed_columns, verify_typed_columns, writes_table, AuthenticatedSchema,
+        ColumnIdentityError, ColumnRef,
     },
     group_join::join::ID,
     typed_table::{
@@ -22,7 +22,7 @@ use super::{
     },
     JsonLiteral,
 };
-use crate::{Action, Bindings, CatalogAction, Id, Input, WorkflowDocument};
+use crate::{Action, Bindings, CatalogAction, Id, Input, Variable, WorkflowDocument};
 
 pub use lensweft_catalog::TYPED_JOIN_VERSION;
 /// Pairs of columns that must all agree.
@@ -379,6 +379,7 @@ impl TypedJoin {
         document: &WorkflowDocument,
         sources: [&Id; 2],
         destinations: [&Id; 2],
+        declare: &[Variable],
         current: [&AuthenticatedSchema<'_>; 2],
     ) -> Checked<Action> {
         use TypedJoinIssue as E;
@@ -402,7 +403,10 @@ impl TypedJoin {
         verify_listed_columns(document, right, current[1], self.added()).map_err(E::Added)?;
         self.check_names(current)?;
         let [table, unmatched] = destinations;
-        verify_distinct_writable_tables(document, table, unmatched).map_err(|_| E::Destination)?;
+        let written = |id| writes_table(document, declare, id);
+        if table == unmatched || !written(table) || !written(unmatched) {
+            return Err(E::Destination.into());
+        }
         if sources.iter().any(|source| destinations.contains(source)) {
             return Err(E::Destination.into());
         }

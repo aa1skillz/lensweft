@@ -2483,8 +2483,7 @@ impl Action {
             return Err(EditError::InvalidScope);
         }
         if local.is_some()
-            && (is_confirm_insert_profile(node.id, node.version)
-                || is_rename_insert_profile(node.id, node.version)
+            && (is_rename_insert_profile(node.id, node.version)
                 || PdfPagesInsert::for_action(node.id, node.version).is_some()
                 || FileCollectionInsert::for_action(node.id, node.version).is_some()
                 || is_csv_write_insert_profile(node.id, node.version)
@@ -2641,8 +2640,7 @@ impl Action {
                     && file_transfer_saved_input_change(action, *version, change));
         // Except for exact directed CSV Write, Rename v2 and transfer path
         // saved edits, these profiles admit Insert and decode only.
-        if is_confirm_insert_profile(self.id(), self.version())
-            || (is_rename_insert_profile(self.id(), self.version()) && !saved_rename_field)
+        if (is_rename_insert_profile(self.id(), self.version()) && !saved_rename_field)
             || PdfPagesInsert::for_action(self.id(), self.version()).is_some()
             || FileCollectionInsert::for_action(self.id(), self.version()).is_some()
             || (is_csv_write_insert_profile(self.id(), self.version()) && !saved_csv_write_input)

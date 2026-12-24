@@ -577,11 +577,11 @@ fn blocked_draft_distinguishes_skipped_arm_and_jumps_to_the_correct_if(cx: &mut 
         assert_eq!(panel.rows(), 3);
         assert_eq!(
             context(&problems[0].location, Locale::En),
-            "Inactive · If outer / Then"
+            "Inactive · If outer / Yes"
         );
         assert_eq!(
             context(&problems[1].location, Locale::En),
-            "On path · If inner / Then"
+            "On path · If inner / Yes"
         );
         assert_eq!(context(&problems[2].location, Locale::Vi), "Luồng chính");
         assert_eq!(problem_summary(problems, Locale::En), "Problems · 3");

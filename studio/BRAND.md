@@ -1,38 +1,34 @@
-# Lensweft 3.1 A2 Optical · desktop preview
+# Lensweft brand in Studio
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/lockup-horizontal_color-on-dark.svg">
-  <img alt="Lensweft" width="218" src="assets/lockup-horizontal_color-on-light.svg">
+  <img alt="Lensweft" width="202" src="assets/lockup-horizontal_color-on-light.svg">
 </picture>
 
-Private preview only. The three desktop assets are byte-for-byte copies
-from the owner-supplied `Lensweft-31-Desktop.zip`. No font files are bundled.
-The archive contains no license grant. Trademark clearance remains pending.
+The logo is a small bird, drawn for Lensweft. The lettering comes from the font Outfit (SIL OFL 1.1), converted to outlines. No font file is bundled. Trademark search: **NOT DONE**.
 
-- ZIP SHA-256 `d0dd5d3e938acd57fb1de36b253c15c68f6affd77f93f81c1746f13934ca3cce`
-- `SHA256SUMS.txt` SHA-256 `fe67737683767c05d533a41066254633f6d2c5bf1fd93b4d65ff2828b094c9a3`
+| Part | On light | On dark |
+| --- | --- | --- |
+| Body and lettering | `#151719` | `#f6f7f5` (in the bar the ink of the theme, `#eef0ec`) |
+| Wing | `#087f5b` | `#4fc99b` |
 
-The two horizontal SVGs use three vermilion strokes (#EA361B) and outlined
-lettering in ink (#151719) on light or paper (#F6F7F5) on dark. Keep the
-lockups separate from tinted command glyphs and R3 status colors.
+The wing colour is the token `wing` in `src/style.rs`. Use it for the logo only.
 
-The Windows build embeds the 15-frame `assets/lensweft.ico` as icon group 1
-via `assets/studio.rc`. GPUI 0.3.0 loads
-ID 1 with LoadImageW and registers the window class icon. The native caption
-keeps its accessible product name. Windows controls small-icon scaling.
-The on-demand **Ctrl+K → About Lensweft** dialog uses the matching embedded
-horizontal lockup at 218 × 40 DIP, preserving its aspect ratio and colors.
-It shows the Studio package version, not a release or acceptance claim.
-No lockup is loaded at startup or repeated on the workbench.
+| File in `assets/` | Where it shows |
+| --- | --- |
+| `mark-body.svg`, `mark-wing.svg` | Left end of the bar, 20 DIP. Two masks of one size lie on each other, because GPUI tints a mask with one colour. |
+| `lockup-horizontal_color-on-*.svg` | **Ctrl+K → About Lensweft**, 40 DIP high and 202 wide. Loaded only while About is open. |
+| `lensweft.ico` | The program. 15 PNG frames from 16 to 256 px, embedded as icon group 1 through `studio.rc`. GPUI 0.3.0 loads ID 1 for the window class. |
 
-## Luna · Windows 11 x64 · NOT TESTED
+Studio has no high contrast theme yet. When it gets one, `wing` takes the text colour there.
 
-Record BUILD_COMMIT, executable hash, OS build, scale and screenshots per case.
-Use a fresh extraction to distinguish cached shell icons.
+## Windows 11 x64: NOT TESTED
+
+Record BUILD_COMMIT, executable hash, OS build, scale and screenshots per case. Use a fresh extraction to tell cached shell icons apart.
 
 | Surface | Cases | Expected |
 | --- | --- | --- |
-| Caption and Alt+Tab | Light/dark, 100/125/150/200%, move between monitors | Three distinct strokes, no clipping or cached artwork, correct product name |
-| Taskbar | Light, dark, tinted, high contrast, pinned and running | Transparent A2 Optical icon, legible against each background |
-| Explorer and Start | Small through extra large, including 256 px | Same artwork, clean edges and no opaque plate |
-| Studio client | Switch both themes and inspect focus and status | Existing blue accents, status colors and layout preserved |
+| Caption and Alt+Tab | Light and dark, 100/125/150/200%, move between monitors | The bird on its dark plate, wing and body apart, nothing clipped, correct product name |
+| Taskbar | Light, dark, tinted, high contrast, pinned and running | The same icon, legible on each ground |
+| Explorer and Start | Small to extra large, including 256 px | The same drawing with clean edges and round corners |
+| Studio window | Both themes and high contrast | Bird at the left end of the bar with ink body and green wing; status colours and layout unchanged |

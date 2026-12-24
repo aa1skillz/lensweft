@@ -138,6 +138,17 @@ impl Form {
         destinations: [&str; 2],
         join: TypedJoin,
     ) -> Result<(), TypedJoinApplyIssue> {
+        self.put_new(tables, target, destinations, vec![], join)
+    }
+
+    fn put_new(
+        &mut self,
+        tables: [&str; 2],
+        target: TypedTableTarget,
+        destinations: [&str; 2],
+        declare: Vec<Variable>,
+        join: TypedJoin,
+    ) -> Result<(), TypedJoinApplyIssue> {
         let [left, right] = tables.map(id);
         let (columns, session) = (&mut self.columns, &self.session);
         let visit = columns
@@ -149,10 +160,18 @@ impl Form {
         let request = TypedJoinStage {
             target: target.clone(),
             destinations: destinations.map(id),
+            declare,
             join,
         };
         let staged = columns.stage_typed_join(&self.draft, session, &visit, &lease, request)?;
-        columns.apply_typed_join(&mut self.draft, session, &visit, &lease, &target, staged)
+        // The preview reads what the edit is going to save, and changes nothing.
+        let before = self.draft.to_bytes().unwrap();
+        let wire = columns.typed_join_wire(&self.draft, session, &visit, &lease, &staged)?;
+        assert_eq!(self.draft.to_bytes().unwrap(), before);
+        columns.apply_typed_join(&mut self.draft, session, &visit, &lease, &target, staged)?;
+        assert_eq!(self.draft.to_bytes().unwrap(), wire.bytes);
+        assert_eq!(self.draft.editor().document().revision(), wire.revision);
+        Ok(())
     }
 
     fn bytes(&self) -> Vec<u8> {
@@ -190,6 +209,15 @@ fn join(pairs: Vec<JoinPair>, columns: Option<Vec<ColumnRef>>) -> TypedJoin {
         alone: RowsAlone::Keep,
         several: SeveralPartners::Refuse,
         columns,
+    }
+}
+
+fn new_table(name: &str) -> Variable {
+    Variable {
+        id: id(name),
+        name: name.into(),
+        ty: Scalar::DataTable,
+        scope: Scope::Local,
     }
 }
 
@@ -495,4 +523,46 @@ fn a_file_with_another_shape_of_options_is_not_understood() {
     for (at, change) in changes.into_iter().enumerate() {
         assert!(!understood(change), "{at}");
     }
+}
+
+#[test]
+fn a_join_declares_both_results_in_the_same_edit_and_undo() {
+    let mut form = Form::new();
+    let empty = form.bytes();
+    let [orders, customers] = form.choices(TABLES);
+    let config = || {
+        join(
+            vec![pair(&orders[0], &customers[0], LOOSE)],
+            Some(vec![customers[3].clone()]),
+        )
+    };
+    let both = vec![new_table("paid"), new_table("unpaid")];
+    for (destinations, declare) in [
+        (["paid", "unpaid"], vec![new_table("paid")]),
+        (["joined", "rest"], both.clone()),
+        (["paid", "paid"], vec![new_table("paid")]),
+    ] {
+        form.put_new(TABLES, form.end(), destinations, declare, config())
+            .unwrap_err();
+        assert_eq!(form.bytes(), empty);
+        assert_eq!(form.draft.editor().undo_depth(), 0);
+    }
+    form.put_new(TABLES, form.end(), ["paid", "unpaid"], both, config())
+        .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    // The next step can use the columns of both.
+    let [_, unpaid] = form.choices(["paid", "unpaid"]);
+    assert_eq!(unpaid.len(), 3);
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&empty));
+    // One new result beside one that was there.
+    let mut form = Form::new();
+    let [orders, customers] = form.choices(TABLES);
+    let config = join(
+        vec![pair(&orders[0], &customers[0], LOOSE)],
+        Some(vec![customers[3].clone()]),
+    );
+    let one = vec![new_table("unpaid")];
+    form.put_new(TABLES, form.end(), ["joined", "unpaid"], one, config)
+        .unwrap();
 }

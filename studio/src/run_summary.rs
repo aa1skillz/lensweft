@@ -77,7 +77,8 @@ impl State {
             Self::Raised => TerminalMark::Raised.glyph(theme),
             Self::Rejected => TerminalMark::Rejected.glyph(theme),
             Self::NotTaken => TerminalMark::NotTaken.glyph(theme),
-            Self::Started => (Icon::Warning, theme.warning),
+            // It began and nothing says how it ended.
+            Self::Started => (Icon::Clock, theme.warning),
             Self::SelectedOnly => (Icon::Branch, theme.muted),
             Self::NoEvent => (Icon::Info, theme.muted),
         }
@@ -117,7 +118,7 @@ impl TerminalMark {
             Self::Completed => (Icon::Check, theme.success),
             Self::Failed => (Icon::Close, theme.danger),
             Self::Raised => (Icon::Warning, theme.warning),
-            Self::Rejected => (Icon::Warning, theme.danger),
+            Self::Rejected => (Icon::CannotRun, theme.danger),
             Self::NotTaken => (Icon::Stop, theme.muted),
         }
     }
@@ -386,6 +387,13 @@ impl Summary {
         }
     }
 
+    /// The branch that this condition took last.
+    pub(super) fn taken(&self, node: &Id) -> Option<Branch> {
+        let step = self.steps.iter().find(|step| &step.id == node)?;
+        step.selected
+            .filter(|branch| matches!(branch, Branch::Then | Branch::Else))
+    }
+
     pub(super) fn view(
         &self,
         studio: &Studio,
@@ -420,8 +428,8 @@ impl Summary {
                 caption.push_str(" · ");
                 caption.push_str(match branch {
                     Branch::Body => msg("Loop body", "Thân vòng lặp"),
-                    Branch::Then => msg("Then selected", "Đã chọn nhánh Thì"),
-                    Branch::Else => msg("Else selected", "Đã chọn nhánh Khác"),
+                    Branch::Then => msg("Took Yes", "Đã chọn nhánh Thì"),
+                    Branch::Else => msg("Took No", "Đã chọn nhánh Khác"),
                 });
             }
             let progress = step.progress(locale);
@@ -461,8 +469,8 @@ impl Summary {
                         theme,
                         match branch {
                             Branch::Body => msg("Loop body", "Thân vòng lặp"),
-                            Branch::Then => msg("Then", "Thì"),
-                            Branch::Else => msg("Else", "Khác"),
+                            Branch::Then => msg("Yes", "Thì"),
+                            Branch::Else => msg("No", "Khác"),
                         },
                         theme.muted,
                     ))

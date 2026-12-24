@@ -2,6 +2,7 @@
 //! dispatches a plugin, or persists progress. The caller owns the immutable wire capture and its run generation.
 use crate::portable_date::Error as DateError;
 use crate::portable_text::{Error as TextError, MAX_TEXT_BYTES};
+mod ask;
 mod operation;
 use operation::Operation;
 mod date_derived;
@@ -31,6 +32,7 @@ use crate::{
     limits::{Excess, Quantity, MAX_RUN_DATA},
     ReadError,
 };
+pub use ask::{Asked, Person, Question};
 use lensweft_editor::{
     workflow::{
         column_identity::saved::decode_for_run,
@@ -41,10 +43,10 @@ use lensweft_editor::{
 };
 use lensweft_wait::{Deadline, WaitControl, WaitError};
 pub use reads::{
-    file_needs, table_header, Access, FileClaim, FileHost, FileInfo, FileNeed, FileRead,
-    NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
+    file_needs, table_header, table_path, Access, FileClaim, FileHost, FileInfo, FileNeed,
+    FileRead, NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
 };
-pub use registry::{is_supported, is_supported_control, needs_host};
+pub use registry::{is_supported, is_supported_control, needs_host, needs_person};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
@@ -141,6 +143,9 @@ pub struct Host<'a> {
     /// The day of today where the user is, for the whole run. A run that needs
     /// it and has none is refused before any step.
     pub today: Option<Date>,
+    /// Shows the questions of a run. A run that has one and has nobody to ask is
+    /// refused before any step, and so is every preview.
+    pub person: Option<&'a dyn Person>,
 }
 
 impl Default for Host<'_> {
@@ -149,6 +154,7 @@ impl Default for Host<'_> {
             columns: &[],
             files: &NoFiles,
             today: None,
+            person: None,
         }
     }
 }
@@ -194,6 +200,8 @@ pub enum Failure {
     SeveralRows,
     /// A step needs the day of today and the host did not say it.
     NoDate,
+    /// A step asks the person and nothing can show the question now.
+    NoPerson,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
     /// A Join found a key twice: version 1 on any side, version 2 in the right
@@ -451,6 +459,7 @@ struct Budget<'a> {
     waits_until: Option<Instant>,
     bytes: usize,
     data: usize,
+    person: Option<&'a dyn Person>,
 }
 
 impl Budget<'_> {
@@ -545,7 +554,7 @@ pub fn refused_option(
         return None;
     }
     let variables = document.variables().iter().map(|v| (&v.id, v)).collect();
-    match Operation::admit(action, &variables, &[], None) {
+    match Operation::admit(action, &variables, &[], None, false) {
         Err(Failure::UnsupportedOption(field)) => Some(field),
         _ => None,
     }
@@ -559,6 +568,7 @@ struct Planner<'a, 'b> {
     budget: &'b Budget<'b>,
     columns: &'b Columns,
     today: Option<Date>,
+    person: bool,
 }
 
 impl<'a> Planner<'a, '_> {
@@ -606,8 +616,13 @@ impl<'a> Planner<'a, '_> {
             }
             match node {
                 Node::Action { id, action } => {
-                    let operation =
-                        Operation::admit(action, &self.variables, self.columns, self.today)?;
+                    let operation = Operation::admit(
+                        action,
+                        &self.variables,
+                        self.columns,
+                        self.today,
+                        self.person,
+                    )?;
                     let outputs = operation.outputs();
                     for &(destination, kind) in &outputs {
                         let variable = self
@@ -1187,6 +1202,7 @@ fn preflight<'a>(
         budget,
         columns: host.columns,
         today: host.today,
+        person: host.person.is_some(),
     };
     let plan = match planner.body(document.body(), &mut known, 0) {
         Ok(plan) => plan,
@@ -1429,6 +1445,14 @@ fn run_inner(
         Extent::UpTo(until, _) => (true, Some(*until)),
         Extent::Preview { step, .. } => (false, Some(*step)),
     };
+    // A preview runs while the user works on a form. It asks nothing.
+    let host = match extent {
+        Extent::Preview { .. } => Host {
+            person: None,
+            ..host
+        },
+        _ => host,
+    };
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
@@ -1461,6 +1485,7 @@ fn run_inner(
                 .flatten(),
             bytes: 0,
             data: 0,
+            person: host.person,
         };
         let draft = decode_pinned(&request, &budget)?;
         let whole = draft.editor().document();
@@ -1682,6 +1707,7 @@ mod tests {
             waits_until: None,
             bytes: 0,
             data: 0,
+            person: None,
         };
         let mut planner = Planner {
             variables: vars.iter().map(|v| (&v.id, v)).collect(),
@@ -1691,6 +1717,7 @@ mod tests {
             budget: &budget,
             columns: &[],
             today: None,
+            person: false,
         };
         let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
         let mut values = HashMap::new();
@@ -1750,6 +1777,7 @@ mod tests {
             budget: &budget,
             columns: &[],
             today: None,
+            person: false,
         };
         let reversed = [body[1].clone(), body[0].clone()];
         assert!(matches!(
@@ -1798,6 +1826,7 @@ mod tests {
             waits_until: None,
             bytes: 0,
             data: 0,
+            person: None,
         };
         let mut planner = Planner {
             variables: [(&flag.id, &flag)].into(),
@@ -1807,6 +1836,7 @@ mod tests {
             budget: &budget,
             columns: &[],
             today: None,
+            person: false,
         };
         assert!(matches!(
             planner.body(&nodes, &mut HashSet::new(), 0),

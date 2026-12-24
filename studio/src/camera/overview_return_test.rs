@@ -657,3 +657,111 @@ fn overview_without_caller_focuses_visible_selected_card_without_repan(cx: &mut 
         });
     }
 }
+
+fn open_window(cx: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    cx.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    mount(cx, Locale::En, "alt-1")
+}
+
+fn press(test: &mut VisualTestContext, selector: &'static str) {
+    let at = test.debug_bounds(selector).unwrap().center();
+    test.simulate_click(at, Default::default());
+    draw(test);
+}
+
+#[gpui::test]
+fn a_zoom_and_back_leaves_no_way_back_that_does_nothing(cx: &mut TestAppContext) {
+    let (studio, test) = open_window(cx);
+    open_overview(test);
+    assert!(test.debug_bounds("flowchart-overview-back").is_some());
+    let at = studio.read_with(test, |s, _| s.camera_pose());
+    press(test, "zoom-in");
+    test.simulate_keystrokes("ctrl-0");
+    draw(test);
+    draw(test);
+    studio.read_with(test, |s, _| assert!(s.camera == at.camera, "the same size"));
+    assert!(test.debug_bounds("flowchart-overview-map").is_some());
+    assert!(test.debug_bounds("flowchart-overview-back").is_none());
+    if test
+        .debug_bounds("flowchart-overview-focus-visible")
+        .is_none()
+    {
+        press(test, "flowchart-overview-reveal");
+    }
+    press(test, "flowchart-overview-focus-visible");
+    assert!(test.debug_bounds("flowchart-overview-map").is_none());
+    test.update(|w, c| {
+        let controls = studio.read(c).canvas_controls.borrow();
+        assert!(controls[CARD].focus.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn a_press_on_the_map_closes_the_menu_over_it(cx: &mut TestAppContext) {
+    let (studio, test) = open_window(cx);
+    test.simulate_resize(size(px(800.), px(700.)));
+    draw(test);
+    draw(test);
+    open_overview(test);
+    let map = test.debug_bounds("flowchart-overview-map").unwrap();
+    let focus = studio.read_with(test, |s, _| {
+        let visit = s.navigation.overview.current.borrow().clone().unwrap();
+        assert!(visit.placement == OverviewPlacement::Floating);
+        visit.focus.clone()
+    });
+    for menu in [Menu::File, Menu::Layout] {
+        studio.update_in(test, |s, w, c| s.open_menu(menu, w, c));
+        draw(test);
+        assert_eq!(test.debug_bounds("flowchart-overview-map"), Some(map));
+        test.simulate_click(map.center(), Default::default());
+        test.update(|w, c| {
+            assert!(studio.read(c).menu.is_none());
+            assert!(!focus.is_focused(w), "the menu was asked, not the map");
+        });
+        draw(test);
+        assert_eq!(test.debug_bounds("flowchart-overview-map"), Some(map));
+    }
+    // And with no menu it is the map again.
+    test.simulate_click(map.center(), Default::default());
+    test.update(|w, _| assert!(focus.is_focused(w)));
+}
+
+#[gpui::test]
+fn the_button_of_the_map_stays_when_a_docked_map_closes_in_a_low_canvas(cx: &mut TestAppContext) {
+    let (studio, test) = open_window(cx);
+    let map = "flowchart-overview-map";
+    let toggle = "flowchart-overview-toggle";
+    let mut low = 0;
+    for height in (300..=480).step_by(20) {
+        test.simulate_resize(size(px(480.), px(height as f32)));
+        draw(test);
+        draw(test);
+        if test.debug_bounds(toggle).is_none() {
+            continue;
+        }
+        for way in ["escape", toggle, "flowchart-overview-focus-visible"] {
+            open_overview(test);
+            draw(test);
+            assert!(test.debug_bounds(map).is_some(), "{height}");
+            let seen = studio.read_with(test, |s, _| s.flow_bounds().unwrap().size.height);
+            low += usize::from(seen < px(BOTTOM_STRIP_HEIGHT + BOTTOM_MIN_GRAPH));
+            if way == "escape" {
+                test.simulate_keystrokes(way);
+            } else if let Some(button) = test.debug_bounds(way) {
+                test.simulate_click(button.center(), Default::default());
+            } else {
+                // Nothing selected is in view. The next way starts closed.
+                test.simulate_keystrokes("escape");
+            }
+            // The very first frame after it, with no other one asked for.
+            assert!(test.debug_bounds(map).is_none(), "{height} {way}");
+            assert!(test.debug_bounds(toggle).is_some(), "{height} {way}");
+            draw(test);
+        }
+    }
+    assert!(low > 0, "a canvas that is too low while the map is open");
+}

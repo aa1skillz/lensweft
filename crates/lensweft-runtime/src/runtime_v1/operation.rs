@@ -1,6 +1,7 @@
 //! The uniform in-memory operation contract. Only the coordinator can inspect
 //! the workflow, prove definite assignment, charge or publish a result batch.
 use super::{
+    ask::Confirm,
     date_derived::DateDerivedV1,
     extract_json::ExtractJsonV2,
     join_text::JoinTextV1,
@@ -29,7 +30,7 @@ use lensweft_editor::{scalar_ops::ScalarOperation, Action, Date, Id, Input, Scal
 use std::{collections::HashMap, time::Duration};
 
 impl<'a> Binding<'a> {
-    fn text(input: &'a Input) -> Result<Self, Failure> {
+    pub(super) fn text(input: &'a Input) -> Result<Self, Failure> {
         match input {
             Input::Text(text) => Ok(Binding::Literal(text)),
             Input::Variable(id) => Ok(Binding::Reference(id)),
@@ -259,6 +260,7 @@ pub(super) enum Operation<'a> {
     Read(ReadOperation<'a>),
     Log(Binding<'a>),
     Wait(Duration),
+    Confirm(Confirm<'a>),
     Business(Binding<'a>, Option<Binding<'a>>),
 }
 
@@ -268,6 +270,7 @@ impl<'a> Operation<'a> {
         variables: &HashMap<&Id, &'a Variable>,
         columns: &Columns,
         today: Option<Date>,
+        person: bool,
     ) -> Result<Self, Failure> {
         if let Action::Log { message } = action {
             return Ok(Self::Log(Binding::Literal(message)));
@@ -299,6 +302,7 @@ impl<'a> Operation<'a> {
                 .ok_or(Failure::UnsupportedOption("duration"))?;
                 Self::Wait(Duration::from_millis(u64::from(millis.millis())))
             }
+            Family::Confirm => Self::Confirm(Confirm::admit(node, person)?),
             Family::Business => {
                 let code =
                     Binding::text(bindings.inputs.get("code").ok_or(Failure::InvalidBinding)?)?;
@@ -425,7 +429,7 @@ impl<'a> Operation<'a> {
     /// A step whose failure can depend on the data it was given, not only on
     /// the saved workflow. The report names it.
     pub(super) fn names_failure(&self) -> bool {
-        matches!(self, Self::Table(_) | Self::Read(_))
+        matches!(self, Self::Table(_) | Self::Read(_) | Self::Confirm(_))
     }
 
     /// Tables and file contents have a budget of their own in a run.
@@ -479,6 +483,11 @@ impl<'a> Operation<'a> {
                 }
             }
             Self::Wait(_) => {}
+            Self::Confirm(a) => {
+                if let Binding::Reference(id) = a.message() {
+                    refs.push((*id, Scalar::Text));
+                }
+            }
             Self::Read(a) => refs.extend(a.reference()),
             Self::Table(a) => {
                 refs.extend(a.sources().map(|id| (id, Scalar::DataTable)));
@@ -521,6 +530,7 @@ impl<'a> Operation<'a> {
     pub(super) fn outputs(&self) -> Vec<(&'a Id, Scalar)> {
         vec![match self {
             Self::Log(_) | Self::Wait(_) | Self::Business(..) => return Vec::new(),
+            Self::Confirm(a) => (a.approved(), Scalar::Boolean),
             Self::Read(a) => a.output(),
             Self::Table(a) => return a.outputs().collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
@@ -551,7 +561,7 @@ impl<'a> Operation<'a> {
         host: &HashMap<Id, Value>,
         values: &HashMap<Id, Value>,
         files: &dyn FileHost,
-        budget: &Budget<'_>,
+        budget: &mut Budget<'_>,
         notes: &mut StepNotes,
     ) -> Result<(Vec<Value>, usize), Failure> {
         let text_check = || budget.poll().map_err(TextError::Wait);
@@ -568,6 +578,10 @@ impl<'a> Operation<'a> {
                     .delay(*duration, budget.deadline)
                     .map_err(Failure::Wait)?;
                 return Ok((Vec::new(), 0));
+            }
+            Self::Confirm(a) => {
+                let person = budget.person;
+                Value::Boolean(a.evaluate(node, host, values, person, budget)?)
             }
             Self::Log(_) | Self::Business(..) => return Err(Failure::InvalidBinding),
             Self::Read(a) => {

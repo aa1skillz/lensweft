@@ -157,7 +157,7 @@ fn confirm_insert_preserves_opaque_message_typed_timeout_writable_id_and_one_und
 }
 
 #[test]
-fn confirm_insert_rejects_wrong_modes_scope_inline_local_and_saved_edits() {
+fn confirm_insert_rejects_wrong_modes_and_scope() {
     assert!(ConfirmTimeoutMillis::new(0).is_none());
     assert!(ConfirmTimeoutMillis::new(86_400_001).is_none());
     for (message, time, output) in [
@@ -200,51 +200,65 @@ fn confirm_insert_rejects_wrong_modes_scope_inline_local_and_saved_edits() {
     let admitted = inert_action();
     let mut draft = blank();
     unchanged(&mut draft, insert(admitted.clone(), REV - 1));
-    unchanged(
-        &mut draft,
-        Command::InsertActionWithLocal {
+}
+
+#[test]
+fn a_confirm_can_make_its_variable_and_be_changed_in_one_edit_each() {
+    let mut draft = blank();
+    let before = as_value(&draft);
+    let new = binding(Input::Text("new".into()), timeout(1), "new_local");
+    draft
+        .dispatch(Command::InsertActionWithLocal {
             slot: slot(REV),
             node_id: id("confirmed"),
-            action: Action::catalog(
-                CONFIRM,
-                V2,
-                binding(Input::Text("new".into()), timeout(1), "new_local"),
-            )
-            .unwrap(),
-            variable: variable("new_local", Scalar::Boolean, Scope::Local),
-        },
-    );
-    draft.dispatch(insert(admitted, REV)).unwrap();
-    let replacement = Action::catalog(
-        CONFIRM,
-        V2,
-        binding(Input::Text("Other".into()), timeout(1), "bool_out"),
-    )
-    .unwrap();
-    let Action::Catalog(replacement) = replacement else {
-        unreachable!()
-    };
-    for binding in [
-        Binding::Catalog(replacement),
-        Binding::Field {
+            action: Action::catalog(CONFIRM, V2, new).unwrap(),
+            variable: Variable {
+                name: "Approved".into(),
+                ..variable("new_local", Scalar::Boolean, Scope::Local)
+            },
+        })
+        .unwrap();
+    assert_eq!(draft.editor().undo_depth(), 1);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(as_value(&draft)["variables"], before["variables"]);
+    assert_eq!(as_value(&draft)["body"], before["body"]);
+
+    let mut draft = blank();
+    draft.dispatch(insert(inert_action(), REV)).unwrap();
+    let revision = draft.editor().document().revision();
+    let change = |key: &str, value| Command::SetBinding {
+        workflow: id("inert_confirm"),
+        revision,
+        node_id: id("confirmed"),
+        binding: Binding::Field {
             action: CONFIRM.into(),
             version: V2,
             change: Change::Input {
-                key: "timeout".into(),
-                value: Some(timeout(2)),
+                key: key.into(),
+                value,
             },
         },
+    };
+    for refused in [
+        change("message", Some(Input::Text(" ".into()))),
+        change("message", None),
+        change("message", Some(Input::Variable(id("text_local")))),
+        change("timeout", None),
+        change(
+            "timeout",
+            Some(Input::Duration(DurationLiteral::from_wire("5").unwrap())),
+        ),
     ] {
-        unchanged(
-            &mut draft,
-            Command::SetBinding {
-                workflow: id("inert_confirm"),
-                revision: REV + 1,
-                node_id: id("confirmed"),
-                binding,
-            },
-        );
+        unchanged(&mut draft, refused);
     }
+    draft
+        .dispatch(change("timeout", Some(timeout(5_000))))
+        .unwrap();
+    let step = as_value(&draft)["body"][0].clone();
+    assert_eq!(step["inputs"]["timeout"]["value"]["value"], 5_000);
+    assert_eq!(draft.editor().undo_depth(), 2);
+    let bytes = draft.to_bytes().unwrap();
+    assert_eq!(reproject(&bytes).to_bytes().unwrap(), bytes);
 }
 
 #[test]
