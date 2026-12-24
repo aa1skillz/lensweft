@@ -644,13 +644,15 @@ impl Studio {
                     c.stop_propagation();
                 })
         };
+        // The narrowest bar saves its room for the workflow name.
+        let gap = if detail == Detail::Tiny { 2. } else { GAP };
         let document = div()
             .debug_selector(|| "designer-toolbar-document".into())
             .relative()
             .flex()
             .items_center()
             .min_w_0()
-            .gap(px(GAP))
+            .gap(px(gap))
             .when(detail > Detail::Tiny, |left| {
                 left.child(
                     div()
@@ -691,7 +693,7 @@ impl Studio {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(GAP))
+            .gap(px(gap))
             // Search reaches every command, so it is the last tool to go.
             .when(detail > Detail::Tiny || shell.search, |tools| {
                 tools.child(
@@ -756,7 +758,7 @@ impl Studio {
             .w_full()
             .h(px(shell.layout.chrome.tabs as f32))
             .px(px(if detail == Detail::Tiny { 6. } else { EDGE }))
-            .gap(px(if named { 12. } else { GAP }))
+            .gap(px(if named { 12. } else { gap }))
             .text_size(px(shell.font))
             .line_height(px(shell.line))
             .child(div().flex().flex_1().min_w_0().child(document))
@@ -766,7 +768,7 @@ impl Studio {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .gap(px(GAP))
+                    .gap(px(gap))
                     // With room to spare the views stay in the middle.
                     .when(full, |right| right.flex_1())
                     .when(!full, |right| right.flex_none())

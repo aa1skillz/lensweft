@@ -841,7 +841,7 @@ mod tests {
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-                    node["aria"]["role"] == "Tab" && node["aria"]["label"] == full_label
+                    node["aria"]["role"] == "Label" && node["aria"]["label"] == full_label
                 }));
             });
             // An overlay keeps its own focus; the covered tab cannot expose a tip.

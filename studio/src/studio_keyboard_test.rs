@@ -240,7 +240,10 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
                 if dark { "enter" } else { "space" },
             ],
         );
-        assert!(studio.read(cx).focus.is_focused(window));
+        // Three stops back is the Steps view; it keeps the keyboard there.
+        assert!(studio.read(cx).steps_focus.is_focused(window));
+        let canvas = studio.read(cx).focus.clone();
+        window.focus(&canvas, cx);
         let slot = studio.read(cx).canvas_controls.borrow()["insert/intake_valid/else/~"].clone();
         let before = slot.bounds.get();
         assert!(before.size.width > px(0.));

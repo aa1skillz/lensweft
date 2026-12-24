@@ -5621,7 +5621,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_none());
+            // The same button is Stop while this large value is still running.
+            studio.read_with(test, |s, _| {
+                let panel = s.in_memory.as_ref().unwrap();
+                assert!(panel.active.is_some(), "{:?}", panel.execution_status(s));
+            });
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
                 before.2 + 1,
@@ -5765,7 +5769,11 @@ mod tests {
             test.simulate_keystrokes("ctrl-f5");
             draw(test);
             assert!(test.debug_bounds("runtime-v1-go-to-field").is_none());
-            assert!(test.debug_bounds("runtime-v1-submit").is_none());
+            // The same button is Stop while this large value is still running.
+            studio.read_with(test, |s, _| {
+                let panel = s.in_memory.as_ref().unwrap();
+                assert!(panel.active.is_some(), "{:?}", panel.execution_status(s));
+            });
             assert_eq!(
                 studio.read_with(test, |s, _| s.in_memory_generation),
                 before.2 + 1,

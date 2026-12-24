@@ -341,8 +341,18 @@ mod tests {
         test.simulate_resize(size(px(352.), px(320.)));
         draw(test);
         check_bounds(test);
-        test.simulate_resize(size(px(352.), px(236.)));
-        draw(test);
+        for height in (180..=300).rev().step_by(4) {
+            test.simulate_resize(size(px(352.), px(height as f32)));
+            draw(test);
+            let clipped = studio.read_with(test, |s, _| {
+                s.library_scroll
+                    .bounds_for_item(1)
+                    .is_some_and(|row| row.bottom() > s.library_scroll.bounds().bottom())
+            });
+            if clipped {
+                break;
+            }
+        }
         let viewport = studio.read_with(test, |s, _| {
             let scroll = &s.library_scroll;
             let viewport = scroll.bounds();
