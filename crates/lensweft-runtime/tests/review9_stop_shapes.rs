@@ -123,10 +123,10 @@ fn stop_ends_the_reading_of_unusual_files_soon() {
         let whole = run(&bytes, action, sorted, &StopSignal::default());
         println!("{name}: {:?} in {:?}", whole.terminal, started.elapsed());
         if name == "long string" {
-            // Counted whole, with the real number, though never kept.
+            // Its own length, however often it is used.
             let excess = Excess {
                 what: Quantity::TableText,
-                found: 2 * 100 * 1024 * 1024,
+                found: 100 * 1024 * 1024,
                 limit: MAX_TABLE_TEXT as u64,
             };
             let failure = Failure::File(ReadError::OverLimit(excess));

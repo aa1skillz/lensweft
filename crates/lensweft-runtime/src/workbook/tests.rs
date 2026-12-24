@@ -659,3 +659,72 @@ fn a_cell_keeps_no_more_memory_than_its_text() {
         }
     }
 }
+
+/// Review: tags in any order, also where they make no sense. The count keeps at
+/// least what the library keeps.
+#[test]
+fn the_count_of_strings_is_never_below_the_library() {
+    const TAGS: [&str; 22] = [
+        "<si>",
+        "</si>",
+        "<si/>",
+        "<t>",
+        "</t>",
+        "<t/>",
+        "<r>",
+        "</r>",
+        "<rPh>",
+        "</rPh>",
+        "<rPh/>",
+        "<v>",
+        "</v>",
+        "<is>",
+        "</is>",
+        "<p:t>",
+        "</p:t>",
+        "</sst>",
+        "abcdefgh",
+        "&amp;",
+        "_x0041_",
+        "<![CDATA[<t>]]>",
+    ];
+    let mut random = 0x5EED_0004_5EED_0004_u64;
+    let mut below = |limit: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        usize::try_from(random >> 11).unwrap() % limit
+    };
+    let (mut read, mut missed) = (0, Vec::new());
+    for _ in 0..20_000 {
+        let strings: String = (0..=below(14)).map(|_| TAGS[below(TAGS.len())]).collect();
+        let inside = format!("a</t></si>{strings}</t></si><si><t>b");
+        let part = format!("<sst><si><t>{inside}</t></si></sst>");
+        let held = |index: usize| {
+            let cell = format!(r#"<row><c t="s"><v>{index}</v></c></row>"#);
+            let bytes = xlsx(&[("Data", &cell)], &[&inside]);
+            let mut book = Xlsx::new(Cursor::new(bytes)).ok()?;
+            let mut cells = book.worksheet_cells_reader("Data").ok()?;
+            match cells.next_cell().ok()??.get_value() {
+                DataRef::SharedString(text) => Some(24 + text.len()),
+                _ => None,
+            }
+        };
+        let library: usize = (0..).map_while(held).sum();
+        read += usize::from(library > 0);
+        let ours = texts::need(part.as_bytes(), "sst").unwrap().kept;
+        if ours < library {
+            missed.push((strings, ours, library));
+        }
+    }
+    missed.sort_by_key(|(strings, ..)| strings.len());
+    println!(
+        "{read} parts with strings, {} counted too low",
+        missed.len()
+    );
+    for (strings, ours, library) in missed.iter().take(12) {
+        println!("{strings}: counted {ours}, the library keeps {library}");
+    }
+    assert!(read > 1000);
+    assert!(missed.is_empty(), "{} counted too low", missed.len());
+}

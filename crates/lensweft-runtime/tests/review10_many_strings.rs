@@ -17,6 +17,9 @@ use serde_json::json;
 use std::collections::HashMap;
 use tables::*;
 
+/// MiB that the shared strings of one file may add while it is read.
+const LIMIT: u64 = 200;
+
 /// Reads two cells next to these strings, in this process.
 fn measure(strings: &str) {
     let run = |bytes: &[u8]| {
@@ -32,7 +35,11 @@ fn measure(strings: &str) {
             inputs: HashMap::new(),
         }
         .report();
-        assert_eq!(report.terminal, Terminal::Succeeded);
+        // A refusal is fine too, if it comes in time.
+        match report.terminal {
+            Terminal::Succeeded | Terminal::Failed(Failure::File(_)) => report.terminal,
+            other => panic!("{other:?}"),
+        }
     };
     let two: String = (0..2)
         .map(|n| format!(r#"<row><c t="s"><v>{n}</v></c></row>"#))
@@ -43,15 +50,15 @@ fn measure(strings: &str) {
     drop(injected);
     let before = review9::memory("VmRSS:");
     review9::reset_peak();
-    run(&book);
+    let started = std::time::Instant::now();
+    let end = run(&book);
+    let time = started.elapsed();
     let took = review9::memory("VmHWM:") - before;
     println!(
         "{} KiB of file, {took} MiB more, from {before} MiB",
         book.len() >> 10
     );
-    let table = MAX_TABLE_CELLS * 56 + MAX_TABLE_TEXT + MAX_TABLE_FILE_BYTES;
-    let limit = (table >> 20) as u64;
-    assert!(took <= limit, "allowed {limit} MiB more, took {took} MiB");
+    assert!(took <= LIMIT, "allowed {LIMIT} MiB more, took {took} MiB");
 }
 
 /// Tags that the strings can have, next to those of the file around them.
@@ -82,10 +89,62 @@ fn long_in_pieces() {
     measure(&format!("<si>{}</si>", piece.repeat(3)));
 }
 
+// calamine ignores these places for `<v>` and `</sst>`, and reads on.
+
 #[test]
-fn many_shared_strings_add_at_most_one_table() {
+#[ignore = "run alone by the test below"]
+fn after_an_open_value() {
+    measure(&format!(
+        "<si><v></si>{}",
+        "<si/>".repeat(100 * 1024 * 1024 / 5)
+    ));
+}
+
+#[test]
+#[ignore = "run alone by the test below"]
+fn after_an_end_inside_a_string() {
+    measure(&format!(
+        "<si></sst></si>{}",
+        "<si/>".repeat(100 * 1024 * 1024 / 5)
+    ));
+}
+
+/// Strings that take 183 MiB, just within the limit.
+const STRINGS: usize = 8_000_000;
+
+/// calamine keeps the comments of a text in memory until its end.
+#[test]
+#[ignore = "run alone by the test below"]
+fn comments_in_a_text() {
+    let comments = "<!---->".repeat(80 * 1024 * 1024 / 7);
+    measure(&format!(
+        "{}<si><t>{comments}</t></si>",
+        "<si/>".repeat(STRINGS)
+    ));
+}
+
+/// A string with an escape keeps the room of its longer form.
+#[test]
+#[ignore = "run alone by the test below"]
+fn escaped_letters() {
+    let string = format!("<si><t>{}</t></si>", "_x0041_".repeat(64));
+    let strings = string.repeat(80 * 1024 * 1024 / string.len());
+    measure(&format!("{}{strings}", "<si/>".repeat(STRINGS)));
+}
+
+#[test]
+fn many_shared_strings_add_at_most_200_mib() {
     let mut over = Vec::new();
-    for name in ["empty", "one_letter", "forty_letters", "long_in_pieces"] {
+    for name in [
+        "empty",
+        "one_letter",
+        "forty_letters",
+        "long_in_pieces",
+        "after_an_open_value",
+        "after_an_end_inside_a_string",
+        "comments_in_a_text",
+        "escaped_letters",
+    ] {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "--nocapture", name])
             .output()
@@ -97,5 +156,5 @@ fn many_shared_strings_add_at_most_one_table() {
             over.push(name);
         }
     }
-    assert!(over.is_empty(), "more than one table: {over:?}");
+    assert!(over.is_empty(), "more than {LIMIT} MiB: {over:?}");
 }

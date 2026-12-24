@@ -1,5 +1,5 @@
-//! Review of the marks that stand for very long texts of an .xlsx file: a user
-//! can write the same characters, and a mark must never become a value.
+//! Review of very long texts in an .xlsx file. No table can hold them, so the
+//! whole file is refused, and no text is ever changed or miscounted for them.
 #[allow(dead_code, reason = "shared by several test files")]
 #[path = "support/tables.rs"]
 mod tables;
@@ -74,22 +74,27 @@ fn starts(report: &RunReport) -> Vec<String> {
 
 #[test]
 fn text_that_looks_like_a_mark_is_counted_as_it_is() {
-    // The first long text is on no sheet. It only turns the marks on.
+    // Marks once stood for texts that were left out.
     let long = "y".repeat(MAX_TABLE_TEXT + 1);
     let zeros = format!("\u{F8FF}{}\u{F8FF}", "0".repeat(8 * MIB));
-    let book = workbook::xlsx(
-        &[("Data", &column_of([0].into_iter().chain([2; 20])))],
-        &["Name", &long, &zeros],
-    );
-    let report = read_data(&book);
-    let found = too_much_text(&report);
+    let data = column_of([0].into_iter().chain([1; 20]));
+    let found = |strings: &[&str]| {
+        let report = read_data(&workbook::xlsx(&[("Data", &data)], strings));
+        let found = too_much_text(&report);
+        assert!(
+            found.is_some(),
+            "160 MiB of text ended in {:?}, {:?}",
+            report.terminal,
+            starts(&report)
+        );
+        found
+    };
     assert_eq!(
-        found,
-        Some((4 + 20 * zeros.len()) as u64),
-        "160 MiB of text ended in {:?}, {:?}",
-        report.terminal,
-        starts(&report)
+        found(&["Name", &zeros]),
+        Some((4 + 20 * zeros.len()) as u64)
     );
+    // The long text is on no sheet. It alone refuses the file.
+    assert_eq!(found(&["Name", &zeros, &long]), Some(long.len() as u64));
 }
 
 #[test]
@@ -134,9 +139,9 @@ fn a_text_that_fits_is_read_however_it_is_written() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The same small texts with and without a long one elsewhere in the file.
+/// Small texts are as written, and a long one elsewhere refuses the whole file.
 #[test]
-fn a_long_text_elsewhere_changes_no_other_text() {
+fn a_long_text_elsewhere_refuses_the_whole_file() {
     let strings = [
         "Name",
         "a &lt;b&gt; &amp; &#x1EBF;&#128039;",
@@ -162,5 +167,8 @@ fn a_long_text_elsewhere_changes_no_other_text() {
     let long = "y".repeat(MAX_TABLE_TEXT + 1);
     let mut with_long = strings.to_vec();
     with_long.push(&long);
-    assert_eq!(texts(&with_long), plain);
+    let book = workbook::xlsx(&[("Data", &column_of(0..16))], &with_long);
+    let report = read_data(&book);
+    assert_eq!(too_much_text(&report), Some(long.len() as u64));
+    assert!(report.outputs.is_empty());
 }
