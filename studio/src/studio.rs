@@ -3862,7 +3862,8 @@ impl Studio {
                 let icon=node_icon(node);
                 let size=px(16.*zoom.max(0.75));
                 let selector=format!("designer-glyph-{}-{}",id.as_str(),icon.asset());
-                let tint = if selected || row.is_none() { theme.accent } else { theme.muted };
+                let tone = theme.tone(node_family(node));
+                let tint = tone.ink;
                 let glyph = div().id(selector.clone()).debug_selector(move || selector)
                     .flex_none().size(size)
                     .child(icon.glyph(tint).size(size));
@@ -3873,7 +3874,7 @@ impl Studio {
                     div().flex_none().flex().items_center().justify_center()
                         .size(px(34. * zoom.max(0.6)))
                         .rounded(px(metrics::CARD_RADIUS * zoom))
-                        .bg(rgb(theme.selection))
+                        .bg(rgb(tone.fill))
                         .child(glyph)
                         .into_any_element()
                 }
@@ -5522,6 +5523,15 @@ fn node_icon(node: &Node) -> Icon {
             ..
         } => crate::catalog::registered_entry(action.id(), action.version())
             .map(library::library_icon)
+            .or_else(|| library::icons::glyph(action.id()))
             .unwrap_or(Icon::Actions),
+    }
+}
+
+/// The family that colours a step's tile and the line leaving it.
+fn node_family(node: &Node) -> crate::style::Family {
+    match node {
+        Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } => crate::style::Family::Logic,
+        Node::Action { action, .. } => library::icons::family(action.id()),
     }
 }
