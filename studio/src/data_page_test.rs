@@ -168,8 +168,12 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     // Escape closes the column first.
     keys(cx, "escape");
     assert_eq!(studio.read_with(cx, column), None);
-    // The cells themselves.
+    // The cells themselves, without the detail of a column. Escape goes back
+    // to the workflow and never to nothing.
+    keys(cx, "end");
+    click(cx, "data-column-0");
     click(cx, "data-rows");
+    assert_eq!(studio.read_with(cx, column), None);
     let cells = studio.read_with(cx, |s, c| {
         let page = s.data.0.as_ref().unwrap();
         page.rows.as_ref().unwrap().cells(0, c)
@@ -186,6 +190,160 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     assert!(says(cx, "before your last change"));
 }
 
+/// A result that is no table, and what was answered for the run.
+#[gpui::test]
+fn a_value_is_shown_as_it_is(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("footer", Value::Text(" done".into()))]);
+    let sent = |text: &str| run_results::SentInput::capture(id("note"), "Note", "Text", text);
+    studio.update_in(cx, |s, w, c| {
+        s.results
+            .as_mut()
+            .unwrap()
+            .give_answers(vec![sent(r"C:\Data\a.csv")]);
+        s.toggle_data(w, c);
+    });
+    settle(cx);
+    click(cx, "data-item-footer");
+    assert!(cx.debug_bounds("data-value").is_some());
+    assert!(cx.debug_bounds("data-tabs").is_none());
+    assert!(says(cx, "·done"));
+    click(cx, "data-item-note");
+    let answer = |s: &Studio, _: &App| s.data_last_value(&id("note"));
+    assert_eq!(studio.read_with(cx, answer).unwrap(), r"C:\Data\a.csv");
+    studio.update(cx, |s, _| {
+        s.results.as_mut().unwrap().give_answers(vec![sent("")])
+    });
+    assert_eq!(studio.read_with(cx, answer).unwrap(), "An empty text");
+    // The run did not keep a table that it never made.
+    click(cx, "data-item-late");
+    assert!(says(cx, "The last run did not keep what was in it."));
+}
+
+/// The language changes behind the page, and what is typed stays.
+#[gpui::test]
+fn the_page_follows_the_language(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    click(cx, "view.data");
+    click(cx, "data-find");
+    cx.simulate_input("ord");
+    studio.update(cx, |s, c| {
+        s.locale = Locale::Vi;
+        c.notify();
+    });
+    settle(cx);
+    assert!(says(cx, "Tìm bảng hoặc giá trị") && !says(cx, "Find a table"));
+    cx.simulate_input("ers");
+    settle(cx);
+    let find = |s: &Studio, c: &App| {
+        let page = s.data.0.as_ref().unwrap();
+        page.find.read(c).value().to_owned()
+    };
+    assert_eq!(studio.read_with(cx, find), "orders");
+}
+
+/// Only the first columns are listed and counted, and the arrows stay in sight.
+#[gpui::test]
+fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1000., 430.));
+    let wide = |count: usize| {
+        let line = |n: usize| {
+            (0..count)
+                .map(|at| (at * n).to_string())
+                .collect::<Vec<_>>()
+        };
+        table(&format!("{}\n{}\n", line(1).join(","), line(2).join(",")))
+    };
+    run(&studio, cx, vec![("orders", wide(COLUMNS + 20))]);
+    click(cx, "view.data");
+    settle(cx);
+    assert!(says(cx, "1 row, 120 columns, from the last run"));
+    assert!(says(
+        cx,
+        "The first 100 of 120 columns. Rows has all of them."
+    ));
+    let done = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().look.done;
+    assert_eq!(studio.read_with(cx, done), COLUMNS);
+    click(cx, "data-column-0");
+    keys(cx, "end");
+    let main = cx.debug_bounds("data-main").unwrap();
+    let last = cx.debug_bounds("data-column-99").unwrap();
+    assert!(last.top() >= main.top() && last.bottom() <= main.bottom() + px(1.));
+    keys(cx, "home");
+    let first = cx.debug_bounds("data-column-0").unwrap();
+    assert!(first.top() >= main.top() && first.bottom() <= main.bottom());
+    // Another choice drops the counting of the one before.
+    let stop = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().look.stop.control();
+    let before = studio.read_with(cx, stop);
+    assert!(before.check().is_ok());
+    click(cx, "data-item-footer");
+    assert!(before.check().is_err());
+}
+
+/// The first of two steps fills a table that the second one goes on with.
+#[gpui::test]
+fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let names: Vec<_> = (0..35).map(|at| format!("c{at}")).collect();
+    let path = folder.path().join("wide.csv");
+    let line = vec!["7"; 35].join(",");
+    std::fs::write(
+        &path,
+        format!("{}\n{}", names.join(","), format!("{line}\n").repeat(30)),
+    )
+    .unwrap();
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "wide", "name": "Wide", "revision": 0,
+        "variables": [
+            {"id":"wide","name":"Wide","type":"DataTable","scope":"local"},
+            {"id":"line","name":"Line","type":"Text","scope":"local"}
+        ],
+        "resources": [], "subflows": [], "layout": {"positions": {}},
+        "body": [
+            {"kind":"action","id":"read","action":"csv.read","version":1,
+                "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
+                "outputs":{"table":"wide"}},
+            {"kind":"for_each","id":"rows","items":"wide","item":"line","body":[
+                {"kind":"action","id":"log","action":"system.log","version":1,
+                    "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"a"}}},
+                    "outputs":{}}]}
+        ]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("an editable workflow")
+    };
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+        w.focus(&s.focus, c);
+    });
+    settle(cx);
+    keys(cx, "ctrl-f5");
+    // Allow the file, and then run. A press at once answers nothing.
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        keys(cx, "enter");
+    }
+    for _ in 0..200 {
+        // The runner reads the file on a thread of its own.
+        std::thread::sleep(Duration::from_millis(10));
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    click(cx, "view.data");
+    assert!(says(cx, "30 rows, 35 columns, from the last run"));
+    assert!(says(
+        cx,
+        "Only the first rows and the first 20 of 35 columns of this table are kept."
+    ));
+    assert!(cx.debug_bounds("data-column-19").is_some());
+}
+
 #[gpui::test]
 fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
@@ -196,6 +354,16 @@ fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("data-item-orders").is_none());
     click(cx, "data-item-footer");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    // The list keeps the keyboard, and the search is still on.
+    cx.update(|w, c| {
+        let page = studio.read(c).data.0.as_ref().unwrap();
+        let (_, focus) = page
+            .items
+            .iter()
+            .find(|(item, _)| *item == id("footer"))
+            .unwrap();
+        assert!(focus.is_focused(w));
+    });
     click(cx, "data-find");
     cx.simulate_input("zzz");
     settle(cx);
@@ -234,6 +402,21 @@ fn the_page_fits_every_window_and_a_narrow_one_shows_one_part(app: &mut TestAppC
     click(cx, "data-item-orders");
     assert!(cx.debug_bounds("data-list").is_none());
     assert!(cx.debug_bounds("data-column-0").is_some());
+    // "All data" has the keyboard. Held down, it goes back once, and the key
+    // that goes up opens nothing in the list.
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    for repeat in 0..4 {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: repeat > 0,
+            prefer_character_input: false,
+        });
+        settle(cx);
+    }
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(cx);
+    assert!(cx.debug_bounds("data-list").is_some());
+    click(cx, "data-item-orders");
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-list").is_some());
     assert!(cx.debug_bounds("data-page").is_some());
@@ -265,6 +448,14 @@ fn a_column_is_read_only_as_what_it_is_for_sure() {
     );
     assert_eq!(read("31/12/2026|01/02/2026").reading, Reading::Date);
     assert_eq!(read("A-1|A-2").reading, Reading::Text);
+    // One and a half, or one thousand five hundred.
+    assert_eq!(read("1.500|2.000").reading, Reading::Text);
+    assert_eq!(read("950|1.500|12.000").reading, Reading::Text);
+    assert_eq!(read("1.250.000|950").reading, Reading::Number);
+    // Codes and telephone numbers.
+    assert_eq!(read("007|008|7").reading, Reading::Text);
+    assert_eq!(read("0912345678|0987654321").reading, Reading::Text);
+    assert_eq!(read("0|0.5|10").reading, Reading::Number);
     let mostly = (1..=40)
         .map(|n| n.to_string())
         .collect::<Vec<_>>()

@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use view::{row_words, shown_text, took_words};
+pub(super) use view::{row_words, shown_text, took_words, with_dots};
 #[path = "results_view.rs"]
 mod view;
 
@@ -179,6 +179,11 @@ impl Results {
             },
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
         }
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn give_answers(&mut self, answers: Vec<SentInput>) {
+        self.sent_inputs = answers;
     }
 
     /// The variable with the table that the run ended with.
@@ -439,13 +444,15 @@ impl Studio {
     /// that another step went on with is kept by its first rows only.
     pub(super) fn kept_table(&self, id: &Id) -> Option<(Arc<RunReport>, Option<usize>)> {
         let (report, _) = self.last_run()?;
-        let whole = report.outputs.iter().position(|(output, _)| output == id);
+        let table =
+            |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
+        let whole = report.outputs.iter().position(table);
         let counted = report.tables.iter().any(|table| table.output == *id);
         (whole.is_some() || counted).then_some((report, whole))
     }
 
     /// What the user answered for this input before the last run.
-    pub(super) fn last_answer(&self, id: &Id) -> Option<String> {
+    pub(super) fn last_answer(&self, id: &Id) -> Option<&str> {
         self.results
             .as_ref()?
             .sent_inputs

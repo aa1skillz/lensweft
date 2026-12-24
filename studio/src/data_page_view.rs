@@ -9,10 +9,8 @@ const LIST: f32 = 264.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
-/// Below this the list and the chosen one take turns.
-const NARROW: f32 = 620.;
 const ITEM: f32 = 40.;
-const COLUMN: f32 = 52.;
+pub(super) const COLUMN: f32 = 52.;
 /// How wide the bar of a column stands, with its heading above it.
 const FILLED: f32 = 130.;
 
@@ -74,9 +72,11 @@ impl Facts {
             let unfit = self.reading.unfit(locale);
             words.push(format!("{} {unfit}", locale.quantity(self.unfit)));
         }
-        match words.is_empty() {
-            true => say(locale, "All filled in", "Đủ hết").into(),
-            false => words.join(", "),
+        match (words.is_empty(), self.rows) {
+            // It has no cells, which the words beside this say.
+            (true, 0) => String::new(),
+            (true, _) => say(locale, "All filled in", "Đủ hết").into(),
+            _ => words.join(", "),
         }
     }
 
@@ -160,7 +160,7 @@ impl Studio {
         let page = self.data.0.as_deref()?;
         let draft = self.document.editable()?;
         let locale = self.locale;
-        let narrow = width < NARROW;
+        let narrow = page.narrow;
         let wide = width >= WIDE;
         let pane = |at: usize, id: &'static str| {
             div()
@@ -314,11 +314,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
-        let asked = page.find.read(cx).value().trim().to_lowercase();
-        let find = |variable: &&Variable| {
-            asked.is_empty() || variable.name.to_lowercase().contains(&asked)
-        };
-        let all: Vec<_> = listed(draft).into_iter().filter(find).collect();
+        let all = found(draft, &page.find, cx);
         let order: Rc<[Id]> = all.iter().map(|variable| variable.id.clone()).collect();
         let mut list = list
             .role(Role::List)
@@ -332,7 +328,7 @@ impl Studio {
             .px_2()
             .pb_3();
         if all.is_empty() {
-            let words = match asked.is_empty() {
+            let words = match draft.document().variables().is_empty() {
                 true => say(
                     locale,
                     "Nothing yet. A step that reads a file adds its table here.",
@@ -413,7 +409,7 @@ impl Studio {
         let focus = page.items.iter().find(|(item, _)| *item == id);
         let focus = focus.map(|(_, focus)| focus.clone().tab_stop(stop));
         let (order, click) = (order.clone(), id.clone());
-        button_base(theme, selector.clone())
+        let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
             .aria_label(format!("{}, {caption}", variable.name))
@@ -443,10 +439,6 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(caption),
             )
-            .on_click(cx.listener(move |s, _, w, c| {
-                s.choose_data(&click, w, c);
-                s.show_detail(true, w, c);
-            }))
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
                     return;
@@ -462,7 +454,11 @@ impl Studio {
                     s.choose_data(next, w, c);
                 }
                 c.stop_propagation();
-            }))
+            }));
+        in_memory_run::pressed(item, cx, move |s, w, c| {
+            s.choose_data(&click, w, c);
+            s.show_detail(true, w, c);
+        })
     }
 
     /// The name, what the last run put in it, and Columns or Rows.
@@ -556,16 +552,9 @@ impl Studio {
     /// "1,284 rows, 5 columns, from the last run".
     fn data_words(&self, page: &Page, variable: &Variable) -> String {
         let locale = self.locale;
-        let from = match self.last_run_is_old() {
-            false => say(locale, "from the last run", "từ lượt chạy vừa rồi"),
-            true => say(
-                locale,
-                "from the last run, before your last change",
-                "từ lượt chạy trước lần sửa vừa rồi",
-            ),
-        };
         if let Some(rows) = self.data_rows(&variable.id) {
-            let columns = page.look.names.len();
+            let from = self.from_the_last_run();
+            let columns = self.data_width(&variable.id, page.look.names.len());
             let count = locale.quantity(columns);
             let columns = match (locale, columns) {
                 (_, 0) => String::new(),
@@ -583,6 +572,40 @@ impl Studio {
             }
             _ => kind.into(),
         }
+    }
+
+    /// Which run it is from, and what to know about that run.
+    fn from_the_last_run(&self) -> String {
+        let locale = self.locale;
+        let whole = self
+            .last_run()
+            .is_none_or(|(report, _)| report.terminal == Terminal::Succeeded);
+        let mut words = say(locale, "from the last run", "từ lượt chạy vừa rồi").to_owned();
+        if !whole {
+            words += say(
+                locale,
+                ", which did not finish",
+                ", lượt đó chưa chạy đến cuối",
+            );
+        }
+        if self.last_run_is_old() {
+            words += say(
+                locale,
+                ", before your last change",
+                ", trước lần sửa vừa rồi",
+            );
+        }
+        words
+    }
+
+    /// How many columns the table has. Not all of them have to be kept.
+    fn data_width(&self, id: &Id, kept: usize) -> usize {
+        let whole = self.kept_table(id).filter(|(_, at)| at.is_none());
+        let size = whole.and_then(|(report, _)| {
+            let mut sizes = report.tables.iter().rev();
+            Some(sizes.find(|size| size.output == *id)?.columns)
+        });
+        size.unwrap_or(kept)
     }
 
     fn data_body(
@@ -616,6 +639,11 @@ impl Studio {
                     .into_any_element(),
                 None => {
                     let words = match variable.ty {
+                        _ if self.last_run().is_some() => say(
+                            locale,
+                            "The last run did not keep what was in it.",
+                            "Lượt chạy vừa rồi không giữ lại giá trị này.",
+                        ),
                         Scalar::DataTable => say(
                             locale,
                             "Run the workflow to see its columns and rows.",
@@ -637,15 +665,46 @@ impl Studio {
         let whole = self
             .kept_table(&variable.id)
             .is_some_and(|(_, at)| at.is_some());
-        let few = (!whole).then(|| {
-            say(
-                locale,
-                "A later step went on with this table, so only its first rows are kept.",
-                "Một bước sau đã dùng tiếp bảng này nên chỉ giữ vài hàng đầu.",
-            )
-        });
+        let (kept, all) = (page.look.names.len(), page.look.facts.len());
+        let count = |count: usize| locale.quantity(count);
+        let width = self.data_width(&variable.id, kept);
+        let few = match (whole, kept < width) {
+            (true, _) if all < kept && !page.cells => Some(match locale {
+                Locale::En => format!(
+                    "The first {} of {} columns. Rows has all of them.",
+                    count(all),
+                    count(kept)
+                ),
+                Locale::Vi => format!(
+                    "{} cột đầu trong {} cột. Phần Hàng có đủ.",
+                    count(all),
+                    count(kept)
+                ),
+            }),
+            (true, _) => None,
+            (false, false) => Some(
+                say(
+                    locale,
+                    "Only the first rows of this table are kept.",
+                    "Chỉ giữ vài hàng đầu của bảng này.",
+                )
+                .into(),
+            ),
+            (false, true) => Some(match locale {
+                Locale::En => format!(
+                    "Only the first rows and the first {} of {} columns of this table are kept.",
+                    count(kept),
+                    count(width)
+                ),
+                Locale::Vi => format!(
+                    "Chỉ giữ vài hàng đầu và {} cột đầu trong {} cột của bảng này.",
+                    count(kept),
+                    count(width)
+                ),
+            }),
+        };
         let few = few.map(|words| {
-            plain("data-few", words.into())
+            plain("data-few", words)
                 .flex_none()
                 .py_2()
                 .text_size(px(metrics::CAPTION))
@@ -661,7 +720,6 @@ impl Studio {
                 .child(div().flex_1().min_h_0().child(rows.view(&variable.name)))
                 .into_any_element();
         }
-        let count = page.look.names.len();
         div()
             .id("data-column-list")
             .debug_selector(|| "data-column-list".into())
@@ -672,14 +730,15 @@ impl Studio {
             .flex_none()
             .children(few)
             .when(whole, |list| list.child(column_heads(locale, theme)))
-            .children((0..count).map(|at| self.data_column(page, at, whole, theme, cx)))
+            .children((0..all).map(|at| self.data_column(page, at, whole, theme, cx)))
             .into_any_element()
     }
 
     /// What the last run put in a value, or what was answered for it.
-    fn data_last_value(&self, id: &Id) -> Option<String> {
+    pub(super) fn data_last_value(&self, id: &Id) -> Option<String> {
         if let Some(answer) = self.last_answer(id) {
-            return Some(answer);
+            let answer = Value::Text(answer.to_owned());
+            return Some(results::shown_text(&answer, self.locale));
         }
         let (report, _) = self.last_run()?;
         let (_, value) = report.outputs.iter().find(|(output, _)| output == id)?;
@@ -702,7 +761,10 @@ impl Studio {
             name => name.to_owned(),
         };
         let facts = look.facts[at].as_ref();
-        let counting = say(locale, "Counting…", "Đang đếm…");
+        let counting = match at < look.done {
+            true => say(locale, "It cannot be counted", "Không đếm được"),
+            false => say(locale, "Counting…", "Đang đếm…"),
+        };
         let words = match facts {
             Some(facts) => {
                 let [first, second] = facts.holds(locale);
@@ -719,7 +781,7 @@ impl Studio {
             None => String::new(),
         };
         let stop = on || (page.column.is_none() && at == 0);
-        let last = look.names.len();
+        let last = look.facts.len();
         let line = |words: String, muted: bool| {
             div()
                 .truncate()
@@ -730,7 +792,7 @@ impl Studio {
                 })
                 .child(words)
         };
-        button_base(theme, ("data-column", at))
+        let row = button_base(theme, ("data-column", at))
             .debug_selector(move || format!("data-column-{at}"))
             .role(Role::ListItem)
             .aria_label(format!("{name}. {words}"))
@@ -742,8 +804,7 @@ impl Studio {
             .border_0()
             .border_b_1()
             .border_color(rgb(theme.border))
-            .h_auto()
-            .min_h(px(COLUMN))
+            .h(px(COLUMN))
             .w_full()
             .flex_none()
             .px_4()
@@ -776,7 +837,6 @@ impl Studio {
             .when(facts.is_none() && whole, |row| {
                 row.child(line(counting.into(), true).flex_1())
             })
-            .on_click(cx.listener(move |s, _, w, c| s.choose_column(Some(at), w, c)))
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
                     return;
@@ -792,7 +852,10 @@ impl Studio {
                     s.choose_column(Some(next), w, c);
                 }
                 c.stop_propagation();
-            }))
+            }));
+        in_memory_run::pressed(row, cx, move |s, w, c| {
+            s.choose_column(Some(at), w, c);
+        })
     }
 
     /// The chosen column, the step that fills the chosen one and the steps that

@@ -11,7 +11,7 @@ use lensweft_editor::workflow::typed_table::{
 use lensweft_editor::{Input, Scalar, Scope, Variable};
 use lensweft_runtime::csv::DataTable;
 use lensweft_runtime::run_control::RunIdentity;
-use lensweft_runtime::runtime_v1::{RunReport, SUMMARY_BARS, Value, column_summary};
+use lensweft_runtime::runtime_v1::{RunReport, SUMMARY_BARS, Terminal, Value, column_summary};
 use lensweft_wait::StopSignal;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -23,6 +23,12 @@ pub(super) const TITLE: Msg = Msg::Source("Data", "Dữ liệu");
 
 /// How many cells say how a column can be read.
 const SAMPLE: usize = 50;
+
+/// A wider table lists and counts only its first columns. Rows has all of them.
+const COLUMNS: usize = 100;
+
+/// Below this width the list and the chosen one take turns.
+const NARROW: f32 = 620.;
 
 /// The steps that fill a variable and the ones that use it, in their order and
 /// from both ways of every If.
@@ -136,15 +142,29 @@ fn readings(table: &DataTable, column: usize) -> Vec<CellCompare> {
         most(&|cell| ExactNumber::parse(format, cell).is_some())
             .then_some(CellCompare::Number(format))
     };
+    // 007 is a code: as a number it would be the same as 7.
+    let code = |cell: &&str| {
+        let digits = cell.trim_start_matches(['+', '-']).as_bytes();
+        matches!(digits, [b'0', next, ..] if next.is_ascii_digit())
+            && digits.iter().all(u8::is_ascii_digit)
+    };
+    if cells.iter().any(code) {
+        return Vec::new();
+    }
+    let dots = number(Comma, Some(Dot));
     if let Some(plain) = number(Dot, None) {
-        return vec![plain];
+        // 1.500 is one and a half, or one thousand five hundred.
+        return match dots.is_some() && cells.iter().any(|cell| cell.contains('.')) {
+            true => Vec::new(),
+            false => vec![plain],
+        };
     }
     let grouped = number(Dot, Some(Comma));
     let comma = number(Comma, None);
     if grouped.is_some() != comma.is_some() {
         return grouped.or(comma).into_iter().collect();
     }
-    if let (None, Some(both)) = (grouped, number(Comma, Some(Dot))) {
+    if let (None, Some(both)) = (grouped, dots) {
         return vec![both];
     }
     let looks_like_a_day = |cell: &str| {
@@ -174,11 +194,17 @@ fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option
     let (reading, found) = match (read, text) {
         (Some((CellCompare::Date(_), found)), _) => (Reading::Date, found),
         (Some((_, found)), _) => (Reading::Number, found),
-        (None, text) => (Reading::Text, text?),
+        (None, Some(text)) => (Reading::Text, text),
+        // A column that a step counted holds numbers only.
+        (None, None) => {
+            let plain = NumberFormat::new(Separator::Dot, None)?;
+            (Reading::Number, of(CellCompare::Number(plain))?)
+        }
     };
     let cell = |row: usize| {
         let cell = table.rows()[row].cells().get(column);
-        run_results::excerpt(cell.map_or("", |cell| cell.trim()), false)
+        let cell = cell.map_or("", |cell| cell.as_ref());
+        results::with_dots(cell, |cell| run_results::excerpt(cell, false))
     };
     Some(Facts {
         reading,
@@ -207,6 +233,8 @@ fn facts(table: &DataTable, column: usize, stopped: &dyn Fn() -> bool) -> Option
 struct Look {
     names: Vec<String>,
     facts: Vec<Option<Facts>>,
+    /// How many of them were looked at. One without facts could not be counted.
+    done: usize,
     stop: StopSignal,
     _work: Option<Task<()>>,
 }
@@ -220,6 +248,7 @@ impl Drop for Look {
 struct Page {
     pin: DraftPin,
     run: Option<RunIdentity>,
+    locale: Locale,
     /// Every variable, with what brings the keyboard to it.
     items: Vec<(Id, FocusHandle)>,
     chosen: Option<Id>,
@@ -231,7 +260,8 @@ struct Page {
     look: Look,
     columns: Vec<FocusHandle>,
     column: Option<usize>,
-    /// Only the chosen one fits into a narrow window.
+    /// A narrow window has room for the list or for the chosen one.
+    narrow: bool,
     detail: bool,
     new: FocusHandle,
     back: FocusHandle,
@@ -266,11 +296,49 @@ fn listed(draft: &Draft) -> Vec<&Variable> {
     all
 }
 
+/// The ones whose name has what is typed in the search field.
+fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<&'a Variable> {
+    let asked = find.read(cx).value().trim().to_lowercase();
+    let mut all = listed(draft);
+    all.retain(|variable| asked.is_empty() || variable.name.to_lowercase().contains(&asked));
+    all
+}
+
+fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
+    let label = locale.label(Msg::Source(
+        "Find a table or a value",
+        "Tìm bảng hoặc giá trị",
+    ));
+    let field = cx.new(|cx| {
+        TextInput::single_line(theme, "", label, cx)
+            .with_value(text)
+            .for_a_search(36.)
+    });
+    let watch = cx.observe(&field, |_, _, cx| cx.notify());
+    (field, watch)
+}
+
+type Search = (Entity<TextInput>, Subscription);
+
+/// Bring what lies between these two heights into sight.
+fn reveal(scroll: &ScrollHandle, top: Pixels, bottom: Pixels) {
+    let (seen, offset) = (scroll.bounds(), scroll.offset());
+    let y = if top + offset.y < seen.top() {
+        seen.top() - top
+    } else if bottom + offset.y > seen.bottom() {
+        seen.bottom() - bottom
+    } else {
+        return;
+    };
+    scroll.set_offset(point(offset.x, y));
+}
+
 impl Look {
     fn none(names: Vec<String>) -> Self {
         Self {
-            facts: names.iter().map(|_| None).collect(),
+            facts: names.iter().take(COLUMNS).map(|_| None).collect(),
             names,
+            done: 0,
             stop: StopSignal::default(),
             _work: None,
         }
@@ -279,7 +347,7 @@ impl Look {
     fn of(report: Arc<RunReport>, at: usize, names: Vec<String>, cx: &mut Context<Studio>) -> Self {
         let mut look = Self::none(names);
         let stop = look.stop.clone();
-        let count = look.names.len();
+        let count = look.facts.len();
         look._work = Some(cx.spawn(async move |studio, cx| {
             for column in 0..count {
                 let (report, control) = (Arc::clone(&report), stop.control());
@@ -292,9 +360,10 @@ impl Look {
                 let found = found.await;
                 let told = studio.update(cx, |s, cx| {
                     // Another table was chosen: this work was dropped with it.
-                    let page = s.data.0.as_mut();
-                    if let Some(place) = page.and_then(|page| page.look.facts.get_mut(column)) {
-                        *place = found;
+                    let look = s.data.0.as_mut().map(|page| &mut page.look);
+                    if let Some(look) = look.filter(|look| column < look.facts.len()) {
+                        look.facts[column] = found;
+                        look.done = column + 1;
                         cx.notify();
                     }
                 });
@@ -334,16 +403,12 @@ impl Studio {
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
-        let label = self.locale.label(Msg::Source(
-            "Find a table or a value",
-            "Tìm bảng hoặc giá trị",
-        ));
-        let find = cx.new(|cx| TextInput::single_line(self.theme(), "", label, cx).for_a_search(36.));
-        let watch = cx.observe(&find, |_, _, cx| cx.notify());
+        let (find, watch) = search(self.theme(), self.locale, "", cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
             pin,
             run: None,
+            locale: self.locale,
             items: Vec::new(),
             chosen: None,
             _find: watch,
@@ -353,6 +418,7 @@ impl Studio {
             look: Look::none(Vec::new()),
             columns: Vec::new(),
             column: None,
+            narrow: Self::data_is_narrow(window),
             detail: false,
             new: stop(),
             back: stop(),
@@ -374,6 +440,30 @@ impl Studio {
             self.close_data();
             return;
         }
+        if page.locale != self.locale {
+            let text = page.find.read(cx).value().to_owned();
+            let typing = page.find.focus_handle(cx).is_focused(window);
+            let (find, watch) = search(self.theme(), self.locale, &text, cx);
+            if typing {
+                window.focus(&find.focus_handle(cx), cx);
+            }
+            if let Some(page) = &mut self.data.0 {
+                (page.find, page._find, page.locale) = (find, watch, self.locale);
+            }
+            self.fill_data(window, cx);
+        }
+        let narrow = Self::data_is_narrow(window);
+        if let Some(page) = self.data.0.as_mut().filter(|page| page.narrow != narrow) {
+            let keys = page.back.is_focused(window)
+                || page.items.iter().any(|(_, focus)| focus.is_focused(window));
+            (page.narrow, page.detail) = (narrow, false);
+            if keys {
+                self.data_takes_keys(window, cx);
+            }
+        }
+        let Some(page) = &self.data.0 else {
+            return;
+        };
         let run = self.last_run().map(|(_, identity)| identity);
         if page.pin.matches(self) && page.run == run {
             return;
@@ -435,6 +525,7 @@ impl Studio {
         let rows = cells.map(|cells| RowsView::of(cells, None, locale, window, cx));
         let columns = names
             .iter()
+            .take(COLUMNS)
             .map(|_| cx.focus_handle().tab_stop(true))
             .collect();
         let look = match whole {
@@ -448,16 +539,40 @@ impl Studio {
 
     fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.data.0 else { return };
-        let chosen = |(id, _): &&(Id, FocusHandle)| Some(id) == page.chosen.as_ref();
-        let at = page.items.iter().position(|item| chosen(&item));
-        match at {
-            Some(at) if !page.detail => {
-                page.scroll[0].scroll_to_item(at);
-                window.focus(&page.items[at].1, cx);
-            }
-            Some(_) => window.focus(&page.back, cx),
+        if page.detail && page.chosen.is_some() {
+            window.focus(&page.back, cx);
+            return;
+        }
+        let draft = self.document.editable();
+        let there = draft.map(|draft| found(draft, &page.find, cx));
+        let there = there.unwrap_or_default();
+        let chosen = there
+            .iter()
+            .find(|one| Some(&one.id) == page.chosen.as_ref());
+        match chosen.or(there.first()).map(|one| one.id.clone()) {
+            Some(id) => self.focus_data_item(&id, window, cx),
             None => window.focus(&page.new, cx),
         }
+    }
+
+    fn focus_data_item(&self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(page), Some(draft)) = (&self.data.0, self.document.editable()) else {
+            return;
+        };
+        if let Some((_, focus)) = page.items.iter().find(|(item, _)| item == id) {
+            window.focus(focus, cx);
+        }
+        let there = found(draft, &page.find, cx);
+        if let Some(at) = there.iter().position(|one| one.id == *id) {
+            // The names of the parts stand between them.
+            let mut parts: Vec<_> = there[..=at].iter().map(|one| part(one)).collect();
+            parts.dedup();
+            page.scroll[0].scroll_to_item(at + parts.len());
+        }
+    }
+
+    fn data_is_narrow(window: &Window) -> bool {
+        window_frame::screen_size(window).width < px(NARROW)
     }
 
     /// Undo and the like keep the keyboard on this page.
@@ -469,11 +584,8 @@ impl Studio {
     }
 
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_data_item(id, window, cx);
         let Some(page) = &mut self.data.0 else { return };
-        let Some((_, focus)) = page.items.iter().find(|(item, _)| item == id) else {
-            return;
-        };
-        window.focus(focus, cx);
         if page.chosen.as_ref() != Some(id) {
             page.chosen = Some(id.clone());
             page.scroll[1].set_offset(Point::default());
@@ -494,6 +606,13 @@ impl Studio {
         if let Some(focus) = focus {
             window.focus(focus, cx);
         }
+        // The list of the columns is what comes after the title, and the
+        // columns are at its end.
+        if let (Some(at), Some(list)) = (column, page.scroll[1].bounds_for_item(1)) {
+            let below = (page.look.facts.len() - at) as f32 * view::COLUMN;
+            let top = list.bottom() - px(below);
+            reveal(&page.scroll[1], top, top + px(view::COLUMN));
+        }
         page.column = column;
         cx.notify();
     }
@@ -501,6 +620,8 @@ impl Studio {
     fn show_cells(&mut self, cells: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.data.0 {
             page.cells = cells;
+            // Its column has no place among the cells.
+            page.column = page.column.filter(|_| !cells);
             window.focus(&page.tabs[usize::from(cells)], cx);
             cx.notify();
         }
@@ -509,7 +630,7 @@ impl Studio {
     /// In a narrow window the list and the chosen one take turns.
     fn show_detail(&mut self, detail: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(page) = &mut self.data.0 {
-            page.detail = detail;
+            page.detail = detail && page.narrow;
             self.data_takes_keys(window, cx);
             cx.notify();
         }

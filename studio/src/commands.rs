@@ -1189,7 +1189,7 @@ mod tests {
             }
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Variables.id()] {
+            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Data.id()] {
                 assert!(test.debug_bounds(gone).is_none(), "{gone}");
             }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());

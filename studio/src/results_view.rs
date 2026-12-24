@@ -77,20 +77,21 @@ pub(in crate::studio) fn shown_text(value: &Value, locale: Locale) -> String {
     let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
     match value {
         Value::Text(text) if text.is_empty() => say("An empty text", "Văn bản trống"),
-        Value::Text(text) => {
-            // Spaces at the ends are easy to miss, so they show as dots.
-            let inner = text.trim_matches(' ');
-            let before = text.len() - text.trim_start_matches(' ').len();
-            let after = text.len() - before - inner.len();
-            let dots = |count| "·".repeat(count);
-            let inner = run_results::readable(inner);
-            format!("{}{inner}{}", dots(before), dots(after))
-        }
+        Value::Text(text) => with_dots(text, run_results::readable),
         Value::Boolean(true) => say("Yes", "Có"),
         Value::Boolean(false) => say("No", "Không"),
         Value::Json(_) | Value::Record(_) => run_results::readable_json(&plain_text(value)),
         value => run_results::readable(&plain_text(value)),
     }
+}
+
+/// Spaces at the ends are easy to miss, so they show as dots.
+pub(in crate::studio) fn with_dots(text: &str, shown: impl Fn(&str) -> String) -> String {
+    let inner = text.trim_matches(' ');
+    let before = text.len() - text.trim_start_matches(' ').len();
+    let after = text.len() - before - inner.len();
+    let dots = |count| "·".repeat(count);
+    format!("{}{}{}", dots(before), shown(inner), dots(after))
 }
 
 fn kind_words(value: &Value, locale: Locale) -> String {
