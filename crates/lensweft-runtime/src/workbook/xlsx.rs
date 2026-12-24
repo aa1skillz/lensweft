@@ -496,7 +496,7 @@ impl<'a, R: Read> Xml<'a, R> {
         // The shortest attribute has four signs.
         let many = start.len() > 4 * MAX_ATTRIBUTES
             && start.attributes().with_checks(false).count() > MAX_ATTRIBUTES;
-        if many || self.depth > MAX_DEPTH {
+        if many || start.len() > MAX_TAG || self.depth > MAX_DEPTH {
             return Err(STRANGE);
         }
         Ok(event)

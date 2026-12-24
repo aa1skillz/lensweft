@@ -1120,7 +1120,7 @@ fn tags_have_limits_in_every_part() {
     // Styles have at most 1 MiB in all.
     let cases = [
         (nested(254), nested(256)),
-        (named(1_000_000), named(1024 * 1024 + 9000)),
+        (named(1_000_000), named(1024 * 1024 + 1)),
         (attributes(4096), attributes(4097)),
     ];
     let cells = r#"<row><c t="str"><v>Name</v></c></row><row><c t="s"><v>0</v></c></row>"#;
