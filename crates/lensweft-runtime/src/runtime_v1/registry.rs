@@ -115,7 +115,10 @@ pub fn needs_host(id: &str, version: u32) -> bool {
 
 /// Whether some saved values of this profile are refused by name.
 pub(super) fn has_limited_options(id: &str, version: u32) -> bool {
-    matches!(resolve(id, version), Some(DateParse | DateFormat | Read))
+    matches!(
+        resolve(id, version),
+        Some(DateParse | DateFormat | Read | Wait)
+    )
 }
 
 /// Whether the run plan interprets this control itself. The same limits apply.

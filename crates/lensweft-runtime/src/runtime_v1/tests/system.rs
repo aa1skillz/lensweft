@@ -1,5 +1,8 @@
 use super::{for_each::*, *};
-use lensweft_editor::workflow::{DurationLiteral, WaitDurationMillis};
+use lensweft_editor::{
+    workflow::{DurationLiteral, WaitDurationMillis},
+    Binding as EditBinding, Change, Command, PriorTextTarget,
+};
 use std::{sync::mpsc, thread, time::Instant};
 
 fn step(node: &str, action: &str, version: u32, inputs: &[(&str, Input)]) -> Node {
@@ -40,7 +43,7 @@ fn wait(version: u32, duration: u32) -> Node {
 
 #[test]
 fn logs_follow_selected_branch_and_loop_item_and_keep_text_in_the_run() {
-    let draft = draft(
+    let mut draft = draft(
         vec![
             log("host", Input::Variable(id("source"))),
             parts("một,hai"),
@@ -50,7 +53,7 @@ fn logs_follow_selected_branch_and_loop_item_and_keep_text_in_the_run() {
                 vec![Node::IfV2 {
                     id: id("if"),
                     condition: IfV2Condition::Literal(true),
-                    then_body: vec![wait(2, 1), log("item", Input::Variable(id("word")))],
+                    then_body: vec![wait(2, 1), log("item", literal("first draft"))],
                     else_body: vec![log("skipped", literal("never"))],
                 }],
             ),
@@ -64,13 +67,55 @@ fn logs_follow_selected_branch_and_loop_item_and_keep_text_in_the_run() {
             variable("word", Scope::Local),
         ],
     );
+    let editor = draft.editor();
+    let document = editor.document();
+    let (workflow, revision, node_id) = (document.id().clone(), document.revision(), id("item"));
+    let entry = lensweft_catalog::resolve("system.log", Some(1)).unwrap();
+    let lensweft_catalog::Kind::Action(action) = &entry.kind else {
+        panic!("expected the Log action");
+    };
+    assert_eq!(
+        editor
+            .prior_produced_text_sources(
+                PriorTextTarget::Saved {
+                    workflow: &workflow,
+                    revision,
+                    node: &node_id
+                },
+                entry.id,
+                action.version,
+                &action.fields[0],
+                None
+            )
+            .unwrap(),
+        [&id("word")]
+    );
+    draft
+        .dispatch(Command::SetBinding {
+            workflow,
+            revision,
+            node_id,
+            binding: EditBinding::Field {
+                action: entry.id.to_owned(),
+                version: action.version,
+                change: Change::Input {
+                    key: "message".into(),
+                    value: Some(Input::Variable(id("word"))),
+                },
+            },
+        })
+        .unwrap();
+    assert_eq!(draft.editor().undo_depth(), 1);
     let bytes = draft.to_bytes().unwrap();
-    let report = run(request(
-        &bytes,
-        &id("labels"),
-        &StopSignal::default().control(),
-        &HashMap::from([(id("source"), Value::Text("input".into()))]),
-    ));
+    let report = run(Request {
+        revision: draft.editor().document().revision(),
+        ..request(
+            &bytes,
+            &id("labels"),
+            &StopSignal::default().control(),
+            &HashMap::from([(id("source"), Value::Text("input".into()))]),
+        )
+    });
     assert_eq!(report.terminal, Terminal::Succeeded);
     assert_eq!(
         report
