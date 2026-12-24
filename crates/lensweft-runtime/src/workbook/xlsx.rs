@@ -425,6 +425,14 @@ impl<'a, R: BufRead> Xml<'a, R> {
         }
     }
 
+    /// The next element inside `outer`, which may have no inside.
+    fn inside(&mut self, outer: &Element) -> Result<Option<Element>, ReadError> {
+        if outer.empty {
+            return Ok(None);
+        }
+        self.child()
+    }
+
     /// The first element, or nothing up to the end of the part.
     fn root(&mut self) -> Result<Option<Element>, ReadError> {
         loop {
@@ -497,16 +505,13 @@ impl<'a, R: BufRead> Xml<'a, R> {
 
     /// The content of `si` or `is`, added to `words`.
     fn string(&mut self, element: &Element, words: &mut Words) -> Result<(), ReadError> {
-        if element.empty {
-            return Ok(());
-        }
         let from = words.all.len();
         let mut length = 0;
-        while let Some(part) = self.child()? {
+        while let Some(part) = self.inside(element)? {
             match part.name {
                 Name::Letters => length += self.text(&part, words)?,
-                Name::Run if !part.empty => {
-                    while let Some(part) = self.child()? {
+                Name::Run => {
+                    while let Some(part) = self.inside(&part)? {
                         match part.name {
                             Name::Letters => length += self.text(&part, words)?,
                             Name::RunStyle => self.skip(&part)?,
@@ -515,7 +520,6 @@ impl<'a, R: BufRead> Xml<'a, R> {
                     }
                 }
                 Name::Phonetic => self.phonetic(&part)?,
-                Name::Run => {}
                 Name::PhoneticStyle | Name::Extension => self.skip(&part)?,
                 _ => return Err(STRANGE),
             }
@@ -719,15 +723,14 @@ impl Strings {
         let mut ends = Vec::new();
         let mut words = Words::default();
         words.all.reserve_exact(most);
-        while !root.empty {
-            match xml.child()? {
-                None => break,
-                Some(string) if string.name == Name::String => {
-                    xml.string(&string, &mut words)?;
+        while let Some(part) = xml.inside(&root)? {
+            match part.name {
+                Name::String => {
+                    xml.string(&part, &mut words)?;
                     ends.push(u32::try_from(words.all.len()).map_err(invalid)?);
                 }
-                Some(other) if other.name == Name::Extension => xml.skip(&other)?,
-                Some(_) => return Err(STRANGE),
+                Name::Extension => xml.skip(&part)?,
+                _ => return Err(STRANGE),
             }
         }
         if xml.root()?.is_some() {
@@ -790,8 +793,7 @@ impl Sheet {
                 return Err(STRANGE);
             }
             at_row = row.row.unwrap_or(at_row);
-            while !row.empty {
-                let Some(cell) = xml.child()? else { break };
+            while let Some(cell) = xml.inside(&row)? {
                 match cell.name {
                     Name::Cell => {}
                     Name::Extension => {
@@ -833,8 +835,7 @@ impl Sheet {
         words.all.clear();
         let mut found = Found::Nothing;
         let mut order = 0;
-        while !cell.empty {
-            let Some(part) = xml.child()? else { break };
+        while let Some(part) = xml.inside(cell)? {
             let place = match part.name {
                 Name::Formula => 1,
                 Name::Value => 2,
