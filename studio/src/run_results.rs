@@ -1383,6 +1383,16 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
             "The table has no text column with exactly the name this step uses. Choose the right file, correct its header, or change the column in the step.",
             "Bảng không có cột văn bản mang đúng tên mà bước này dùng. Hãy chọn đúng tệp, sửa dòng tiêu đề hoặc đổi cột trong bước.",
         ),
+        Failure::UnfitCell => label(
+            locale,
+            "A column of a calculation has a cell that is not such a number or date. Correct the cell, change how the step reads the column, or let the step pass over such cells.",
+            "Một cột dùng để tính có ô không phải số hoặc ngày theo kiểu đã chọn. Hãy sửa ô đó, đổi cách đọc cột, hoặc cho bước bỏ qua các ô như vậy.",
+        ),
+        Failure::UnfitValue => label(
+            locale,
+            "A rule of this If reads a value as a number or a date, and it is none. Correct the value or change how the rule reads it. If only an empty value is the reason, let an earlier rule catch it: \"is not empty\" where all rules must be true, \"is empty\" where any is enough.",
+            "Một quy tắc của If này đọc giá trị dưới dạng số hoặc ngày, nhưng giá trị không phải vậy. Hãy sửa giá trị hoặc đổi cách đọc trong quy tắc. Nếu chỉ do giá trị trống, hãy đặt một quy tắc lên trước: \"không trống\" khi mọi quy tắc phải đúng, \"trống\" khi chỉ cần một quy tắc đúng.",
+        ),
         Failure::ColumnCollision => label(
             locale,
             "The result would have two columns with one name. Rename one of them.",
@@ -1390,8 +1400,8 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::DuplicateKey => label(
             locale,
-            "A key appears more than once in one table. Join needs each key once on both sides; remove duplicates first.",
-            "Một khoá xuất hiện nhiều lần trong một bảng. Ghép bảng cần mỗi khoá đúng một lần ở cả hai bên; hãy bỏ trùng trước.",
+            "Join found the same key in several rows of one table. A Join that says how it compares needs each key once in its second table; an older one, in both. Remove the duplicates there, or change the step.",
+            "Ghép bảng gặp cùng một khoá ở nhiều dòng của một bảng. Bước có cài đặt cách so sánh cần mỗi khoá một lần ở bảng thứ hai; bước kiểu cũ cần ở cả hai bảng. Hãy bỏ trùng ở đó, hoặc đổi cài đặt của bước.",
         ),
         Failure::UnsupportedOption("encoding") => label(
             locale,
@@ -1576,8 +1586,8 @@ fn native_report_details(
         NativeTerminal::Rejected(Failure::EmptyPattern)
         | NativeTerminal::Failed(Failure::EmptyPattern) => Some(label(
             locale,
-            "Set a non-empty Find value in Replace.",
-            "Nhập giá trị Tìm không trống cho Replace.",
+            "The text to look for is empty. Set a non-empty Find value in Replace, or a non-empty value in the rule of a Filter or an If.",
+            "Đoạn chữ cần tìm đang trống. Hãy nhập giá trị Tìm không trống cho Replace, hoặc giá trị không trống cho quy tắc của Filter hay If.",
         )),
         NativeTerminal::Rejected(Failure::UnsupportedOption("duration")) => Some(label(
             locale,
@@ -1660,6 +1670,8 @@ fn native_report_details(
             node.as_str()
         ));
     }
+    let refused_variable = report.refused_variable.as_ref();
+    let refused_variable = refused_variable.map(|id| native.output_name(id));
     for (key, name, refused) in [
         (
             "run-results-refused-file",
@@ -1670,6 +1682,11 @@ fn native_report_details(
             "run-results-refused-column",
             label(locale, "Column", "Cột"),
             &report.refused_column,
+        ),
+        (
+            "run-results-refused-variable",
+            label(locale, "Variable", "Biến"),
+            &refused_variable,
         ),
     ] {
         let Some(refused) = refused else { continue };
@@ -2410,10 +2427,13 @@ mod tests {
                     rejected_node: None,
                     refused_file: None,
                     refused_column: None,
+                    refused_variable: None,
                     events: vec![],
                     log: Default::default(),
                     business_reason: None,
                     cells: Vec::new(),
+                    tables: Vec::new(),
+                    first_rows: Default::default(),
                     outputs: vec![],
                 },
                 locale,

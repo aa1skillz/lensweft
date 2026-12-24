@@ -58,6 +58,7 @@ fn the_run_size_limit_reached_inside_a_loop_names_the_loop() {
                 id: id("each"),
                 items: id("parts"),
                 item: id("word"),
+                cells: vec![],
                 body: vec![step(
                     "line",
                     "text.trim",

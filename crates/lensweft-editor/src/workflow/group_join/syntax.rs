@@ -139,7 +139,7 @@ pub(super) fn require_key_count(count: usize) -> Result<(), DraftIssue> {
     Ok(())
 }
 
-pub(super) fn exact_label_token(text: &str) -> bool {
+pub(in crate::workflow) fn exact_label_token(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_TOKEN_BYTES && !text.chars().any(char::is_control)
 }
 

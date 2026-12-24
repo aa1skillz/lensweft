@@ -194,6 +194,43 @@ pub const DATA_FILTER_ID: &str = "data.filter";
 pub const TYPED_TABLE_VERSION: u32 = 2;
 
 fn typed_table(id: &str) -> Entry {
+    let fields = |action: &Action| action.fields;
+    typed_profile(id, TYPED_TABLE_VERSION, fields)
+}
+
+pub const DATA_JOIN_ID: &str = "data.join";
+pub const DATA_GROUP_ID: &str = "data.group";
+/// V2 has one setting for the keys and the calculations.
+pub static TYPED_GROUP_FIELDS: [Field; 3] = [
+    typed_field("table", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+];
+
+const fn typed_field(key: &'static str, role: Role, ty: FieldType) -> Field {
+    Field {
+        key,
+        role,
+        ty,
+        required: true,
+        choices: Choices::Unspecified,
+    }
+}
+
+/// V2 keeps its two tables and results. One setting says which rows belong
+/// together, what happens to the others and which columns are added.
+pub const TYPED_JOIN_VERSION: u32 = 2;
+
+pub static TYPED_JOIN_FIELDS: [Field; 5] = [
+    typed_field("left", Role::Input, FieldType::DataTable),
+    typed_field("right", Role::Input, FieldType::DataTable),
+    typed_field("options", Role::Input, FieldType::JSON),
+    typed_field("table", Role::Output, FieldType::DataTable),
+    typed_field("unmatched", Role::Output, FieldType::DataTable),
+];
+
+/// A later version of a table step: only its number and its fields differ.
+fn typed_profile(id: &str, version: u32, fields: impl Fn(&Action) -> &'static [Field]) -> Entry {
     let original = lookup(id).expect("table step v1 catalog row");
     let Kind::Action(action) = &original.kind else {
         unreachable!("only Actions have a versioned profile");
@@ -213,16 +250,20 @@ fn typed_table(id: &str) -> Entry {
         subgroup: original.subgroup,
         subgroup_title: original.subgroup_title,
         kind: Kind::Action(Action {
-            version: TYPED_TABLE_VERSION,
+            version,
             effect: Effect::Pure,
             capabilities: action.capabilities,
-            fields: action.fields,
+            fields: fields(action),
         }),
     }
 }
 
 static DATA_SORT_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_SORT_ID));
 static DATA_FILTER_V2: LazyLock<Entry> = LazyLock::new(|| typed_table(DATA_FILTER_ID));
+static DATA_GROUP_V2: LazyLock<Entry> =
+    LazyLock::new(|| typed_profile(DATA_GROUP_ID, TYPED_TABLE_VERSION, |_| &TYPED_GROUP_FIELDS));
+static DATA_JOIN_V2: LazyLock<Entry> =
+    LazyLock::new(|| typed_profile(DATA_JOIN_ID, TYPED_JOIN_VERSION, |_| &TYPED_JOIN_FIELDS));
 
 pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
 /// Authoring profile only, not permission to prompt or execute.
@@ -613,6 +654,12 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == DATA_FILTER_ID && version == Some(TYPED_TABLE_VERSION) {
         return Ok(&DATA_FILTER_V2);
+    }
+    if id == DATA_GROUP_ID && version == Some(TYPED_TABLE_VERSION) {
+        return Ok(&DATA_GROUP_V2);
+    }
+    if id == DATA_JOIN_ID && version == Some(TYPED_JOIN_VERSION) {
+        return Ok(&DATA_JOIN_V2);
     }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);

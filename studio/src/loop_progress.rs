@@ -95,10 +95,14 @@ pub(super) fn limit(failure: Failure, name: &str, locale: Locale) -> Option<Stri
     );
     Some(match (failure, locale) {
         (Failure::LoopItemLimit, Locale::En) => {
-            format!("The loop “{name}” has more than {items} items. Use a shorter list.")
+            format!(
+                "The loop “{name}” has more than {items} items or rows. Use a shorter list or table."
+            )
         }
         (Failure::LoopItemLimit, Locale::Vi) => {
-            format!("Vòng lặp “{name}” có hơn {items} phần tử. Hãy dùng danh sách ngắn hơn.")
+            format!(
+                "Vòng lặp “{name}” có hơn {items} phần tử hoặc dòng. Hãy dùng danh sách hoặc bảng ngắn hơn."
+            )
         }
         (Failure::ExecutedStepLimit, Locale::En) => format!(
             "The run stopped in the loop “{name}” after {steps} steps. Use a shorter list or fewer steps inside the loop."

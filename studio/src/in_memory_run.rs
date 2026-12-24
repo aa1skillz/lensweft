@@ -31,6 +31,9 @@ mod pause;
 #[path = "in_memory_run_observer.rs"]
 mod observer;
 
+#[path = "in_memory_run_entry.rs"]
+mod entry;
+
 #[path = "in_memory_run_field_check.rs"]
 mod field_check;
 pub(super) use field_check::{RecheckNotice, RepairOrigin};
@@ -404,6 +407,7 @@ struct Active {
     /// The wait on screen and its whole seconds left.
     waiting: Option<(Id, u64)>,
     sent_inputs: Vec<run_results::SentInput>,
+    entry: entry::Entry,
     /// The setup asked for nothing, so Run again starts at once.
     direct: bool,
     summary: Option<run_summary::Summary>,
@@ -955,11 +959,8 @@ impl Studio {
                     let rules = action.rule_variables().into_iter();
                     references.extend(rules.map(|(id, _)| id));
                 }
-                Node::IfV2 {
-                    condition: lensweft_editor::IfV2Condition::Variable(id),
-                    ..
-                } => {
-                    references.insert(id.clone());
+                Node::IfV2 { condition, .. } => {
+                    references.extend(condition.variables().into_iter().cloned());
                 }
                 Node::ForEach { items, .. } => {
                     references.insert(items.clone());
@@ -1371,6 +1372,7 @@ impl Studio {
         let direct = panel.inputs.is_empty() && panel.files.is_empty();
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
+        let entry = entry::Entry::begin(&self.document, &panel.files);
         let (grants, chosen) = match panel.files.grant(RunKey {
             workflow_id: workflow.clone(),
             revision,
@@ -1434,6 +1436,7 @@ impl Studio {
             pause,
             waiting: None,
             sent_inputs,
+            entry: entry.listed(self.run_log.as_ref()),
             direct,
             summary: None,
             requested_stop: false,
@@ -1599,6 +1602,9 @@ impl Studio {
                 &finished,
                 active.requested_stop,
             );
+            active
+                .entry
+                .finish(self.document.editable(), &finished, self.locale);
             // A Stop request cannot be followed by newly presented results.
             // The log says what the run did until then, so it stays.
             if active.requested_stop {
@@ -1623,6 +1629,7 @@ impl Studio {
         }
         if disconnected && active.report.is_none() {
             active.disconnected = true;
+            active.entry.lost();
             active.sent_inputs.clear();
             w.focus(&panel.back, c);
             changed = true;

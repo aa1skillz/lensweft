@@ -228,6 +228,34 @@ class Planner(unittest.TestCase):
         with self.assertRaises(policy.impact.IdentityError):
             self.plan(["README.md"], profile="selective", parents=[SHA, HEAD, BASE])
 
+    def test_studio_texts_icons_and_architecture_docs_do_not_widen_a_studio_change(self):
+        assets = ["studio/README.md", "studio/locales/en.json", "studio/locales/vi.json",
+                  "studio/assets/icons/add.svg", "studio/src/camera/footer_icons/scan.svg"]
+        docs = ["docs/architecture/ARCHITECTURE.md", "docs/architecture/STUDIO_UI.md"]
+        for paths in (*([path] for path in assets), ["studio/src/camera.rs", *assets, *docs]):
+            with self.subTest(paths=paths):
+                plan = self.plan(paths, profile="selective")
+                self.assertEqual((plan["tier"], set(plan["required"])),
+                                 ("affected", policy.FAST | {"studio"}))
+        self.assertEqual(set(self.plan(docs, profile="selective")["required"]), policy.FAST)
+        # An asset never narrows what another path of the same change needs.
+        self.assertIn("runtime", self.plan(
+            [*assets, "crates/lensweft-wait/src/lib.rs"], profile="selective")["required"])
+        # Runtime tests embed the samples. The rest has other readers or none reviewed.
+        for path in ("studio/samples/read-csv.lwflow", "studio/locales/compiler.rs", "studio/build.rs",
+                     "studio/assets/app.ico", "studio/src/workbench/layout-vectors.json",
+                     "studio/kit/prepare.py", "docs/architecture/ACTION_FACTORY.md"):
+            with self.subTest(path=path):
+                plan = self.plan(["studio/src/camera.rs", path], profile="selective")
+                self.assertEqual(plan["tier"], "full")
+                self.assertIn("oracle", plan["required"])
+        self.assertEqual(self.plan(assets, profile="studio-only")["tier"], "full")
+
+    def test_nothing_outside_studio_reads_its_texts_and_icons(self):
+        reader = re.compile(r"studio/(?:README|locales|assets|src/[\w/-]*\.svg)")
+        for source in (*policy.ROOT.glob("crates/**/*.rs"), *policy.ROOT.glob("test-lab/**/*.rs")):
+            self.assertIsNone(reader.search(source.read_text(encoding="utf-8")), source)
+
     def test_stale_base_rejected_in_selective_gate(self):
         expected = self.plan(["README.md"], profile="selective")
         gate.verify_base_tip(expected, "main", [BASE, "refs/heads/main"])

@@ -6,12 +6,16 @@ mod operation;
 use operation::Operation;
 mod date_derived;
 mod extract_json;
+mod first_rows;
 mod join_text;
 mod list_text;
+mod preview;
 mod regex_sample;
 mod set_scalar;
 mod set_text;
 mod structured;
+pub use first_rows::{FirstRows, ShortText, StepRows, MAX_FIRST_ROWS_BYTES};
+pub use preview::StepPreview;
 pub use regex_sample::{
     preview_regex_sample, RegexSampleError, MAX_REGEX_SAMPLE_PATTERN_BYTES,
     MAX_REGEX_SAMPLE_TEXT_BYTES,
@@ -23,14 +27,15 @@ mod text_compare;
 mod text_index;
 mod text_transform;
 use crate::{
-    csv::DataTable,
+    csv::{DataTable, Row},
     limits::{Excess, Quantity, MAX_RUN_DATA},
     ReadError,
 };
 use lensweft_editor::{
     workflow::{
-        column_identity::saved::decode_for_run, typed_table::CellCompare, JsonValue,
-        OpenedWorkflow, MAX_WORKFLOW_BYTES,
+        column_identity::saved::decode_for_run,
+        typed_table::{CellCompare, RuleValue},
+        JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
     Branch, Date, Id, IfV2Condition, Node, Scalar, Scope, Variable, WorkflowDocument,
 };
@@ -45,7 +50,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 use structured::{MemoryStructured, StructuredOutput};
-pub use table::Columns;
+pub use table::{
+    column_summary, view_order, ColumnSummary, Columns, ViewOrder, ViewOrderError, SUMMARY_BARS,
+    SUMMARY_EXAMPLES,
+};
 
 const MAX_NODES: usize = 256;
 pub const MAX_LOOP_ITEMS: usize = 1_000;
@@ -166,9 +174,17 @@ pub enum Failure {
     MissingColumn,
     /// The result would have two columns with one name.
     ColumnCollision,
+    /// A Group works out something from a cell that is no such number or date,
+    /// and it does not pass over these. `RunReport::cells` counts them for this
+    /// step, and `RunReport::refused_column` is the first such column.
+    UnfitCell,
+    /// A rule of an If reads this value as a number or a date and it is none.
+    /// `RunReport::refused_variable` names it.
+    UnfitValue,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
-    /// A one-to-one Join found a key twice on one side.
+    /// A Join found a key twice: version 1 on any side, version 2 in the right
+    /// table where a row of the left one needs it.
     DuplicateKey,
     /// An authored business exception ended the workflow without outputs.
     BusinessException,
@@ -258,12 +274,22 @@ pub struct KeyCells {
     pub unfit: u64,
 }
 
+/// What a step tells about its work besides its results.
+#[derive(Default)]
+struct StepNotes {
+    /// One for each key or rule that compares typed values.
+    cells: Vec<KeyCells>,
+    /// `StepTable::right_alone`.
+    right_alone: Option<usize>,
+}
+
 /// The counts of one step, added up over all its rounds in a loop.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StepCells {
     pub node: Id,
     pub runs: usize,
-    /// One for each key or rule, in the order of the step.
+    /// One for each key or rule, in the order of the step. A Join has two for
+    /// each pair: the left and the right column.
     pub keys: Vec<KeyCells>,
 }
 
@@ -283,6 +309,23 @@ impl StepCells {
             total.unfit += key.unfit;
         }
     }
+}
+
+/// The size of a table that a step gave. Never a cell or a column name.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepTable {
+    pub node: Id,
+    /// The variable that got the table.
+    pub output: Id,
+    /// Without the header.
+    pub rows: usize,
+    pub columns: usize,
+    /// The rows of each table that the step worked on, in the order of its
+    /// inputs. Empty for a step that reads a file or a folder.
+    pub source_rows: Vec<usize>,
+    /// Of a Join version 2: the rows of the right table without a partner. Its
+    /// second table has those of the left one.
+    pub right_alone: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -348,13 +391,26 @@ pub struct RunReport {
     /// None when the step computed it and it names nothing inside the granted
     /// folder: such text can be the content of another file.
     pub refused_file: Option<String>,
-    /// The column name that `rejected_node` was saved with and its table lacks.
+    /// The column name that `rejected_node` was saved with and its table lacks,
+    /// or the first column with a cell that does not fit a calculation.
     pub refused_column: Option<String>,
+    /// The variable whose value does not fit a rule of the If `rejected_node`,
+    /// or gives that rule an empty text to look for.
+    pub refused_variable: Option<Id>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
     /// Each step that compared typed cells and was completed, in the order they
-    /// were completed first. Kept when a later step fails or the run is stopped.
+    /// were completed first, and a step that ended the run with
+    /// `Failure::UnfitCell`. Kept when a later step fails or the run is stopped.
     pub cells: Vec<StepCells>,
+    /// Each table of each completed step, in execution order. Kept when a later
+    /// step fails or the run is stopped. A new round of a loop first forgets
+    /// what its steps gave in the round before, so a step that has nothing here
+    /// was not completed, or not in the last round.
+    pub tables: Vec<StepTable>,
+    /// The first rows of `tables`, for the eye only. Workflow data: the host
+    /// must not log or store them, and says how the run ended beside them.
+    pub first_rows: FirstRows,
     /// Run-owned workflow data. The host applies its usual publication fence.
     pub log: RunLog,
     pub business_reason: Option<BusinessReason>,
@@ -416,6 +472,33 @@ impl Budget<'_> {
     }
 }
 
+/// What a loop goes through, as it was when the loop began.
+enum Rounds {
+    Items(Vec<String>),
+    /// The rows, and the places of the cells that the steps inside get.
+    Rows(Vec<Row>, Vec<usize>),
+}
+
+impl Rounds {
+    /// The texts of one round, counted before they are copied. Cells count as
+    /// data of the run, like the table they are from: only one round of them is
+    /// kept at a time.
+    fn texts(&self, index: usize, budget: &mut Budget<'_>) -> Result<Vec<String>, Failure> {
+        match self {
+            Self::Items(items) => {
+                budget.charge(items[index].len())?;
+                Ok(vec![items[index].clone()])
+            }
+            Self::Rows(rows, at) => {
+                let number = (index + 1).to_string();
+                let cells = at.iter().map(|at| &rows[index].cells[*at]);
+                budget.charge_data(number.len() + cells.clone().map(String::len).sum::<usize>())?;
+                Ok(std::iter::once(number).chain(cells.cloned()).collect())
+            }
+        }
+    }
+}
+
 enum Step<'a> {
     Action {
         id: &'a Id,
@@ -425,6 +508,8 @@ enum Step<'a> {
         id: &'a Id,
         items: &'a Id,
         item: &'a Id,
+        /// The name of each column that the rounds use, and its variable.
+        cells: Vec<(String, &'a Id)>,
         body: Vec<Step<'a>>,
     },
     If {
@@ -531,24 +616,38 @@ impl<'a> Planner<'a, '_> {
                     id,
                     items,
                     item,
+                    cells,
                     body,
                 } => {
-                    self.require_source(items, Scalar::List, known)?;
+                    let source = self.variables.get(items).map(|variable| variable.ty);
+                    let kind = match source {
+                        Some(Scalar::DataTable) => Scalar::DataTable,
+                        _ if cells.is_empty() => Scalar::List,
+                        _ => return Err(Failure::InvalidBinding),
+                    };
+                    self.require_source(items, kind, known)?;
                     let mut inside = known.clone();
-                    if !self
-                        .variables
-                        .get(item)
-                        .is_some_and(|v| v.scope == Scope::Local && v.ty == Scalar::Text)
-                        || !inside.insert(item.clone())
-                    {
-                        return Err(Failure::InvalidBinding);
+                    for local in node.loop_locals() {
+                        let variable = self.variables.get(local);
+                        if !variable
+                            .is_some_and(|v| v.scope == Scope::Local && v.ty == Scalar::Text)
+                            || !inside.insert(local.clone())
+                        {
+                            return Err(Failure::InvalidBinding);
+                        }
                     }
+                    let cells = cells.iter().map(|cell| {
+                        let name = table::caption(self.columns, &cell.column)?;
+                        Ok((name, &cell.item))
+                    });
+                    let cells = cells.collect::<Result<_, Failure>>()?;
                     // Admit even an empty list's body, but never export its facts.
                     let body = self.body(body, &mut inside, depth + 1)?;
                     plan.push(Step::ForEach {
                         id,
                         items,
                         item,
+                        cells,
                         body,
                     });
                 }
@@ -569,8 +668,28 @@ impl<'a> Planner<'a, '_> {
                         Node::IfV2 { condition, .. } => condition.clone(),
                         Node::Action { .. } | Node::ForEach { .. } => unreachable!(),
                     };
-                    if let IfV2Condition::Variable(source) = &condition {
-                        self.require_source(source, Scalar::Boolean, known)?;
+                    match &condition {
+                        IfV2Condition::Literal(_) => {}
+                        IfV2Condition::Variable(source) => {
+                            self.require_source(source, Scalar::Boolean, known)?;
+                        }
+                        IfV2Condition::Rules(rules) => {
+                            rules.check().map_err(|_| Failure::InvalidBinding)?;
+                            for rule in &rules.rules {
+                                let source = self.variables.get(&rule.source);
+                                let ty = source.ok_or(Failure::InvalidBinding)?.ty;
+                                if !rule.reads(ty) {
+                                    return Err(Failure::InvalidBinding);
+                                }
+                                self.require_source(&rule.source, ty, known)?;
+                                for value in &rule.values {
+                                    if let RuleValue::Variable(id) = value {
+                                        let ty = rule.compare.variable_type();
+                                        self.require_source(id, ty, known)?;
+                                    }
+                                }
+                            }
+                        }
                     }
                     let mut then_known = known.clone();
                     let mut else_known = known.clone();
@@ -598,6 +717,8 @@ struct Trace<'a> {
     generation: u64,
     events: &'a mut Vec<Event>,
     cells: &'a mut Vec<StepCells>,
+    tables: &'a mut Vec<StepTable>,
+    first_rows: &'a mut FirstRows,
     log: &'a mut RunLog,
     business_reason: &'a mut Option<BusinessReason>,
     sink: Option<&'a dyn Fn(StepUpdate)>,
@@ -605,10 +726,13 @@ struct Trace<'a> {
     last_loop: Option<Id>,
     /// The loop whose rounds used up the size budget of the run.
     size_loop: Option<Id>,
+    /// Every If and loop around the step after which this run ends.
+    around: &'a [Id],
     /// The step that could not use its data.
     failed_step: Option<Id>,
     refused_file: Option<String>,
     refused_column: Option<String>,
+    refused_variable: Option<Id>,
 }
 
 impl Trace<'_> {
@@ -623,6 +747,26 @@ impl Trace<'_> {
         }
         self.executed += 1;
         Ok(())
+    }
+
+    /// An If or a loop has done all it has. One around the last step of a run
+    /// that ends early has not.
+    fn completed(&mut self, id: &Id) {
+        if !self.around.contains(id) {
+            self.emit(id, Phase::Completed);
+        }
+    }
+
+    /// Whether an If chose this arm, or a loop began its body.
+    fn took(&self, container: &Id, arm: Branch) -> bool {
+        self.events.iter().any(|event| {
+            event.node == *container
+                && match event.phase {
+                    Phase::Selected(branch) => branch == arm,
+                    Phase::Iteration { .. } => arm == Branch::Body,
+                    Phase::Started | Phase::Completed => false,
+                }
+        })
     }
 
     fn emit(&mut self, id: &Id, phase: Phase) {
@@ -696,9 +840,9 @@ fn execute(
                 if operation.names_failure() {
                     trace.failed_step = Some((*id).clone());
                 }
-                let mut cells = Vec::new();
+                let mut notes = StepNotes::default();
                 let (batch, bytes) = operation
-                    .evaluate(id, host, values, files, budget, &mut cells)
+                    .evaluate(id, host, values, files, budget, &mut notes)
                     .inspect_err(|error| {
                         if let Failure::File(error) = error {
                             trace.refused_file = operation
@@ -710,6 +854,12 @@ fn execute(
                         if *error == Failure::MissingColumn {
                             trace.refused_column =
                                 operation.missing_column(values).map(str::to_owned);
+                        }
+                        if *error == Failure::UnfitCell {
+                            let unfit = |key: &&KeyCells| key.unfit > 0;
+                            let column = notes.cells.iter().find(unfit);
+                            trace.refused_column = column.map(|key| key.column.clone());
+                            StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells));
                         }
                         // The contents of a file can be too long for a text step.
                         if *error == Failure::Limit {
@@ -734,10 +884,22 @@ fn execute(
                 .inspect_err(|_| trace.size_loop = active_loop.cloned())?;
                 budget.check()?;
                 trace.failed_step = None;
-                if !cells.is_empty() {
-                    StepCells::add(trace.cells, id, cells);
+                if !notes.cells.is_empty() {
+                    StepCells::add(trace.cells, id, notes.cells);
                 }
+                let source_rows = operation.source_rows(values);
                 for ((destination, _), value) in outputs.into_iter().zip(batch) {
+                    if let Value::Table(table) = &value {
+                        trace.first_rows.add(id, destination, table);
+                        trace.tables.push(StepTable {
+                            node: (*id).clone(),
+                            output: destination.clone(),
+                            rows: table.rows().len(),
+                            columns: table.columns().len(),
+                            source_rows: source_rows.clone(),
+                            right_alone: notes.right_alone,
+                        });
+                    }
                     values.insert(destination.clone(), value);
                 }
                 trace.emit(id, Phase::Completed);
@@ -746,22 +908,49 @@ fn execute(
                 id,
                 items,
                 item,
+                cells,
                 body,
             } => {
                 trace.emit(id, Phase::Started);
-                // Snapshot once. Reassigning the source in the body cannot
-                // change the number, order or contents of these iterations.
-                let Some(Value::ListText(parts)) = values.get(*items) else {
-                    return Err(Failure::MissingValue);
+                let total = match values.get(*items) {
+                    Some(Value::ListText(parts)) => parts.len(),
+                    Some(Value::Table(table)) => table.rows().len(),
+                    _ => return Err(Failure::MissingValue),
                 };
-                let total = parts.len();
                 if total > MAX_LOOP_ITEMS {
                     trace.last_loop = Some((*id).clone());
                     return Err(Failure::LoopItemLimit);
                 }
-                for (index, text) in parts.clone().into_iter().enumerate() {
+                // Snapshot once. Reassigning the source in the body cannot
+                // change the number, order or contents of these iterations.
+                // Rows are shared, so this copies no cell.
+                let rounds = match values.get(*items) {
+                    Some(Value::ListText(parts)) => Rounds::Items(parts.clone()),
+                    Some(Value::Table(table)) => {
+                        let at = cells.iter().map(|(name, _)| {
+                            let mut names = table.columns.iter();
+                            names.position(|column| column == name).ok_or_else(|| {
+                                trace.failed_step = Some((*id).clone());
+                                trace.refused_column = Some(name.clone());
+                                Failure::MissingColumn
+                            })
+                        });
+                        let at = at.collect::<Result<_, _>>()?;
+                        Rounds::Rows(table.rows.clone(), at)
+                    }
+                    _ => return Err(Failure::MissingValue),
+                };
+                let locals: Vec<&Id> = std::iter::once(*item)
+                    .chain(cells.iter().map(|(_, local)| *local))
+                    .collect();
+                let before = (trace.tables.len(), trace.first_rows.len());
+                for index in 0..total {
                     budget.check()?;
                     trace.step(Some(id))?;
+                    // The new round has begun. Everything after `before` comes
+                    // from this loop.
+                    trace.tables.truncate(before.0);
+                    trace.first_rows.truncate(before.1);
                     trace.emit(
                         id,
                         Phase::Iteration {
@@ -770,10 +959,11 @@ fn execute(
                         },
                     );
                     budget.check()?;
-                    budget
-                        .charge(text.len())
+                    let texts = rounds
+                        .texts(index, budget)
                         .inspect_err(|_| trace.size_loop = Some((*id).clone()))?;
-                    values.insert((*item).clone(), Value::Text(text));
+                    let texts = texts.into_iter().map(Value::Text);
+                    values.extend(locals.iter().map(|id| (*id).clone()).zip(texts));
                     let result = execute(
                         body,
                         host,
@@ -783,11 +973,18 @@ fn execute(
                         budget,
                         Some((id, index + 1)),
                     );
-                    values.remove(*item);
+                    if trace.around.contains(id) {
+                        // The step after which the run ends can use the item.
+                        result?;
+                        break;
+                    }
+                    for local in &locals {
+                        values.remove(*local);
+                    }
                     result?;
                 }
                 budget.check()?;
-                trace.emit(id, Phase::Completed);
+                trace.completed(id);
             }
             Step::If {
                 id,
@@ -804,6 +1001,16 @@ fn execute(
                             _ => return Err(Failure::MissingValue),
                         }
                     }
+                    IfV2Condition::Rules(rules) => {
+                        let value = |id: &Id| values.get(id).or_else(|| host.get(id));
+                        table::rules_hold(rules, value, || budget.check()).map_err(
+                            |(failure, variable)| {
+                                trace.failed_step = Some((*id).clone());
+                                trace.refused_variable = variable;
+                                failure
+                            },
+                        )?
+                    }
                 };
                 let (branch, selected) = if take_then {
                     (Branch::Then, then_steps)
@@ -813,7 +1020,7 @@ fn execute(
                 trace.emit(id, Phase::Selected(branch));
                 execute(selected, host, files, values, trace, budget, iteration)?;
                 budget.check()?;
-                trace.emit(id, Phase::Completed);
+                trace.completed(id);
             }
         }
     }
@@ -843,7 +1050,7 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
             } => match condition {
                 IfV2Condition::Literal(true) => fixed_waits(then_steps, total)?,
                 IfV2Condition::Literal(false) => fixed_waits(else_steps, total)?,
-                IfV2Condition::Variable(_) => {
+                IfV2Condition::Variable(_) | IfV2Condition::Rules(_) => {
                     match (
                         fixed_waits(then_steps, total),
                         fixed_waits(else_steps, total),
@@ -979,7 +1186,12 @@ fn preflight<'a>(
 /// Execute one pinned revision with no mutable editor borrow. The caller must
 /// reject reports from retired/replaced generations before updating its UI.
 pub fn run(request: Request<'_>) -> RunReport {
-    run_inner(request, Host::default(), None, false)
+    run_inner(
+        request,
+        Host::default(),
+        None,
+        &mut Extent::Whole { waits: false },
+    )
 }
 
 /// Observe the run through a bounded host-owned inbox. No Text is sent on it.
@@ -994,12 +1206,22 @@ pub fn run_observed(request: Request<'_>, sink: &SyncSender<StepUpdate>) -> RunR
 /// Like `run_observed`, with the host's own delivery. The callback runs on the
 /// worker between fences: it delays the run for as long as it takes.
 pub fn run_reporting(request: Request<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, Host::default(), Some(deliver), false)
+    run_inner(
+        request,
+        Host::default(),
+        Some(deliver),
+        &mut Extent::Whole { waits: false },
+    )
 }
 
 /// Like `run_reporting`, with what only this host can give to the steps.
 pub fn run_with(request: Request<'_>, host: Host<'_>, deliver: &dyn Fn(StepUpdate)) -> RunReport {
-    run_inner(request, host, Some(deliver), false)
+    run_inner(
+        request,
+        host,
+        Some(deliver),
+        &mut Extent::Whole { waits: false },
+    )
 }
 
 /// Like `run_with`, for a host that lets a run last up to `MAX_RUN_TIME`. Time
@@ -1011,15 +1233,181 @@ pub fn run_with_waits(
     host: Host<'_>,
     deliver: &dyn Fn(StepUpdate),
 ) -> RunReport {
-    run_inner(request, host, Some(deliver), true)
+    run_inner(
+        request,
+        host,
+        Some(deliver),
+        &mut Extent::Whole { waits: true },
+    )
+}
+
+/// A run that ended after one step on purpose. Its report never speaks for the
+/// whole workflow.
+///
+/// Use `reached` before anything in the report: without it, `RunReport::outputs`
+/// can still have values that steps before the step gave. `RunReport::tables` and
+/// `first_rows` also have the tables of those steps: find them by their node.
+pub struct PartialRun {
+    pub report: RunReport,
+    /// Whether the run succeeded and the step was completed. False with `Terminal::Succeeded` when an
+    /// If before it went the other way or its loop had no items: `events` says
+    /// which.
+    pub reached: bool,
+    /// Every loop around the step, from the outside, with the number of its
+    /// rounds. The result is that of the first round only.
+    pub rounds: Vec<(Id, usize)>,
+}
+
+impl PartialRun {
+    fn new(report: RunReport, step: &Id, around: &[Id]) -> Self {
+        Self {
+            reached: report.terminal == Terminal::Succeeded && completed(&report.events, step),
+            rounds: rounds(&report.events, around),
+            report,
+        }
+    }
+}
+
+/// Like `run_with_waits`, but nothing after the step `until` runs, is checked or
+/// needs an input or a file: `WorkflowDocument::up_to` is what this run uses. An
+/// If or a loop around the step runs only the way to it, the loop only its first
+/// round, and gets no `Phase::Completed`. An If or a loop that is the step runs
+/// whole.
+///
+/// On success `RunReport::outputs` also has what the step itself gave. A step
+/// that the pinned revision does not have is `Failure::StaleRevision`.
+pub fn run_up_to(
+    request: Request<'_>,
+    host: Host<'_>,
+    until: &Id,
+    deliver: &dyn Fn(StepUpdate),
+) -> PartialRun {
+    let mut around = Vec::new();
+    let report = run_inner(
+        request,
+        host,
+        Some(deliver),
+        &mut Extent::UpTo(until, &mut around),
+    );
+    PartialRun::new(report, until, &around)
+}
+
+/// Like `run_up_to`, for the open form of `step`. The first time the steps before
+/// it run too; what they gave stays in `kept`, so with a changed `step` only it
+/// runs again. A change before the step, or of an answer, makes everything new.
+///
+/// `selection` stands for the files and folders the user confirmed: the host gives
+/// another number after every new choice, because the same path in a step can then
+/// mean another file. Every call checks that all files on the way are granted, but
+/// kept tables are not read again.
+///
+/// Waits are skipped. `RunReport::outputs` has only what the step gave, and the
+/// rest of the report only what was run by this call. An If or a loop has no
+/// preview: `Failure::UnsupportedAction`.
+pub fn preview_step(
+    request: Request<'_>,
+    host: Host<'_>,
+    step: &Id,
+    selection: u64,
+    kept: &mut StepPreview,
+    deliver: &dyn Fn(StepUpdate),
+) -> PartialRun {
+    kept.reused.clear();
+    let mut around = Vec::new();
+    let report = run_inner(
+        request,
+        host,
+        Some(deliver),
+        &mut Extent::Preview {
+            step,
+            selection,
+            kept: &mut *kept,
+            around: &mut around,
+        },
+    );
+    let mut run = PartialRun::new(report, step, &around);
+    run.rounds.append(&mut kept.reused);
+    run
+}
+
+/// How much of the workflow a run is for.
+enum Extent<'a> {
+    Whole {
+        waits: bool,
+    },
+    /// Gives back every If and loop around the step.
+    UpTo(&'a Id, &'a mut Vec<Id>),
+    Preview {
+        step: &'a Id,
+        selection: u64,
+        kept: &'a mut StepPreview,
+        around: &'a mut Vec<Id>,
+    },
+}
+
+/// Those of `around` that are loops and have begun, with all the rounds they have.
+fn rounds(events: &[Event], around: &[Id]) -> Vec<(Id, usize)> {
+    let events = events.iter().filter_map(|event| match event.phase {
+        Phase::Iteration { total, .. } if around.contains(&event.node) => {
+            Some((event.node.clone(), total))
+        }
+        _ => None,
+    });
+    events.collect()
+}
+
+fn completed(events: &[Event], id: &Id) -> bool {
+    events
+        .iter()
+        .any(|event| event.node == *id && event.phase == Phase::Completed)
+}
+
+/// Every If and loop around the last step of a document that was cut after it.
+fn around(cut: &WorkflowDocument, until: &Id) -> Vec<Id> {
+    let mut found = Vec::new();
+    let mut last = cut.body().last();
+    while let Some(node) = last.filter(|node| node.id() != until) {
+        found.push(node.id().clone());
+        last = node.arms().find_map(|(_, nodes)| nodes.last());
+    }
+    found
+}
+
+/// What the last step of a plan that was cut after it gives.
+fn last_outputs<'a>(plan: &[Step<'a>], until: &Id) -> Vec<&'a Id> {
+    match plan.last() {
+        Some(Step::Action { id, operation }) if *id == until => {
+            operation.outputs().into_iter().map(|(id, _)| id).collect()
+        }
+        Some(Step::ForEach { id, body, .. }) if *id != until => last_outputs(body, until),
+        Some(Step::If {
+            id,
+            then_steps,
+            else_steps,
+            ..
+        }) if *id != until => {
+            let way = if then_steps.is_empty() {
+                else_steps
+            } else {
+                then_steps
+            };
+            last_outputs(way, until)
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn run_inner(
     request: Request<'_>,
     host: Host<'_>,
     sink: Option<&dyn Fn(StepUpdate)>,
-    waits: bool,
+    extent: &mut Extent<'_>,
 ) -> RunReport {
+    let (waits, until) = match extent {
+        Extent::Whole { waits } => (*waits, None),
+        Extent::UpTo(until, _) => (true, Some(*until)),
+        Extent::Preview { step, .. } => (false, Some(*step)),
+    };
     let mut report = RunReport {
         workflow_id: request.workflow_id.clone(),
         revision: request.revision,
@@ -1028,8 +1416,11 @@ fn run_inner(
         rejected_node: None,
         refused_file: None,
         refused_column: None,
+        refused_variable: None,
         events: Vec::new(),
         cells: Vec::new(),
+        tables: Vec::new(),
+        first_rows: FirstRows::default(),
         log: RunLog::default(),
         business_reason: None,
         outputs: Vec::new(),
@@ -1051,7 +1442,15 @@ fn run_inner(
             data: 0,
         };
         let draft = decode_pinned(&request, &budget)?;
-        let document = draft.editor().document();
+        let whole = draft.editor().document();
+        let cut = until
+            .map(|until| whole.up_to(until).ok_or(Failure::StaleRevision))
+            .transpose()?;
+        let document = cut.as_ref().unwrap_or(whole);
+        let around = until.map_or_else(Vec::new, |until| around(document, until));
+        if let Extent::UpTo(_, loops) | Extent::Preview { around: loops, .. } = extent {
+            loops.clone_from(&around);
+        }
         let plan = preflight(
             document,
             request.inputs,
@@ -1076,47 +1475,76 @@ fn run_inner(
             report.refused_file = claim.path.map(str::to_owned);
             return Err(Failure::File(ReadError::Denied));
         }
-        let mut values = HashMap::new();
+        let shown = until.map_or_else(Vec::new, |until| last_outputs(&plan, until));
         let mut trace = Trace {
             workflow_id: request.workflow_id,
             revision: request.revision,
             generation: request.generation,
             events: &mut report.events,
             cells: &mut report.cells,
+            tables: &mut report.tables,
+            first_rows: &mut report.first_rows,
             log: &mut report.log,
             business_reason: &mut report.business_reason,
             sink,
             executed: 0,
             last_loop: None,
             size_loop: None,
+            around: &around,
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
         };
-        if let Err(err) = execute(
-            &plan,
-            request.inputs,
-            host.files,
-            &mut values,
-            &mut trace,
-            &mut budget,
-            None,
-        ) {
-            report.refused_file = trace.refused_file;
-            report.refused_column = trace.refused_column;
-            if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
-                report.rejected_node = trace.last_loop;
-            } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
-                report.rejected_node = trace.size_loop.or(trace.failed_step);
-            } else if !matches!(err, Failure::Wait(_)) {
-                report.rejected_node = trace.failed_step;
+        let ran = if let Extent::Preview {
+            step,
+            selection,
+            kept,
+            ..
+        } = extent
+        {
+            kept.execute(
+                plan,
+                preview::MadeFrom::new(document, step, *selection, request.inputs, host.columns),
+                request.inputs,
+                host.files,
+                &mut trace,
+                &mut budget,
+            )
+        } else {
+            let mut values = HashMap::new();
+            execute(
+                &plan,
+                request.inputs,
+                host.files,
+                &mut values,
+                &mut trace,
+                &mut budget,
+                None,
+            )
+            .map(|()| values)
+        };
+        let mut values = match ran {
+            Ok(values) => values,
+            Err(err) => {
+                report.refused_file = trace.refused_file;
+                report.refused_column = trace.refused_column;
+                report.refused_variable = trace.refused_variable;
+                if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
+                    report.rejected_node = trace.last_loop;
+                } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
+                    report.rejected_node = trace.size_loop.or(trace.failed_step);
+                } else if !matches!(err, Failure::Wait(_)) {
+                    report.rejected_node = trace.failed_step;
+                }
+                return Err(err);
             }
-            return Err(err);
-        }
+        };
+        let reached = until.is_some_and(|until| completed(&report.events, until));
         let pending = document
             .variables()
             .iter()
-            .filter(|var| var.scope == Scope::Output)
+            .filter(|var| var.scope == Scope::Output || (reached && shown.contains(&&var.id)))
             .filter_map(|var| values.remove(&var.id).map(|value| (var.id.clone(), value)))
             .collect();
         budget.check()?;
@@ -1252,15 +1680,19 @@ mod tests {
             generation: 12,
             events: &mut events,
             cells: &mut Vec::new(),
+            tables: &mut Vec::new(),
+            first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),
             business_reason: &mut None,
             sink: None,
             executed: 0,
             last_loop: None,
             size_loop: None,
+            around: &[],
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
         };
         execute(
             &plan,

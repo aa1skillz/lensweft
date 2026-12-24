@@ -578,13 +578,12 @@ fn collect_with_find(
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
             Node::ForEach {
-                id,
-                items,
-                item,
-                body,
+                id, items, body, ..
             } => {
                 if (branch.is_none() || arms.last().is_some_and(|(_, _, active)| *active))
-                    && [items, item].contains(&&variable.id)
+                    && std::iter::once(items)
+                        .chain(node.loop_locals())
+                        .any(|id| *id == variable.id)
                 {
                     loops += 1;
                 }
@@ -597,8 +596,7 @@ fn collect_with_find(
                 else_body,
             } => {
                 if (branch.is_none() || arms.last().is_some_and(|(_, _, active)| *active))
-                    && variable.ty == lensweft_editor::Scalar::Boolean
-                    && matches!(condition, lensweft_editor::IfV2Condition::Variable(source) if source == &variable.id)
+                    && condition.variables().contains(&&variable.id)
                 {
                     // Count a real conditioned read without adding an editable Catalog row.
                     typed_if_conditions += 1;

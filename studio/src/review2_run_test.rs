@@ -47,6 +47,7 @@ fn review2_loop(body: Vec<Node>) -> WorkflowDocument {
         id: id("each"),
         items: id("parts"),
         item: id("part"),
+        cells: vec![],
         body,
     };
     WorkflowDocument::with_variables(id("loop"), 0, vec![split, each], vars).unwrap()
@@ -149,6 +150,55 @@ fn review2_run_refused_inside_a_loop_offers_that_step(app: &mut TestAppContext) 
             "REFUSED_LOOP_STEP_NOT_OFFERED: {steps:?}"
         );
     });
+}
+
+/// The rules of an If ask for their input, are told in words, and name the
+/// value that does not fit.
+#[gpui::test]
+fn an_if_with_rules_is_told_in_words_and_names_a_value_that_does_not_fit(
+    app: &mut TestAppContext,
+) {
+    use lensweft_editor::workflow::{
+        if_rules::{IfRule, IfRules},
+        typed_table::{CellCompare, NumberFormat, RuleMatch, RuleOperator, RuleValue},
+    };
+    let id = |s: &str| Id::new(s).unwrap();
+    let doc = review2_loop(vec![Node::IfV2 {
+        id: id("choose"),
+        condition: lensweft_editor::IfV2Condition::Rules(IfRules {
+            rule_match: RuleMatch::All,
+            rules: vec![IfRule {
+                source: id("prefix"),
+                compare: CellCompare::Number(NumberFormat::PLAIN),
+                operator: RuleOperator::Greater,
+                values: vec![RuleValue::Literal("5".into())],
+            }],
+        }),
+        then_body: vec![],
+        else_body: vec![],
+    }]);
+    let (studio, test) = review2_setup(app, doc);
+    test.simulate_input("Q4");
+    review2_run(test);
+    studio.update(test, |s, cx| {
+        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+        let report = active.report.as_ref().unwrap();
+        let failed = runtime_v1::Terminal::Failed(runtime_v1::Failure::UnfitValue);
+        assert_eq!(report.terminal, failed);
+        assert_eq!(report.refused_variable, Some(id("prefix")));
+        s.document.editable_mut().unwrap().selected = Some(id("choose"));
+        let draft = s.document.editable().unwrap();
+        let Some(Node::IfV2 { condition, .. }) = draft.selected_node() else {
+            panic!("the If")
+        };
+        let words = typed_condition_editor::caption(draft, condition, Locale::En);
+        assert!(words.starts_with(
+            "When all rules are true\n1. prefix is greater than \"5\" (number, decimal sign \".\")\n"
+        ));
+        cx.notify();
+    });
+    test.run_until_parked();
+    assert!(test.debug_bounds("run-results-refused-variable").is_some());
 }
 
 /// `Split` makes `items`, then the loop runs `body` for each.

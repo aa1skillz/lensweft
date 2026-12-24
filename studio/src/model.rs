@@ -2674,6 +2674,10 @@ pub fn node_detail(node: &Node) -> &str {
             condition: lensweft_editor::IfV2Condition::Variable(_),
             ..
         } => "Condition · Boolean variable",
+        Node::IfV2 {
+            condition: lensweft_editor::IfV2Condition::Rules(_),
+            ..
+        } => "Condition · Rules",
     }
 }
 

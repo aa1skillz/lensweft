@@ -12,12 +12,14 @@ pub mod excel_session_lifecycle;
 mod file_path_list;
 pub mod group_join;
 mod if_duplicate;
+pub mod if_rules;
 mod json;
 pub mod json_pointer;
 mod pdf_pages;
 pub mod predicate;
 pub mod selection;
 pub mod sort_binding;
+pub mod typed_join;
 pub mod typed_table;
 mod v1;
 mod wait_milliseconds;
@@ -50,7 +52,10 @@ pub(crate) fn tabular_successor_requires_active_route(id: &str, version: u32) ->
         (
             "data.filter" | "data.validate" | "data.group" | "data.join" | "data.deduplicate",
             1
-        ) | ("data.filter", typed_table::TYPED_TABLE_VERSION)
+        ) | (
+            "data.filter" | "data.group",
+            typed_table::TYPED_TABLE_VERSION
+        ) | ("data.join", typed_join::TYPED_JOIN_VERSION)
     )
 }
 

@@ -1,12 +1,13 @@
 //! The local list of runs: which workflow ran, when, for how long, how it ended
-//! and at which step. It never holds values, rows, file contents, input values,
-//! log texts or file paths, and nothing in it grants or resumes a run.
+//! and at which step, with the names of its files and how many rows it had. It
+//! never holds values, rows, file contents, input values, log texts, error texts
+//! or file paths, and nothing in it grants or resumes a run.
 //!
 //! A run only hands an entry over. One thread per window owns the file, so a
 //! slow, locked, full or damaged disk delays and fails nothing but the list.
 #![cfg_attr(
     not(test),
-    expect(dead_code, reason = "the run hook and the screen come separately")
+    expect(dead_code, reason = "the page that shows the list comes separately")
 )]
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
@@ -19,6 +20,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Runs are kept only by a Studio in which the user can see the list, turn it
+/// off and clear it. The page that does so makes this true.
+pub(crate) const SHOWN: bool = cfg!(test);
 const FILE: &str = "run-log.json";
 const LOCK: &str = "run-log.lock";
 const STAGE: &str = ".run-log-";
@@ -27,12 +31,15 @@ const KEEP_MS: u64 = 90 * 24 * 60 * 60 * 1000;
 const MAX_RUNS: usize = 1000;
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_NAME: usize = 120;
+const MAX_FILES: usize = 8;
 /// Another window holds the lock while it flushes one small file twice.
 const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
 /// How long the thread keeps trying after its window is gone, while the
 /// application goes on, and the pause between two tries.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const CLOSE_RETRY: Duration = Duration::from_millis(25);
+/// How long a closing window waits for its last runs.
+const LAST_WAIT: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 30_000 });
 
 /// How a run ended. The caller maps the exact runtime outcome to one of these.
@@ -66,6 +73,72 @@ impl End {
     }
 }
 
+/// What kind of error ended the run. Never its text, which can hold a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Error {
+    /// A step or its settings cannot run as they are.
+    Step,
+    /// A file could not be read.
+    File,
+    FileTooLarge,
+    /// A table does not have a column, or would have it twice.
+    Column,
+    /// A cell is no number or date where the step needs one.
+    Cell,
+    /// Two rows have one key where only one may have it.
+    RepeatedKey,
+    /// More data, rounds or waiting than a run may have.
+    Limit,
+    /// The time for one run was over.
+    Time,
+    /// The run ended without saying how.
+    Lost,
+}
+
+impl Error {
+    const ALL: [(Self, &str); 9] = [
+        (Self::Step, "step"),
+        (Self::File, "file"),
+        (Self::FileTooLarge, "file_too_large"),
+        (Self::Column, "column"),
+        (Self::Cell, "cell"),
+        (Self::RepeatedKey, "repeated_key"),
+        (Self::Limit, "limit"),
+        (Self::Time, "time"),
+        (Self::Lost, "lost"),
+    ];
+
+    fn key(self) -> &'static str {
+        Self::ALL[self as usize].1
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        let known = Self::ALL.iter().find(|(_, k)| *k == key);
+        known.map(|(error, _)| *error)
+    }
+}
+
+/// The names of the files that the user chose for the run, without folders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Files {
+    pub(crate) names: Vec<String>,
+    /// How many more there were.
+    pub(crate) more: u32,
+    /// The run could also use a folder, and the files in it are not listed.
+    pub(crate) folder: bool,
+}
+
+impl Files {
+    pub(crate) fn of(names: Vec<String>, folder: bool) -> Self {
+        let more = names.len().saturating_sub(MAX_FILES);
+        Self {
+            names: names.iter().take(MAX_FILES).map(|n| file_name(n)).collect(),
+            more: more.try_into().unwrap_or(u32::MAX),
+            folder,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     /// Position in the workflow, from 1: two steps can share a name.
@@ -79,8 +152,16 @@ pub(crate) struct Run {
     pub(crate) started: SystemTime,
     pub(crate) duration: Duration,
     pub(crate) end: End,
-    /// None when the run ended before its first step.
+    /// Where a run that did not finish ended, when that was at a step.
     pub(crate) step: Option<Step>,
+    /// Only of a run that failed.
+    pub(crate) error: Option<Error>,
+    pub(crate) files: Files,
+    /// All rows of the tables that the workflow read. This and the next are
+    /// None when they are not known for the whole run.
+    pub(crate) rows_read: Option<u64>,
+    /// The rows of the last table that it made.
+    pub(crate) rows_made: Option<u64>,
 }
 
 /// Why the file was not read or written. Entries stay in this window meanwhile.
@@ -206,6 +287,32 @@ impl RunLog {
     }
 }
 
+/// The list of one window. The last one that lets it go waits a moment, because
+/// the end of the application ends the writing thread too.
+pub(crate) struct Keeper(Option<RunLog>);
+
+impl Keeper {
+    pub(crate) fn open(dir: PathBuf) -> Self {
+        Self(Some(RunLog::open(dir)))
+    }
+}
+
+impl std::ops::Deref for Keeper {
+    type Target = RunLog;
+
+    fn deref(&self) -> &RunLog {
+        self.0.as_ref().expect("taken only when it is dropped")
+    }
+}
+
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        if let Some(log) = self.0.take() {
+            log.close(LAST_WAIT);
+        }
+    }
+}
+
 fn hold(shared: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -241,6 +348,15 @@ fn tidy(text: &str) -> String {
     line
 }
 
+/// The last part of a path of either system.
+fn file_name(path: &str) -> String {
+    let name = path
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next();
+    tidy(name.unwrap_or_default())
+}
+
 impl Run {
     /// The form in which the file gives it back: tidy names, whole milliseconds.
     fn stored(self) -> Self {
@@ -253,6 +369,10 @@ impl Run {
                 number: step.number,
                 name: tidy(&step.name),
             }),
+            error: self.error,
+            files: self.files,
+            rows_read: self.rows_read,
+            rows_made: self.rows_made,
         }
     }
 
@@ -272,11 +392,25 @@ impl Run {
             "duration": whole_millis(self.duration),
             "end": self.end.key(),
             "step": self.step.as_ref().map(|step| json!([step.number, step.name])),
+            "error": self.error.map(Error::key),
+            "files": self.files.names,
+            "more_files": self.files.more,
+            "folder": self.files.folder,
+            "rows_read": self.rows_read,
+            "rows_made": self.rows_made,
         })
     }
 
     fn decode(value: &Value) -> Result<Self, Problem> {
-        fields(value, 5)?;
+        fields(value, 11)?;
+        // Every field is there, also one without a value.
+        let given = |key: &str| match value.get(key) {
+            None => Err(Problem::Damaged),
+            Some(Value::Null) => Ok(None),
+            Some(value) => Ok(Some(value)),
+        };
+        let files = value["files"].as_array().ok_or(Problem::Damaged)?;
+        let files = files.iter().map(|name| Ok(text(name)?.into()));
         let step = match &value["step"] {
             Value::Null if value.get("step").is_some() => None,
             Value::Array(step) if step.len() == 2 => Some(Step {
@@ -296,6 +430,19 @@ impl Run {
             duration: Duration::from_millis(number(&value["duration"])?),
             end: End::from_key(text(&value["end"])?).ok_or(Problem::Damaged)?,
             step,
+            // A kind of error that this version does not know.
+            error: given("error")?
+                .map(|error| Error::from_key(text(error)?).ok_or(Problem::Newer))
+                .transpose()?,
+            files: Files {
+                names: files.collect::<Result<_, _>>()?,
+                more: number(&value["more_files"])?
+                    .try_into()
+                    .map_err(|_| Problem::Damaged)?,
+                folder: value["folder"].as_bool().ok_or(Problem::Damaged)?,
+            },
+            rows_read: given("rows_read")?.map(number).transpose()?,
+            rows_made: given("rows_made")?.map(number).transpose()?,
         })
     }
 }
@@ -671,6 +818,10 @@ mod tests {
                 number: 2,
                 name: "Filter rows".into(),
             }),
+            error: None,
+            files: Files::default(),
+            rows_read: None,
+            rows_made: None,
         }
     }
 
@@ -714,7 +865,12 @@ mod tests {
             End::Stopped,
             End::BusinessReason,
         ];
+        let chosen = |count| Files::of(vec![r"C:\secret\Đơn hàng.csv".into(); count], count == 5);
         let runs = ends.map(|end| Run {
+            error: (end == End::Failed).then_some(Error::RepeatedKey),
+            files: chosen(end as usize * 5),
+            rows_read: (end == End::Finished).then_some(5_000_000_000),
+            rows_made: (end == End::Finished).then_some(0),
             duration: Duration::from_micros(5_400),
             end,
             step: (end != End::Failed).then(|| Step {
@@ -736,6 +892,12 @@ mod tests {
             json!({
                 "workflow": "Đối soát hóa đơn", "started": start + ago,
                 "duration": 5, "end": end, "step": step,
+                "error": (end == "failed").then_some("repeated_key"),
+                "files": vec!["Đơn hàng.csv"; (ago as usize * 5).min(8)],
+                "more_files": (ago as usize * 5).saturating_sub(8),
+                "folder": ago == 1,
+                "rows_read": (ago == 0).then_some(5_000_000_000_u64),
+                "rows_made": (ago == 0).then_some(0),
             })
         };
         let file: Value = serde_json::from_slice(&fs::read(data.join(FILE)).unwrap()).unwrap();
@@ -767,6 +929,9 @@ mod tests {
         }
         let full = "ệ".repeat(MAX_NAME);
         assert_eq!(tidy(&full), full);
+        assert_eq!(file_name("/orders/2026-10.csv"), "2026-10.csv");
+        assert_eq!(file_name(r"C:\orders\2026-10.csv"), "2026-10.csv");
+        assert_eq!(file_name("orders/2026-10.csv"), "2026-10.csv");
         let cut = tidy(&format!("{full}ệ"));
         assert_eq!(cut.chars().count(), MAX_NAME);
         assert!(cut.ends_with("ệ…"));
@@ -795,7 +960,10 @@ mod tests {
         );
         assert_eq!(names(&open(dir.path())), ["young"]);
         let file = fs::read_to_string(dir.path().join(FILE)).unwrap();
-        assert!(file.contains("young") && !file.contains("old"), "{file}");
+        assert!(
+            file.contains("young") && !file.contains("\"old\""),
+            "{file}"
+        );
     }
 
     #[test]
@@ -1106,6 +1274,10 @@ mod tests {
             (entry("duration", (-1).into()), Damaged),
             (entry("end", "vanished".into()), Damaged),
             (entry("step", json!(["2", "name"])), Damaged),
+            (entry("rows_read", (-1).into()), Damaged),
+            (entry("files", json!([1])), Damaged),
+            (entry("error", 1.into()), Damaged),
+            (entry("error", "from later".into()), Newer),
             (entry("note", "from later".into()), Newer),
             (br#"{"version":2}"#.to_vec(), Newer),
         ] {

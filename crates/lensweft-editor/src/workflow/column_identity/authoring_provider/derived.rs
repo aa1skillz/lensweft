@@ -22,7 +22,8 @@ use crate::workflow::{
     deduplicate_binding as dedup,
     group_join::{group, join},
     predicate, sort_binding,
-    typed_table::is_typed_table,
+    typed_join::{is_typed_join, saved_typed_join, RowsAlone},
+    typed_table::{is_typed_table, saved_typed_table, Calculation, TypedTableConfig, Work},
 };
 use crate::{Action, CatalogAction, Id, Input, Node, Scalar, WorkflowDocument};
 
@@ -32,6 +33,7 @@ const DIAGNOSTIC: [&str; 3] = ["side", "row_id", "reason"];
 /// Whether this step's results take their columns from its source tables.
 pub(in crate::workflow::column_identity) fn is_table_step(node: &CatalogAction) -> bool {
     is_typed_table(node.id, node.version)
+        || is_typed_join(node.id, node.version)
         || matches!(
             (node.id, node.version),
             (
@@ -379,14 +381,24 @@ impl<'a> Results<'a> {
         for (step, output) in &self.writers[table] {
             let node = step.node;
             // The rows that a Join leaves over have columns of their own.
-            let diagnostic = node.id == join::ID && *output != "table";
+            let alone = node.id == join::ID && *output != "table";
+            let typed = is_typed_join(node.id, node.version);
+            let diagnostic = alone && !typed;
             if !diagnostic {
-                let known = || sources(node).filter_map(|source| self.known.get(source));
-                // The step itself says all columns of a Group.
-                open |= node.id != group::ID && known().any(|known| known.open);
+                // The rows without a partner have only the columns of the left
+                // table.
+                let known = || {
+                    let sources = sources(node).take(if alone { 1 } else { 2 });
+                    sources.filter_map(|source| self.known.get(source))
+                };
+                // The step itself says all columns of a Group, and those that a
+                // Join adds when they are chosen.
+                let chosen = saved_typed_join(node).is_some_and(|join| join.columns.is_some());
+                let unsaid = if chosen { 1 } else { 2 };
+                open |= node.id != group::ID && known().take(unsaid).any(|known| known.open);
                 told |= known().any(|known| known.told);
             }
-            match (self.written(step, diagnostic, stage), &found) {
+            match (self.written(step, alone, stage), &found) {
                 (None, _) => unknown |= !matches!(stage, Stage::Loop { .. }),
                 (Some(columns), None) => found = Some(columns),
                 (Some(columns), Some(earlier)) => {
@@ -453,10 +465,11 @@ impl<'a> Results<'a> {
 
     /// The columns that one step writes. `None` if a source is not known, or
     /// a key is not found in it.
-    fn written(&self, step: &Step<'a>, diagnostic: bool, stage: Stage) -> Option<Vec<Column>> {
+    fn written(&self, step: &Step<'a>, alone: bool, stage: Stage) -> Option<Vec<Column>> {
         let Step { id, node } = *step;
         let own = |name: &str, spec| Column::new(Root::Step(id.clone(), name.into()), spec);
-        if diagnostic {
+        let typed = is_typed_join(node.id, node.version);
+        if alone && !typed {
             return Some(
                 DIAGNOSTIC
                     .iter()
@@ -466,6 +479,29 @@ impl<'a> Results<'a> {
         }
         let columns = |key| Some(&self.known.get(variable(node, key)?)?.columns);
         match node.id {
+            group::ID if is_typed_table(node.id, node.version) => {
+                let TypedTableConfig::Group(group) = saved_typed_table(node)? else {
+                    return None;
+                };
+                let source = columns("table")?;
+                let keys: Vec<_> = group.keys.into_iter().map(|key| key.column).collect();
+                let keys = self.keys(variable(node, "table")?, &keys)?.into_iter();
+                let mut found: Vec<_> = keys.map(|place| source[place].clone()).collect();
+                found.extend(group.calculations.iter().map(|one| {
+                    let kind = match one.calculation {
+                        Calculation::CountRows
+                        | Calculation::Of {
+                            work: Work::CountFilled,
+                            ..
+                        } => Scalar::Integer,
+                        // Of any length, with decimals, or empty.
+                        Calculation::Of { .. } => Scalar::Text,
+                    };
+                    let name = one.name.as_str();
+                    own(name, ColumnSpec { kind, ..text(name) })
+                }));
+                Some(found)
+            }
             group::ID => {
                 let (keys, alias) = grouping_options(node)?;
                 let source = columns("table")?;
@@ -483,6 +519,41 @@ impl<'a> Results<'a> {
                         ..text(&alias)
                     },
                 ));
+                Some(found)
+            }
+            join::ID if typed => {
+                let join = saved_typed_join(node)?;
+                let missing = Vec::new();
+                let waits = matches!(stage, Stage::Loop { .. });
+                let left = columns("left").or(waits.then_some(&missing))?;
+                if alone {
+                    return Some(left.clone());
+                }
+                let right = columns("right").or(waits.then_some(&missing))?;
+                let place = |keys: Vec<ColumnRef>| {
+                    if right.is_empty() {
+                        return Some(Vec::new());
+                    }
+                    self.keys(variable(node, "right")?, &keys)
+                };
+                // The keys must be found, also when they are not left out.
+                let keys = place(join.pairs.iter().map(|pair| pair.right.clone()).collect())?;
+                let places = match join.columns {
+                    Some(columns) => place(columns)?,
+                    None => (0..right.len()).filter(|at| !keys.contains(at)).collect(),
+                };
+                let mut found = left.clone();
+                let mut origins: HashSet<_> = left.iter().map(|c| c.origin.clone()).collect();
+                for place in places {
+                    let mut column = right[place].added_by(id);
+                    if join.alone == RowsAlone::Keep {
+                        // It can have empty cells.
+                        column.spec.kind = Scalar::Text;
+                    }
+                    if origins.insert(column.origin.clone()) {
+                        found.push(column);
+                    }
+                }
                 Some(found)
             }
             join::ID => {

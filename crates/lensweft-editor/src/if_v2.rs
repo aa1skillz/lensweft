@@ -5,6 +5,7 @@ use super::{
     all_nodes, Action, Branch, EditError, EditorSession, Id, Input, InsertionSlot, Node, Scalar,
     Scope, Variable, WorkflowDocument,
 };
+use crate::workflow::if_rules::IfRules;
 use lensweft_catalog::{self as catalog, Choices, FieldType, Kind, Role};
 use std::collections::HashSet;
 
@@ -12,6 +13,18 @@ use std::collections::HashSet;
 pub enum IfV2Condition {
     Literal(bool),
     Variable(Id),
+    Rules(IfRules),
+}
+
+impl IfV2Condition {
+    /// Every variable this condition reads.
+    pub fn variables(&self) -> Vec<&Id> {
+        match self {
+            Self::Literal(_) => Vec::new(),
+            Self::Variable(id) => vec![id],
+            Self::Rules(rules) => rules.variables().collect(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -249,6 +262,14 @@ fn validate_sequence<'a>(
                     variable: source.clone(),
                 });
             }
+        }
+        // Whether their values are there is part of the walk over all reads.
+        if let Node::IfV2 {
+            condition: IfV2Condition::Rules(rules),
+            ..
+        } = node
+        {
+            rules.check_in(document)?;
         }
         if let Node::ForEach { id, body, .. } = node {
             // A later round starts with what the previous one left behind.

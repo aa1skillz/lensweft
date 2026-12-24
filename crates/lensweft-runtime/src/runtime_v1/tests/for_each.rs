@@ -24,6 +24,7 @@ pub(super) fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
         id: id(name),
         items: id("parts"),
         item: id(item),
+        cells: vec![],
         body,
     }
 }
@@ -174,7 +175,7 @@ fn stop_on_second_iteration_is_fenced_before_its_first_action() {
                 stop.stop()
             }
         }),
-        false,
+        &mut Extent::Whole { waits: false },
     );
     assert_eq!(report.terminal, Terminal::Stopped);
     assert!(report.outputs.is_empty());
@@ -247,6 +248,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
         id: &outer,
         items: &source,
         item: &item,
+        cells: vec![],
         body: vec![],
     }];
     for count in [MAX_LOOP_ITEMS, MAX_LOOP_ITEMS + 1] {
@@ -266,15 +268,19 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             generation: 12,
             events: &mut events,
             cells: &mut Vec::new(),
+            tables: &mut Vec::new(),
+            first_rows: &mut FirstRows::default(),
             log: &mut RunLog::default(),
             business_reason: &mut None,
             sink: None,
             executed: 0,
             last_loop: None,
             size_loop: None,
+            around: &[],
             failed_step: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
         };
         let result = execute(
             &steps,

@@ -29,6 +29,8 @@ pub use typed::{
     TypedTableVisit,
 };
 
+mod rows;
+pub use rows::{RowColumn, RowLoopIssue, RowLoopStage, RowLoopTarget, StagedRowLoop};
 mod saved;
 pub use saved::{PredicateSavedStage, SavedTableTarget, StagedSavedPredicate};
 
@@ -332,7 +334,7 @@ pub(super) fn apply_tabular_stage(
     insert_table_action(draft, slot, node_id, action)
 }
 
-fn insert_table_action(
+pub(super) fn insert_table_action(
     draft: &mut WorkflowDraft,
     slot: InsertionSlot,
     node_id: Id,

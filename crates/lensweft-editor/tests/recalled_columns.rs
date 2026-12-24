@@ -284,6 +284,63 @@ fn every_table_of_a_chain_offers_the_names_its_steps_use() {
     assert_eq!(now.find(1), ["missing"]);
 }
 
+/// A Join of version 2 by Customer and Id. It adds these columns, or all.
+fn typed_join(columns: Option<&[(u64, &str)]>) -> Value {
+    let column = |table: &str, serial, name: &str| -> Value {
+        let fields = tokens(table, serial, name).into_iter();
+        let fields: serde_json::Map<_, _> = fields
+            .map(|(key, value)| (key.into(), value.into()))
+            .collect();
+        fields.into()
+    };
+    let text = json!({"kind":"text","ignore_case":false});
+    let added = match columns {
+        Some(columns) => columns
+            .iter()
+            .map(|(n, name)| column("ids", *n, name))
+            .collect(),
+        None => json!("all"),
+    };
+    let options = json!({
+        "pairs":[{"left":column("input", 3, "Customer"),"right":column("ids", 9, "Id"),
+            "compare":{"left":text,"right":text,"ignore_spaces":false}}],
+        "alone":"keep","several":"refuse","columns":added});
+    json!({"kind":"action","id":"one","action":"data.join","version":2,
+        "inputs":{"left":variable("input"),"right":variable("ids"),
+            "options":literal("JSON", options)},
+        "outputs":{"table":"joined","unmatched":"rest"}})
+}
+
+/// The right table can have more columns, but a Join that names those it adds
+/// adds no other.
+#[test]
+fn a_join_that_names_its_columns_says_all_of_its_result() {
+    let tables = ["input", "ids", "joined", "rest", "kept"];
+    let session = |columns| {
+        let later = filter("two", "joined", "kept", &[(30, "City")]);
+        let mut now = recall(open(&tables, vec![typed_join(columns), later]));
+        // Now the left table is told as a whole. The right one is not.
+        now.redefine("input", &["Customer", "Price", "Note"]);
+        now
+    };
+    let all = session(None);
+    assert_eq!(
+        all.names("joined").unwrap(),
+        ["Customer", "Price", "Note", "City"]
+    );
+    assert_eq!(all.find(1), ["found City"]);
+    let some = session(Some(&[(11, "Phone")]));
+    assert_eq!(some.names("ids").unwrap(), ["Id", "Phone"]);
+    assert_eq!(
+        some.names("joined").unwrap(),
+        ["Customer", "Price", "Note", "Phone"]
+    );
+    assert_eq!(some.find(1), ["missing"]);
+    for now in [&all, &some] {
+        assert_eq!(now.names("rest").unwrap(), ["Customer", "Price", "Note"]);
+    }
+}
+
 #[test]
 fn a_joined_table_keeps_a_name_that_only_a_later_step_uses() {
     let body = vec![

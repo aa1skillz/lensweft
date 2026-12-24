@@ -506,6 +506,7 @@ pub struct Studio {
     in_memory: Option<in_memory_run::Panel>,
     in_memory_generation: u64,
     in_memory_history: Option<run_results::RunHistory>,
+    run_log: Option<Rc<crate::run_log::Keeper>>,
     comfortable: bool,
     locale: Locale,
     layout_trigger: FocusHandle,
@@ -546,6 +547,9 @@ pub struct Studio {
     canvas_controls: RefCell<HashMap<String, CanvasControl>>,
     steps_scroll_rows: RefCell<Option<steps_projection::ScrollRows>>,
     dark: bool,
+    /// The person has not chosen dark or light, so a change of the system's
+    /// colours is taken over at once.
+    follows_system_theme: bool,
     library_search: ActionSearch,
     library_authorable_only: bool,
     library_authorable_focus: FocusHandle,
@@ -812,6 +816,13 @@ impl CanvasControl {
     }
 }
 
+fn system_is_dark(window: &Window) -> bool {
+    matches!(
+        window.appearance(),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
+
 impl Studio {
     #[cfg(test)]
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -826,11 +837,12 @@ impl Studio {
         if let Ok(store) = &mut source {
             store.initial = Some(window.window_bounds());
         }
-        let dark = matches!(
-            window.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        );
+        let dark = system_is_dark(window);
         ui::apply_theme(dark, cx);
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.system_theme_changed(system_is_dark(window), cx);
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.observe_window_bounds(window, Self::viewport_changed)
@@ -933,6 +945,7 @@ impl Studio {
             in_memory: None,
             in_memory_generation: 0,
             in_memory_history: None,
+            run_log: None,
             comfortable: false,
             locale: Locale::En,
             layout_trigger: cx.focus_handle().tab_stop(true),
@@ -971,6 +984,7 @@ impl Studio {
             canvas_controls: RefCell::default(),
             steps_scroll_rows: RefCell::default(),
             dark,
+            follows_system_theme: true,
             library_search: ActionSearch::new(cx),
             library_authorable_only: false,
             library_authorable_focus: cx.focus_handle().tab_stop(true),
@@ -2368,6 +2382,18 @@ impl Studio {
         ui::apply_theme(dark, cx);
     }
 
+    fn system_theme_changed(&mut self, dark: bool, cx: &mut Context<Self>) {
+        if !self.follows_system_theme || dark == self.dark {
+            return;
+        }
+        // An open Settings page moves along, unless a choice was made there.
+        if let Some(settings) = &mut self.settings {
+            settings.system_theme_changed(dark);
+        }
+        self.apply_theme(dark, cx);
+        cx.notify();
+    }
+
     fn document_label(&self) -> String {
         let title = self.document.title();
         match self.document.editable() {
@@ -3346,7 +3372,10 @@ impl Studio {
                 }
                 Node::ForEach { .. } => ("", self.loop_properties(draft, node, theme, cx)),
                 Node::IfV2 { condition, .. } => (
-                    locale.label(Msg::BooleanCondition),
+                    locale.label(match condition {
+                        lensweft_editor::IfV2Condition::Rules(_) => Msg::ConditionTitle,
+                        _ => Msg::BooleanCondition,
+                    }),
                     self.typed_condition_properties(draft, condition, theme, cx),
                 ),
                 Node::If { condition, .. } => {
@@ -3784,8 +3813,8 @@ impl Studio {
                 words = flowchart_card::condition_words(draft, condition, self.locale);
                 &words
             }
-            Node::ForEach { items, item, .. } => {
-                let caption = loop_form::caption(draft, items, item, self.locale);
+            Node::ForEach { items, .. } => {
+                let caption = loop_form::caption(draft, items, node.loop_locals(), self.locale);
                 words = match self.run_loop_progress(&id) {
                     Some(progress) => format!("{caption} · {progress}"),
                     None => caption,
@@ -4502,7 +4531,10 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let under = if draft.view == View::Flowchart {
+        // The buttons stand in the lower right corner, whatever opens beside or
+        // under the graph: a second press finds them where the first did.
+        let strip = self.overview_bottom_height(shell);
+        let under = if draft.view == View::Flowchart && strip == 0. {
             shell.canvas_bar()
         } else {
             0.
@@ -4659,15 +4691,19 @@ impl Studio {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
             .children(self.canvas_tools(draft, shell, theme, cx))
-            .when(self.overview_bottom_height(shell) > 0., |designer| {
+            .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
-                designer.child(self.overview_bottom_strip(theme, cx).unwrap_or_else(|| {
-                    div()
-                        .id("overview-strip-reserved")
-                        .flex_none()
-                        .h(px(self.overview_bottom_height(shell)))
-                }))
+                let bar = shell.canvas_bar();
+                designer.child(
+                    self.overview_bottom_strip(bar, theme, cx)
+                        .unwrap_or_else(|| {
+                            div()
+                                .id("overview-strip-reserved")
+                                .flex_none()
+                                .h(px(strip + bar))
+                        }),
+                )
             })
             .child(TabPlace::Steps.wrap(if side_width > 0. {
                 div()
@@ -4693,8 +4729,8 @@ impl Studio {
                         .id("designer-camera-strip")
                         .debug_selector(|| "designer-camera-strip".into())
                         .absolute()
-                        .bottom(px(self.overview_bottom_height(shell) + metrics::SPACE_8))
-                        .right(px(side_width + metrics::SPACE_8))
+                        .bottom(px(metrics::SPACE_8))
+                        .right(px(metrics::SPACE_8))
                         .child(self.canvas_layout(zoom, shell, theme, cx)),
                 )
             })
@@ -5492,7 +5528,8 @@ impl Studio {
                 if this.cancel_contextual_search(window, cx) {
                     return;
                 }
-                if this.cancel_navigation() {
+                // Escape closes a menu and leaves the map beside it open.
+                if this.menu.is_none() && this.cancel_navigation() {
                     cx.notify();
                     return;
                 }

@@ -326,6 +326,7 @@ fn nested_binders_are_distinct_and_depth_is_bounded_before_execution() {
             id: id(&format!("each{level}")),
             items: id("parts"),
             item: item.id.clone(),
+            cells: vec![],
             body,
         }];
         vars.push(item);

@@ -2,7 +2,7 @@
 //! may be edited. A stable sibling lock serializes cooperating Studio writers.
 use super::run_presentation::PresentationPreference;
 use super::*;
-use crate::catalog::Msg;
+use crate::{catalog::Msg, run_log};
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
@@ -30,6 +30,12 @@ fn set_appearance(data: &mut Value, dark: bool, comfortable: bool) {
     }
     .into();
 }
+
+/// Present, with this one value, while the theme follows the system. `theme`
+/// then has the colours at the last save, for a build that does not know this
+/// key. A theme chosen in such a build does not remove it.
+const THEME_SOURCE: &str = "theme_source";
+const SYSTEM: &str = "system";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Access {
@@ -198,6 +204,9 @@ fn decode(bytes: &[u8]) -> Result<Value, Access> {
             return Err(Corrupt);
         }
     }
+    if data.get(THEME_SOURCE).is_some_and(|v| v != SYSTEM) {
+        return Err(Unsupported);
+    }
     if data.get(RUN_PRESENTATION).is_some_and(|v| {
         v.as_str()
             .and_then(PresentationPreference::from_key)
@@ -307,7 +316,10 @@ impl Store {
             studio.comfortable = density == "comfortable";
         }
         if let Some(theme) = self.data["theme"].as_str() {
-            studio.apply_theme(theme == "dark", cx);
+            studio.follows_system_theme = self.data[THEME_SOURCE] == SYSTEM;
+            if !studio.follows_system_theme {
+                studio.apply_theme(theme == "dark", cx);
+            }
         }
     }
 
@@ -488,6 +500,9 @@ impl Studio {
         #[cfg(not(test))]
         let directory = directory.or_else(|| Store::local_dir().ok());
         if let Some(dir) = directory {
+            if run_log::SHOWN {
+                self.run_log = Some(run_log::Keeper::open(dir.clone()).into());
+            }
             self.attach_recents(RecentStore::load(dir));
         }
         self.preferences = source.ok().inspect(|store| store.restore(self, cx));
@@ -515,6 +530,11 @@ impl Studio {
         if appearance {
             store.data["locale"] = self.locale.code().into();
             set_appearance(&mut store.data, self.dark, self.comfortable);
+            if self.follows_system_theme {
+                store.data[THEME_SOURCE] = SYSTEM.into();
+            } else if let Some(data) = store.data.as_object_mut() {
+                data.remove(THEME_SOURCE);
+            }
         }
         if let Err(reason) = store.save(&self.workbench) {
             store.access = reason;
@@ -554,13 +574,8 @@ impl Studio {
         self.workbench.prefs = State::default().prefs;
         self.comfortable = false;
         self.locale = Locale::En;
-        self.apply_theme(
-            matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            ),
-            cx,
-        );
+        self.follows_system_theme = true;
+        self.apply_theme(system_is_dark(window), cx);
         self.set_notice(Msg::PrefsReset, false);
     }
 }

@@ -177,6 +177,8 @@ pub(super) struct Settings {
     pub(super) scroll: gpui::ScrollHandle,
     locale: Locale,
     dark: bool,
+    /// Dark or light was pressed on this page, whatever is shown now.
+    theme_chosen: bool,
     comfortable: bool,
 }
 
@@ -209,6 +211,12 @@ impl OperationsReturn {
 }
 
 impl Settings {
+    pub(super) fn system_theme_changed(&mut self, dark: bool) {
+        if !self.theme_chosen {
+            self.dark = dark;
+        }
+    }
+
     // Sample only the staged values. Keep the dialog, Kit and Hero on the
     // committed appearance until Apply, including the language of Cancel.
     fn appearance_sample(&self) -> gpui::Div {
@@ -598,6 +606,7 @@ impl Studio {
             scroll: gpui::ScrollHandle::new(),
             locale: self.locale,
             dark: self.dark,
+            theme_chosen: false,
             comfortable: self.comfortable,
         });
         self.check_recents(window, cx);
@@ -626,10 +635,13 @@ impl Studio {
             return;
         };
         if apply && settings.page == Page::Appearance {
-            let changed = (self.locale, self.dark, self.comfortable)
-                != (settings.locale, settings.dark, settings.comfortable);
+            let stops_following = self.follows_system_theme && settings.theme_chosen;
+            let changed = stops_following
+                || (self.locale, self.dark, self.comfortable)
+                    != (settings.locale, settings.dark, settings.comfortable);
             self.locale = settings.locale;
             self.comfortable = settings.comfortable;
+            self.follows_system_theme &= !settings.theme_chosen;
             self.apply_theme(settings.dark, cx);
             if changed {
                 self.save_preferences(true);
@@ -826,6 +838,7 @@ impl Studio {
         // starts from the current committed preference, not a discarded stage.
         (settings.locale, settings.dark, settings.comfortable) =
             (self.locale, self.dark, self.comfortable);
+        settings.theme_chosen = false;
         settings.scroll = gpui::ScrollHandle::new();
         if let Some(offset) = list_offset {
             settings.scroll.set_offset(offset);
@@ -1083,7 +1096,10 @@ impl Studio {
         }
         match choice(index.min(RECOVER)) {
             Choice::Language(locale) => settings.locale = locale,
-            Choice::Dark(dark) => settings.dark = dark,
+            Choice::Dark(dark) => {
+                settings.dark = dark;
+                settings.theme_chosen = true;
+            }
             Choice::Comfortable(value) => settings.comfortable = value,
             Choice::Recover => {
                 self.close_settings(false, window, cx);

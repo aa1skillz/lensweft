@@ -1,10 +1,14 @@
-//! Sort and Filter version 2: the step itself says how it compares.
+//! Sort, Filter and Group version 2: the step itself says how it compares.
 //!
-//! A sort key or a filter rule stores its comparison: Text, Number with its
+//! A sort key, a filter rule or a calculation stores its comparison: Text, Number with its
 //! separators, or Date with its pattern. Nothing is taken from the region of a
 //! computer and nothing is guessed when the step runs. This module holds the
 //! saved form and its checks; it reads no table and grants no authority.
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 use serde_json::{json, Map, Value};
 
@@ -13,6 +17,7 @@ use super::{
         encode_with_names, readable_table, verify_typed_columns, writable_table,
         AuthenticatedSchema, ColumnIdentityError, ColumnRef, SortDirection,
     },
+    group_join::group::ID as GROUP_ID,
     predicate::FILTER_ID,
     sort_binding::SORT_ID,
     JsonLiteral,
@@ -21,12 +26,17 @@ use crate::{
     Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, WorkflowDocument,
 };
 
+mod group;
+pub use group::{
+    Calculation, EmptyKeys, GroupKey, NamedCalculation, TypedGroup, UnfitCells, Work,
+    MAX_AVERAGE_DECIMALS,
+};
 pub use lensweft_catalog::TYPED_TABLE_VERSION;
-/// Sort keys or filter rules of one step.
+/// Sort keys, filter rules, group keys or calculations of one step.
 pub const MAX_TYPED_RULES: usize = 32;
 /// Values of one "is one of" rule.
 pub const MAX_RULE_VALUES: usize = 1000;
-const MAX_CONFIG_BYTES: usize = 64 * 1024;
+pub(super) const MAX_CONFIG_BYTES: usize = 64 * 1024;
 
 /// The date patterns a comparison can name: the ones Parse Date reads.
 pub const DATE_PATTERNS: [&str; 3] = ["yyyy-MM-dd", "dd/MM/yyyy", "MM/dd/yyyy"];
@@ -170,6 +180,21 @@ impl<'a> ExactNumber<'a> {
             .then_with(|| self.fraction.cmp(other.fraction))
     }
 
+    pub fn is_negative(&self) -> bool {
+        self.negative
+    }
+
+    /// The digits before the decimal sign, the last one first. None for zero.
+    pub fn whole_digits_from_the_right(&self) -> impl Iterator<Item = u8> + '_ {
+        let bytes = self.integer.iter().rev().copied();
+        bytes.filter(u8::is_ascii_digit)
+    }
+
+    /// The digits after the decimal sign, without zeros at the end.
+    pub fn fraction(&self) -> &'a [u8] {
+        self.fraction
+    }
+
     /// A rough rank below 2^63 for quick sorting: a smaller number never has
     /// the greater rank. Numbers of one rank still have to be compared.
     pub fn rank(&self) -> u64 {
@@ -219,6 +244,17 @@ impl PartialEq for ExactNumber<'_> {
 
 impl Eq for ExactNumber<'_> {}
 
+impl Hash for ExactNumber<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.negative.hash(state);
+        self.digits.hash(state);
+        for digit in self.integer.iter().filter(|byte| byte.is_ascii_digit()) {
+            state.write_u8(*digit);
+        }
+        self.fraction.hash(state);
+    }
+}
+
 /// How the cells of one column are compared.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CellCompare {
@@ -256,11 +292,11 @@ impl CellCompare {
     }
 
     /// A whole number column, such as the count of Group, is only a number.
-    fn reads(self, column: Scalar) -> bool {
+    pub(super) fn reads(self, column: Scalar) -> bool {
         column == Scalar::Text || column == Scalar::Integer && matches!(self, Self::Number(_))
     }
 
-    fn to_json(self) -> Value {
+    pub(super) fn to_json(self) -> Value {
         match self {
             Self::Text { ignore_case } => json!({"kind": "text", "ignore_case": ignore_case}),
             Self::Number(NumberFormat { decimal, group }) => json!({
@@ -272,7 +308,7 @@ impl CellCompare {
         }
     }
 
-    fn from_json(value: &Value) -> Option<Self> {
+    pub(super) fn from_json(value: &Value) -> Option<Self> {
         match value.get("kind")?.as_str()? {
             "text" => {
                 let value = closed(value, &["kind", "ignore_case"])?;
@@ -338,7 +374,7 @@ impl RuleOperator {
         Self::IsNotEmpty,
     ];
 
-    fn tag(self) -> &'static str {
+    pub(super) fn tag(self) -> &'static str {
         match self {
             Self::Is => "eq",
             Self::IsNot => "ne",
@@ -354,6 +390,10 @@ impl RuleOperator {
             Self::IsEmpty => "is_empty",
             Self::IsNotEmpty => "is_not_empty",
         }
+    }
+
+    pub(super) fn from_tag(tag: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|operator| operator.tag() == tag)
     }
 
     /// Whether this operator looks for a part of a text.
@@ -395,6 +435,19 @@ pub enum RuleMatch {
     Any,
 }
 
+impl RuleMatch {
+    pub(super) fn tag(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+
+    pub(super) fn from_tag(tag: &str) -> Option<Self> {
+        [Self::All, Self::Any].into_iter().find(|m| m.tag() == tag)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MatchingRows {
     Keep,
@@ -408,24 +461,25 @@ pub struct TypedCondition {
     pub rules: Vec<TypedRule>,
 }
 
-/// What a sort or a filter of version 2 is configured with.
+/// What a sort, a filter or a group of version 2 is configured with.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedTableConfig {
     Sort(Vec<TypedSortKey>),
     Filter(TypedCondition),
+    Group(TypedGroup),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TypedTableIssue {
     Shape,
     TooLarge,
-    /// No key or rule, or too many.
+    /// No key, rule, column or calculation, or too many.
     Count,
     Column(ColumnIdentityError),
     /// The keys of one step name different states of the table.
     MixedSnapshot,
     DuplicateKey,
-    /// The operator does not go with this comparison.
+    /// The operator or the calculation does not go with this comparison.
     Operator,
     ValueCount,
     /// A typed value that is not a number or a date in the plain form, or an
@@ -435,11 +489,18 @@ pub enum TypedTableIssue {
     Range,
     /// A variable that does not exist or has another type.
     Variable,
+    /// The name of a new column is empty or too long, or has a line break.
+    Name,
+    /// The result would have two columns with this name.
+    SameName,
+    /// An earlier calculation reads this column in another way.
+    OtherReading,
     Table,
     Destination,
 }
 
-/// What is wrong, and with which key or rule, counted from 0.
+/// What is wrong, and with which key or rule, counted from 0. In a group the
+/// calculations follow the keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TypedTableError {
     pub issue: TypedTableIssue,
@@ -454,7 +515,7 @@ impl From<TypedTableIssue> for TypedTableError {
 
 type Checked<T> = Result<T, TypedTableError>;
 
-fn closed<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> {
+pub(super) fn closed<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Map<String, Value>> {
     let object = value.as_object()?;
     let exact = object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key));
     exact.then_some(object)
@@ -490,12 +551,12 @@ fn untagged(value: &Value) -> Option<Value> {
     }
 }
 
-fn column_json(column: &ColumnRef) -> Value {
+pub(super) fn column_json(column: &ColumnRef) -> Value {
     let fields = column.identity_fields().into_iter();
     Value::Object(fields.map(|(k, v)| (k.to_owned(), v.into())).collect())
 }
 
-fn column_from_json(value: &Value) -> Option<ColumnRef> {
+pub(super) fn column_from_json(value: &Value) -> Option<ColumnRef> {
     let keys = [
         "table_id",
         "provider_id",
@@ -517,94 +578,111 @@ fn column_from_json(value: &Value) -> Option<ColumnRef> {
 
 impl TypedRule {
     fn to_json(&self, column: &ColumnRef) -> Value {
-        let values = self.values.iter().map(|value| match value {
-            RuleValue::Literal(text) => json!({"kind": "literal", "value": text}),
-            RuleValue::Variable(id) => json!({"kind": "variable", "id": id.as_str()}),
-        });
         json!({
             "column": column_json(column),
             "compare": self.compare.to_json(),
             "op": self.operator.tag(),
-            "values": values.collect::<Vec<_>>(),
+            "values": values_json(&self.values),
         })
     }
 
     fn from_json(value: &Value) -> Option<Self> {
         let rule = closed(value, &["column", "compare", "op", "values"])?;
-        let op = rule["op"].as_str()?;
-        let values = rule["values"].as_array()?.iter();
-        let values = values.map(|value| match value.get("kind")?.as_str()? {
-            "literal" => {
-                let text = closed(value, &["kind", "value"])?["value"].as_str()?;
-                Some(RuleValue::Literal(text.to_owned()))
-            }
-            "variable" => {
-                let id = closed(value, &["kind", "id"])?["id"].as_str()?;
-                Some(RuleValue::Variable(Id::new(id).ok()?))
-            }
-            _ => None,
-        });
         Some(Self {
             column: column_from_json(&rule["column"])?,
             compare: CellCompare::from_json(&rule["compare"])?,
-            operator: RuleOperator::ALL.into_iter().find(|o| o.tag() == op)?,
-            values: values.collect::<Option<_>>()?,
+            operator: RuleOperator::from_tag(rule["op"].as_str()?)?,
+            values: values_from_json(&rule["values"])?,
         })
     }
 
     fn check(&self) -> Result<(), TypedTableIssue> {
-        use TypedTableIssue as E;
-
-        let is_text = matches!(self.compare, CellCompare::Text { .. });
-        if self.operator.searches() && !is_text {
-            return Err(E::Operator);
-        }
-        if !self.operator.values().contains(&self.values.len()) {
-            return Err(E::ValueCount);
-        }
-        let literals = self.values.iter().filter_map(|value| match value {
-            RuleValue::Literal(text) => Some(text.as_str()),
-            RuleValue::Variable(_) => None,
-        });
-        // Both ends of a range are typed when this finds two values.
-        let ends_in_order = |order: Option<Ordering>| {
-            if self.operator == RuleOperator::Between && order.is_some_and(Ordering::is_gt) {
-                return Err(E::Range);
-            }
-            Ok(())
-        };
-        match self.compare {
-            CellCompare::Text { .. } => {
-                if self.operator.searches() && literals.into_iter().any(str::is_empty) {
-                    return Err(E::Value);
-                }
-                Ok(())
-            }
-            CellCompare::Number(_) => {
-                let numbers: Vec<_> = literals
-                    .map(|text| ExactNumber::parse(NumberFormat::PLAIN, text).ok_or(E::Value))
-                    .collect::<Result<_, _>>()?;
-                ends_in_order(numbers.first().zip(numbers.get(1)).map(|(a, b)| a.cmp(b)))
-            }
-            CellCompare::Date(_) => {
-                let dates: Vec<_> = literals
-                    .map(|text| Date::from_wire(text).map(Date::components).ok_or(E::Value))
-                    .collect::<Result<_, _>>()?;
-                ends_in_order(dates.first().zip(dates.get(1)).map(|(a, b)| a.cmp(b)))
-            }
-        }
+        check_comparison(self.compare, self.operator, &self.values)
     }
 }
 
+pub(super) fn values_json(values: &[RuleValue]) -> Value {
+    let values = values.iter().map(|value| match value {
+        RuleValue::Literal(text) => json!({"kind": "literal", "value": text}),
+        RuleValue::Variable(id) => json!({"kind": "variable", "id": id.as_str()}),
+    });
+    values.collect()
+}
+
+pub(super) fn values_from_json(values: &Value) -> Option<Vec<RuleValue>> {
+    let values = values.as_array()?.iter();
+    let values = values.map(|value| match value.get("kind")?.as_str()? {
+        "literal" => {
+            let text = closed(value, &["kind", "value"])?["value"].as_str()?;
+            Some(RuleValue::Literal(text.to_owned()))
+        }
+        "variable" => {
+            let id = closed(value, &["kind", "id"])?["id"].as_str()?;
+            Some(RuleValue::Variable(Id::new(id).ok()?))
+        }
+        _ => None,
+    });
+    values.collect()
+}
+
+/// Whether the operator and its values go with this way to read.
+pub(super) fn check_comparison(
+    compare: CellCompare,
+    operator: RuleOperator,
+    values: &[RuleValue],
+) -> Result<(), TypedTableIssue> {
+    use TypedTableIssue as E;
+
+    let is_text = matches!(compare, CellCompare::Text { .. });
+    if operator.searches() && !is_text {
+        return Err(E::Operator);
+    }
+    if !operator.values().contains(&values.len()) {
+        return Err(E::ValueCount);
+    }
+    let literals = values.iter().filter_map(|value| match value {
+        RuleValue::Literal(text) => Some(text.as_str()),
+        RuleValue::Variable(_) => None,
+    });
+    // Both ends of a range are typed when this finds two values.
+    let ends_in_order = |order: Option<Ordering>| {
+        if operator == RuleOperator::Between && order.is_some_and(Ordering::is_gt) {
+            return Err(E::Range);
+        }
+        Ok(())
+    };
+    match compare {
+        CellCompare::Text { .. } => {
+            if operator.searches() && literals.into_iter().any(str::is_empty) {
+                return Err(E::Value);
+            }
+            Ok(())
+        }
+        CellCompare::Number(_) => {
+            let numbers: Vec<_> = literals
+                .map(|text| ExactNumber::parse(NumberFormat::PLAIN, text).ok_or(E::Value))
+                .collect::<Result<_, _>>()?;
+            ends_in_order(numbers.first().zip(numbers.get(1)).map(|(a, b)| a.cmp(b)))
+        }
+        CellCompare::Date(_) => {
+            let dates: Vec<_> = literals
+                .map(|text| Date::from_wire(text).map(Date::components).ok_or(E::Value))
+                .collect::<Result<_, _>>()?;
+            ends_in_order(dates.first().zip(dates.get(1)).map(|(a, b)| a.cmp(b)))
+        }
+    }
+}
 impl TypedTableConfig {
     pub fn action_id(&self) -> &'static str {
         match self {
             Self::Sort(_) => SORT_ID,
             Self::Filter(_) => FILTER_ID,
+            Self::Group(_) => GROUP_ID,
         }
     }
 
-    /// The column and the comparison of each key or rule.
+    /// The column and the comparison of each key or rule, then of each
+    /// calculation that has a column.
     pub fn columns(&self) -> Vec<(&ColumnRef, CellCompare)> {
         match self {
             Self::Sort(keys) => keys.iter().map(|key| (&key.column, key.compare)).collect(),
@@ -612,6 +690,7 @@ impl TypedTableConfig {
                 let rules = condition.rules.iter();
                 rules.map(|rule| (&rule.column, rule.compare)).collect()
             }
+            Self::Group(group) => group.columns(),
         }
     }
 
@@ -631,18 +710,35 @@ impl TypedTableConfig {
             .collect()
     }
 
+    /// The key, rule or calculation of this place in `columns`.
+    fn place(&self, column: usize) -> usize {
+        let Self::Group(group) = self else {
+            return column;
+        };
+        let calculations = group.calculations.iter().enumerate();
+        let with_column = calculations.filter(|(_, one)| one.column().is_some());
+        let mut places = with_column.map(|(at, _)| group.keys.len() + at);
+        match column.checked_sub(group.keys.len()) {
+            Some(calculation) => places.nth(calculation).unwrap_or(column),
+            None => column,
+        }
+    }
+
     /// Everything that can be told without a workflow or a table.
     fn check(&self) -> Checked<()> {
         use TypedTableIssue as E;
 
         let columns = self.columns();
-        if !(1..=MAX_TYPED_RULES).contains(&columns.len()) {
-            return Err(E::Count.into());
+        match self {
+            // Counting all rows needs no column.
+            Self::Group(group) => group.check()?,
+            _ if !(1..=MAX_TYPED_RULES).contains(&columns.len()) => return Err(E::Count.into()),
+            _ => {}
         }
         for (index, (column, _)) in columns.iter().enumerate() {
             let at = |issue| TypedTableError {
                 issue,
-                at: Some(index),
+                at: Some(self.place(index)),
             };
             if !column.same_snapshot(columns[0].0) {
                 return Err(at(E::MixedSnapshot));
@@ -684,10 +780,7 @@ impl TypedTableConfig {
             Self::Filter(condition) => {
                 let rules = condition.rules.iter().zip(columns);
                 json!({
-                    "match": match condition.rule_match {
-                        RuleMatch::All => "all",
-                        RuleMatch::Any => "any",
-                    },
+                    "match": condition.rule_match.tag(),
                     "rows": match condition.rows {
                         MatchingRows::Keep => "keep",
                         MatchingRows::Remove => "remove",
@@ -695,6 +788,7 @@ impl TypedTableConfig {
                     "rules": rules.map(|(rule, column)| rule.to_json(column)).collect::<Vec<_>>(),
                 })
             }
+            Self::Group(group) => group.to_json(columns),
         };
         let literal = JsonLiteral::from_projected(value).map_err(|_| TypedTableIssue::Shape)?;
         if literal.compact_wire_bytes() > MAX_CONFIG_BYTES {
@@ -728,11 +822,7 @@ impl TypedTableConfig {
             let root = closed(value, &["match", "rows", "rules"])?;
             let rules = root["rules"].as_array()?.iter().map(TypedRule::from_json);
             Some(Self::Filter(TypedCondition {
-                rule_match: match root["match"].as_str()? {
-                    "all" => RuleMatch::All,
-                    "any" => RuleMatch::Any,
-                    _ => return None,
-                },
+                rule_match: RuleMatch::from_tag(root["match"].as_str()?)?,
                 rows: match root["rows"].as_str()? {
                     "keep" => MatchingRows::Keep,
                     "remove" => MatchingRows::Remove,
@@ -744,6 +834,7 @@ impl TypedTableConfig {
         let config = match id {
             SORT_ID => sort(literal.as_value()),
             FILTER_ID => filter(literal.as_value()),
+            GROUP_ID => TypedGroup::from_json(literal.as_value()).map(Self::Group),
             _ => None,
         }
         .ok_or(E::Shape)?;
@@ -776,6 +867,10 @@ impl TypedTableConfig {
             |index, kind| columns[index].1.reads(kind),
         )
         .map_err(E::Column)?;
+        if let Self::Group(group) = self {
+            let keys = group.keys.iter();
+            group.check_names(keys.filter_map(|key| proof.column_caption(&key.column)))?;
+        }
         if !writable_table(document, destination) || destination == source {
             return Err(E::Destination.into());
         }
@@ -798,6 +893,10 @@ impl TypedTableConfig {
                 let condition = Input::Json(literal);
                 bindings.inputs.insert("condition".into(), condition);
             }
+            Self::Group(_) => {
+                let options = Input::Json(literal);
+                bindings.inputs.insert("options".into(), options);
+            }
         }
         Ok(Action::Catalog(Box::new(CatalogAction {
             id: self.action_id(),
@@ -810,7 +909,7 @@ impl TypedTableConfig {
 
 /// Whether this exact profile stores its comparison.
 pub fn is_typed_table(id: &str, version: u32) -> bool {
-    version == TYPED_TABLE_VERSION && matches!(id, SORT_ID | FILTER_ID)
+    version == TYPED_TABLE_VERSION && matches!(id, SORT_ID | FILTER_ID | GROUP_ID)
 }
 
 /// Read back what a saved step of version 2 is configured with. A fresh proof
@@ -819,10 +918,14 @@ pub fn saved_typed_table(node: &CatalogAction) -> Option<TypedTableConfig> {
     if !is_typed_table(node.id, node.version) {
         return None;
     }
-    let literal = match node.bindings.inputs.get("condition") {
-        Some(Input::Json(condition)) if node.id == FILTER_ID => condition,
-        None => node.sort_columns.as_ref()?,
-        _ => return None,
+    let input = |key: &str| match node.bindings.inputs.get(key)? {
+        Input::Json(literal) => Some(literal),
+        _ => None,
+    };
+    let literal = match node.id {
+        FILTER_ID => input("condition")?,
+        GROUP_ID => input("options")?,
+        _ => node.sort_columns.as_ref()?,
     };
     TypedTableConfig::decode(node.id, literal).ok()
 }

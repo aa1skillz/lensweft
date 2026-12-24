@@ -299,6 +299,20 @@ impl Files {
         Some((index, self.rows[index].first_focus().clone()))
     }
 
+    /// The chosen files, without the folders.
+    pub(super) fn names(&self) -> Vec<String> {
+        let files = self.rows.iter().filter(|row| row.want.file.is_some());
+        let chosen = files.filter_map(|row| match &row.choice {
+            Choice::Ready(chosen) => Some(chosen.path.clone()),
+            _ => None,
+        });
+        chosen.collect()
+    }
+
+    pub(super) fn any_folder(&self) -> bool {
+        self.rows.iter().any(|row| row.want.folder)
+    }
+
     /// Turn the choices into the grants of this very run and the values of the
     /// Inputs they stand for. The choices are used up, or none of them is.
     pub(super) fn grant(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {

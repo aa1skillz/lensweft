@@ -2,8 +2,8 @@
 use super::{
     all_nodes, node_mut,
     workflow::{self, column_identity},
-    Action, EditError, EditorSession, Id, IfV2Condition, Input, InsertionSlot, Node, Scope,
-    UndoEntry, Variable, WorkflowDocument,
+    Action, CatalogAction, EditError, EditorSession, Id, IfV2Condition, Input, InsertionSlot, Node,
+    RowCell, Scalar, Scope, UndoEntry, Variable, WorkflowDocument,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -95,6 +95,76 @@ impl EditorSession {
         Ok(())
     }
 
+    /// Let a saved loop go through the rows of `table`. A cell keeps its
+    /// variable, with a new name if it has one, or declares a fresh one; a
+    /// variable whose cell is gone goes too. The caller proves the columns.
+    pub(super) fn set_loop_rows(
+        &mut self,
+        node_id: &Id,
+        table: Id,
+        cells: Vec<(RowCell, Variable)>,
+    ) -> Result<(), EditError> {
+        let next = self.next_revision();
+        let (items, saved) = rows_mut(&mut self.document.body, node_id)?;
+        let before = (items.clone(), saved.clone());
+        *items = table;
+        *saved = cells.iter().map(|(cell, _)| cell.clone()).collect();
+        let after = (items.clone(), saved.clone());
+
+        let variables = self.document.variables.clone();
+        let gone = before.1.iter().filter(|old| {
+            let kept = cells.iter().any(|(cell, _)| cell.item == old.item);
+            !kept
+        });
+        self.document
+            .variables
+            .remove(&gone.map(|cell| &cell.item).collect());
+        // Two columns can take each other's name: the old names go first.
+        let mut renamed = HashSet::new();
+        for (index, (cell, local)) in cells.iter().enumerate() {
+            if before.1.iter().any(|old| old.item == cell.item) {
+                let at = self.document.variables.by_id[&cell.item];
+                let variable = &mut self.document.variables.ordered[at];
+                if variable.name != local.name {
+                    variable.name = format!("\0{index}");
+                    renamed.insert(cell.item.clone());
+                }
+            }
+        }
+        for (cell, local) in cells {
+            if local.ty != Scalar::Text {
+                return Err(EditError::InvalidBinding);
+            }
+            if before.1.iter().any(|old| old.item == cell.item) {
+                let index = self.document.variables.by_id[&cell.item];
+                if renamed.contains(&cell.item) {
+                    self.validate_variable_name(&local.name, Some(&cell.item))?;
+                    self.document.variables.ordered[index].name = local.name;
+                }
+            } else {
+                self.validate_new_local(&local)?;
+                self.push_local(local);
+            }
+        }
+        if before == after && *variables == *self.document.variables {
+            return Ok(());
+        }
+        let revision = next?;
+        let state = self.last_issued.next()?;
+        let (items, cells) = before;
+        self.record_edit(
+            revision,
+            state,
+            UndoEntry::LoopRows {
+                node_id: node_id.clone(),
+                items,
+                cells,
+                variables,
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn rename_for_each_item(
         &mut self,
         node_id: &Id,
@@ -133,6 +203,16 @@ pub(super) fn for_each_items_mut<'a>(
     }
 }
 
+pub(super) fn rows_mut<'a>(
+    body: &'a mut [Node],
+    node_id: &Id,
+) -> Result<(&'a mut Id, &'a mut Vec<RowCell>), EditError> {
+    match node_mut(body, node_id)? {
+        Node::ForEach { items, cells, .. } => Ok((items, cells)),
+        _ => Err(EditError::InvalidBinding),
+    }
+}
+
 impl EditorSession {
     /// Declarations that a container copy must supply, in declaration order.
     pub fn container_copy_declarations(&self, id: &Id) -> Option<Vec<&Variable>> {
@@ -144,13 +224,7 @@ impl EditorSession {
 
 fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&'a Variable> {
     let subtree: Vec<_> = all_nodes(std::slice::from_ref(source)).collect();
-    let mut locals: HashSet<_> = subtree
-        .iter()
-        .filter_map(|node| match node {
-            Node::ForEach { item, .. } => Some(item),
-            _ => None,
-        })
-        .collect();
+    let mut locals: HashSet<_> = subtree.iter().flat_map(|node| node.loop_locals()).collect();
     if matches!(source, Node::IfV2 { .. }) {
         let internal_ids: HashSet<_> = subtree.iter().map(|node| node.id()).collect();
         let mut produced = HashSet::new();
@@ -189,11 +263,12 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
                         produced.remove(&id);
                     }
                 }
-                Node::IfV2 {
-                    condition: IfV2Condition::Variable(id),
-                    ..
+                Node::IfV2 { condition, .. } => {
+                    for id in condition.variables() {
+                        produced.remove(id);
+                    }
                 }
-                | Node::ForEach { items: id, .. } => {
+                Node::ForEach { items: id, .. } => {
                     produced.remove(id);
                 }
                 _ => {}
@@ -232,7 +307,11 @@ fn rename_copy(
             let table_step = action.id() == workflow::sort_binding::SORT_ID
                 || workflow::tabular_successor_requires_active_route(action.id(), action.version());
             if let Action::Catalog(action) = action {
-                let typed = workflow::typed_table::saved_typed_table(action).is_some();
+                let typed = |action: &CatalogAction| {
+                    workflow::typed_table::saved_typed_table(action).is_some()
+                        || workflow::typed_join::saved_typed_join(action).is_some()
+                };
+                let was_typed = typed(action);
                 // Before the tables: their longer names can end the reading.
                 action.rebind_rule_variables(locals)?;
                 if table_step {
@@ -253,7 +332,7 @@ fn rename_copy(
                     }
                 }
                 // The new names can take the settings over their size.
-                if typed && workflow::typed_table::saved_typed_table(action).is_none() {
+                if was_typed && !typed(action) {
                     return Err(EditError::InvalidBinding);
                 }
                 if rebind_private {
@@ -265,12 +344,17 @@ fn rename_copy(
             id,
             item,
             items,
+            cells,
             body,
         } => {
             *id = fresh(id)?;
             remap(item);
             if rebind_private {
                 remap(items);
+            }
+            for cell in cells {
+                remap(&mut cell.item);
+                cell.column = cell.column.of_table(items);
             }
             for child in body {
                 rename_copy(child, ids, locals, rebind_private)?;
@@ -294,8 +378,11 @@ fn rename_copy(
             else_body,
         } => {
             *id = fresh(id)?;
-            if let (true, IfV2Condition::Variable(id)) = (rebind_private, condition) {
-                remap(id);
+            match condition {
+                IfV2Condition::Variable(id) if rebind_private => remap(id),
+                // These can also read what a copied loop declares.
+                IfV2Condition::Rules(rules) => rules.rebind(remap),
+                _ => {}
             }
             for child in then_body.iter_mut().chain(else_body) {
                 rename_copy(child, ids, locals, rebind_private)?;

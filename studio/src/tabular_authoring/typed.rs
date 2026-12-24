@@ -1,13 +1,15 @@
-//! What a saved Sort or Filter of version 2 does, in words. It is shown and not
+//! What a saved Sort, Filter, Group or Join of version 2 does, in words. It is shown and not
 //! changed here: the forms for version 2 do not exist yet.
 use super::saved;
 use crate::studio::*;
 use lensweft_editor::Variable;
 use lensweft_editor::workflow::{
     column_identity::{ColumnRef, SortDirection},
+    if_rules::IfRules,
+    typed_join::{JoinCompare, RowsAlone, SeveralPartners, TypedJoin, saved_typed_join},
     typed_table::{
-        CellCompare, MatchingRows, RuleMatch, RuleOperator, RuleValue, Separator, TypedTableConfig,
-        saved_typed_table,
+        Calculation, CellCompare, EmptyKeys, MatchingRows, RuleMatch, RuleOperator, RuleValue,
+        Separator, TypedGroup, TypedTableConfig, UnfitCells, Work, saved_typed_table,
     },
 };
 
@@ -22,6 +24,17 @@ const WRONG_CELLS_SORT: Msg = Msg::Source(
 const WRONG_CELLS_FILTER: Msg = Msg::Source(
     "A rule is not true for a cell that does not fit its comparison.",
     "Quy tắc không đúng với ô không khớp kiểu so sánh.",
+);
+
+const WRONG_VALUES_IF: Msg = Msg::Source(
+    "The rules are read in this order until the answer is clear. A value that does not fit its comparison ends the run here.",
+    "Các quy tắc được xét theo thứ tự này cho đến khi rõ kết quả. Giá trị không khớp kiểu so sánh sẽ dừng lượt chạy tại đây.",
+);
+
+const EXTRA_SPACES: Msg = Msg::Source(", ignoring extra spaces", ", bỏ qua khoảng trắng thừa");
+const WRONG_CELLS_JOIN: Msg = Msg::Source(
+    "A cell that is empty or does not fit its comparison has no partner.",
+    "Ô trống hoặc không khớp kiểu so sánh thì không có dòng tương ứng.",
 );
 
 fn compare_label(compare: CellCompare, locale: Locale) -> String {
@@ -77,21 +90,237 @@ fn operator_label(operator: RuleOperator, locale: Locale) -> &'static str {
 /// Longer lists of values end with a count, so that one rule stays readable.
 const SHOWN_VALUES: usize = 5;
 
-fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> Vec<String> {
-    let say = |en, vi| locale.label(Msg::Source(en, vi));
-    let column = |column: &ColumnRef| match column.saved_name() {
+fn column_name(column: &ColumnRef, locale: Locale) -> String {
+    match column.saved_name() {
         Some(name) => name.to_owned(),
         None => locale.label(saved::MISSING).to_owned(),
-    };
+    }
+}
+
+fn group_lines(group: &TypedGroup, locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let mut lines = Vec::new();
+    if group.keys.is_empty() {
+        lines.push(say("One row for all rows", "Một dòng cho mọi dòng").to_owned());
+    } else {
+        lines.push(say("One row for each", "Mỗi dòng ứng với một").to_owned());
+    }
+    for (n, key) in group.keys.iter().enumerate() {
+        let ignore_case = key.ignore_case;
+        let mut compare = compare_label(CellCompare::Text { ignore_case }, locale);
+        if key.ignore_spaces {
+            compare += locale.label(EXTRA_SPACES);
+        }
+        lines.push(format!(
+            "{}. {} ({compare})",
+            n + 1,
+            column_name(&key.column, locale)
+        ));
+    }
+    if !group.keys.is_empty() {
+        lines.push(
+            match group.empty {
+                EmptyKeys::Share => say(
+                    "Rows with an empty cell there share one row.",
+                    "Các dòng có ô trống ở đó dùng chung một dòng.",
+                ),
+                EmptyKeys::LeaveOut => say(
+                    "Rows with an empty cell there are left out.",
+                    "Bỏ các dòng có ô trống ở đó.",
+                ),
+            }
+            .into(),
+        );
+    }
+    lines.push(say("Work out", "Tính").to_owned());
+    for one in &group.calculations {
+        let line = match &one.calculation {
+            Calculation::CountRows => say("number of rows", "số dòng").to_owned(),
+            Calculation::Of {
+                column,
+                work,
+                compare,
+            } => {
+                let label = match work {
+                    Work::CountFilled => say("filled cells of", "số ô có dữ liệu của"),
+                    Work::Total => say("total of", "tổng của"),
+                    Work::Average { .. } => say("average of", "trung bình của"),
+                    Work::Smallest => say("smallest of", "nhỏ nhất của"),
+                    Work::Largest => say("largest of", "lớn nhất của"),
+                };
+                let mut line = format!("{label} {}", column_name(column, locale));
+                if let Work::Average { decimals } = work {
+                    let places = say("decimal places:", "số chữ số thập phân:");
+                    line += &format!(", {places} {decimals}");
+                }
+                if *work != Work::CountFilled {
+                    line += &format!(" ({})", compare_label(*compare, locale));
+                }
+                line
+            }
+        };
+        lines.push(format!("{}: {line}", one.name));
+    }
+    lines.push(
+        match group.unfit {
+            UnfitCells::Refuse => say(
+                "A cell that does not fit stops the run. Empty cells are passed over.",
+                "Ô không khớp kiểu làm lần chạy dừng. Ô trống được bỏ qua.",
+            ),
+            UnfitCells::PassOver => say(
+                "Empty cells and cells that do not fit are passed over.",
+                "Ô trống và ô không khớp kiểu được bỏ qua.",
+            ),
+        }
+        .into(),
+    );
+    lines
+}
+
+fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let mut lines = vec![say("Rows belong together when", "Hai dòng khớp nhau khi").to_owned()];
+    for (n, pair) in join.pairs.iter().enumerate() {
+        let [left, right] = pair.compare.sides().map(|side| compare_label(side, locale));
+        let mut compare = if left == right {
+            left
+        } else {
+            format!("{left} / {right}")
+        };
+        if let JoinCompare::Text {
+            ignore_spaces: true,
+            ..
+        } = pair.compare
+        {
+            compare += locale.label(EXTRA_SPACES);
+        }
+        lines.push(format!(
+            "{}. {} {} {} ({compare})",
+            n + 1,
+            column_name(&pair.left, locale),
+            say("is", "là"),
+            column_name(&pair.right, locale)
+        ));
+    }
+    lines.push(
+        match join.alone {
+            RowsAlone::Keep => say(
+                "Rows without a partner stay, with empty cells.",
+                "Giữ dòng không có dòng tương ứng, ô thêm vào để trống.",
+            ),
+            RowsAlone::LeaveOut => say(
+                "Rows without a partner are left out.",
+                "Bỏ dòng không có dòng tương ứng.",
+            ),
+        }
+        .into(),
+    );
+    lines.push(
+        match join.several {
+            SeveralPartners::Refuse => say(
+                "A row with several partners stops the run.",
+                "Dòng có nhiều dòng tương ứng làm lần chạy dừng.",
+            ),
+            SeveralPartners::First => say(
+                "Of several partners the first one is used.",
+                "Nếu có nhiều dòng tương ứng thì dùng dòng đầu tiên.",
+            ),
+            SeveralPartners::Every => say(
+                "A row is repeated for each of its partners.",
+                "Dòng được lặp lại cho từng dòng tương ứng.",
+            ),
+        }
+        .into(),
+    );
+    lines.push(match &join.columns {
+        None => say(
+            "Adds all other columns of the second table.",
+            "Thêm mọi cột còn lại của bảng thứ hai.",
+        )
+        .into(),
+        Some(columns) if columns.is_empty() => say("Adds no column.", "Không thêm cột nào.").into(),
+        Some(columns) => {
+            let names = columns.iter().take(SHOWN_VALUES);
+            let names: Vec<_> = names.map(|column| column_name(column, locale)).collect();
+            let mut line = format!("{} {}", say("Adds:", "Thêm:"), names.join(", "));
+            let more = columns.len() - names.len();
+            if more > 0 {
+                line += &format!(" {} {more}", say("and more:", "và thêm:"));
+            }
+            line
+        }
+    });
+    lines.push(locale.label(WRONG_CELLS_JOIN).into());
+    lines
+}
+
+/// "Amount is greater than "5" (number, …)".
+fn rule_line(
+    subject: &str,
+    (operator, values, compare): (RuleOperator, &[RuleValue], CellCompare),
+    variables: &[Variable],
+    locale: Locale,
+) -> String {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
     let value = |value: &RuleValue| match value {
         RuleValue::Literal(text) => format!("\"{text}\""),
         RuleValue::Variable(id) => {
-            let variable = variables.iter().find(|variable| &variable.id == id);
-            let name = variable.map_or(id.as_str(), |variable| &variable.name);
-            format!("{} {name}", say("variable", "biến"))
+            format!("{} {}", say("variable", "biến"), name(id, variables))
         }
     };
+    let mut line = format!("{subject} {}", operator_label(operator, locale));
+    let shown: Vec<_> = values.iter().take(SHOWN_VALUES).map(value).collect();
+    if !shown.is_empty() {
+        let and = if operator == RuleOperator::Between {
+            say(" and ", " đến ")
+        } else {
+            ", "
+        };
+        line += &format!(" {}", shown.join(and));
+    }
+    let more = values.len() - shown.len();
+    if more > 0 {
+        line += &format!(" {} {more}", say("and more:", "và thêm:"));
+    }
+    line + &format!(" ({})", compare_label(compare, locale))
+}
+
+fn name<'a>(id: &'a Id, variables: &'a [Variable]) -> &'a str {
+    let variable = variables.iter().find(|variable| &variable.id == id);
+    variable.map_or(id.as_str(), |variable| &variable.name)
+}
+
+/// The rules of an If in words. The form for them does not exist yet.
+pub(in crate::studio) fn if_rules_lines(
+    rules: &IfRules,
+    variables: &[Variable],
+    locale: Locale,
+) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let head = match rules.rule_match {
+        RuleMatch::All => say("When all rules are true", "Khi mọi quy tắc đều đúng"),
+        RuleMatch::Any => say("When any rule is true", "Khi có ít nhất một quy tắc đúng"),
+    };
+    let mut lines = vec![head.to_owned()];
+    lines.extend(rules.rules.iter().enumerate().map(|(n, rule)| {
+        let subject = name(&rule.source, variables);
+        let shown = (rule.operator, &rule.values[..], rule.compare);
+        format!(
+            "{}. {}",
+            n + 1,
+            rule_line(subject, shown, variables, locale)
+        )
+    }));
+    lines.push(locale.label(WRONG_VALUES_IF).into());
+    lines.push(locale.label(READ_ONLY).into());
+    lines
+}
+
+fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> Vec<String> {
+    let say = |en, vi| locale.label(Msg::Source(en, vi));
+    let column = |column: &ColumnRef| column_name(column, locale);
     match config {
+        TypedTableConfig::Group(group) => group_lines(group, locale),
         TypedTableConfig::Sort(keys) => {
             let mut lines: Vec<_> = keys
                 .iter()
@@ -129,23 +358,10 @@ fn lines(config: &TypedTableConfig, variables: &[Variable], locale: Locale) -> V
             };
             let mut lines = vec![head.to_owned()];
             for (n, rule) in condition.rules.iter().enumerate() {
-                let operator = operator_label(rule.operator, locale);
-                let mut line = format!("{}. {} {operator}", n + 1, column(&rule.column));
-                let shown: Vec<_> = rule.values.iter().take(SHOWN_VALUES).map(value).collect();
-                if !shown.is_empty() {
-                    let and = if rule.operator == RuleOperator::Between {
-                        say(" and ", " đến ")
-                    } else {
-                        ", "
-                    };
-                    line += &format!(" {}", shown.join(and));
-                }
-                let more = rule.values.len() - shown.len();
-                if more > 0 {
-                    line += &format!(" {} {more}", say("and more:", "và thêm:"));
-                }
-                line += &format!(" ({})", compare_label(rule.compare, locale));
-                lines.push(line);
+                let subject = column(&rule.column);
+                let rule = (rule.operator, &rule.values[..], rule.compare);
+                let line = rule_line(&subject, rule, variables, locale);
+                lines.push(format!("{}. {line}", n + 1));
             }
             lines.push(locale.label(WRONG_CELLS_FILTER).into());
             lines
@@ -162,8 +378,14 @@ impl Studio {
         let Action::Catalog(node) = action else {
             return None;
         };
-        let config = saved_typed_table(node)?;
-        let lines = lines(&config, draft.document().variables(), self.locale);
+        let lines = match saved_typed_join(node) {
+            Some(join) => join_lines(&join, self.locale),
+            None => lines(
+                &saved_typed_table(node)?,
+                draft.document().variables(),
+                self.locale,
+            ),
+        };
         let line = |text: String| div().whitespace_normal().child(text);
         let panel = div()
             .id("typed-table-summary")
@@ -182,18 +404,107 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lensweft_editor::workflow::typed_join::JoinPair;
     use lensweft_editor::workflow::typed_table::{
-        DatePattern, NumberFormat, TypedCondition, TypedRule, TypedSortKey,
+        DatePattern, GroupKey, NamedCalculation, NumberFormat, TypedCondition, TypedRule,
+        TypedSortKey,
     };
     use lensweft_editor::{Scalar, Scope};
 
+    fn column(name: &str) -> ColumnRef {
+        let token = format!("column_p_0000000000000007:{name}");
+        let table = Id::new("rows").unwrap();
+        ColumnRef::new(table, "p".into(), "s".into(), "r".into(), token).unwrap()
+    }
+
+    #[test]
+    fn a_typed_group_is_told_in_words() {
+        let one = |name: &str, work| NamedCalculation {
+            name: name.into(),
+            calculation: Calculation::Of {
+                column: column("Amount"),
+                work,
+                compare: CellCompare::Number(NumberFormat::PLAIN),
+            },
+        };
+        let group = TypedTableConfig::Group(TypedGroup {
+            keys: vec![GroupKey {
+                column: column("Region"),
+                ignore_case: false,
+                ignore_spaces: true,
+            }],
+            empty: EmptyKeys::Share,
+            unfit: UnfitCells::Refuse,
+            calculations: vec![
+                NamedCalculation {
+                    name: "Orders".into(),
+                    calculation: Calculation::CountRows,
+                },
+                one("Sum", Work::Total),
+                one("Mean", Work::Average { decimals: 2 }),
+            ],
+        });
+        assert_eq!(
+            lines(&group, &[], Locale::En),
+            [
+                "One row for each",
+                "1. Region (text, ignoring extra spaces)",
+                "Rows with an empty cell there share one row.",
+                "Work out",
+                "Orders: number of rows",
+                "Sum: total of Amount (number, decimal sign \".\")",
+                "Mean: average of Amount, decimal places: 2 (number, decimal sign \".\")",
+                "A cell that does not fit stops the run. Empty cells are passed over.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_typed_join_is_told_in_words() {
+        let mut join = TypedJoin {
+            pairs: vec![
+                JoinPair {
+                    left: column("Customer"),
+                    right: column("Name"),
+                    compare: JoinCompare::Text {
+                        ignore_case: false,
+                        ignore_spaces: true,
+                    },
+                },
+                JoinPair {
+                    left: column("Day"),
+                    right: column("Since"),
+                    compare: JoinCompare::Date {
+                        left: DatePattern::new("dd/MM/yyyy").unwrap(),
+                        right: DatePattern::new("yyyy-MM-dd").unwrap(),
+                    },
+                },
+            ],
+            alone: RowsAlone::Keep,
+            several: SeveralPartners::Refuse,
+            columns: Some(vec![column("Phone"), column("City")]),
+        };
+        assert_eq!(
+            join_lines(&join, Locale::En),
+            [
+                "Rows belong together when",
+                "1. Customer is Name (text, ignoring extra spaces)",
+                "2. Day is Since (date dd/MM/yyyy / date yyyy-MM-dd)",
+                "Rows without a partner stay, with empty cells.",
+                "A row with several partners stops the run.",
+                "Adds: Phone, City",
+                "A cell that is empty or does not fit its comparison has no partner.",
+            ]
+        );
+        join.columns = None;
+        assert_eq!(
+            join_lines(&join, Locale::Vi)[5],
+            "Thêm mọi cột còn lại của bảng thứ hai."
+        );
+    }
+
     #[test]
     fn a_typed_step_is_told_in_words() {
-        let column = |name: &str| {
-            let token = format!("column_p_0000000000000007:{name}");
-            let table = Id::new("rows").unwrap();
-            ColumnRef::new(table, "p".into(), "s".into(), "r".into(), token).unwrap()
-        };
         let number = NumberFormat::new(Separator::Comma, Some(Separator::Dot)).unwrap();
         let sort = TypedTableConfig::Sort(vec![TypedSortKey {
             column: column("Số tiền"),

@@ -285,6 +285,11 @@ impl TextInput {
         self.move_to(row + offset, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
     pub fn value(&self) -> &str {
         &self.content
     }
@@ -1006,6 +1011,8 @@ impl Element for TextElement {
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The system can change its colours while someone is typing here.
+        self.theme = crate::ui::shown_theme(cx).unwrap_or(self.theme);
         let theme = self.theme;
         let summary = (self.path_focus.is_some()
             && !self.focus_handle.is_focused(window)

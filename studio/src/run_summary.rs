@@ -265,10 +265,15 @@ impl Summary {
                         id: node.id().clone(),
                         focus: self.c.focus_handle().tab_stop(true),
                         title: match node {
-                            Node::ForEach { items, item, .. } => format!(
+                            Node::ForEach { items, .. } => format!(
                                 "{} · {}",
                                 self.draft.localized_title(node, self.locale),
-                                loop_form::caption(self.draft, items, item, self.locale)
+                                loop_form::caption(
+                                    self.draft,
+                                    items,
+                                    node.loop_locals(),
+                                    self.locale
+                                )
                             ),
                             _ => self.draft.localized_title(node, self.locale).to_owned(),
                         },
@@ -579,6 +584,7 @@ mod tests {
             rejected_node: None,
             refused_file: None,
             refused_column: None,
+            refused_variable: None,
             events: vec![
                 Event {
                     node: condition.clone(),
@@ -592,6 +598,8 @@ mod tests {
             log: Default::default(),
             business_reason: None,
             cells: Vec::new(),
+            tables: Vec::new(),
+            first_rows: Default::default(),
             outputs: vec![],
         };
         cx.update(|c| {

@@ -156,12 +156,22 @@ fn project_studio_kit_theme(dark: bool, palette: Theme, cx: &mut App) {
     });
 }
 
+/// The colours on screen, for a view that outlives a change of the theme.
+struct Shown(Theme);
+
+impl gpui::Global for Shown {}
+
+pub fn shown_theme(cx: &App) -> Option<Theme> {
+    cx.try_global::<Shown>().map(|shown| shown.0)
+}
+
 pub fn apply_theme(dark: bool, cx: &mut App) {
     let (base, colors) = if dark {
         (HeroTheme::dark(), Theme::DARK)
     } else {
         (HeroTheme::light(), Theme::LIGHT)
     };
+    cx.set_global(Shown(colors));
     let mut theme = HeroTheme::builder("lensweft", base)
         .background(rgb(colors.workspace).into())
         .foreground(rgb(colors.ink).into())

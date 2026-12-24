@@ -5,8 +5,8 @@ use lensweft_editor::{
         column_identity::{
             authoring_provider::{
                 ColumnSpec, GroupingStage, GroupingTargets, MetadataError, NativeGroupingOperation,
-                NativeSortSchemaAttachment, SavedTableTarget, TypedTableApplyIssue,
-                TypedTableStage, TypedTableTarget,
+                NativeSortSchemaAttachment, RowColumn, RowLoopIssue, RowLoopStage, RowLoopTarget,
+                SavedTableTarget, TypedTableApplyIssue, TypedTableStage, TypedTableTarget,
             },
             saved::{decode_for_run, keeps_names, open_for_authoring},
             ColumnRef, SortDirection,
@@ -462,4 +462,454 @@ fn a_file_of_an_earlier_version_opens_unchanged_and_one_edit_makes_it_typed() {
     assert!(form.put("orders", target, "first", config).is_err());
     form.draft.dispatch(Command::Undo).unwrap();
     assert_eq!(graph(&form.bytes()), graph(OLD_FILE));
+}
+
+fn worked_out(
+    name: &str,
+    work: Work,
+    column: &ColumnRef,
+    compare: CellCompare,
+) -> NamedCalculation {
+    NamedCalculation {
+        name: name.into(),
+        calculation: Calculation::Of {
+            column: column.clone(),
+            work,
+            compare,
+        },
+    }
+}
+
+fn count_rows(name: &str) -> NamedCalculation {
+    NamedCalculation {
+        name: name.into(),
+        calculation: Calculation::CountRows,
+    }
+}
+
+fn by_key(column: &ColumnRef, calculations: Vec<NamedCalculation>) -> TypedGroup {
+    TypedGroup {
+        keys: vec![GroupKey {
+            column: column.clone(),
+            ignore_case: true,
+            ignore_spaces: true,
+        }],
+        empty: EmptyKeys::Share,
+        unfit: UnfitCells::Refuse,
+        calculations,
+    }
+}
+
+#[test]
+fn a_group_is_one_edit_and_its_new_columns_can_be_used() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let config = TypedTableConfig::Group(by_key(
+        due,
+        vec![
+            count_rows("Orders"),
+            worked_out("Total", Work::Total, amount, plain()),
+            worked_out("Mean", Work::Average { decimals: 2 }, amount, plain()),
+        ],
+    ));
+    form.put("rows", form.end(), "sorted", config.clone())
+        .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    assert_eq!(saved_typed_table(form.step(0)), Some(config));
+    assert_eq!(keeps_names(form.step(0)), Some(true));
+    let one = form.bytes();
+    let wire: Value = serde_json::from_slice(&one).unwrap();
+    let options = &wire["body"][0]["inputs"]["options"]["value"]["value"];
+    assert_eq!(
+        options["calculations"][0],
+        json!({"name":"Orders","work":"count_rows"})
+    );
+    assert_eq!(options["calculations"][2]["decimals"], "2");
+
+    // The key and the three new columns, each a number for the next step.
+    let columns = form.choices("sorted");
+    assert_eq!(columns.len(), 4);
+    for (at, column) in columns.iter().enumerate().skip(1) {
+        let to = if at == 3 { "kept" } else { "counted" };
+        let end = form.end();
+        form.put("sorted", end, to, by(column, plain())).unwrap();
+    }
+    let all = form.bytes();
+    let OpenedWorkflow::Editable(open) = decode_for_run(&all).unwrap() else {
+        panic!("a typed group reopens")
+    };
+    assert_eq!(open.to_bytes().unwrap(), all);
+    for _ in 0..3 {
+        form.draft.dispatch(Command::Undo).unwrap();
+    }
+    assert_eq!(graph(&form.bytes()), graph(&one));
+}
+
+/// A saved count of version 1 becomes a group of version 2 in its place.
+#[test]
+fn a_saved_group_is_changed_in_its_place() {
+    let mut form = Form::new();
+    form.group();
+    let before = form.bytes();
+    assert_eq!(graph(&before)["body"][0]["version"], 1);
+    let amount = form.choices("rows")[0].clone();
+    let config = TypedTableConfig::Group(by_key(&amount, vec![count_rows("Count")]));
+    let target = form.saved("step0");
+    form.put("rows", target, "counted", config.clone()).unwrap();
+    assert_eq!(graph(&form.bytes())["body"][0]["version"], 2);
+    assert_eq!(saved_typed_table(form.step(0)), Some(config.clone()));
+    // Another kind of step does not take its place.
+    let target = form.saved("step0");
+    assert_eq!(
+        form.put("rows", target, "counted", by(&amount, plain())),
+        Err(TypedTableApplyIssue::TargetChanged)
+    );
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&before));
+}
+
+#[test]
+fn a_refused_group_names_the_place_and_changes_nothing() {
+    use TypedTableIssue as E;
+
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let before = form.bytes();
+    let exact = CellCompare::Text { ignore_case: false };
+    let comma = NumberFormat::new(Separator::Comma, None).unwrap();
+    let date = CellCompare::Date(DatePattern::new("yyyy-MM-dd").unwrap());
+    let total = |name| worked_out(name, Work::Total, amount, plain());
+    let mut twice = by_key(due, vec![total("Total")]);
+    twice.keys.push(twice.keys[0].clone());
+    let cases = [
+        (by_key(due, vec![]), E::Count, None),
+        (by_key(due, vec![total("x"); 33]), E::Count, None),
+        (twice, E::DuplicateKey, Some(1)),
+        (by_key(due, vec![total(" ")]), E::Name, Some(1)),
+        (by_key(due, vec![total("a\nb")]), E::Name, Some(1)),
+        (
+            by_key(due, vec![count_rows("Total"), total("Total")]),
+            E::SameName,
+            Some(2),
+        ),
+        // The name of the key.
+        (
+            by_key(due, vec![count_rows("Orders"), total("Due")]),
+            E::SameName,
+            Some(2),
+        ),
+        (
+            by_key(due, vec![worked_out("x", Work::Total, amount, date)]),
+            E::Operator,
+            Some(1),
+        ),
+        (
+            by_key(due, vec![worked_out("x", Work::Largest, amount, exact)]),
+            E::Operator,
+            Some(1),
+        ),
+        (
+            by_key(
+                due,
+                vec![worked_out(
+                    "x",
+                    Work::Average { decimals: 11 },
+                    amount,
+                    plain(),
+                )],
+            ),
+            E::Operator,
+            Some(1),
+        ),
+        // One column has one meaning in a step.
+        (
+            by_key(
+                due,
+                vec![
+                    total("Total"),
+                    worked_out("Filled", Work::CountFilled, amount, exact),
+                    worked_out("Most", Work::Largest, amount, CellCompare::Number(comma)),
+                ],
+            ),
+            E::OtherReading,
+            Some(3),
+        ),
+    ];
+    for (group, issue, at) in cases {
+        let end = form.end();
+        let refused = form.put("rows", end, "sorted", TypedTableConfig::Group(group));
+        let error = TypedTableError { issue, at };
+        assert_eq!(refused, Err(TypedTableApplyIssue::Config(error)));
+    }
+    assert_eq!(form.bytes(), before);
+    // Without a key all rows are one group.
+    let mut all = by_key(due, vec![count_rows("Orders"), total("Total")]);
+    all.keys.clear();
+    let end = form.end();
+    form.put("rows", end, "sorted", TypedTableConfig::Group(all))
+        .unwrap();
+    assert_eq!(form.choices("sorted").len(), 2);
+    // Counting them needs no column at all.
+    let mut count = by_key(due, vec![count_rows("Orders")]);
+    count.keys.clear();
+    let end = form.end();
+    form.put("sorted", end, "counted", TypedTableConfig::Group(count))
+        .unwrap();
+    assert_eq!(form.choices("counted").len(), 1);
+    // Every place for a calculation can be used beside a key.
+    let total = |n| worked_out(&format!("Total {n}"), Work::Total, amount, plain());
+    let full = by_key(due, (0..32).map(total).collect());
+    let end = form.end();
+    form.put("rows", end, "kept", TypedTableConfig::Group(full))
+        .unwrap();
+    assert_eq!(form.choices("kept").len(), 33);
+    assert_eq!(keeps_names(form.step(1)), Some(true));
+
+    // Nothing is guessed from a file with an unknown or a half setting.
+    let wire: Value = serde_json::from_slice(&form.bytes()).unwrap();
+    let understood = |change: &dyn Fn(&mut Value)| {
+        let mut wire = wire.clone();
+        change(&mut wire["body"][0]["inputs"]["options"]["value"]["value"]);
+        let opened = decode_for_run(&serde_json::to_vec(&wire).unwrap());
+        matches!(opened, Ok(OpenedWorkflow::Editable(_)))
+    };
+    assert!(understood(&|_| {}));
+    assert!(understood(&|options| options["unfit"] = json!("pass_over")));
+    let changes: [&dyn Fn(&mut Value); 8] = [
+        &|options| options["unfit"] = json!("ignore"),
+        &|options| options["empty"] = json!(false),
+        &|options| options["more"] = json!(1),
+        &|options| options["keys"] = json!([1]),
+        &|options| options["calculations"] = json!([]),
+        &|options| options["calculations"][0]["column"] = json!(null),
+        &|options| options["calculations"][1]["work"] = json!("median"),
+        &|options| options["calculations"][1]["work"] = json!("average"),
+    ];
+    for (at, change) in changes.into_iter().enumerate() {
+        assert!(!understood(change), "{at}");
+    }
+}
+
+impl Form {
+    fn rows(
+        &mut self,
+        source: &str,
+        target: RowLoopTarget,
+        columns: Vec<RowColumn>,
+    ) -> Result<(), RowLoopIssue> {
+        let (live, session) = (&mut self.columns, &self.session);
+        let visit = live
+            .begin_typed_table_visit(&self.draft, session, &id(source))
+            .unwrap();
+        let lease = live
+            .typed_table_lease(&self.draft, session, &visit)
+            .unwrap();
+        let request = RowLoopStage {
+            target: target.clone(),
+            columns,
+        };
+        let staged = live.stage_row_loop(&self.draft, session, &visit, &lease, request)?;
+        live.apply_row_loop(&mut self.draft, session, &visit, &lease, &target, staged)
+    }
+
+    fn new_loop(&self) -> RowLoopTarget {
+        let TypedTableTarget::Insert { slot, node_id } = self.end() else {
+            unreachable!()
+        };
+        let item = local("row", "Row number");
+        RowLoopTarget::Insert {
+            slot,
+            node_id,
+            item,
+        }
+    }
+
+    fn saved_loop(&self, node: &str) -> RowLoopTarget {
+        let TypedTableTarget::Saved(target) = self.saved(node) else {
+            unreachable!()
+        };
+        RowLoopTarget::Saved(target)
+    }
+
+    fn names(&self) -> Vec<&str> {
+        let variables = self.draft.editor().document().variables().iter();
+        variables.map(|variable| variable.name.as_str()).collect()
+    }
+}
+
+fn local(key: &str, name: &str) -> Variable {
+    Variable {
+        id: id(key),
+        name: name.into(),
+        ty: Scalar::Text,
+        scope: Scope::Local,
+    }
+}
+
+fn cell(column: &ColumnRef, key: &str, name: &str) -> RowColumn {
+    RowColumn {
+        column: column.clone(),
+        item: local(key, name),
+    }
+}
+
+#[test]
+fn a_loop_over_rows_is_one_edit_and_keeps_the_names_of_its_columns() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let (before, names) = (form.bytes(), form.names().len());
+    let target = form.new_loop();
+    form.rows(
+        "rows",
+        target,
+        vec![cell(due, "day", "Day"), cell(amount, "money", "Money")],
+    )
+    .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), 1);
+    assert_eq!(form.names()[names..], ["Row number", "Day", "Money"]);
+    let saved = form.bytes();
+    let wire = graph(&saved);
+    assert_eq!(wire["body"][0]["version"], 2);
+    assert_eq!(wire["body"][0]["items"], "rows");
+    assert_eq!(wire["body"][0]["cells"][1]["item"], "money");
+
+    // Opened again, the file has the same bytes and tells its columns.
+    let OpenedWorkflow::Editable(mut open) = decode_for_run(&saved).unwrap() else {
+        panic!("a saved loop reopens")
+    };
+    assert_eq!(open.to_bytes().unwrap(), saved);
+    let session = Rc::new(());
+    let mut live = open.recall_saved_columns(&session).unwrap();
+    let visit = live
+        .begin_typed_table_visit(&open, &session, &id("rows"))
+        .unwrap();
+    let lease = live.typed_table_lease(&open, &session, &visit).unwrap();
+    let schema = live
+        .typed_table_schema(&open, &session, &visit, &lease)
+        .unwrap();
+    let recalled = schema.typed_column_choices().unwrap();
+    let recalled: Vec<_> = recalled.iter().map(|choice| choice.caption()).collect();
+    assert_eq!(recalled, ["Due", "Amount"]);
+
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&before));
+    assert_eq!(form.names().len(), names);
+}
+
+#[test]
+fn a_saved_loop_gets_other_columns_in_one_edit() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (choices[0].clone(), choices[1].clone());
+    let target = form.new_loop();
+    form.rows("rows", target, vec![cell(&due, "day", "Day")])
+        .unwrap();
+    let first = form.bytes();
+
+    // Day goes and Money comes. The number of the row stays.
+    let target = form.saved_loop("step0");
+    form.rows(
+        "rows",
+        target.clone(),
+        vec![cell(&amount, "money", "Money")],
+    )
+    .unwrap();
+    let names = form.names();
+    assert!(names.contains(&"Money") && names.contains(&"Row number"));
+    assert!(!names.contains(&"Day"));
+    // The same again is no edit, and the old place is refused.
+    let same = form.saved_loop("step0");
+    let depth = form.draft.editor().undo_depth();
+    form.rows("rows", same, vec![cell(&amount, "money", "Money")])
+        .unwrap();
+    assert_eq!(form.draft.editor().undo_depth(), depth);
+    assert!(form.rows("rows", target, vec![]).is_err());
+    // A new name of a kept column.
+    let renamed = form.saved_loop("step0");
+    form.rows("rows", renamed, vec![cell(&amount, "money", "Sum")])
+        .unwrap();
+    assert!(form.names().contains(&"Sum") && !form.names().contains(&"Money"));
+    form.draft.dispatch(Command::Undo).unwrap();
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&first));
+
+    // A copy has its own variables, and all of them go with it.
+    let document = form.draft.editor().document();
+    let slot = InsertionSlot {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        scope: vec![],
+        left: Some(id("step0")),
+        right: None,
+    };
+    let copy = Command::DuplicateForEach {
+        slot,
+        node_id: id("step0"),
+        nodes: vec![(id("step0"), id("copy"))],
+        items: vec![
+            (id("row"), local("row2", "Row number 2")),
+            (id("day"), local("day2", "Day 2")),
+        ],
+    };
+    form.draft.dispatch(copy).unwrap();
+    let wire = graph(&form.bytes());
+    assert_eq!(wire["body"][1]["cells"][0]["item"], "day2");
+    let remove = Command::DeleteForEach {
+        workflow: form.draft.editor().document().id().clone(),
+        revision: form.draft.editor().document().revision(),
+        scope: vec![],
+        node_id: id("copy"),
+    };
+    form.draft.dispatch(remove).unwrap();
+    assert!(!form.names().contains(&"Day 2"));
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), wire);
+}
+
+#[test]
+fn a_refused_loop_over_rows_changes_nothing() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (&choices[0], &choices[1]);
+    let before = form.bytes();
+    let many = (0..33).map(|n| cell(amount, &format!("c{n}"), &format!("C {n}")));
+    let mut number = cell(amount, "number", "Number");
+    number.item.ty = Scalar::Integer;
+    let cases = [
+        many.collect(),
+        vec![cell(amount, "a", "A"), cell(amount, "b", "B")],
+        vec![cell(amount, "a", "Same"), cell(due, "b", "same")],
+        vec![cell(amount, "a", "A"), cell(due, "a", "B")],
+        // The names and variables that are there already.
+        vec![cell(amount, "a", "sorted")],
+        vec![cell(amount, "name", "New")],
+        vec![cell(amount, "row", "New")],
+        vec![number],
+    ];
+    for (index, columns) in cases.into_iter().enumerate() {
+        let target = form.new_loop();
+        assert!(form.rows("rows", target, columns).is_err(), "{index}");
+        assert_eq!(form.bytes(), before);
+    }
+    assert_eq!(form.draft.editor().undo_depth(), 0);
+}
+
+#[test]
+fn two_columns_of_a_loop_can_take_each_others_name() {
+    let mut form = Form::new();
+    let choices = form.choices("rows");
+    let (amount, due) = (choices[0].clone(), choices[1].clone());
+    let both = |first, second| vec![cell(&due, "day", first), cell(&amount, "money", second)];
+    let target = form.new_loop();
+    form.rows("rows", target, both("Day", "Money")).unwrap();
+    let before = form.bytes();
+    let target = form.saved_loop("step0");
+    form.rows("rows", target, both("Money", "Day")).unwrap();
+    let names = form.names();
+    assert_eq!(names[names.len() - 2..], ["Money", "Day"]);
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes()), graph(&before));
 }

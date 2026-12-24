@@ -165,6 +165,18 @@ impl ColumnRef {
             .map_or(self.column_id.as_str(), |(issued, _)| issued)
     }
 
+    pub(crate) fn table_id(&self) -> &Id {
+        &self.table_id
+    }
+
+    /// The same column of a copy of its table.
+    pub(crate) fn of_table(&self, table: &Id) -> Self {
+        Self {
+            table_id: table.clone(),
+            ..self.clone()
+        }
+    }
+
     fn without_name(&self) -> Self {
         Self {
             column_id: self.issued().into(),
@@ -273,17 +285,24 @@ impl<'a> TextColumnChoice<'a> {
 impl AuthenticatedSchema<'_> {
     /// Available non-null Text choices in the original issuer order.
     pub fn text_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
-        self.column_choices(|kind| kind == Scalar::Text)
+        self.column_choices(|column| column.kind == Scalar::Text && !column.nullable)
     }
 
     /// The same for a typed comparison, which can also read whole numbers.
     pub fn typed_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
-        self.column_choices(|kind| matches!(kind, Scalar::Text | Scalar::Integer))
+        self.column_choices(|column| {
+            matches!(column.kind, Scalar::Text | Scalar::Integer) && !column.nullable
+        })
+    }
+
+    /// Every available column, for a step that only passes it on.
+    pub fn listed_column_choices(&self) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
+        self.column_choices(|_| true)
     }
 
     fn column_choices(
         &self,
-        accepts: impl Fn(Scalar) -> bool,
+        accepts: impl Fn(&ColumnEvidence<'_>) -> bool,
     ) -> Result<Vec<TextColumnChoice<'_>>, ColumnIdentityError> {
         if !readable_table(self.document, self.table_id) {
             return Err(ColumnIdentityError::InvalidTable);
@@ -291,7 +310,7 @@ impl AuthenticatedSchema<'_> {
         self.verify_column_ids()?;
         self.columns
             .iter()
-            .filter(|column| column.available && accepts(column.kind) && !column.nullable)
+            .filter(|column| column.available && accepts(column))
             .map(|column| {
                 Ok(TextColumnChoice {
                     caption: column
@@ -421,7 +440,7 @@ fn declared_table(
 /// A table that a step may read: a workflow Input, or a declared table that a
 /// Catalog step of this document writes. This says nothing about order. The
 /// definite-assignment walk proves the write comes first before publication.
-pub(super) fn readable_table(document: &WorkflowDocument, id: &Id) -> bool {
+pub(crate) fn readable_table(document: &WorkflowDocument, id: &Id) -> bool {
     declared_table(document, id, |scope| scope == Scope::Input) || produced_table(document, id)
 }
 
@@ -466,7 +485,8 @@ pub fn verify_text_columns(
 }
 
 /// The same for typed comparisons. `accepts` tells whether the column at this
-/// place may have this kind; the caller checks repeated columns.
+/// place may have this kind; the caller checks how many columns there are and
+/// whether one is repeated.
 pub(super) fn verify_typed_columns<'a>(
     document: &WorkflowDocument,
     table: &Id,
@@ -474,7 +494,37 @@ pub(super) fn verify_typed_columns<'a>(
     columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
     accepts: impl Fn(usize, Scalar) -> bool,
 ) -> Result<(), ColumnIdentityError> {
-    verify_columns(document, table, Some(current), columns, false, accepts)
+    find_columns(
+        document,
+        table,
+        Some(current),
+        columns,
+        false,
+        |index, column| accepts(index, column.kind) && !column.nullable,
+    )
+}
+
+/// Columns that a step only passes on: any kind, also one with empty cells.
+pub(super) fn verify_listed_columns(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: &AuthenticatedSchema<'_>,
+    columns: &[ColumnRef],
+) -> Result<(), ColumnIdentityError> {
+    if columns.is_empty() {
+        return Ok(());
+    }
+    if columns.len() > authoring_provider::MAX_SESSION_SCHEMA_COLUMNS {
+        return Err(ColumnIdentityError::InvalidCount);
+    }
+    find_columns(
+        document,
+        table,
+        Some(current),
+        columns.iter(),
+        true,
+        |_, _| true,
+    )
 }
 
 fn verify_columns<'a>(
@@ -488,6 +538,24 @@ fn verify_columns<'a>(
     if !(1..=MAX_COLUMNS).contains(&columns.len()) {
         return Err(ColumnIdentityError::InvalidCount);
     }
+    find_columns(
+        document,
+        table,
+        current,
+        columns,
+        unique_keys,
+        |index, column| accepts(index, column.kind) && !column.nullable,
+    )
+}
+
+fn find_columns<'a>(
+    document: &WorkflowDocument,
+    table: &Id,
+    current: Option<&AuthenticatedSchema<'_>>,
+    columns: impl ExactSizeIterator<Item = &'a ColumnRef> + Clone,
+    unique_keys: bool,
+    accepts: impl Fn(usize, &ColumnEvidence<'_>) -> bool,
+) -> Result<(), ColumnIdentityError> {
     if !readable_table(document, table) {
         return Err(ColumnIdentityError::InvalidTable);
     }
@@ -518,7 +586,7 @@ fn verify_columns<'a>(
             .iter()
             .find(|column| column.available && current.is_column(column, requested))
             .ok_or(ColumnIdentityError::ColumnUnavailable)?;
-        if !accepts(index, verified.kind) || verified.nullable {
+        if !accepts(index, verified) {
             return Err(ColumnIdentityError::UnsupportedColumn);
         }
     }

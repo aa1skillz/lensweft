@@ -150,6 +150,16 @@ pub(super) fn condition_words(
             let name = file_form::variable_label(variable, &file_form::name_counts(variables));
             format!("{name} {}", locale.label(Msg::Source("is true", "là đúng")))
         }
+        lensweft_editor::IfV2Condition::Rules(rules) => locale
+            .label(match rules.rule_match {
+                lensweft_editor::workflow::typed_table::RuleMatch::All => {
+                    Msg::Source("All rules are true", "Mọi quy tắc đều đúng")
+                }
+                lensweft_editor::workflow::typed_table::RuleMatch::Any => {
+                    Msg::Source("Any rule is true", "Ít nhất một quy tắc đúng")
+                }
+            })
+            .into(),
     }
 }
 
