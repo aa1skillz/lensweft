@@ -146,6 +146,15 @@ fn empty_list_skips_body_but_still_preflights_it() {
     assert_eq!(report.terminal, Terminal::Succeeded);
     assert_eq!(report.events.len(), 4);
     assert!(report.log.entries.is_empty());
+
+    let invalid = wire(empty(), vec![unlisted_notification()]);
+    let report = run(request(&invalid, &id("labels"), &control, &HashMap::new()));
+    assert_eq!(
+        report.terminal,
+        Terminal::Rejected(Failure::UnsupportedAction)
+    );
+    assert_eq!(report.rejected_node, Some(id("notify")));
+    assert!(report.events.is_empty());
 }
 
 #[test]

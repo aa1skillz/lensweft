@@ -1275,6 +1275,25 @@ mod tests {
         }
     }
 
+    fn unlisted_notification() -> Node {
+        Node::Action {
+            id: id("notify"),
+            action: Action::catalog(
+                "system.notify",
+                1,
+                Bindings {
+                    inputs: [
+                        ("title".into(), literal("should never dispatch")),
+                        ("message".into(), literal("should never dispatch")),
+                    ]
+                    .into(),
+                    ..Bindings::default()
+                },
+            )
+            .unwrap(),
+        }
+    }
+
     #[test]
     fn an_untaken_effect_refuses_before_any_step() {
         let draft = draft(
@@ -1283,22 +1302,7 @@ mod tests {
                 Node::If {
                     id: id("condition"),
                     condition: false,
-                    then_body: vec![Node::Action {
-                        id: id("notify"),
-                        action: Action::catalog(
-                            "system.notify",
-                            1,
-                            Bindings {
-                                inputs: [
-                                    ("title".into(), literal("should never dispatch")),
-                                    ("message".into(), literal("should never dispatch")),
-                                ]
-                                .into(),
-                                ..Bindings::default()
-                            },
-                        )
-                        .unwrap(),
-                    }],
+                    then_body: vec![unlisted_notification()],
                     else_body: vec![],
                 },
             ],
