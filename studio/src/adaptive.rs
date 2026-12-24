@@ -527,6 +527,8 @@ pub(super) const FAMILY: &str = crate::style::FAMILY;
 pub(super) struct Shell {
     pub layout: Layout,
     pub detail: shell_bar::Detail,
+    /// Search stays on the bar in all but the smallest windows.
+    pub search: bool,
     /// Room for the run status in words beside every named command.
     pub wide_status: bool,
     pub font: f32,
@@ -662,6 +664,7 @@ impl Studio {
         Shell {
             layout,
             detail: widths.detail(w as f32),
+            search: shell_bar::has_search(w as f32, self.workbench.focus),
             wide_status: w as f32 >= widths.full + 180.,
             font,
             line,
@@ -2034,6 +2037,24 @@ mod tests {
             assert!(s.library_search.focus_handle(c).is_focused(w));
             assert_eq!(s.workbench, State::default());
         });
+    }
+
+    #[gpui::test]
+    fn keys_keep_working_when_the_bar_drops_the_focused_command(cx: &mut TestAppContext) {
+        let (studio, cx) = setup(cx);
+        cx.update(|w, c| {
+            w.activate_window();
+            w.focus(&studio.read(c).search_trigger.clone(), c);
+        });
+        resize(cx, 1366);
+        cx.update(|w, c| assert!(studio.read(c).search_trigger.is_focused(w)));
+        resize(cx, 320);
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(!s.search_trigger.is_rendered(w) && s.focus.is_focused(w));
+        });
+        cx.simulate_keystrokes("ctrl-k");
+        assert!(studio.read_with(cx, |s, _| s.palette.is_some()));
     }
 
     #[gpui::test]

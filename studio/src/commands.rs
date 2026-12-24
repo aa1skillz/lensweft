@@ -1032,7 +1032,7 @@ mod tests {
             }
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            for gone in [Cmd::Save.id(), Cmd::Undo.id(), "search-commands"] {
+            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Variables.id()] {
                 assert!(test.debug_bounds(gone).is_none(), "{gone}");
             }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
@@ -1042,6 +1042,7 @@ mod tests {
                 Cmd::Test.id(),
                 "file-trigger",
                 "view-trigger",
+                "search-commands",
                 "runtime-v1-run",
             ] {
                 let kept = test.debug_bounds(kept).expect(kept);

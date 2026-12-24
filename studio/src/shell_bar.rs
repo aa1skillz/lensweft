@@ -19,7 +19,7 @@ const TITLE_MIN: f32 = 132.;
 /// leaves them one key or one menu away.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Detail {
-    /// Views and Run. Undo and Search stay on their keys and in the menus.
+    /// Views, File, Search, Check and Run. The rest stays in Search and on its keys.
     Tiny,
     Icons,
     /// The views are named; Data and Check are icons.
@@ -73,6 +73,11 @@ impl BarWidths {
             Detail::Tiny
         }
     }
+}
+
+/// Narrowest window that shows Search beside a readable start of the name.
+pub(super) fn has_search(width: f32, exit: bool) -> bool {
+    width >= 340. + if exit { ICON + GAP } else { 0. }
 }
 
 /// The latest message, shown once over the Canvas.
@@ -674,35 +679,38 @@ impl Studio {
             .flex_none()
             .items_center()
             .gap(px(GAP))
-            .when(detail > Detail::Tiny, |tools| {
-                tools
-                    .child(
-                        button(theme, "search-commands")
-                            .debug_selector(|| "search-commands".into())
-                            .h(px(shell.control()))
-                            .w(px(ICON))
-                            .justify_center()
-                            .key_context("SearchTrigger")
-                            .track_focus(&self.search_trigger)
-                            .aria_label(search)
-                            .aria_keyshortcuts("Control+K")
-                            .tooltip(tip(theme, &format!("{search} Ctrl+K")))
-                            .child(Icon::Search.glyph(theme.ink))
-                            .on_click(|_, w, c| w.dispatch_action(Box::new(SearchCommands), c)),
-                    )
-                    .when(self.document.editable().is_some(), |tools| {
-                        tools.child(self.bar_command(
-                            (
-                                Cmd::Variables,
-                                Icon::Table,
-                                full.then(|| locale.label(DATA)),
-                            ),
-                            shell,
-                            theme,
-                            cx,
-                        ))
-                    })
+            // Search reaches every command, so it is the last tool to go.
+            .when(detail > Detail::Tiny || shell.search, |tools| {
+                tools.child(
+                    button(theme, "search-commands")
+                        .debug_selector(|| "search-commands".into())
+                        .h(px(shell.control()))
+                        .w(px(ICON))
+                        .justify_center()
+                        .key_context("SearchTrigger")
+                        .track_focus(&self.search_trigger)
+                        .aria_label(search)
+                        .aria_keyshortcuts("Control+K")
+                        .tooltip(tip(theme, &format!("{search} Ctrl+K")))
+                        .child(Icon::Search.glyph(theme.ink))
+                        .on_click(|_, w, c| w.dispatch_action(Box::new(SearchCommands), c)),
+                )
             })
+            .when(
+                detail > Detail::Tiny && self.document.editable().is_some(),
+                |tools| {
+                    tools.child(self.bar_command(
+                        (
+                            Cmd::Variables,
+                            Icon::Table,
+                            full.then(|| locale.label(DATA)),
+                        ),
+                        shell,
+                        theme,
+                        cx,
+                    ))
+                },
+            )
             .child(self.bar_menu(
                 (Menu::View, locale.label(MORE), Icon::More, "view-trigger"),
                 false,
