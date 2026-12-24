@@ -29,8 +29,9 @@ const MAX_BYTES: usize = 512 * 1024;
 const MAX_NAME: usize = 120;
 /// Another window holds the lock while it flushes one small file twice.
 const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 2000 });
-/// About a second at most, on a thread that no window waits for.
-const CLOSE_TRIES: u32 = 40;
+/// How long the thread keeps trying after its window is gone, while the
+/// application goes on, and the pause between two tries.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 const CLOSE_RETRY: Duration = Duration::from_millis(25);
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 30_000 });
 
@@ -171,8 +172,28 @@ impl RunLog {
         snapshot
     }
 
-    /// Waits, no longer than `limit`, until everything handed over is on disk.
-    /// For closing a window, never for a run.
+    /// For the end of the application, which ends the writing thread too: waits,
+    /// no longer than `limit`, until everything handed over is on disk, and
+    /// tries again while another reader or window is in the way.
+    pub(crate) fn close(self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        loop {
+            if self.flush(deadline.saturating_duration_since(Instant::now())) {
+                return true;
+            }
+            let passes = matches!(
+                self.snapshot().problem,
+                Some(Problem::Busy | Problem::Unavailable)
+            );
+            if !passes || Instant::now() + CLOSE_RETRY >= deadline {
+                return false;
+            }
+            thread::sleep(CLOSE_RETRY);
+        }
+    }
+
+    /// Waits, no longer than `limit`, until everything handed over has been
+    /// tried once, and says whether it is on disk. Never for a run.
     pub(crate) fn flush(&self, limit: Duration) -> bool {
         let (done, answer) = mpsc::channel();
         self.send(Command::Flush(done));
@@ -471,12 +492,11 @@ impl Writer {
     /// a virus scanner, can hold the file for a moment and refuse its
     /// replacement, so one refusal is not the end of the last run.
     fn sync_at_close(&mut self) {
-        for _ in 0..CLOSE_TRIES {
-            if self.pending.is_empty()
-                || !matches!(self.sync(), Some(Problem::Busy | Problem::Unavailable))
-            {
-                return;
-            }
+        let deadline = Instant::now() + CLOSE_WAIT;
+        while !self.pending.is_empty()
+            && matches!(self.sync(), Some(Problem::Busy | Problem::Unavailable))
+            && Instant::now() + CLOSE_RETRY < deadline
+        {
             thread::sleep(CLOSE_RETRY);
         }
     }
@@ -928,6 +948,59 @@ mod tests {
         while names(&open(dir.path())) != ["later", "last"] {
             assert!(Instant::now() < deadline);
         }
+    }
+
+    /// Another window holds the lock for longer than one try waits.
+    fn hold_the_lock(dir: &Path) -> thread::JoinHandle<()> {
+        let held = lock(dir).unwrap();
+        thread::spawn(move || {
+            thread::sleep(LOCK_WAIT * 3);
+            drop(held);
+        })
+    }
+
+    #[test]
+    fn a_window_that_is_gone_tries_again_while_another_one_is_in_the_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        settle(&log);
+        let other = hold_the_lock(dir.path());
+        log.record(at(now(), "last"));
+        drop(log);
+        other.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while names(&open(dir.path())) != ["last"] {
+            assert!(Instant::now() < deadline);
+        }
+    }
+
+    #[test]
+    fn the_end_of_the_application_waits_for_the_list_but_not_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        settle(&log);
+        let other = hold_the_lock(dir.path());
+        log.record(at(now(), "last"));
+        assert!(log.close(Duration::from_secs(60)));
+        assert_eq!(names(&open(dir.path())), ["last"]);
+        other.join().unwrap();
+
+        // What waiting cannot help returns at once.
+        fs::write(dir.path().join(FILE), b"{").unwrap();
+        let log = open(dir.path());
+        log.record(at(now(), "after"));
+        let start = Instant::now();
+        assert!(!log.close(Duration::from_secs(600)));
+        assert!(start.elapsed() < Duration::from_secs(300));
+
+        // The other one never lets go.
+        let dir = tempfile::tempdir().unwrap();
+        let log = open(dir.path());
+        settle(&log);
+        let held = lock(dir.path()).unwrap();
+        log.record(at(now(), "kept waiting"));
+        assert!(!log.close(LOCK_WAIT * 3));
+        drop(held);
     }
 
     #[test]
