@@ -222,4 +222,59 @@ mod review_l1 {
         loop_draw(cx);
         cx.update(|w, c| assert!(studio.read(c).file_focus[0].is_focused(w), "FOCUS_LOST"));
     }
+
+    /// The worker is held in the event that ends the wait, then in the next
+    /// step, so a late update of the screen has time to show.
+    #[gpui::test]
+    fn the_screen_stops_waiting_when_the_wait_has_ended(app: &mut TestAppContext) {
+        for held_at in [1, 2] {
+            let body = json!([wait("w", 1_200), log("after", "done")]);
+            let (studio, cx) = loop_mount(app, draft(json!([]), body), Locale::En, (1440., 900.));
+            open_run_setup(&studio, cx);
+            loop_draw(cx);
+            let (reached, worker_reached) = mpsc::channel();
+            let (resume, worker_resume) = mpsc::channel();
+            studio.read_with(cx, |s, _| {
+                let panel = s.in_memory.as_ref().unwrap();
+                *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+                    after: held_at,
+                    reached,
+                    resume: worker_resume,
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            let status = |cx: &mut VisualTestContext| {
+                cx.executor().advance_clock(Duration::from_millis(20));
+                loop_draw(cx);
+                studio.read_with(cx, |s, _| {
+                    let panel = s.in_memory.as_ref().unwrap();
+                    (panel.execution_status(s).unwrap(), panel.time_left(s))
+                })
+            };
+            let mut seen = Vec::new();
+            while worker_reached.try_recv().is_err() {
+                seen.push(status(cx));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                seen.iter()
+                    .any(|(state, left)| { *state == ExecutionStatus::Waiting && left.is_some() }),
+                "control: the wait was on screen"
+            );
+            let (state, left) = status(cx);
+            assert!(
+                state != ExecutionStatus::Waiting && left.is_none(),
+                "STILL_WAITING at {held_at}: {left:?}"
+            );
+            assert!(cx.debug_bounds("runtime-v1-time-left").is_none());
+            assert!(!loop_tree(cx).contains("Waiting ·"));
+            resume.send(()).unwrap();
+            assert_eq!(
+                worker_reached.recv_timeout(Duration::from_secs(5)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+            loop_finish(cx);
+            assert_eq!(status(cx), (ExecutionStatus::Succeeded, None));
+        }
+    }
 }
