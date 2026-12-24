@@ -183,6 +183,22 @@ impl WaitControl {
         }
     }
 
+    /// Wait on the calling worker, waking immediately on Stop or cancellation.
+    /// A duration ending at or after the absolute deadline times out.
+    pub fn delay(&self, duration: Duration, deadline: Deadline) -> Result<(), WaitError> {
+        self.check()?;
+        let until = Instant::now()
+            .checked_add(duration)
+            .unwrap_or(deadline.0)
+            .min(deadline.0);
+        self.wait_until(until);
+        self.check()?;
+        if deadline.remaining().is_zero() {
+            return Err(WaitError::TimedOut);
+        }
+        Ok(())
+    }
+
     fn wait_until(&self, until: Instant) {
         let state = &self.stop.0;
         let stopped = state.stopped.lock().unwrap();

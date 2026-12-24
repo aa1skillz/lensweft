@@ -12,7 +12,9 @@ use gpui::{
     Window, div, point, prelude::*, px, rgb,
 };
 use lensweft_runtime::run_control::{Connection, RunIdentity, Status, StopProgress, TerminalKind};
-use lensweft_runtime::runtime_v1::{Failure, Phase, RunReport, Terminal as NativeTerminal, Value};
+use lensweft_runtime::runtime_v1::{
+    Failure, LogLevel, Phase, RunReport, Terminal as NativeTerminal, Value,
+};
 use lensweft_runtime::{
     ReadError,
     limits::{Excess, Quantity},
@@ -975,6 +977,9 @@ pub(super) fn native_problem(report: &RunReport, locale: Locale) -> Option<&'sta
             return None;
         }
     };
+    if failure == Failure::BusinessException {
+        return Some(label(locale, "Business exception", "Ngoại lệ nghiệp vụ"));
+    }
     Some(diagnostic_label(
         locale,
         native_diagnostic(Some(failure), refused),
@@ -1358,6 +1363,71 @@ fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     Some(text.to_owned())
 }
 
+fn log_text(mut text: String, truncated: bool) -> Div {
+    if truncated {
+        text.push('…');
+    }
+    div().min_w_0().whitespace_normal().child(text)
+}
+
+fn native_log(native: &NativeReport<'_>, locale: Locale, theme: Theme) -> Stateful<Div> {
+    let heading = label(locale, "Run log", "Nhật ký lượt chạy");
+    let log = &native.report.log;
+    div()
+        .id("run-results-log")
+        .debug_selector(|| "run-results-log".into())
+        .role(Role::List)
+        .aria_label(heading)
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap_1()
+        .child(run_rows::heading(theme, heading, None))
+        .children(log.entries.iter().enumerate().map(|(index, entry)| {
+            let level = match entry.level {
+                LogLevel::Info => label(locale, "Info", "Thông tin"),
+            };
+            let title = native.step_title(&entry.node);
+            let step = match entry.iteration {
+                Some(item) => format!(
+                    "{level} · {title} · {} {}",
+                    label(locale, "Item", "Mục"),
+                    locale.quantity(item)
+                ),
+                None => format!("{level} · {title}"),
+            };
+            let (text, cut) = bounded_text(&entry.text);
+            let selector = format!("run-log-entry-{}", index + 1);
+            div()
+                .id(("run-log-entry", index))
+                .debug_selector(move || selector.clone())
+                .role(Role::ListItem)
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .px_2()
+                .py_1()
+                .child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(step),
+                )
+                .child(log_text(text, cut || entry.truncated))
+        }))
+        .when(log.omitted > 0, |section| {
+            section.child(div().px_2().text_color(rgb(theme.muted)).child(format!(
+                "{} · {}",
+                label(
+                    locale,
+                    "Additional entries omitted",
+                    "Đã lược bớt mục nhật ký"
+                ),
+                locale.quantity(log.omitted)
+            )))
+        })
+}
+
 fn native_report_details(
     native: NativeReport<'_>,
     controls: &Controls,
@@ -1381,6 +1451,29 @@ fn native_report_details(
                 .child(note),
         );
     }
+    if native.outputs_visible
+        && native.stop == StopProgress::Unrequested
+        && tab == NativeTab::Summary
+        && let Some(reason) = &report.business_reason
+    {
+        let (code, code_cut) = bounded_text(&reason.code);
+        let (message, message_cut) = bounded_text(reason.message.as_deref().unwrap_or_default());
+        let title = label(locale, "Business exception", "Ngoại lệ nghiệp vụ");
+        details = details.child(
+            div()
+                .id("run-results-business-reason")
+                .debug_selector(|| "run-results-business-reason".into())
+                .role(Role::Status)
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(run_rows::heading(theme, title, None))
+                .child(log_text(code, code_cut))
+                .when(!message.is_empty(), |section| {
+                    section.child(log_text(message, message_cut))
+                }),
+        );
+    }
     let remediation = match report.terminal {
         NativeTerminal::Rejected(Failure::InvalidBinding | Failure::MissingValue) => Some(label(
             locale,
@@ -1392,6 +1485,11 @@ fn native_report_details(
             locale,
             "Set a non-empty Find value in Replace.",
             "Nhập giá trị Tìm không trống cho Replace.",
+        )),
+        NativeTerminal::Rejected(Failure::UnsupportedOption("duration")) => Some(label(
+            locale,
+            "Use a whole number of milliseconds from 0 to 86,400,000 for Wait.",
+            "Nhập số mili giây nguyên từ 0 đến 86.400.000 cho bước Chờ.",
         )),
         NativeTerminal::Rejected(Failure::UnsupportedOption("timezone")) => Some(label(
             locale,
@@ -1703,10 +1801,16 @@ fn native_report_details(
                 ),
         );
     }
+    let visible_log = (native.outputs_visible
+        && native.stop == StopProgress::Unrequested
+        && report.terminal == NativeTerminal::Succeeded
+        && matches!(tab, NativeTab::Summary | NativeTab::Debugger)
+        && !report.log.entries.is_empty())
+    .then(|| native_log(&native, locale, theme));
     match tab {
         // Summary shows exact step states beside published outputs; the
         // current observed event trace remains in Debugger and History.
-        NativeTab::Summary => details.child(outputs),
+        NativeTab::Summary => details.child(outputs).children(visible_log),
         NativeTab::Values => details
             .child(render_sent_inputs(
                 native.sent_inputs,
@@ -1747,6 +1851,7 @@ fn native_report_details(
             ),
         NativeTab::Debugger => details
             .child(unavailable_debugger_controls(locale, theme))
+            .children(visible_log)
             .child(history),
         NativeTab::History => details
             .child(RunHistory::to_view(native.history, locale, theme))
@@ -2209,6 +2314,8 @@ mod tests {
                     refused_file: None,
                     refused_column: None,
                     events: vec![],
+                    log: Default::default(),
+                    business_reason: None,
                     outputs: vec![],
                 },
                 locale,

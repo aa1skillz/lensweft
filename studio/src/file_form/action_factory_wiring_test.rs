@@ -20908,7 +20908,7 @@ fn wait_v2_factory_type(studio: &Entity<Studio>, cx: &mut VisualTestContext, tex
 
 #[cfg(debug_assertions)]
 #[gpui::test]
-fn factory_wait_v2_authors_literal_milliseconds_in_picker_and_library_without_run(
+fn factory_wait_v2_authors_literal_milliseconds_without_running_during_edit(
     cx: &mut TestAppContext,
 ) {
     use lensweft_catalog::{SYSTEM_WAIT_ID, SYSTEM_WAIT_MILLISECONDS_VERSION};
@@ -21029,9 +21029,9 @@ fn factory_wait_v2_authors_literal_milliseconds_in_picker_and_library_without_ru
             assert_eq!(
                 notice(form.entry, locale),
                 if compact {
-                    "Chỉ chỉnh sửa · Không thể chạy bước chờ"
+                    "Không có gì chạy khi bạn chỉnh sửa."
                 } else {
-                    "Editing only · This wait cannot run"
+                    "Nothing runs while you edit."
                 }
             );
         });

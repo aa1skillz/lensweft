@@ -216,17 +216,19 @@ impl EditorSession {
                 node,
             } => {
                 self.check_target(workflow, revision)?;
-                let Some(Node::Action {
-                    id,
-                    action: Action::Catalog(saved),
-                }) = all_nodes(document.body()).find(|candidate| candidate.id() == node)
+                let Some(Node::Action { id, action: saved }) =
+                    all_nodes(document.body()).find(|candidate| candidate.id() == node)
                 else {
                     return Err(EditError::InvalidScope);
                 };
-                if (saved.id, saved.version) != (action, version) {
+                if (saved.id(), saved.version()) != (action, version) {
                     return Err(EditError::InvalidBinding);
                 }
-                (Cursor::Before(id), Some(saved.bindings()))
+                let bindings = match saved {
+                    Action::Catalog(saved) => Some(saved.bindings()),
+                    Action::Log { .. } => None,
+                };
+                (Cursor::Before(id), bindings)
             }
         };
         let entry =
@@ -579,6 +581,9 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
     match (action, version, key) {
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
+        ("system.log", 1, "message") | ("queue.raise_business", 1, "code" | "message") => {
+            Some(Scalar::Text)
+        }
         // A computed path is Text. The run refuses it outside a granted folder.
         (
             "csv.read" | "excel.read_file" | "file.read_text" | "file.exists" | "file.info",

@@ -3316,8 +3316,41 @@ impl Studio {
                     ..
                 } => (
                     locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
-                    self.message_field(message, theme, draft, false, cx),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(self.message_field(message, theme, draft, false, cx))
+                        .children(self.log_source_button(draft, theme, cx))
+                        .into_any_element(),
                 ),
+                Node::Action {
+                    action: identity @ Action::Catalog(action),
+                    ..
+                } if identity.id() == LOG.id => {
+                    let name = match action.bindings().inputs.get("message") {
+                        Some(lensweft_editor::Input::Variable(id)) => draft
+                            .document()
+                            .variables()
+                            .iter()
+                            .find(|variable| &variable.id == id)
+                            .map_or_else(
+                                || id.as_str().to_owned(),
+                                |variable| variable.name.clone(),
+                            ),
+                        _ => String::new(),
+                    };
+                    (
+                        locale.label(Msg::Source(MESSAGE_LABEL, MESSAGE_VI)),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(Self::property_value(&name, theme))
+                            .children(self.log_source_button(draft, theme, cx))
+                            .into_any_element(),
+                    )
+                }
                 Node::Action {
                     action: action @ Action::Catalog(_),
                     ..

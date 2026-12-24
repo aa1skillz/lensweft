@@ -225,8 +225,8 @@ pub enum Binding {
     Condition(bool),
     /// Edit an existing typed If without upgrading or changing a legacy node.
     ConditionV2(IfV2Condition),
-    /// system.log@1, inputs.message, literal Text. Other keys, directions and
-    /// binding kinds cannot be constructed for this action.
+    /// Edit the literal Text message of system.log@1. Text references are
+    /// authored through the directed field command.
     LogMessage(String),
     /// Replace the bindings of the same catalog action in one undoable edit.
     Catalog(Box<CatalogAction>),

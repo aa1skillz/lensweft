@@ -128,9 +128,7 @@ fn review2_run_refused_inside_a_loop_offers_that_step(app: &mut TestAppContext) 
     let refused = Id::new("refused").unwrap();
     let doc = review2_loop(vec![Node::Action {
         id: refused.clone(),
-        action: Action::Log {
-            message: "never run".into(),
-        },
+        action: unlisted_notification(),
     }]);
     let (studio, test) = review2_setup(app, doc);
     review2_run(test);

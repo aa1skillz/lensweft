@@ -1,6 +1,6 @@
 use super::*;
 
-fn parts(text: &str) -> Node {
+pub(super) fn parts(text: &str) -> Node {
     Node::Action {
         id: id("split"),
         action: Action::catalog(
@@ -19,7 +19,7 @@ fn parts(text: &str) -> Node {
     }
 }
 
-fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
+pub(super) fn each(name: &str, item: &str, body: Vec<Node>) -> Node {
     Node::ForEach {
         id: id(name),
         items: id("parts"),
@@ -133,7 +133,7 @@ fn empty_list_skips_body_but_still_preflights_it() {
     assert!(report.outputs.is_empty());
     assert_eq!(report.events.len(), 4);
     assert_eq!(report.events[3].phase, Phase::Completed);
-    let invalid = wire(
+    let skipped = wire(
         empty(),
         vec![Node::Action {
             id: id("log"),
@@ -142,12 +142,18 @@ fn empty_list_skips_body_but_still_preflights_it() {
             },
         }],
     );
+    let report = run(request(&skipped, &id("labels"), &control, &HashMap::new()));
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.events.len(), 4);
+    assert!(report.log.entries.is_empty());
+
+    let invalid = wire(empty(), vec![unlisted_notification()]);
     let report = run(request(&invalid, &id("labels"), &control, &HashMap::new()));
     assert_eq!(
         report.terminal,
         Terminal::Rejected(Failure::UnsupportedAction)
     );
-    assert_eq!(report.rejected_node, Some(id("log")));
+    assert_eq!(report.rejected_node, Some(id("notify")));
     assert!(report.events.is_empty());
 }
 
@@ -257,6 +263,8 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             revision: 7,
             generation: 12,
             events: &mut events,
+            log: &mut RunLog::default(),
+            business_reason: &mut None,
             sink: None,
             executed: 0,
             last_loop: None,

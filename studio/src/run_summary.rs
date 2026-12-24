@@ -567,6 +567,8 @@ mod tests {
                     phase: Phase::Completed,
                 },
             ],
+            log: Default::default(),
+            business_reason: None,
             outputs: vec![],
         };
         cx.update(|c| {
