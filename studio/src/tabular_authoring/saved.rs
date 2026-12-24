@@ -51,7 +51,7 @@ pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
     let table = saved_typed_table(node);
     matches!(
         table,
-        Some(TypedTableConfig::Filter(_) | TypedTableConfig::Sort(_))
+        Some(TypedTableConfig::Filter(_) | TypedTableConfig::Sort(_) | TypedTableConfig::Group(_))
     ) || saved_typed_join(node).is_some()
 }
 
@@ -330,11 +330,7 @@ impl Studio {
         } else {
             Msg::Source("Edit table step", "Sửa bước bảng")
         });
-        let runs = summary.is_some();
-        let hint = self.locale.label(Msg::Source(
-            "Authoring only. No rows will run.",
-            "Chỉ soạn thảo. Không chạy dữ liệu.",
-        ));
+        let told = summary.is_some();
         let notice = (keeps_names(node) == Some(false)).then(|| {
             div()
                 .id("saved-table-without-names")
@@ -343,12 +339,9 @@ impl Studio {
                 .whitespace_normal()
                 .child(self.locale.label(WITHOUT_NAMES))
         });
-        // What a step that runs does is told by its rules, not by a hint.
-        let mut panel = div().flex().flex_col().min_w_0().gap_2();
-        panel = match summary {
-            Some(summary) => panel.child(summary),
-            None => panel.child(hint),
-        };
+        // What the step does is told by its rules. One of version 1 names its
+        // tables.
+        let mut panel = div().flex().flex_col().min_w_0().gap_2().children(summary);
         let vars = draft.document().variables();
         let names = file_form::name_counts(vars);
         let mut tables = Vec::new();
@@ -357,7 +350,7 @@ impl Studio {
                 return None;
             };
             let var = vars.iter().find(|v| &v.id == id)?;
-            if !runs {
+            if !told {
                 panel = panel.child(file_form::variable_label(var, &names));
             }
             tables.push(id.clone());
@@ -417,7 +410,7 @@ impl Studio {
                 };
                 match action.id() {
                     "data.join" => s.reopen_join(node, w, c),
-                    "data.group" | "data.deduplicate" => s.reopen_grouping(action.id(), node, w, c),
+                    "data.deduplicate" => s.reopen_grouping(node, w, c),
                     _ => s.reopen_predicate(action.id(), node, w, c),
                 }
                 if s.picker
@@ -445,7 +438,6 @@ impl Studio {
                     .inset_0(),
                 )
                 .aria_label(label)
-                .when(!runs, |button| button.aria_description(hint))
                 .px_2()
                 .justify_center()
                 .bg(rgb(theme.workspace))

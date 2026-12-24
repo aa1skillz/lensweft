@@ -129,11 +129,11 @@ impl Studio {
         found.collect()
     }
 
-    /// A field with the columns of the table.
+    /// A field with the columns of the table that have one of these kinds.
     pub(super) fn column_field(
         &self,
         form: &TableForm,
-        (table, chosen): (&OneTable, &Chosen),
+        (table, chosen, offers): (&OneTable, &Chosen, impl Fn(Scalar) -> bool),
         field: ItemField<'_>,
         parts: Parts<'static>,
         pick: Pick,
@@ -145,13 +145,15 @@ impl Studio {
             (None, Some(missing)) => missing.clone().into(),
             (None, None) => SharedString::from(form.offer.locale.label(CHOOSE_COLUMN)),
         };
-        let names = table.columns.iter().map(|c| c.label.clone().into());
+        let offered = table.columns.iter().enumerate();
+        let offered: Vec<_> = offered.filter(|(_, c)| offers(c.kind)).collect();
+        let names = offered.iter().map(|(_, c)| c.label.clone().into());
         let choices = Choices {
             place: field.place,
             id: field.id,
             label: field.label,
             words,
-            chosen: at,
+            chosen: offered.iter().position(|(place, _)| Some(*place) == at),
             items: names.collect(),
         };
         let list = self.choice(form, choices, field.focus, parts, pick, cx);

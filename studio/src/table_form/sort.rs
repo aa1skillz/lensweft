@@ -114,7 +114,7 @@ impl Sort {
         match part {
             Part::Column => Some(row.focus[0].clone()),
             Part::Reading => Some(row.focus[1].clone()),
-            Part::Operator | Part::Value(_) => None,
+            Part::Operator | Part::Decimals | Part::Value(_) => None,
         }
     }
 
@@ -312,7 +312,7 @@ impl Studio {
         });
         let column = self.column_field(
             form,
-            (&sort.table, &row.chosen),
+            (&sort.table, &row.chosen, |_| true),
             field(Part::Column, "column", say("column", "cột"), column_focus),
             parts,
             choose,

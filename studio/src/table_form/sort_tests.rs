@@ -44,8 +44,8 @@ fn saved_keys(
     })
 }
 
-/// The first cell of every row beside the form, and what is said of them.
-fn shown(
+/// Every row beside the form, and what is said of them.
+pub(super) fn rows(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
 ) -> (Vec<String>, String, Vec<String>) {
@@ -55,13 +55,23 @@ fn shown(
     settle(cx);
     form(studio, cx, |form, c| {
         let shown = form.preview.shown.as_ref().expect("rows are shown");
-        let rows = shown.every.as_ref().expect("one table");
+        let view = shown.every.as_ref().expect("one table");
         (
-            (0..4).map(|row| rows.cells(row, c)[0].clone()).collect(),
+            view.all(c),
             shown.total.clone(),
             shown.notes.iter().map(ToString::to_string).collect(),
         )
     })
+}
+
+/// The first cell of every row, and what is said of them.
+fn shown(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+) -> (Vec<String>, String, Vec<String>) {
+    let (rows, total, notes) = rows(studio, cx);
+    let first = |row: &String| row.split(',').next().unwrap_or_default().to_owned();
+    (rows.iter().map(first).collect(), total, notes)
 }
 
 #[gpui::test]

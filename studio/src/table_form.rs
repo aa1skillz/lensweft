@@ -1,7 +1,8 @@
 //! The form of a step that works on tables: a heading, the settings, the rows
 //! that the step would give, and the buttons. It opens for a new step and for
 //! one that is there, and the workflow changes once, when Apply is pressed.
-//! What each step asks is in its own file: `filter.rs`, `sort.rs`, `join.rs`.
+//! What each step asks is in its own file: `filter.rs`, `sort.rs`, `group.rs`,
+//! `join.rs`.
 use super::*;
 use crate::catalog::Msg;
 use gpui::Subscription;
@@ -23,6 +24,8 @@ use tabular_authoring::saved::{STALE, column_label};
 
 #[path = "table_form/filter.rs"]
 mod filter;
+#[path = "table_form/group.rs"]
+mod group;
 #[path = "table_form/join.rs"]
 mod join;
 #[path = "table_form/one_table.rs"]
@@ -42,6 +45,7 @@ mod tests;
 #[path = "table_form/view.rs"]
 mod view;
 use filter::Filter;
+use group::Group;
 use join::Join;
 pub(super) use join::PairPart;
 use one_table::OneTable;
@@ -70,7 +74,8 @@ const RESULT_GONE: Msg = Msg::Source(
 /// The one list that is open in the form.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Open {
-    /// The part of the rule or the sort key with this key.
+    /// The part of the rule, the sort key, the column or the calculation with
+    /// this key.
     Rule(usize, Part),
     /// The part of the pair of columns with this key.
     Pair(usize, PairPart),
@@ -84,7 +89,8 @@ pub(super) enum Open {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Spot {
     Form,
-    /// The rule, the sort key or the pair at this place.
+    /// The rule, the sort key or the pair at this place. In a Group the
+    /// calculations follow the columns.
     Item(usize),
     /// The columns to add.
     Columns,
@@ -101,6 +107,7 @@ struct Problem {
 enum Kind {
     Filter(Box<Filter>),
     Sort(Box<Sort>),
+    Group(Box<Group>),
     Join(Box<Join>),
 }
 
@@ -142,6 +149,7 @@ impl Kind {
         match self {
             Self::Filter(_) => "data.filter",
             Self::Sort(_) => "data.sort",
+            Self::Group(_) => "data.group",
             Self::Join(_) => "data.join",
         }
     }
@@ -150,6 +158,7 @@ impl Kind {
         match self {
             Self::Filter(_) => Msg::Source("Filter rows", "Lọc hàng"),
             Self::Sort(_) => sort::NAME,
+            Self::Group(_) => group::NAME,
             Self::Join(_) => join::NAME,
         }
     }
@@ -158,6 +167,7 @@ impl Kind {
         match self {
             Self::Filter(_) => &filter::GIVES,
             Self::Sort(_) => &sort::GIVES,
+            Self::Group(_) => &group::GIVES,
             Self::Join(_) => &join::GIVES,
         }
     }
@@ -167,6 +177,7 @@ impl Kind {
         match self {
             Self::Filter(filter) => filter.blocks(cx),
             Self::Sort(sort) => sort.blocks(),
+            Self::Group(group) => group.blocks(cx),
             Self::Join(join) => join.blocks(),
         }
     }
@@ -174,6 +185,7 @@ impl Kind {
     fn is_composing(&self, cx: &App) -> bool {
         match self {
             Self::Filter(filter) => filter.is_composing(cx),
+            Self::Group(group) => group.is_composing(cx),
             Self::Sort(_) | Self::Join(_) => false,
         }
     }
@@ -183,6 +195,7 @@ impl Kind {
         match self {
             Self::Filter(filter) => filter.config(locale, cx).map(Config::Table),
             Self::Sort(sort) => sort.config(locale).map(Config::Table),
+            Self::Group(group) => group.config(locale, cx).map(Config::Table),
             Self::Join(join) => join.config(locale).map(Config::Join),
         }
     }
@@ -192,6 +205,7 @@ impl Kind {
         match self {
             Self::Filter(filter) => filter.wrong_part(at, cx),
             Self::Sort(sort) => sort.wrong_part(at),
+            Self::Group(group) => group.wrong_part(at, cx),
             Self::Join(join) => join.wrong_part(at),
         }
     }
@@ -201,6 +215,7 @@ impl Kind {
         match self {
             Self::Filter(filter) => Some(&filter.table),
             Self::Sort(sort) => Some(&sort.table),
+            Self::Group(group) => Some(&group.table),
             Self::Join(_) => None,
         }
     }
@@ -210,6 +225,7 @@ impl Kind {
         match self {
             Self::Filter(filter) => filter.refused(issue, locale),
             Self::Sort(sort) => sort.refused(issue, locale),
+            Self::Group(group) => group.refused(issue, locale),
             Self::Join(_) => Problem::form(STALE, locale),
         }
     }
@@ -280,6 +296,13 @@ impl TableForm {
         }
     }
 
+    fn group_mut(&mut self) -> Option<&mut Group> {
+        match &mut self.kind {
+            Kind::Group(group) => Some(group),
+            _ => None,
+        }
+    }
+
     fn join(&self) -> Option<&Join> {
         match &self.kind {
             Kind::Join(join) => Some(join),
@@ -300,6 +323,7 @@ impl TableForm {
             Open::Rule(key, part) => match &self.kind {
                 Kind::Filter(filter) => filter.part_focus(key, part),
                 Kind::Sort(sort) => sort.part_focus(key, part),
+                Kind::Group(group) => group.part_focus(key, part),
                 Kind::Join(_) => None,
             },
             Open::Pair(key, part) => self.join()?.part_focus(key, part),

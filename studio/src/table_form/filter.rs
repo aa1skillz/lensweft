@@ -67,6 +67,7 @@ impl Filter {
             Part::Column => rule.focus[0].clone(),
             Part::Reading => rule.focus[1].clone(),
             Part::Operator => rule.focus[2].clone(),
+            Part::Decimals => return None,
             Part::Value(at) => rule.values.get(at)?.focus.clone(),
         })
     }
@@ -461,7 +462,7 @@ impl Studio {
         });
         let column = self.column_field(
             form,
-            (&filter.table, &rule.chosen),
+            (&filter.table, &rule.chosen, |_| true),
             ItemField {
                 place: Open::Rule(key, Part::Column),
                 id: id("column"),

@@ -18,6 +18,8 @@ use lensweft_editor::workflow::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
+#[path = "group_tests.rs"]
+mod group_tests;
 #[path = "join_tests.rs"]
 mod join_tests;
 #[path = "sort_tests.rs"]

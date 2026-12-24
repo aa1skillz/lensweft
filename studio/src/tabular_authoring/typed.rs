@@ -34,7 +34,7 @@ const WRONG_VALUES_IF: Msg = Msg::Source(
 
 const EXTRA_SPACES: Msg = Msg::Source(", ignoring extra spaces", ", bỏ qua khoảng trắng thừa");
 const WRONG_CELLS_JOIN: Msg = Msg::Source(
-    "A cell that is empty or does not fit its comparison has no partner.",
+    "A cell that is empty or does not fit its comparison matches nothing.",
     "Ô trống hoặc không khớp kiểu so sánh thì không có dòng tương ứng.",
 );
 
@@ -262,11 +262,11 @@ fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     lines.push(
         match join.alone {
             RowsAlone::Keep => say(
-                "Rows without a partner stay, with empty cells.",
+                "Rows with no match stay, with empty cells.",
                 "Giữ dòng không có dòng tương ứng, ô thêm vào để trống.",
             ),
             RowsAlone::LeaveOut => say(
-                "Rows without a partner are left out.",
+                "Rows with no match are left out.",
                 "Bỏ dòng không có dòng tương ứng.",
             ),
         }
@@ -275,15 +275,15 @@ fn join_lines(join: &TypedJoin, locale: Locale) -> Vec<String> {
     lines.push(
         match join.several {
             SeveralPartners::Refuse => say(
-                "A row with several partners stops the run.",
+                "A row with several matches stops the run.",
                 "Dòng có nhiều dòng tương ứng làm lần chạy dừng.",
             ),
             SeveralPartners::First => say(
-                "Of several partners the first one is used.",
+                "Of several matches the first one is used.",
                 "Nếu có nhiều dòng tương ứng thì dùng dòng đầu tiên.",
             ),
             SeveralPartners::Every => say(
-                "A row is repeated for each of its partners.",
+                "A row is repeated for each of its matches.",
                 "Dòng được lặp lại cho từng dòng tương ứng.",
             ),
         }
@@ -657,10 +657,10 @@ mod tests {
                 "Rows belong together when",
                 "1. Customer is Name (text, ignoring extra spaces)",
                 "2. Day is Since (date dd/MM/yyyy / date yyyy-MM-dd)",
-                "Rows without a partner stay, with empty cells.",
-                "A row with several partners stops the run.",
+                "Rows with no match stay, with empty cells.",
+                "A row with several matches stops the run.",
                 "Adds: Phone, City",
-                "A cell that is empty or does not fit its comparison has no partner.",
+                "A cell that is empty or does not fit its comparison matches nothing.",
             ]
         );
         join.columns = None;

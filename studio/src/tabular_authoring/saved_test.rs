@@ -19,34 +19,15 @@ fn insert(
     cx.simulate_input(id);
     settle(cx);
     match id {
-        "data.group" | "data.deduplicate" => {
-            let group = id == "data.group";
-            click(
-                cx,
-                if group {
-                    "picker-group-authorized"
-                } else {
-                    "picker-deduplicate-authorized"
-                },
-            );
+        "data.deduplicate" => {
+            click(cx, "picker-deduplicate-authorized");
             click(cx, "native-grouping-column");
             click(cx, "native-grouping-add-key");
             click(cx, "native-grouping-result");
-            if group {
-                let bounds = cx.debug_bounds("native-grouping-alias").unwrap();
-                cx.simulate_click(
-                    point(bounds.center().x, bounds.bottom() - px(10.)),
-                    Modifiers::default(),
-                );
-                cx.simulate_input("Count");
-                settle(cx);
-                ("native-grouping-submit", "native-grouping-result")
-            } else {
-                click(cx, "native-grouping-column");
-                click(cx, "native-grouping-add-key");
-                click(cx, "native-grouping-duplicates");
-                ("native-grouping-submit", "native-grouping-remove-key")
-            }
+            click(cx, "native-grouping-column");
+            click(cx, "native-grouping-add-key");
+            click(cx, "native-grouping-duplicates");
+            ("native-grouping-submit", "native-grouping-remove-key")
         }
         _ => {
             click(cx, offer(VALIDATE));
@@ -177,10 +158,6 @@ fn journey(app: &mut TestAppContext, id: &str) {
                 &rules[0]["column"]["column_id"]
             }
             _ => {
-                if id == "data.group" {
-                    assert_eq!(node["outputs"]["table"], "errors");
-                    assert_eq!(inputs["aggregations"]["value"]["value"]["alias"], "Count");
-                }
                 let keys = inputs["keys"]["value"]["value"].as_array().unwrap();
                 assert_eq!(keys.len(), 1);
                 &keys[0]["value"]["column_id"]["value"]
@@ -212,10 +189,6 @@ fn journey(app: &mut TestAppContext, id: &str) {
 #[gpui::test]
 fn validate(app: &mut TestAppContext) {
     journey(app, "data.validate");
-}
-#[gpui::test]
-fn group(app: &mut TestAppContext) {
-    journey(app, "data.group");
 }
 #[gpui::test]
 fn deduplicate(app: &mut TestAppContext) {

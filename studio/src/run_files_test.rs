@@ -177,13 +177,10 @@ mod run_files_journey {
         author_filter_and_sort(studio, cx);
 
         offer(cx, "data.group", "picker-group-authorized");
-        click(cx, "native-grouping-add-key");
-        for _ in 0..3 {
-            click(cx, "native-grouping-result");
-        }
-        type_into(cx, "native-grouping-alias", "Orders");
-        click(cx, "native-grouping-submit");
-        click(cx, "native-grouping-submit");
+        // The third table that is free.
+        presses::first_key(studio, cx, 0, 2);
+        presses::name_work(studio, cx, 0, "Orders");
+        assert_eq!(presses::apply(studio, cx), None);
 
         let wire: Wire = studio.read_with(cx, |s, _| {
             serde_json::from_slice(&s.document.editable().unwrap().workflow_bytes()).unwrap()

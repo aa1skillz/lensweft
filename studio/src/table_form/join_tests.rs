@@ -221,11 +221,7 @@ fn two_tables_can_write_one_day_in_two_ways(app: &mut TestAppContext) {
     wait(cx);
     assert_eq!(piles(&studio, cx), [("Result", 2), ("No match", 1)]);
     let notes = notes(&studio, cx);
-    assert_eq!(
-        notes.len(),
-        2,
-        "a row without a partner and a cell: {notes:?}"
-    );
+    assert_eq!(notes.len(), 2, "a row with no match and a cell: {notes:?}");
     click(cx, APPLY);
     let join = saved(&studio, cx);
     assert!(matches!(

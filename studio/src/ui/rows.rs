@@ -184,6 +184,15 @@ impl RowsView {
     }
 
     #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(crate) fn all(&self, cx: &App) -> Vec<String> {
+        let grid = self.0.read(cx).delegate();
+        let count = grid.rows.as_ref().map_or(grid.table.rows().len(), Vec::len);
+        (0..count)
+            .map(|row| self.cells(row, cx).join(","))
+            .collect()
+    }
+
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(crate) fn cells(&self, row: usize, cx: &App) -> Vec<String> {
         let grid = self.0.read(cx).delegate();
         (1..=grid.names.len())

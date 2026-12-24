@@ -201,7 +201,9 @@ impl Studio {
                     "table-form-rules",
                     match form.kind {
                         Kind::Filter(_) => Msg::Source("Rules", "Quy tắc"),
-                        Kind::Sort(_) | Kind::Join(_) => Msg::Source("Settings", "Cài đặt"),
+                        Kind::Sort(_) | Kind::Group(_) | Kind::Join(_) => {
+                            Msg::Source("Settings", "Cài đặt")
+                        }
                     },
                     false,
                     rules,
@@ -437,6 +439,7 @@ impl Studio {
         let blocks = match &form.kind {
             Kind::Filter(filter) => self.filter_settings(form, filter, parts, cx),
             Kind::Sort(sort) => self.sort_settings(form, sort, parts, cx),
+            Kind::Group(group) => self.group_settings(form, group, parts, cx),
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
         };
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));

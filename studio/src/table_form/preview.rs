@@ -306,6 +306,7 @@ impl Kind {
                 Ok(tries)
             }
             Self::Sort(sort) => one(&sort.table, sort.config(locale)),
+            Self::Group(group) => one(&group.table, group.config(locale, cx)),
             Self::Join(join) => match join.config(locale) {
                 Ok(now) => Ok(vec![Config::Join(now)]),
                 Err(problem) if problem.at == Spot::Columns => Err(say(join::SAME_NAME)),
@@ -324,6 +325,7 @@ impl Kind {
             (Self::Join(_), Failure::ColumnCollision) if here => {
                 Some(locale.label(join::SAME_NAME).into())
             }
+            (Self::Group(_), Failure::UnfitCell) if here => Some(locale.label(group::UNFIT).into()),
             _ => run_results::data_message(failure, locale),
         }
     }
@@ -334,6 +336,7 @@ impl Kind {
         match self {
             Self::Filter(_) => filter_rows(made, locale, view),
             Self::Sort(_) => sorted_rows(set, made, locale, view),
+            Self::Group(_) => grouped_rows(set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
         }
     }
@@ -432,6 +435,48 @@ fn sorted_rows(sorted: bool, made: Made, locale: Locale, view: View<'_>) -> Show
         piles: Vec::new(),
         every: Some(view(table, None)),
         notes: notes.into_iter().map(SharedString::from).collect(),
+    }
+}
+
+/// One row for each group, or the rows that come in while the settings are not
+/// finished.
+fn grouped_rows(grouped: bool, made: Made, locale: Locale, view: View<'_>) -> Shown {
+    let table = &made.tables[0][0];
+    let count = table.rows().len();
+    let total = locale.quantity(count);
+    let from = made.source_rows.first().copied().unwrap_or_default();
+    let from = locale.quantity(from);
+    let mut notes = Vec::new();
+    let mut told = Vec::new();
+    for one in made.cells.iter().flat_map(|step| &step.keys) {
+        // Two calculations can read one column, and its cells count once.
+        let cells = (&one.column, one.compare);
+        if !grouped || one.unfit == 0 || told.contains(&cells) {
+            continue;
+        }
+        told.push(cells);
+        let count = locale.quantity(one.unfit as usize);
+        let name = run_results::readable(&one.column);
+        let how = rules::reading_words(one.compare, locale);
+        notes.push(SharedString::from(match locale {
+            Locale::En => {
+                format!("Cells of {name} that cannot be read {how}: {count}. They are passed over.")
+            }
+            Locale::Vi => {
+                format!("Ô của {name} không đọc được {how}: {count}. Các ô này được bỏ qua.")
+            }
+        }));
+    }
+    Shown {
+        total: match (grouped, locale) {
+            (false, _) => rows_in(count, locale),
+            (true, Locale::En) if count == 1 => format!("1 row from {from}"),
+            (true, Locale::En) => format!("{total} rows from {from}"),
+            (true, Locale::Vi) => format!("{total} hàng từ {from} hàng"),
+        },
+        piles: Vec::new(),
+        every: Some(view(table, None)),
+        notes,
     }
 }
 

@@ -29,13 +29,15 @@ mod view;
 enum Offered {
     Filter,
     Sort,
+    Group,
     Join,
     Validate,
 }
 
-const OFFERED: [Offered; 4] = [
+const OFFERED: [Offered; 5] = [
     Offered::Filter,
     Offered::Sort,
+    Offered::Group,
     Offered::Join,
     Offered::Validate,
 ];
@@ -66,6 +68,7 @@ impl Offered {
         match self {
             Self::Filter => Msg::Source("Filter rows", "Lọc hàng"),
             Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
+            Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
             Self::Join => Msg::Source("Join tables", "Nối bảng"),
             Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
         }
@@ -75,6 +78,7 @@ impl Offered {
         match self {
             Self::Filter => "data.filter",
             Self::Sort => "data.sort",
+            Self::Group => "data.group",
             Self::Join => "data.join",
             Self::Validate => "data.validate",
         }
@@ -84,6 +88,7 @@ impl Offered {
         match self {
             Self::Filter => "picker-filter-authorized",
             Self::Sort => "picker-sort-authorized",
+            Self::Group => "picker-group-authorized",
             Self::Join => "picker-join-authorized",
             Self::Validate => "picker-validate-authorized",
         }
@@ -483,6 +488,10 @@ impl Studio {
                         .key_context("ActivateChoice")
                         .aria_label(label)
                         .aria_description(offer.locale.label(match step {
+                            Offered::Group => Msg::Source(
+                                "One row for each value, with counts and totals. The workflow changes when you apply.",
+                                "Một hàng cho mỗi giá trị, kèm số đếm và tổng. Quy trình chỉ đổi khi bạn áp dụng.",
+                            ),
                             Offered::Join => Msg::Source(
                                 "Add the columns of a second table where the rows match. The workflow changes when you apply.",
                                 "Thêm cột của bảng thứ hai ở những hàng khớp. Quy trình chỉ đổi khi bạn áp dụng.",
@@ -539,6 +548,7 @@ impl Studio {
         match offer.step {
             Offered::Filter => self.open_filter_form(offer, None, w, cx),
             Offered::Sort => self.open_sort_form(offer, None, w, cx),
+            Offered::Group => self.open_group_form(offer, None, w, cx),
             Offered::Join => self.begin_join(offer, w, cx),
             Offered::Validate => self.start_predicate_form(offer, w, cx),
         }
@@ -554,6 +564,7 @@ impl Studio {
         let step = match id {
             "data.filter" => Offered::Filter,
             "data.sort" => Offered::Sort,
+            "data.group" => Offered::Group,
             _ => Offered::Validate,
         };
         let Some(offer) = self.predicate_offer(step, self.picker.as_ref().unwrap(), cx) else {
@@ -562,6 +573,7 @@ impl Studio {
         match step {
             Offered::Filter => return self.open_filter_form(&offer, Some(node), w, cx),
             Offered::Sort => return self.open_sort_form(&offer, Some(node), w, cx),
+            Offered::Group => return self.open_group_form(&offer, Some(node), w, cx),
             Offered::Join | Offered::Validate => {}
         }
         let (input, outputs) = ("schema", ["valid", "errors"]);

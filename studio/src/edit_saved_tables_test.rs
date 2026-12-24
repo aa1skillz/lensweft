@@ -207,7 +207,7 @@ fn form_control(s: &Studio, c: &App, name: &str) -> FocusHandle {
         .clone();
     }
     let grouping = picker.grouping.as_ref().unwrap();
-    grouping.focus_controls(c)[at(&["native-grouping-column", "native-grouping-add-key"])].clone()
+    grouping.focus_controls()[at(&["native-grouping-column", "native-grouping-add-key"])].clone()
 }
 
 struct Edit {
@@ -229,12 +229,6 @@ fn edit_of(kind: &str) -> Edit {
         shows: ["1. 1 · Region", "2. 2 · Item"],
         rows,
     };
-    let grouping = |rows| Edit {
-        controls: &["native-grouping-column", "native-grouping-add-key"],
-        submit: "native-grouping-submit",
-        shows: ["1 · Region", "1 · Region → 2 · Item"],
-        rows,
-    };
     match kind {
         // Its form has no steps before Apply; see `edit_rules`.
         "data.filter" => Edit {
@@ -250,8 +244,18 @@ fn edit_of(kind: &str) -> Edit {
             shows: ["Region", "Item"],
             rows: &["South,Ink", "North,Pen", "North,Tea", "East,Cup"],
         },
-        "data.group" => grouping(&["North,Tea,1", "South,Ink,1", "North,Pen,1", "East,Cup,1"]),
-        "data.deduplicate" => grouping(&["North,Tea", "South,Ink", "North,Pen", "East,Cup"]),
+        "data.group" => Edit {
+            controls: &[],
+            submit: "table-form-apply",
+            shows: ["Region", "Item"],
+            rows: &["North,Tea,1", "South,Ink,1", "North,Pen,1", "East,Cup,1"],
+        },
+        "data.deduplicate" => Edit {
+            controls: &["native-grouping-column", "native-grouping-add-key"],
+            submit: "native-grouping-submit",
+            shows: ["1 · Region", "1 · Region → 2 · Item"],
+            rows: &["North,Tea", "South,Ink", "North,Pen", "East,Cup"],
+        },
         _ => Edit {
             controls: &[],
             submit: "table-form-apply",
@@ -263,7 +267,7 @@ fn edit_of(kind: &str) -> Edit {
 
 /// The form with rows beside it. It changes the workflow with one Apply.
 fn has_rows_beside(kind: &str) -> bool {
-    matches!(kind, "data.filter" | "data.sort" | "data.join")
+    matches!(kind, "data.filter" | "data.sort" | "data.group" | "data.join")
 }
 
 /// Whether the form shows the saved choice, and both once there are two.
@@ -277,7 +281,7 @@ fn shows(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str, both: 
 }
 
 /// One more rule: Item is Tea. One more pair: Item and Code. Or the saved key
-/// from Z to A, and then Item.
+/// from Z to A, and then Item. In a Group Item as well.
 fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str) {
     if kind == "data.join" {
         presses::press(cx, "join-add-pair");
@@ -292,6 +296,12 @@ fn edit_rules(studio: &Entity<Studio>, cx: &mut VisualTestContext, kind: &str) {
         presses::press(cx, "sort-0-down");
         presses::press(cx, "sort-add-key");
         presses::choose(studio, cx, table_form::Open::Rule(1, table_form::Part::Column), 1);
+        return;
+    }
+    if kind == "data.group" {
+        presses::press(cx, "group-add-key");
+        // The saved column and the calculation have the first two numbers.
+        presses::choose(studio, cx, table_form::Open::Rule(2, table_form::Part::Column), 1);
         return;
     }
     presses::press(cx, "filter-add-rule");
@@ -461,6 +471,28 @@ fn a_reopened_deduplicate_is_edited_at_once_and_runs(app: &mut TestAppContext) {
 #[gpui::test]
 fn a_reopened_join_is_edited_at_once_and_runs(app: &mut TestAppContext) {
     edit_after_reopening(app, "data.join");
+}
+
+/// Group of version 1 takes every text as it is, and later steps find its count
+/// by the name with all its spaces. Both stay when something else changes.
+#[gpui::test]
+fn a_reopened_group_keeps_its_exact_texts_and_its_name(app: &mut TestAppContext) {
+    let folder = folder();
+    let file = folder.path().join("flow.lwflow");
+    let mut wire = saved_flow("data.group");
+    let alias = "  Số hàng  ";
+    wire["body"][1]["inputs"]["aggregations"]["value"]["value"]["alias"] = json!(alias);
+    save_flow(&file, &wire);
+    let (studio, cx) = reopen(app, &file, (Locale::Vi, true));
+    open_form(&studio, cx, false);
+    edit_rules(&studio, cx, "data.group");
+    assert_eq!(presses::apply(&studio, cx), None);
+    let saved: Wire = serde_json::from_slice(&bytes(&studio, cx)).unwrap();
+    let options = &saved["body"][1]["inputs"]["options"]["value"]["value"];
+    assert_eq!(options["calculations"][0]["name"], alias);
+    let keys = options["keys"].as_array().unwrap();
+    assert_eq!((keys.len(), &keys[0]["ignore_case"]), (2, &json!(false)));
+    assert_eq!(keys[0]["ignore_spaces"], false);
 }
 
 /// A choice that cannot be found is named, and nothing is put in its place.

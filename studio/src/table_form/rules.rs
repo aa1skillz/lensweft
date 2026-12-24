@@ -229,6 +229,16 @@ impl ValueField {
         name: &'static str,
         cx: &mut Context<Studio>,
     ) -> Self {
+        Self::with_room(value, hint, name, BESIDE, cx)
+    }
+
+    fn with_room(
+        value: Option<RuleValue>,
+        hint: &'static str,
+        name: &'static str,
+        room: f32,
+        cx: &mut Context<Studio>,
+    ) -> Self {
         let (text, variable) = match value {
             Some(RuleValue::Literal(text)) => (text, None),
             Some(RuleValue::Variable(id)) => (String::new(), Some(id)),
@@ -237,7 +247,7 @@ impl ValueField {
         let theme = ui::shown_theme(cx).unwrap_or(Theme::LIGHT);
         let input = cx.new(|cx| {
             let input = TextInput::new(theme, hint, name, cx);
-            input.with_value(&text).for_a_form(BESIDE)
+            input.with_value(&text).for_a_form(room)
         });
         let watch = TextInput::observe_committed_changes(&input, cx, |studio, cx| {
             studio.table_form_changed(cx);
@@ -271,6 +281,12 @@ impl ValueField {
         Self::new(field, "", label, cx)
     }
 
+    /// A name with nothing in the workflow to put in its place.
+    pub(super) fn named(name: &str, label: &'static str, cx: &mut Context<Studio>) -> Self {
+        let name = Some(RuleValue::Literal(name.to_owned()));
+        Self::with_room(name, "", label, 0., cx)
+    }
+
     pub(super) fn stops(&self, cx: &App) -> impl Iterator<Item = FocusHandle> + use<> {
         let typed = self.variable.is_none();
         let input = typed.then(|| self.input.focus_handle(cx));
@@ -287,7 +303,10 @@ impl ValueField {
 pub(in crate::studio) enum Part {
     Column,
     Reading,
+    /// What is asked, or what is worked out.
     Operator,
+    /// How many of them an average has.
+    Decimals,
     /// The variables for one value.
     Value(usize),
 }

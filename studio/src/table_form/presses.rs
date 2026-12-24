@@ -109,6 +109,12 @@ pub(in crate::studio) fn columns(
                 keys.map(|one| named(&sort.table.columns, one.column.as_ref(), &one.missing));
             names.collect()
         }
+        Kind::Group(group) => {
+            let keys = group.keys.iter().map(|row| &row.chosen);
+            let names =
+                keys.map(|one| named(&group.table.columns, one.column.as_ref(), &one.missing));
+            names.collect()
+        }
         Kind::Join(join) => {
             let pair = |pair: &join::PairRow| {
                 let names = [0, 1].map(|side| {
@@ -193,7 +199,7 @@ pub(in crate::studio) fn all_columns(
     })
 }
 
-/// The first key of a new Sort, and its result in a table that is there.
+/// The first column of a new Sort or Group, and its result in a table that is there.
 pub(in crate::studio) fn first_key(
     studio: &Entity<Studio>,
     cx: &mut VisualTestContext,
@@ -202,6 +208,26 @@ pub(in crate::studio) fn first_key(
 ) {
     choose(studio, cx, Open::Rule(0, Part::Column), column);
     choose(studio, cx, Open::Result(0), result);
+}
+
+/// Type a name for the column of this calculation.
+pub(in crate::studio) fn name_work(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    at: usize,
+    name: &str,
+) {
+    let input = form(studio, cx, |form, c| {
+        let Kind::Group(group) = &form.kind else {
+            panic!("a Group is open")
+        };
+        group.works[at].name.input.focus_handle(c)
+    });
+    cx.update(|w, c| w.focus(&input, c));
+    settle(cx);
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input(name);
+    settle(cx);
 }
 
 /// The program takes back the right to use the columns of this form.

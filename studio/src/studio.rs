@@ -706,10 +706,10 @@ struct Picker {
     /// The form of a step on a table, in place of the popup.
     table_form: Option<table_form::TableForm>,
     grouping: Option<grouping_picker::GroupingPicker>,
-    grouping_offer_focus: [FocusHandle; 2],
-    grouping_offer_epoch: std::cell::RefCell<[Option<Rc<grouping_picker::Offer>>; 2]>,
-    predicate_offer_focus: [FocusHandle; 4],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 4]>,
+    grouping_offer_focus: FocusHandle,
+    grouping_offer_epoch: std::cell::RefCell<Option<Rc<grouping_picker::Offer>>>,
+    predicate_offer_focus: [FocusHandle; 5],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 5]>,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -754,9 +754,6 @@ impl Picker {
     }
 
     fn is_composing(&self, cx: &App) -> bool {
-        if let Some(grouping) = &self.grouping {
-            return grouping.is_composing(cx);
-        }
         if let Some(form) = &self.table_form {
             return form.is_composing(cx);
         }
@@ -1693,7 +1690,7 @@ impl Studio {
             predicate: None,
             table_form: None,
             grouping: None,
-            grouping_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            grouping_offer_focus: cx.focus_handle().tab_stop(true),
             grouping_offer_epoch: std::cell::RefCell::default(),
             predicate_offer_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             predicate_offer_epoch: std::cell::RefCell::default(),
@@ -2148,11 +2145,11 @@ impl Studio {
         }
         if let Some(picker) = &self.picker {
             if let Some(grouping) = &picker.grouping {
-                let mut owned = grouping.focus_controls(cx);
+                let mut owned = grouping.focus_controls();
                 owned.extend([picker.cancel.clone(), picker.submit.clone()]);
                 let controls: Vec<_> = owned.iter().collect();
                 cycle(&controls, window, cx);
-                grouping.reveal_focus(window, cx);
+                grouping.reveal_focus(window);
                 cx.notify();
                 return;
             }
@@ -3122,7 +3119,8 @@ impl Studio {
     ) -> Option<(&'static str, AnyElement)> {
         let locale = self.locale;
         if let Some(value) = self.saved_table_properties(draft, action, theme, cx) {
-            Some((locale.label(Msg::Execution), value))
+            let settings = Msg::Source("Settings", "Cài đặt");
+            Some((locale.label(settings), value))
         } else if let Some(value) = self.file_info_properties(draft, theme, cx) {
             Some((locale.label(Msg::FieldPath), value))
         } else if let Some(value) = self.saved_rename_properties(draft, action, theme, cx) {
@@ -4714,17 +4712,17 @@ impl Studio {
         };
         let typed_if = self.typed_if_offer(picker, theme, cx);
         let grouping = picker.grouping.as_ref();
-        let grouping_offers = if searching {
-            self.native_grouping_offers(picker, theme, cx)
+        let grouping_offer = if searching {
+            self.native_grouping_offer(picker, theme, cx)
         } else {
-            picker.grouping_offer_epoch.borrow_mut().fill(None);
-            Vec::new()
+            picker.grouping_offer_epoch.take();
+            None
         };
-        let table_choice = (!predicate_offers.is_empty() || !grouping_offers.is_empty())
+        let table_choice = (!predicate_offers.is_empty() || grouping_offer.is_some())
             .then(|| self.table_choice_button(picker, theme, cx))
             .flatten();
         let show_regular_results = typed_if.is_none()
-            && ((predicate_offers.is_empty() && grouping_offers.is_empty())
+            && ((predicate_offers.is_empty() && grouping_offer.is_none())
                 || !picker.search_results(cx).is_empty());
         let edit = match &picker.phase {
             _ if picker.saved_table.is_some() => Some(
@@ -4789,7 +4787,7 @@ impl Studio {
         let offers = (typed_if.is_some()
             || table_choice.is_some()
             || !predicate_offers.is_empty()
-            || !grouping_offers.is_empty())
+            || grouping_offer.is_some())
         .then(|| {
             div()
                 .flex()
@@ -4800,7 +4798,7 @@ impl Studio {
                 .children(typed_if)
                 .children(table_choice)
                 .children(predicate_offers)
-                .children(grouping_offers)
+                .children(grouping_offer)
         });
         let form = div()
             .id("insert-picker")
