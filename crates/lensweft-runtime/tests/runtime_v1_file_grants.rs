@@ -129,6 +129,7 @@ fn an_untaken_branch_still_needs_its_grant_and_is_listed() {
     assert_eq!(
         file_needs(draft.editor().document()),
         [FileNeed {
+            calls: vec![],
             node: id("read"),
             action: "csv.read",
             access: Access::Content {

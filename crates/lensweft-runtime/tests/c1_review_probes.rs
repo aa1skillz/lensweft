@@ -456,7 +456,9 @@ fn container<'a>(rng: &mut Rng, body: &'a mut Vec<Node>) -> &'a mut Vec<Node> {
             container(rng, next)
         }
         // `generate` builds no loops and no Try; they have tests of their own.
-        Node::Action { .. } | Node::ForEach { .. } | Node::Try { .. } => unreachable!(),
+        Node::Action { .. } | Node::Call { .. } | Node::ForEach { .. } | Node::Try { .. } => {
+            unreachable!()
+        }
     }
 }
 fn document(body: Vec<Node>) -> Option<WorkflowDocument> {

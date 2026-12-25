@@ -23,7 +23,7 @@ fn counts(draft: &Draft) -> SummaryCounts {
     let mut pending: Vec<_> = draft.document().body().iter().collect();
     while let Some(node) = pending.pop() {
         match node {
-            Node::Action { .. } => result.actions += 1,
+            Node::Action { .. } | Node::Call { .. } => result.actions += 1,
             Node::ForEach { body, .. } => pending.extend(body),
             Node::Try {
                 body, catch_body, ..

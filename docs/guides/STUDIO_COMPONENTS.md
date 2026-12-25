@@ -49,6 +49,8 @@ Do not add colours. A tinted fill is `run_rows::tint(tone)` (12%) under a full-s
 | `library/families.rs` | `library/` | Actions panel | filter menu and folding; view state, never part of the workflow |
 | `library_key_stops` | `library.rs` | every Library key route | rows plus folded or focused headings, with their scroll slots |
 | `right_panel_tabs`, `variables_tab` | `variables_tab.rs` | right panel | rows open the Variables manager; any other selection returns to Properties |
+| `data_page.rs`, `data_page_view.rs` | `studio.rs` | Data | everything the workflow works with, from its declarations and the last report; read only, it runs and reads nothing |
+| `subflow_steps.rs` | `in_memory_run.rs`, `check.rs` | results, history, Check | leads from a step inside a subflow to the step that calls it |
 | `run_questions.rs` | `in_memory_run.rs` | before a run | one dialog, one question for each value and each file; the answers of the last run stay in memory only |
 | `check.rs` | `check.rs` | Check panel, Run, marks on steps | what has to change before a run; the only list of problems, built from `runtime_v1::check` plus what only Studio knows |
 | `editor_body_above` | `studio.rs` | run view, questions, Results sheet | reserves room below the Canvas |

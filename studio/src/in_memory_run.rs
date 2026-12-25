@@ -366,7 +366,14 @@ pub(super) fn reads(node: &Node) -> Vec<Id> {
         }
         Node::IfV2 { condition, .. } => condition.variables().into_iter().cloned().collect(),
         Node::ForEach { items, .. } => vec![items.clone()],
-        _ => Vec::new(),
+        Node::Call { inputs, .. } => {
+            let read = inputs.values().filter_map(|value| match value {
+                lensweft_editor::Input::Variable(id) => Some(id.clone()),
+                _ => None,
+            });
+            read.collect()
+        }
+        Node::Action { .. } | Node::If { .. } | Node::Try { .. } => Vec::new(),
     }
 }
 
@@ -539,6 +546,8 @@ impl Studio {
         if self.check_holds_run(w, c) {
             return;
         }
+        // The run shows on the workflow, and its results come after it.
+        self.close_data();
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
@@ -958,6 +967,7 @@ impl Studio {
                     files: &grants,
                     today: crate::today::today(),
                     person: None,
+                    web: None,
                 },
                 &|update| {
                     #[cfg(test)]
@@ -1047,6 +1057,11 @@ impl Studio {
         let mut changed = false;
         let (completed, disconnected) = terminal;
         for update in updates {
+            // What a subflow does inside is the work of the step that calls it.
+            let draft = self.document.editable();
+            if draft.is_some_and(|draft| draft.node(&update.event.node).is_none()) {
+                continue;
+            }
             if update.workflow_id != active.workflow
                 || update.revision != active.revision
                 || update.generation != generation.get()
@@ -1074,6 +1089,10 @@ impl Studio {
             && finished.generation == generation.get()
             && active.visit.finish(self, receipt, generation)
         {
+            let finished = match self.document.editable() {
+                Some(draft) => subflow_steps::seen(draft, finished),
+                None => finished,
+            };
             active.entry.finish(
                 self.document.editable(),
                 &finished,

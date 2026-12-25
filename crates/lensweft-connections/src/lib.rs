@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 
 /// The longest ID, and the longest name of a user or a header.
 const MAX_NAME_BYTES: usize = 128;
+/// The shortest secret that is taken out of an answer.
+pub const MIN_HIDDEN_BYTES: usize = 6;
 
 /// Names a connection in a workflow and its secret in the store.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -155,6 +157,80 @@ impl Connection {
             value,
         })
     }
+
+    /// `answer` with `***` in place of the secret, for services that repeat what
+    /// they were sent. It finds the secret as it is in UTF-8, inside JSON, and in the
+    /// form in which `Basic` sends it, and no other form. One of less than
+    /// `MIN_HIDDEN_BYTES` stays: it would also be found in words of the answer.
+    pub fn hide(&self, secret: &Secret, answer: Vec<u8>) -> Vec<u8> {
+        let secret = secret.reveal();
+        let coded = match &self.method {
+            Method::Basic { user } => Some(joined(&[user, ":", secret])),
+            Method::BasicKey => Some(joined(&[secret, ":"])),
+            Method::Bearer | Method::Header { .. } => None,
+        };
+        let coded = coded.map(|pair| base64(pair.as_bytes()));
+        let mut forms: Vec<&str> = [Some(secret), coded.as_ref().map(|coded| coded.as_str())]
+            .into_iter()
+            .flatten()
+            .filter(|form| form.len() >= MIN_HIDDEN_BYTES)
+            .collect();
+        // Where one form is the start of the other, the longer one goes.
+        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        let found = |rest: &[u8]| forms.iter().find_map(|form| length_at(rest, form));
+        let Some(first) = (0..answer.len()).find(|at| found(&answer[*at..]).is_some()) else {
+            return answer;
+        };
+        let mut hidden = answer[..first].to_vec();
+        let mut at = first;
+        while let Some(byte) = answer.get(at) {
+            if let Some(length) = found(&answer[at..]) {
+                hidden.extend_from_slice(b"***");
+                at += length;
+            } else {
+                hidden.push(*byte);
+                at += 1;
+            }
+        }
+        hidden
+    }
+}
+
+/// The bytes that `text` takes at the start of `rest`, when it is there: as it is,
+/// or with any of the ways in which JSON can write a letter.
+fn length_at(rest: &[u8], text: &str) -> Option<usize> {
+    let mut left = rest;
+    for letter in text.chars() {
+        let (mut plain, mut units) = ([0; 4], [0; 2]);
+        let plain = letter.encode_utf8(&mut plain).as_bytes();
+        left = if let Some(left) = left.strip_prefix(plain).filter(|_| letter != '\\') {
+            left
+        } else {
+            let escaped = left.strip_prefix(b"\\");
+            let short = escaped
+                .filter(|_| matches!(letter, '"' | '\\' | '/'))
+                .and_then(|left| left.strip_prefix(plain));
+            let units = letter.encode_utf16(&mut units);
+            let long = || {
+                units
+                    .iter()
+                    .try_fold(left, |left, unit| unit_at(left, *unit))
+            };
+            // A `\` that nothing escapes is only one outside of JSON.
+            short.or_else(long).or_else(|| left.strip_prefix(plain))?
+        };
+    }
+    Some(rest.len() - left.len())
+}
+
+/// What follows `\u00e9`, when that is this unit.
+fn unit_at(rest: &[u8], unit: u16) -> Option<&[u8]> {
+    let (digits, left) = rest.strip_prefix(b"\\u")?.split_at_checked(4)?;
+    let digit = |byte: &u8| char::from(*byte).to_digit(16);
+    let value = digits
+        .iter()
+        .try_fold(0, |value, byte| Some(value * 16 + digit(byte)?))?;
+    (value == u32::from(unit)).then_some(left)
 }
 
 fn has_control(text: &str) -> bool {

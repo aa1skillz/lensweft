@@ -1,5 +1,6 @@
 //! Narrow Runtime V1 authoring admission for prior-produced values.
 //! Not a runtime executor, general variable mode, or capability grant.
+use super::subflow::{publish_call, Walk};
 use super::{
     all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id,
     IfV2Condition, IfV2Target, Input, InsertionSlot, Node, RowCell, Scalar, Scope, Variable,
@@ -513,6 +514,7 @@ impl EditorSession {
                     ..
                 } => declared_writers.extend(action.bindings().outputs.values()),
                 Node::ForEach { .. } => declared_writers.extend(node.loop_locals()),
+                Node::Call { outputs, .. } => declared_writers.extend(outputs.values()),
                 _ => {}
             }
         }
@@ -612,6 +614,7 @@ pub(super) fn flow_consumer_type(action: &str, version: u32, key: &str) -> Optio
         ("data.extract_json", 2, "value") => Some(Scalar::Json),
         ("text.join", 1, "parts") => Some(Scalar::List),
         (catalog::SYSTEM_CONFIRM_ID, catalog::SYSTEM_CONFIRM_AUTHORING_VERSION, "message")
+        | (catalog::HTTP_REQUEST_ID, catalog::HTTP_GET_VERSION, "path")
         | ("system.log", 1, "message")
         | ("queue.raise_business", 1, "code" | "message") => Some(Scalar::Text),
         // A computed path is Text. The run refuses it outside a granted folder.
@@ -707,7 +710,11 @@ fn text_producer(action: &str, version: u32, output_key: &str) -> bool {
     if (action, version) == ("text.format", 1) {
         return false;
     }
-    if (action, version, output_key) == ("file.read_text", 1, "text") {
+    if matches!(
+        (action, version, output_key),
+        ("file.read_text", 1, "text")
+            | (catalog::HTTP_REQUEST_ID, catalog::HTTP_GET_VERSION, "text")
+    ) {
         return true;
     }
     let Ok(entry) = catalog::resolve(action, Some(version)) else {
@@ -771,6 +778,7 @@ pub(super) fn has_reads(document: &WorkflowDocument) -> bool {
     all_nodes(document.body()).any(|node| match node {
         Node::ForEach { .. }
         | Node::Try { .. }
+        | Node::Call { .. }
         | Node::IfV2 {
             condition: IfV2Condition::Rules(_),
             ..
@@ -784,6 +792,9 @@ pub(super) fn introduces_read(document: &WorkflowDocument, command: &Command) ->
     match command {
         Command::InsertForEach { .. }
         | Command::InsertTry { .. }
+        | Command::InsertCall { .. }
+        | Command::SetCall { .. }
+        | Command::SetSubflows { .. }
         | Command::InsertIfV2 {
             condition: IfV2Condition::Rules(_),
             ..
@@ -884,6 +895,11 @@ fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditErr
             if items.contains(node.id()) {
                 return Err(EditError::InvalidScope);
             }
+            if let Node::Call { outputs, .. } = node {
+                if outputs.values().any(|id| items.contains(id)) {
+                    return Err(EditError::InvalidScope);
+                }
+            }
             if let Node::Action {
                 action: Action::Catalog(action),
                 ..
@@ -962,6 +978,13 @@ fn publish_outputs<'a>(
     Ok(())
 }
 
+/// The variables that have a value after every way through the document.
+pub(super) fn facts_at_end(document: &WorkflowDocument) -> Result<HashSet<&Id>, EditError> {
+    let mut available = HashSet::new();
+    facts_after(document, document.body(), &mut available, 0)?;
+    Ok(available)
+}
+
 /// The facts left after `nodes`, without checking their reads. Every node is
 /// visited once, so checking nested loops stays bounded by the control depth.
 fn facts_after<'a>(
@@ -980,6 +1003,11 @@ fn facts_after<'a>(
         } = node
         {
             publish_outputs(document, action, available)?;
+        } else if let Node::Call {
+            subflow, outputs, ..
+        } = node
+        {
+            publish_call(document, subflow, outputs, available, Walk::Reads);
         } else if let Node::ForEach { body, .. } = node {
             let mut inside = available.clone();
             facts_after(document, body, &mut inside, depth + 1)?;
@@ -1089,6 +1117,26 @@ fn validate_sequence<'a>(
                 action: Action::Log { .. },
                 ..
             } => (),
+            Node::Call {
+                id,
+                subflow,
+                inputs,
+                outputs,
+            } => {
+                let missing = inputs.values().find_map(|input| match input {
+                    Input::Variable(source) if is_produced(document, source) => {
+                        (!available.contains(source)).then_some(source)
+                    }
+                    _ => None,
+                });
+                if let Some(source) = missing {
+                    return Err(EditError::UnavailableBinding {
+                        node: id.clone(),
+                        variable: source.clone(),
+                    });
+                }
+                publish_call(document, subflow, outputs, available, Walk::Reads);
+            }
             Node::ForEach {
                 id, items, body, ..
             } => {

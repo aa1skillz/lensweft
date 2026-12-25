@@ -72,6 +72,7 @@ pub struct TextInput {
     fit_lines: bool,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
+    lead: f32,
     last_layout: Vec<LineLayout>,
     is_selecting: bool,
 }
@@ -122,6 +123,7 @@ impl TextInput {
             logical_line_navigation: false,
             fit_lines: false,
             field: None,
+            lead: 12.,
             last_layout: Vec::new(),
             is_selecting: false,
         }
@@ -144,6 +146,12 @@ impl TextInput {
     pub(crate) fn for_a_form(mut self, room: f32) -> Self {
         self.field = Some(room);
         self
+    }
+
+    /// The same field with room at the left, for the picture of a search.
+    pub(crate) fn for_a_search(mut self, lead: f32) -> Self {
+        self.lead = lead;
+        self.for_a_form(12.)
     }
 
     /// Start with a value beside a placeholder that says how to type one.
@@ -1103,7 +1111,7 @@ impl Render for TextInput {
             .bg(rgb(theme.canvas))
             .when_some(self.field, |input, room| {
                 input
-                    .pl(px(12.))
+                    .pl(px(self.lead))
                     .pr(px(room))
                     .border_color(rgb(theme.control_outline))
                     .bg(rgb(theme.workspace))

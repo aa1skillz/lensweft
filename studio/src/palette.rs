@@ -104,6 +104,7 @@ pub(super) enum Command {
     LiveExecution,
     Test,
     Debugger,
+    Data,
     Variables,
     /// For the step that Properties shows, from its own menu.
     AllFields,
@@ -276,6 +277,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "view.debugger",
         Msg::DebuggerReview,
         "debugger breakpoint gỡ lỗi điểm dừng",
+    ),
+    (
+        Data,
+        "view.data",
+        super::data_page::TITLE,
+        "table column variable value rows bảng cột biến giá trị hàng",
     ),
     (
         Variables,
@@ -778,7 +785,7 @@ impl Studio {
                     return;
                 }
                 // The form goes back to the workflow, not to what hides it.
-                let restore = if self.results_open {
+                let restore = if self.page_open() {
                     self.leave_results(window, cx);
                     self.focus.clone()
                 } else {
@@ -829,6 +836,7 @@ impl Studio {
                 | Open
                 | Home
                 | Test
+                | Data
                 | Appearance
                 | ExecutionSettings
         ) {
@@ -836,6 +844,7 @@ impl Studio {
         }
         match command {
             Debugger => self.open_debugger(window, cx),
+            Data => self.toggle_data(window, cx),
             Variables => self.open_variables(window, cx),
             Test => {
                 if self.reason(Test).is_some() {

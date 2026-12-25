@@ -4,7 +4,7 @@ use super::{
     execute, rounds, Branch, Budget, Date, Failure, FileHost, Host, Id, Node, Operation, Scalar,
     Step, Trace, Value, WorkflowDocument,
 };
-use lensweft_editor::{workflow::column_identity::ColumnRef, Retry};
+use lensweft_editor::{workflow::column_identity::ColumnRef, Retry, Subflow};
 use std::{collections::HashMap, time::Duration};
 
 /// Everything the steps before one step gave, in memory only: whole tables of the
@@ -154,7 +154,7 @@ fn skip_waits(steps: &mut [Step<'_>]) {
                 ..
             } => *pause = Duration::ZERO,
             Step::Action { .. } => {}
-            Step::ForEach { body, .. } => skip_waits(body),
+            Step::ForEach { body, .. } | Step::Call { body, .. } => skip_waits(body),
             Step::Try {
                 retry,
                 body,
@@ -195,6 +195,7 @@ pub(super) struct MadeFrom {
     step: Id,
     selection: u64,
     before: Vec<Node>,
+    subflows: Vec<Subflow>,
     inputs: HashMap<Id, (Scalar, String)>,
     columns: Vec<(ColumnRef, String)>,
     today: Option<Date>,
@@ -216,6 +217,7 @@ impl MadeFrom {
             step: step.clone(),
             selection,
             before,
+            subflows: cut.subflows().to_vec(),
             inputs: inputs
                 .map(|(id, value)| (id.clone(), (value.kind(), spelled(value))))
                 .collect(),
@@ -231,6 +233,7 @@ impl MadeFrom {
         self.step == now.step
             && self.selection == now.selection
             && self.before == now.before
+            && self.subflows == now.subflows
             && self.today == now.today
             && self
                 .inputs
@@ -287,6 +290,6 @@ fn remove_last(nodes: &mut Vec<Node>, step: &Id) {
             },
             step,
         ),
-        Some(Node::Action { .. }) | None => {}
+        Some(Node::Action { .. } | Node::Call { .. }) | None => {}
     }
 }

@@ -28,7 +28,7 @@ impl Menu {
                 Actions,
                 Inspector,
                 Focus,
-                Variables,
+                Data,
                 ExecutionSettings,
                 Appearance,
                 Resources,
@@ -83,7 +83,7 @@ fn menu_label(menu: Menu, cmd: Cmd) -> Option<Msg> {
         Cmd::SaveAs => Msg::Source("Save as…", "Lưu thành…"),
         Cmd::Actions => Msg::Source("Actions panel", "Bảng Hành động"),
         // The bar calls the same command Data.
-        Cmd::Variables => Msg::Source("Data…", "Dữ liệu…"),
+        Cmd::Data => Msg::Source("Data", "Dữ liệu"),
         Cmd::ExecutionSettings => Msg::Source("Run settings…", "Cài đặt chạy…"),
         Cmd::Appearance => Msg::Source("Settings…", "Cài đặt…"),
         Cmd::Inspector => Msg::Source("Properties panel", "Bảng Thuộc tính"),
@@ -1128,7 +1128,7 @@ mod tests {
             for (cmd, index) in [
                 (Cmd::Save, 0),
                 (Cmd::Undo, 0),
-                (Cmd::Variables, 2),
+                (Cmd::Data, 2),
                 (Cmd::Test, 2),
             ] {
                 assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
@@ -1189,7 +1189,7 @@ mod tests {
             }
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Variables.id()] {
+            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Data.id()] {
                 assert!(test.debug_bounds(gone).is_none(), "{gone}");
             }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
@@ -1356,7 +1356,7 @@ mod tests {
                     Cmd::RedoIfEdit.id(),
                     "designer-canvas-view-tabs",
                     "search-commands",
-                    Cmd::Variables.id(),
+                    Cmd::Data.id(),
                     Cmd::Test.id(),
                     "runtime-v1-run",
                 ]

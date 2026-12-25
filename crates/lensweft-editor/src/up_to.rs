@@ -15,6 +15,8 @@ impl WorkflowDocument {
             revision: self.revision,
             variables: self.variables.clone(),
             body: cut(&self.body, target)?,
+            subflows: self.subflows.clone(),
+            callable: self.callable.clone(),
         })
     }
 }
@@ -25,7 +27,7 @@ fn cut(nodes: &[Node], target: &Id) -> Option<Vec<Node>> {
             return Some((at, node.clone()));
         }
         let around = match node {
-            Node::Action { .. } => return None,
+            Node::Action { .. } | Node::Call { .. } => return None,
             Node::ForEach {
                 id,
                 items,

@@ -56,10 +56,30 @@ pub enum Access {
     Names,
 }
 
+/// Which read a grant is for. A step of a subflow reads once for each call, and
+/// each call can name another file.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ReadPlace {
+    /// The calls around the step, from the outside.
+    pub calls: Vec<Id>,
+    pub node: Id,
+}
+
+impl From<Id> for ReadPlace {
+    fn from(node: Id) -> Self {
+        Self {
+            calls: Vec::new(),
+            node,
+        }
+    }
+}
+
 /// One file or folder that a workflow would read, for the host to show and
 /// confirm.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileNeed {
+    /// The calls around the step, from the outside.
+    pub calls: Vec<Id>,
     pub node: Id,
     pub action: &'static str,
     pub access: Access,
@@ -70,6 +90,7 @@ pub struct FileNeed {
 /// known while the run computes it.
 #[derive(Clone, Copy)]
 pub struct FileClaim<'a> {
+    pub calls: &'a [Id],
     pub node: &'a Id,
     pub access: Access,
     pub path: Option<&'a str>,
@@ -78,6 +99,7 @@ pub struct FileClaim<'a> {
 /// One read by one step, with its path resolved.
 #[derive(Clone, Copy)]
 pub struct FileRead<'a> {
+    pub calls: &'a [Id],
     pub node: &'a Id,
     pub path: &'a str,
 }
@@ -122,6 +144,59 @@ pub trait FileHost {
         _: &ReadCheck<'_>,
     ) -> Result<Vec<String>, ReadError> {
         Err(ReadError::Denied)
+    }
+}
+
+/// The host as the steps of a subflow see it: it knows by which calls they run.
+pub(super) struct InCall<'a> {
+    pub host: &'a dyn FileHost,
+    pub calls: &'a [Id],
+}
+
+impl<'a> InCall<'a> {
+    /// The innermost call has the whole way, so one further out adds nothing.
+    fn told<'r>(&'r self, read: FileRead<'r>) -> FileRead<'r> {
+        FileRead {
+            calls: if read.calls.is_empty() {
+                self.calls
+            } else {
+                read.calls
+            },
+            ..read
+        }
+    }
+}
+
+impl FileHost for InCall<'_> {
+    /// Every grant is asked for before the run, at the host itself.
+    fn grants(&self, _: &RunKey, _: FileClaim<'_>) -> bool {
+        false
+    }
+
+    fn content(
+        &self,
+        read: FileRead<'_>,
+        limit: usize,
+        check: &ReadCheck<'_>,
+    ) -> Result<Vec<u8>, ReadError> {
+        self.host.content(self.told(read), limit, check)
+    }
+
+    fn info(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<FileInfo, ReadError> {
+        self.host.info(self.told(read), check)
+    }
+
+    fn exists(&self, read: FileRead<'_>, check: &ReadCheck<'_>) -> Result<bool, ReadError> {
+        self.host.exists(self.told(read), check)
+    }
+
+    fn list(
+        &self,
+        read: FileRead<'_>,
+        keep: &dyn Fn(&str) -> bool,
+        check: &ReadCheck<'_>,
+    ) -> Result<Vec<String>, ReadError> {
+        self.host.list(self.told(read), keep, check)
     }
 }
 
@@ -370,6 +445,7 @@ impl<'a> ReadOperation<'a> {
     /// The claim of this step, from what is known before the run starts.
     pub(super) fn claim<'v>(
         &self,
+        calls: &'v [Id],
         node: &'v Id,
         host: &'v HashMap<Id, Value>,
     ) -> Result<FileClaim<'v>, Failure>
@@ -377,6 +453,7 @@ impl<'a> ReadOperation<'a> {
         'a: 'v,
     {
         Ok(FileClaim {
+            calls,
             node,
             access: self.access(),
             path: match self.path {
@@ -587,25 +664,21 @@ pub fn table_path<'a>(document: &'a WorkflowDocument, table: &Id) -> Option<&'a 
 fn only_read<'a>(document: &'a WorkflowDocument, table: &Id) -> Option<ReadOperation<'a>> {
     let mut reads = read_steps(document)
         .into_iter()
-        .filter(|(_, _, read)| read.destination == table)
-        .map(|(_, _, read)| read);
+        .filter(|read| read.destination == table);
     let read = reads.next()?;
     reads.next().is_none().then_some(read)
 }
 
-/// Every read step that this version can run, in document order.
-fn read_steps(document: &WorkflowDocument) -> Vec<(&Id, &Action, ReadOperation<'_>)> {
+/// Every read step of the document itself that this version can run, in order.
+fn read_steps(document: &WorkflowDocument) -> Vec<ReadOperation<'_>> {
     fn visit<'a>(
         document: &'a WorkflowDocument,
         nodes: &'a [Node],
-        found: &mut Vec<(&'a Id, &'a Action, ReadOperation<'a>)>,
+        found: &mut Vec<ReadOperation<'a>>,
     ) {
         for node in nodes {
-            let variable = |id: &Id| document.variables().iter().find(|v| &v.id == id);
-            if let Node::Action { id, action } = node {
-                if let Ok(read) = ReadOperation::admit(action, variable) {
-                    found.push((id, action, read));
-                }
+            if let Node::Action { action, .. } = node {
+                found.extend(read_of(document, action));
             }
             for (_, body) in node.arms() {
                 visit(document, body, found);
@@ -617,22 +690,108 @@ fn read_steps(document: &WorkflowDocument) -> Vec<(&Id, &Action, ReadOperation<'
     found
 }
 
-/// Every file and folder the workflow would read, in document order. A step that this
-/// version cannot run is left out: the run itself refuses and names it.
+/// Every file and folder the workflow would read, in document order, once for
+/// each call of a subflow. A step that this version cannot run is left out: the
+/// run itself refuses and names it.
 pub fn file_needs(document: &WorkflowDocument) -> Vec<FileNeed> {
-    read_steps(document)
-        .into_iter()
-        .map(|(node, action, read)| FileNeed {
-            node: node.clone(),
-            action: action.id(),
-            access: read.access(),
-            path: match read.path {
-                PathSource::Literal(path) => NeededPath::Literal(path.to_owned()),
-                PathSource::Input(id, _) => NeededPath::Input(id.clone()),
-                PathSource::Computed(id) => NeededPath::Computed(id.clone()),
-            },
-        })
-        .collect()
+    let mut needs = Needs {
+        subflows: document,
+        calls: Vec::new(),
+        called: 0,
+        found: Vec::new(),
+    };
+    needs.of(document, &HashMap::new());
+    needs.found
+}
+
+struct Needs<'a> {
+    subflows: &'a WorkflowDocument,
+    calls: Vec<Id>,
+    /// Steps seen inside calls: calls in calls can be very many.
+    called: usize,
+    found: Vec<FileNeed>,
+}
+
+impl<'a> Needs<'a> {
+    /// `given` has the paths that a call puts in the inputs of its subflow.
+    fn of(&mut self, document: &'a WorkflowDocument, given: &HashMap<&'a Id, NeededPath>) {
+        self.nodes(document, document.body(), given);
+    }
+
+    fn nodes(
+        &mut self,
+        document: &'a WorkflowDocument,
+        nodes: &'a [Node],
+        given: &HashMap<&'a Id, NeededPath>,
+    ) {
+        for node in nodes {
+            self.called += usize::from(!self.calls.is_empty());
+            // The run refuses a plan of so many steps.
+            if self.called > super::MAX_NODES {
+                return;
+            }
+            match node {
+                Node::Action { id, action } => {
+                    let Some(read) = read_of(document, action) else {
+                        continue;
+                    };
+                    let access = read.access();
+                    let path = match read.path {
+                        PathSource::Literal(path) => NeededPath::Literal(path.to_owned()),
+                        PathSource::Input(id, _) => given
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| NeededPath::Input(id.clone())),
+                        PathSource::Computed(id) => NeededPath::Computed(id.clone()),
+                    };
+                    self.found.push(FileNeed {
+                        calls: self.calls.clone(),
+                        node: id.clone(),
+                        action: action.id(),
+                        access,
+                        path,
+                    });
+                }
+                Node::Call {
+                    id,
+                    subflow,
+                    inputs,
+                    ..
+                } => {
+                    let Some(subflow) = self.subflows.subflow(subflow) else {
+                        continue;
+                    };
+                    let inside = inputs.iter().filter_map(|(input, value)| {
+                        let path = match value {
+                            Input::FilePath(path) | Input::FolderPath(path) => {
+                                NeededPath::Literal(path.clone())
+                            }
+                            Input::Variable(id) => match given.get(id) {
+                                Some(path) => path.clone(),
+                                None => NeededPath::Input(id.clone()),
+                            },
+                            _ => return None,
+                        };
+                        Some((input, path))
+                    });
+                    let inside = inside.collect();
+                    self.calls.push(id.clone());
+                    self.of(&subflow.document, &inside);
+                    self.calls.pop();
+                }
+                node => {
+                    for (_, body) in node.arms() {
+                        self.nodes(document, body, given);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn read_of<'a>(document: &'a WorkflowDocument, action: &'a Action) -> Option<ReadOperation<'a>> {
+    let variable = |id: &Id| document.variables().iter().find(|v| &v.id == id);
+    ReadOperation::admit(action, variable).ok()
 }
 
 #[cfg(test)]

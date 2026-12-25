@@ -8,8 +8,10 @@ use crate::{
         is_file_list_insert_profile, is_file_mkdir_insert_profile, is_file_unzip_insert_profile,
         is_request_input_v2_profile, FileCollectionInsert, PdfPagesInsert,
     },
-    all_nodes, Action, Bindings, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input,
-    Node, Orientation, Retry, RowCell, Scalar, Scope, Variable, WorkflowDocument,
+    all_nodes,
+    subflow::Look,
+    Action, Bindings, Callees, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input, Node,
+    Orientation, Retry, RowCell, Scalar, Scope, Signature, Subflow, Variable, WorkflowDocument,
 };
 
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
@@ -173,6 +175,22 @@ impl Metadata {
         }
     }
 
+    /// Without the history of a draft.
+    pub(super) fn look(&self) -> Look {
+        Look {
+            layout: self.layout.clone(),
+            nodes: self.nodes.clone(),
+        }
+    }
+
+    pub(super) fn of_subflow(subflow: &Subflow) -> Self {
+        Self {
+            layout: subflow.look.layout.clone(),
+            nodes: subflow.look.nodes.clone(),
+            ..Self::new(subflow.name.clone())
+        }
+    }
+
     pub fn node_label(&self, id: &Id) -> Option<&str> {
         self.nodes.get(id)?.get("label")?.as_str()
     }
@@ -212,10 +230,8 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
             "subflows",
         ],
     )?;
-    if !(resources.is_empty() && subflows.is_empty()) {
-        return Err(ProjectionError::Unsupported(
-            "variables, resources or subflows",
-        ));
+    if !resources.is_empty() {
+        return Err(ProjectionError::Unsupported("resources"));
     }
 
     let variables = variables
@@ -223,18 +239,73 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
         .map(project_variable)
         .collect::<Projection<Vec<_>>>()?;
     let mut metadata = Metadata::new(name.to_owned());
+    let mut called = Vec::new();
+    let mut known = Vec::new();
+    for wire in subflows {
+        let subflow = project_subflow(wire, &known, table_forms)?;
+        known.push(Signature::of(&subflow.document).map_err(refused)?);
+        called.push(subflow);
+    }
     let body = project_body(body, &mut metadata.nodes, table_forms)?;
-    let document =
-        WorkflowDocument::from_projected(workflow_id, revision, body, variables, table_forms)
-            .map_err(|error| match error {
-                crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
-                _ => ProjectionError::Unsupported("variable type or scope"),
-            })?;
+    let callees = Callees::Own(called);
+    let document = WorkflowDocument::from_projected(
+        workflow_id,
+        revision,
+        body,
+        variables,
+        callees,
+        table_forms,
+    )
+    .map_err(refused)?;
     let orientation = validate_layout(layout, document.body())?;
     metadata.layout = layout.clone();
     let mut editor = EditorSession::new(document);
     editor.orientation = orientation;
     Ok((editor, metadata))
+}
+
+fn refused(error: crate::EditError) -> ProjectionError {
+    match error {
+        crate::EditError::DuplicateNode(_) => ProjectionError::Invalid("duplicate node ID"),
+        _ => ProjectionError::Unsupported("variable type or scope"),
+    }
+}
+
+/// `known` has what stands before it in the file: nothing else can be called.
+fn project_subflow(value: &Value, known: &[Signature], table_forms: bool) -> Projection<Subflow> {
+    let wire = object(value)?;
+    only(wire, &["id", "name", "variables", "layout", "body"])?;
+    let id = id(required(wire, "id")?)?;
+    let name = text(required(wire, "name")?)?.to_owned();
+    let variables = array(required(wire, "variables")?)?;
+    let variables = variables
+        .iter()
+        .map(project_variable)
+        .collect::<Projection<Vec<_>>>()?;
+    let body = array(required(wire, "body")?)?;
+    let mut nodes = HashMap::new();
+    let body = project_body(body, &mut nodes, table_forms)?;
+    let callees = Callees::Before(known.to_vec());
+    let document = WorkflowDocument::from_projected(
+        id,
+        Subflow::REVISION,
+        body,
+        variables,
+        callees,
+        table_forms,
+    )
+    .map_err(refused)?;
+    let layout = required(wire, "layout")?;
+    validate_layout(layout, document.body())?;
+    let look = Look {
+        layout: layout.clone(),
+        nodes,
+    };
+    Ok(Subflow {
+        name,
+        document,
+        look,
+    })
 }
 
 fn project_body(
@@ -389,6 +460,12 @@ fn project_node(
                                 })
                             || (action, version, key.as_str())
                                 == (
+                                    lensweft_catalog::HTTP_REQUEST_ID,
+                                    lensweft_catalog::HTTP_GET_VERSION,
+                                    "timeout",
+                                )
+                            || (action, version, key.as_str())
+                                == (
                                     "var.set",
                                     lensweft_catalog::SET_VARIABLE_SCALAR_VERSION,
                                     "value",
@@ -460,6 +537,36 @@ fn project_node(
                 items: self::id(required(node, "items")?)?,
                 item: self::id(required(node, "item")?)?,
                 body: project_body(array(required(node, "body")?)?, metadata, table_forms)?,
+            })
+        }
+        "call" => {
+            only(
+                node,
+                &[
+                    "kind", "id", "label", "disabled", "version", "subflow", "inputs", "outputs",
+                ],
+            )?;
+            if unsigned_integer(required(node, "version")?)?.as_str() != "1" {
+                return Err(ProjectionError::Unsupported("call version"));
+            }
+            let inputs = object(required(node, "inputs")?)?
+                .iter()
+                .map(|(key, input)| {
+                    let key =
+                        Id::new(key).map_err(|_| ProjectionError::Invalid("invalid input ID"))?;
+                    Ok((key, project_call_input(input)?))
+                });
+            let outputs = object(required(node, "outputs")?)?.iter();
+            let outputs = outputs.map(|(key, destination)| {
+                let key =
+                    Id::new(key).map_err(|_| ProjectionError::Invalid("invalid output ID"))?;
+                Ok((key, self::id(destination)?))
+            });
+            Ok(Node::Call {
+                id,
+                subflow: self::id(required(node, "subflow")?)?,
+                inputs: inputs.collect::<Projection<_>>()?,
+                outputs: outputs.collect::<Projection<_>>()?,
             })
         }
         "try" => {
@@ -639,6 +746,13 @@ fn project_action_input(
     }
 }
 
+fn project_call_input(value: &Value) -> Projection<Input> {
+    if let Ok(path) = literal(value, "FolderPath") {
+        return Ok(Input::FolderPath(text(path)?.to_owned()));
+    }
+    project_action_input(value, false, None, false, true)
+}
+
 fn project_if_v2_condition(value: &Value) -> Projection<IfV2Condition> {
     let binding = object(value)?;
     match text(required(binding, "kind")?)? {
@@ -674,6 +788,14 @@ fn literal<'a>(value: &'a Value, expected_type: &str) -> Projection<&'a Value> {
         return Err(ProjectionError::Unsupported("literal type"));
     }
     required(typed_value, "value")
+}
+
+/// Of a layout that was checked when it was opened.
+pub(super) fn orientation(layout: &Value) -> Orientation {
+    match layout.get("orientation").and_then(Value::as_str) {
+        Some("horizontal") => Orientation::Horizontal,
+        _ => Orientation::Vertical,
+    }
 }
 
 fn validate_layout(value: &Value, body: &[Node]) -> Projection<Orientation> {
@@ -771,31 +893,31 @@ fn encode_with_depth(
         &mut budget,
         depth_check,
     )?;
+    // The root, the list of subflows, a subflow, its body: the steps come next.
+    let subflows = document
+        .subflows()
+        .iter()
+        .map(|subflow| {
+            let (document, look) = (&subflow.document, &subflow.look);
+            let body = document.body();
+            let body = encode_body(body, &look.nodes, 4, &mut budget, depth_check)?;
+            Ok(json!({
+                "id": document.id().as_str(),
+                "name": subflow.name,
+                "variables": encode_variables(document),
+                "layout": look.layout,
+                "body": body,
+            }))
+        })
+        .collect::<Result<Vec<_>, WorkflowError>>()?;
     let root = json!({
         "schema_version": SCHEMA_VERSION,
         "workflow_id": document.id().as_str(),
         "name": metadata.name,
         "revision": document.revision(),
-        "variables": document.variables().iter().map(|var|json!({
-            "id":var.id.as_str(),"name":var.name,
-            "type":match var.ty {
-                Scalar::Text => "Text",
-                Scalar::Boolean => "Boolean",
-                Scalar::Integer => "Integer",
-                Scalar::FilePath => "FilePath",
-                Scalar::FolderPath => "FolderPath",
-                Scalar::Date => "Date",
-                Scalar::DataTable => "DataTable",
-                Scalar::Record => "Record",
-                Scalar::Json => "JSON",
-                Scalar::List => "List",
-                Scalar::ExcelSession => "ExcelSession",
-                Scalar::WordSession=>"WordSession",
-            },
-            "scope":match var.scope{Scope::Input=>"input",Scope::Output=>"output",Scope::Local=>"local"}
-        })).collect::<Vec<_>>(),
+        "variables": encode_variables(document),
         "resources": [],
-        "subflows": [],
+        "subflows": subflows,
         "body": body,
         "layout": metadata.layout
     });
@@ -813,6 +935,32 @@ fn encode_with_depth(
         output.0.push(b'\n');
     }
     Ok(output.0)
+}
+
+fn encode_variables(document: &WorkflowDocument) -> Vec<Value> {
+    let encode = |var: &Variable| {
+        let ty = match var.ty {
+            Scalar::Text => "Text",
+            Scalar::Boolean => "Boolean",
+            Scalar::Integer => "Integer",
+            Scalar::FilePath => "FilePath",
+            Scalar::FolderPath => "FolderPath",
+            Scalar::Date => "Date",
+            Scalar::DataTable => "DataTable",
+            Scalar::Record => "Record",
+            Scalar::Json => "JSON",
+            Scalar::List => "List",
+            Scalar::ExcelSession => "ExcelSession",
+            Scalar::WordSession => "WordSession",
+        };
+        let scope = match var.scope {
+            Scope::Input => "input",
+            Scope::Output => "output",
+            Scope::Local => "local",
+        };
+        json!({"id": var.id.as_str(), "name": var.name, "type": ty, "scope": scope})
+    };
+    document.variables().iter().map(encode).collect()
 }
 
 fn encode_body(
@@ -878,6 +1026,25 @@ fn encode_body(
                     (levels, bytes + cells_len.sum::<usize>())
                 }
                 Node::Try { .. } => (1, 16),
+                Node::Call {
+                    subflow,
+                    inputs,
+                    outputs,
+                    ..
+                } => {
+                    let inputs = inputs.iter().map(|(key, input)| {
+                        let len = match input {
+                            Input::Text(s) | Input::FilePath(s) | Input::FolderPath(s) => s.len(),
+                            Input::Variable(id) => id.as_str().len(),
+                            _ => 0,
+                        };
+                        key.as_str().len() + len
+                    });
+                    let outputs = outputs.iter();
+                    let outputs = outputs.map(|(key, to)| key.as_str().len() + to.as_str().len());
+                    let bytes = inputs.sum::<usize>() + outputs.sum::<usize>();
+                    (4, subflow.as_str().len() + bytes)
+                }
                 Node::If { .. }
                 | Node::IfV2 {
                     condition: IfV2Condition::Literal(_),
@@ -965,6 +1132,43 @@ fn encode_body(
                             )?),
                         );
                     }
+                }
+                Node::Call {
+                    subflow,
+                    inputs,
+                    outputs,
+                    ..
+                } => {
+                    let inputs = inputs.iter().map(|(key, input)| {
+                        let wire = match input {
+                            Input::Text(text) => typed_literal("Text", text),
+                            Input::FilePath(path) => typed_literal("FilePath", path),
+                            Input::FolderPath(path) => typed_literal("FolderPath", path),
+                            Input::Boolean(flag) => typed_literal("Boolean", flag),
+                            Input::Integer(number) => typed_literal("Integer", number),
+                            Input::Date(date) => typed_literal("Date", date.to_string()),
+                            Input::Variable(id) => json!({"kind":"variable","id":id.as_str()}),
+                            // `check_call` admits no other value.
+                            Input::Duration(_)
+                            | Input::Json(_)
+                            | Input::PdfPageList(_)
+                            | Input::FilePathList(_) => {
+                                return Err(WorkflowError::Invalid("value of a call"));
+                            }
+                        };
+                        Ok((key.as_str().to_owned(), wire))
+                    });
+                    let outputs = outputs.iter();
+                    let outputs =
+                        outputs.map(|(key, to)| (key.as_str().into(), json!(to.as_str())));
+                    wire.insert("kind".into(), json!("call"));
+                    wire.insert("version".into(), json!(1));
+                    wire.insert("subflow".into(), json!(subflow.as_str()));
+                    wire.insert(
+                        "inputs".into(),
+                        inputs.collect::<Result<_, WorkflowError>>()?,
+                    );
+                    wire.insert("outputs".into(), Value::Object(outputs.collect()));
                 }
                 Node::If { condition, .. } => {
                     wire.insert("kind".into(), json!("if"));

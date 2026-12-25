@@ -564,6 +564,59 @@ fn the_steps_of_a_try_are_looked_at() {
     );
 }
 
+/// The user cannot select a step inside a subflow, so the call is named.
+#[test]
+fn a_problem_inside_a_subflow_leads_to_the_step_that_calls_it() {
+    let mut flow: Wire = serde_json::from_slice(&wire(json!([
+        log("first"),
+        {"id":"call","kind":"call","version":1,"subflow":"clean","inputs":{},"outputs":{}}
+    ])))
+    .unwrap();
+    flow["subflows"] = json!([{"id":"clean","name":"Clean","layout":{"positions":{}},
+        "variables":[{"id":"inner","name":"Inner","type":"Text","scope":"local"}],
+        "body":[{"id":"inside","kind":"action","action":"text.replace","version":1,
+            "inputs":{"text":text("a/b"),"from":text(""),"to":text("-")},
+            "outputs":{"text":"inner"}}]}]);
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+    else {
+        panic!("an editable workflow")
+    };
+    let found = look(&Draft::new(flow), &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].step, Some(Id::new("call").unwrap()));
+    let title = "Inside the subflow: The text to find is empty";
+    assert_eq!(found[0].title(Locale::En), title);
+    assert!(found[0].stops() && !found[0].holds());
+}
+
+/// Studio cannot ask the user for an address yet, so no run takes such a step,
+/// wherever it is.
+#[test]
+fn a_step_that_reads_from_the_web_stops_a_run() {
+    let get = |id: &str, to: &str| {
+        json!({"id":id,"kind":"action","action":"http.request","version":2,
+            "inputs":{"host":text("api.example.com"),"path":text("/orders")},
+            "outputs":{"text":to}})
+    };
+    let mut flow: Wire = serde_json::from_slice(&wire(json!([
+        get("own", "out"),
+        {"id":"call","kind":"call","version":1,"subflow":"get","inputs":{},"outputs":{}}
+    ])))
+    .unwrap();
+    flow["subflows"] = json!([{"id":"get","name":"Get","layout":{"positions":{}},
+        "variables":[{"id":"inner","name":"Inner","type":"Text","scope":"local"}],
+        "body":[get("inside", "inner")]}]);
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&flow).unwrap()).unwrap()
+    else {
+        panic!("an editable workflow")
+    };
+    let found = look(&Draft::new(flow), &[]);
+    let found: Vec<_> = { found.iter() }
+        .map(|one| (one.step.as_ref().unwrap().as_str(), one.inside, one.stops()))
+        .collect();
+    assert_eq!(found, [("own", false, true), ("call", true, true)]);
+}
+
 /// A run takes the workflow as it would be saved. One that cannot be saved has
 /// to say so here, because no step of it is wrong.
 #[test]

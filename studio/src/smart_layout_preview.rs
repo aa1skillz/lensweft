@@ -288,7 +288,7 @@ fn steps(draft: &Draft, nodes: &[Node], locale: Locale, left: &mut usize) -> Opt
         .map(|node| {
             *left = left.checked_sub(1)?;
             let kind = match node {
-                Node::Action { .. } => StepKind::Action,
+                Node::Action { .. } | Node::Call { .. } => StepKind::Action,
                 Node::ForEach { body, .. } => StepKind::ForEach(steps(draft, body, locale, left)?),
                 Node::Try {
                     body, catch_body, ..
@@ -396,7 +396,7 @@ impl Studio {
                         else_body,
                         ..
                     } => fits(then_body, left) && fits(else_body, left),
-                    Node::Action { .. } => true,
+                    Node::Action { .. } | Node::Call { .. } => true,
                     Node::ForEach { body, .. } => fits(body, left),
                     Node::Try {
                         body, catch_body, ..

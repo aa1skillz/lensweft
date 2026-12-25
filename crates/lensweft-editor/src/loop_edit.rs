@@ -60,7 +60,7 @@ impl EditorSession {
             if !seen.insert(node.id())
                 || node.id() == self.document.id()
                 || self.document.variables.by_id.contains_key(node.id())
-                || all_nodes(self.document.body()).any(|live| live.id() == node.id())
+                || self.document.has_step(node.id())
             {
                 return Err(EditError::DuplicateNode(node.id().clone()));
             }
@@ -232,12 +232,13 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
         let internal_ids: HashSet<_> = subtree.iter().map(|node| node.id()).collect();
         let mut produced = HashSet::new();
         for node in &subtree {
-            if let Node::Action {
-                action: Action::Catalog(action),
-                ..
-            } = node
-            {
-                produced.extend(action.bindings().outputs.values());
+            match node {
+                Node::Action {
+                    action: Action::Catalog(action),
+                    ..
+                } => produced.extend(action.bindings().outputs.values()),
+                Node::Call { outputs, .. } => produced.extend(outputs.values()),
+                _ => {}
             }
         }
         // Share variables that participate in the enclosing workflow. Rebind
@@ -273,6 +274,17 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
                 }
                 Node::ForEach { items: id, .. } => {
                     produced.remove(id);
+                }
+                Node::Call {
+                    inputs, outputs, ..
+                } => {
+                    let read = inputs.values().filter_map(|input| match input {
+                        Input::Variable(id) => Some(id),
+                        _ => None,
+                    });
+                    for id in outputs.values().chain(read) {
+                        produced.remove(id);
+                    }
                 }
                 _ => {}
             }
@@ -341,6 +353,22 @@ fn rename_copy(
                 if rebind_private {
                     action.bindings.outputs.values_mut().for_each(remap);
                 }
+            }
+        }
+        Node::Call {
+            id,
+            inputs,
+            outputs,
+            ..
+        } => {
+            *id = fresh(id)?;
+            for input in inputs.values_mut() {
+                if let Input::Variable(source) = input {
+                    remap(source);
+                }
+            }
+            if rebind_private {
+                outputs.values_mut().for_each(remap);
             }
         }
         Node::ForEach {

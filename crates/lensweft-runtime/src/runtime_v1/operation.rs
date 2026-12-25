@@ -16,6 +16,7 @@ use super::{
     table::TableOperation,
     text_compare::MemoryTextCompare,
     text_transform::TextTransform,
+    web::WebStep,
     Budget, Columns, Failure, StepNotes, Value, MAX_LOG_ENTRY_BYTES,
 };
 use crate::portable_date::{
@@ -263,6 +264,7 @@ pub(super) enum Operation<'a> {
     Log(Binding<'a>),
     Wait(Duration),
     Confirm(Confirm<'a>),
+    Web(WebStep<'a>),
     Business(Binding<'a>, Option<Binding<'a>>),
 }
 
@@ -305,6 +307,7 @@ impl<'a> Operation<'a> {
                 Self::Wait(Duration::from_millis(u64::from(millis.millis())))
             }
             Family::Confirm => Self::Confirm(Confirm::admit(node, person)?),
+            Family::Web => Self::Web(WebStep::admit(node)?),
             Family::Business => {
                 let code =
                     Binding::text(bindings.inputs.get("code").ok_or(Failure::InvalidBinding)?)?;
@@ -434,7 +437,7 @@ impl<'a> Operation<'a> {
     pub(super) fn names_failure(&self) -> bool {
         matches!(
             self,
-            Self::Table(_) | Self::Read(_) | Self::Confirm(_) | Self::Formula(_)
+            Self::Table(_) | Self::Read(_) | Self::Confirm(_) | Self::Web(_) | Self::Formula(_)
         )
     }
 
@@ -443,6 +446,7 @@ impl<'a> Operation<'a> {
         match self {
             Self::Table(step) => step.gives_table(),
             Self::Read(read) => read.gives_content(),
+            Self::Web(_) => true,
             _ => false,
         }
     }
@@ -494,6 +498,11 @@ impl<'a> Operation<'a> {
                     refs.push((*id, Scalar::Text));
                 }
             }
+            Self::Web(a) => {
+                if let Binding::Reference(id) = a.path() {
+                    refs.push((*id, Scalar::Text));
+                }
+            }
             Self::Read(a) => refs.extend(a.reference()),
             Self::Table(a) => {
                 refs.extend(a.sources().map(|id| (id, Scalar::DataTable)));
@@ -538,6 +547,7 @@ impl<'a> Operation<'a> {
         vec![match self {
             Self::Log(_) | Self::Wait(_) | Self::Business(..) => return Vec::new(),
             Self::Confirm(a) => (a.approved(), Scalar::Boolean),
+            Self::Web(a) => (a.text(), Scalar::Text),
             Self::Read(a) => a.output(),
             Self::Table(a) => return a.outputs().collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
@@ -591,9 +601,12 @@ impl<'a> Operation<'a> {
                 let person = budget.person;
                 Value::Boolean(a.evaluate(node, host, values, person, budget)?)
             }
+            Self::Web(a) => return single(a.evaluate(node, host, values, budget)?),
             Self::Log(_) | Self::Business(..) => return Err(Failure::InvalidBinding),
             Self::Read(a) => {
                 let read = FileRead {
+                    // The host of a call knows them.
+                    calls: &[],
                     node,
                     path: a.path(host, values)?,
                 };

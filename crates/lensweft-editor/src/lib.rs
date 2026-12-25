@@ -2,7 +2,7 @@
 //!
 //! Models ordered root, if/else and loop sequences, with catalog-checked action bindings.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod action;
 mod date;
@@ -13,6 +13,7 @@ mod if_v2;
 mod loop_edit;
 mod prior_text;
 mod saved_local;
+mod subflow;
 mod up_to;
 pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
@@ -36,6 +37,7 @@ pub mod scalar_ops;
 
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
+pub use subflow::{Signature, Subflow, MAX_SUBFLOWS};
 pub mod workflow;
 
 /// Structural nesting cap. Saved payloads also obey the JSON depth bound.
@@ -54,7 +56,7 @@ pub const WORKFLOW_INPUT_TYPES: [Scalar; 7] = [
     Scalar::Date,
 ];
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Id(String);
 
 impl Id {
@@ -134,6 +136,14 @@ pub enum Node {
         body: Vec<Node>,
         catch_body: Vec<Node>,
     },
+    /// Run the steps of a subflow. `inputs` has a value for each of its Workflow
+    /// Inputs; `outputs` names the variable that takes one of its Outputs.
+    Call {
+        id: Id,
+        subflow: Id,
+        inputs: BTreeMap<Id, Input>,
+        outputs: BTreeMap<Id, Id>,
+    },
 }
 
 /// How often a Try runs its steps before it gives up.
@@ -200,7 +210,8 @@ impl Node {
             | Self::If { id, .. }
             | Self::IfV2 { id, .. }
             | Self::ForEach { id, .. }
-            | Self::Try { id, .. } => id,
+            | Self::Try { id, .. }
+            | Self::Call { id, .. } => id,
         }
     }
 
@@ -208,7 +219,9 @@ impl Node {
     /// Callers that evaluate conditions must still distinguish the versions.
     pub fn if_branches(&self) -> Option<(&[Node], &[Node])> {
         match self {
-            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } | Self::Call { .. } => {
+                None
+            }
             Self::If {
                 then_body,
                 else_body,
@@ -224,7 +237,9 @@ impl Node {
 
     fn if_branches_mut(&mut self) -> Option<(&mut Vec<Node>, &mut Vec<Node>)> {
         match self {
-            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } => None,
+            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } | Self::Call { .. } => {
+                None
+            }
             Self::If {
                 then_body,
                 else_body,
@@ -262,17 +277,12 @@ impl Node {
     }
 
     /// Every child sequence in authored order: Then and Else of an If, the body
-    /// of a loop, or the body and the catch of a Try. An action has none.
+    /// of a loop, or the body and the catch of a Try. An action has none, nor has
+    /// a call: the steps of a subflow stand in the subflow.
     pub fn arms(&self) -> impl DoubleEndedIterator<Item = (Branch, &[Node])> {
-        [
-            Branch::Body,
-            Branch::Then,
-            Branch::Else,
-            Branch::Try,
-            Branch::Catch,
-        ]
-        .into_iter()
-        .filter_map(|branch| Some((branch, self.branch(branch)?)))
+        Branch::ALL
+            .into_iter()
+            .filter_map(|branch| Some((branch, self.branch(branch)?)))
     }
 
     fn children(&self) -> impl Iterator<Item = &Node> {
@@ -289,6 +299,10 @@ pub enum Branch {
     Try,
     /// What a Try does after its last attempt failed.
     Catch,
+}
+
+impl Branch {
+    const ALL: [Self; 5] = [Self::Body, Self::Then, Self::Else, Self::Try, Self::Catch];
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -347,6 +361,13 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Declare what a workflow gives back, or a subflow to its call. A step makes
+    /// the value.
+    DeclareWorkflowOutput {
+        workflow: Id,
+        revision: u64,
+        variable: Variable,
+    },
     SetBinding {
         workflow: Id,
         revision: u64,
@@ -395,6 +416,31 @@ pub enum Command {
         slot: InsertionSlot,
         node_id: Id,
         retry: Retry,
+    },
+    /// Insert a step that runs a subflow. An input without a value is a gap that
+    /// the form shows and a run refuses.
+    InsertCall {
+        slot: InsertionSlot,
+        node_id: Id,
+        subflow: Id,
+        inputs: BTreeMap<Id, Input>,
+        outputs: BTreeMap<Id, Id>,
+    },
+    /// Give a call other values and other variables for its results.
+    SetCall {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        inputs: BTreeMap<Id, Input>,
+        outputs: BTreeMap<Id, Id>,
+    },
+    /// The subflows of the workflow from now on, in any order: a new one, one
+    /// changed in its own draft, one with another name, or one less. Every call
+    /// loses what its subflow no longer has.
+    SetSubflows {
+        workflow: Id,
+        revision: u64,
+        subflows: Vec<Subflow>,
     },
     /// Insert a typed If at a pinned root or loop gap. Both branches start empty.
     InsertIfV2 {
@@ -516,6 +562,7 @@ impl Command {
             | Self::InsertIf { slot, .. }
             | Self::InsertForEach { slot, .. }
             | Self::InsertTry { slot, .. }
+            | Self::InsertCall { slot, .. }
             | Self::MoveTry { slot, .. }
             | Self::DuplicateTry { slot, .. }
             | Self::InsertIfV2 { slot, .. }
@@ -527,6 +574,7 @@ impl Command {
             | Self::MoveIfV2 { slot, .. } => slot.revision = current,
             Self::AddVariable { revision, .. }
             | Self::DeclareWorkflowInput { revision, .. }
+            | Self::DeclareWorkflowOutput { revision, .. }
             | Self::SetBinding { revision, .. }
             | Self::EditFields { revision, .. }
             | Self::SetBindingWithLocal { revision, .. }
@@ -535,6 +583,8 @@ impl Command {
             | Self::DeleteForEach { revision, .. }
             | Self::DeleteTry { revision, .. }
             | Self::SetTryRetry { revision, .. }
+            | Self::SetCall { revision, .. }
+            | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
             Self::Undo | Self::SetOrientation(_) => {}
@@ -563,6 +613,12 @@ pub enum EditError {
         max_bytes: usize,
     },
     ExcelSession(workflow::excel_session_lifecycle::ExcelSessionIssue),
+    /// The subflow is still called by this step.
+    SubflowInUse {
+        call: Id,
+    },
+    /// The subflow would come back to itself.
+    SubflowCycle,
     InvalidAnchors,
     NothingToUndo,
     RevisionExhausted,
@@ -590,6 +646,22 @@ pub struct WorkflowDocument {
     revision: u64,
     variables: Box<Variables>,
     body: Vec<Node>,
+    subflows: Vec<Subflow>,
+    callable: Vec<Signature>,
+}
+
+/// What a document may call.
+enum Callees {
+    /// The subflows of a workflow.
+    Own(Vec<Subflow>),
+    /// For a subflow: the ones before it in the same workflow.
+    Before(Vec<Signature>),
+}
+
+impl Default for Callees {
+    fn default() -> Self {
+        Self::Own(Vec::new())
+    }
 }
 
 impl WorkflowDocument {
@@ -607,7 +679,7 @@ impl WorkflowDocument {
         body: Vec<Node>,
         variables: Vec<Variable>,
     ) -> Result<Self, EditError> {
-        Self::from_projected(id, revision, body, variables, false)
+        Self::from_projected(id, revision, body, variables, Callees::default(), false)
     }
 
     // Only the private v1 projection can opt into the closed table forms.
@@ -616,6 +688,7 @@ impl WorkflowDocument {
         revision: u64,
         body: Vec<Node>,
         variables: Vec<Variable>,
+        callees: Callees,
         table_forms: bool,
     ) -> Result<Self, EditError> {
         let by_id: HashMap<_, _> = variables
@@ -636,8 +709,24 @@ impl WorkflowDocument {
             ordered: variables,
             by_id,
         });
+        let (subflows, callable) = match callees {
+            Callees::Own(subflows) => {
+                let callable = subflow::signatures(&id, &body, &variables, &subflows)?;
+                (subflows, callable)
+            }
+            Callees::Before(callable) => (Vec::new(), callable),
+        };
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
+            if let Node::Call {
+                subflow,
+                inputs,
+                outputs,
+                ..
+            } = node
+            {
+                subflow::check_call(&variables, &callable, subflow, inputs, outputs)?;
+            }
             if let Node::Action { action, .. } = node {
                 if !table_forms
                     && (action.id() == workflow::sort_binding::SORT_ID
@@ -659,6 +748,8 @@ impl WorkflowDocument {
             revision,
             body,
             variables,
+            subflows,
+            callable,
         };
         workflow::excel_session_lifecycle::check_excel_sessions(&document)
             .map_err(EditError::ExcelSession)?;
@@ -736,6 +827,13 @@ enum UndoEntry {
         node_id: Id,
         previous: Retry,
     },
+    Call {
+        node_id: Id,
+        inputs: BTreeMap<Id, Input>,
+        outputs: BTreeMap<Id, Id>,
+    },
+    /// The whole document: every call can have lost something.
+    Subflows(Box<WorkflowDocument>),
     /// What a loop goes through, with all declarations as they were before.
     LoopRows {
         node_id: Id,
@@ -868,6 +966,7 @@ impl EditorSession {
                 || recipe::find(id, version).is_some()
                 || (id, version) == formula::FORMULA_STEP
                 || action::is_confirm_insert_profile(id, version)
+                || action::is_http_get(id, version)
         };
         let check_binding_edit = |id: &str, version| {
             typed_profile(id, version)
@@ -1109,6 +1208,7 @@ impl EditorSession {
                     Scalar::Boolean | Scalar::Integer | Scalar::Date
                 ) || (persisted_draft && matches!(variable.ty, Scalar::DataTable | Scalar::Record))
             }
+            Command::DeclareWorkflowOutput { .. } => persisted_draft,
             Command::AddVariable { variable, .. } => {
                 persisted_draft
                     && variable.scope == Scope::Local
@@ -1367,6 +1467,14 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.declare_workflow_input(variable)
             }
+            Command::DeclareWorkflowOutput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.declare_workflow_output(variable)
+            }
             Command::DeleteAction {
                 workflow,
                 revision,
@@ -1418,6 +1526,41 @@ impl EditorSession {
                 },
                 Vec::new(),
             ),
+            Command::InsertCall {
+                slot,
+                node_id,
+                subflow,
+                inputs,
+                outputs,
+            } => {
+                let (variables, callable) = (&self.document.variables, &self.document.callable);
+                subflow::check_call(variables, callable, &subflow, &inputs, &outputs)?;
+                let node = Node::Call {
+                    id: node_id,
+                    subflow,
+                    inputs,
+                    outputs,
+                };
+                self.insert_container(slot, node, Vec::new())
+            }
+            Command::SetCall {
+                workflow,
+                revision,
+                node_id,
+                inputs,
+                outputs,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_call(node_id, inputs, outputs)
+            }
+            Command::SetSubflows {
+                workflow,
+                revision,
+                subflows,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_subflows(subflows)
+            }
             Command::DeleteTry {
                 workflow,
                 revision,
@@ -1548,7 +1691,7 @@ impl EditorSession {
         variable: Option<Variable>,
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
-        if all_nodes(&self.document.body).any(|node| node.id() == &node_id) {
+        if self.document.has_step(&node_id) {
             return Err(EditError::DuplicateNode(node_id));
         }
 
@@ -1641,7 +1784,10 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         if !slot.scope.is_empty()
-            && !matches!(node, Node::ForEach { .. } | Node::Try { .. })
+            && !matches!(
+                node,
+                Node::ForEach { .. } | Node::Try { .. } | Node::Call { .. }
+            )
             && !(matches!(node, Node::IfV2 { .. })
                 && slot
                     .scope
@@ -1659,7 +1805,7 @@ impl EditorSession {
                 return Err(EditError::InvalidVariableName);
             }
         }
-        if all_nodes(&self.document.body).any(|existing| existing.id() == node.id()) {
+        if self.document.has_step(node.id()) {
             return Err(EditError::DuplicateNode(node.id().clone()));
         }
         let revision = self.next_revision()?;
@@ -1693,6 +1839,48 @@ impl EditorSession {
         let state = self.last_issued.next()?;
         let previous = std::mem::replace(retry, new);
         self.record_edit(revision, state, UndoEntry::TryRetry { node_id, previous });
+        Ok(())
+    }
+
+    fn set_call(
+        &mut self,
+        node_id: Id,
+        inputs: BTreeMap<Id, Input>,
+        outputs: BTreeMap<Id, Id>,
+    ) -> Result<(), EditError> {
+        let node = all_nodes(&self.document.body).find(|node| node.id() == &node_id);
+        let Some(Node::Call { subflow, .. }) = node else {
+            return Err(EditError::InvalidScope);
+        };
+        let (variables, callable) = (&self.document.variables, &self.document.callable);
+        subflow::check_call(variables, callable, subflow, &inputs, &outputs)?;
+        let next = self.next_revision();
+        let (now_inputs, now_outputs) = call_mut(&mut self.document.body, &node_id)?;
+        if *now_inputs == inputs && *now_outputs == outputs {
+            return Ok(());
+        }
+        let revision = next?;
+        let state = self.last_issued.next()?;
+        let inputs = std::mem::replace(now_inputs, inputs);
+        let outputs = std::mem::replace(now_outputs, outputs);
+        let entry = UndoEntry::Call {
+            node_id,
+            inputs,
+            outputs,
+        };
+        self.record_edit(revision, state, entry);
+        Ok(())
+    }
+
+    fn set_subflows(&mut self, subflows: Vec<Subflow>) -> Result<(), EditError> {
+        let changed = self.document.with_subflows(subflows)?;
+        if changed == self.document {
+            return Ok(());
+        }
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        let before = std::mem::replace(&mut self.document, changed);
+        self.record_edit(revision, state, UndoEntry::Subflows(Box::new(before)));
         Ok(())
     }
 
@@ -1846,6 +2034,16 @@ impl EditorSession {
             UndoEntry::TryRetry { node_id, previous } => {
                 *retry_mut(&mut self.document.body, node_id)? = *previous;
             }
+            UndoEntry::Call {
+                node_id,
+                inputs,
+                outputs,
+            } => {
+                let (now_inputs, now_outputs) = call_mut(&mut self.document.body, node_id)?;
+                now_inputs.clone_from(inputs);
+                now_outputs.clone_from(outputs);
+            }
+            UndoEntry::Subflows(before) => self.document = (**before).clone(),
             UndoEntry::ForEachItems { node_id, previous } => {
                 loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
                     .clone_from(previous);
@@ -1915,6 +2113,20 @@ impl EditorSession {
         if !WORKFLOW_INPUT_TYPES.contains(&variable.ty) {
             return Err(EditError::InvalidBinding);
         }
+        self.declare(variable)
+    }
+
+    fn declare_workflow_output(&mut self, variable: Variable) -> Result<(), EditError> {
+        // An open Excel or Word file does not outlive the run that opened it.
+        if variable.scope != Scope::Output
+            || matches!(variable.ty, Scalar::ExcelSession | Scalar::WordSession)
+        {
+            return Err(EditError::InvalidScope);
+        }
+        self.declare(variable)
+    }
+
+    fn declare(&mut self, variable: Variable) -> Result<(), EditError> {
         self.validate_declaration(&variable.id, &variable.name)?;
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
@@ -1928,10 +2140,7 @@ impl EditorSession {
     }
 
     fn validate_declaration(&self, id: &Id, display_name: &str) -> Result<(), EditError> {
-        if id == &self.document.id
-            || self.document.variables.by_id.contains_key(id)
-            || all_nodes(&self.document.body).any(|node| node.id() == id)
-        {
+        if id == &self.document.id || self.document.uses_id(id) {
             return Err(EditError::InvalidId);
         }
         self.validate_variable_name(display_name, None)
@@ -1986,9 +2195,12 @@ impl InsertionSlot {
     }
 }
 
+/// A step without steps inside it.
 fn action_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
     body.iter()
-        .position(|node| matches!(node, Node::Action { id, .. } if id == node_id))
+        .position(
+            |node| matches!(node, Node::Action { id, .. } | Node::Call { id, .. } if id == node_id),
+        )
         .ok_or(EditError::InvalidScope)
 }
 
@@ -2025,6 +2237,17 @@ fn action_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut Action, 
 fn condition_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<&'a mut bool, EditError> {
     match node_mut(body, node_id)? {
         Node::If { condition, .. } => Ok(condition),
+        _ => Err(EditError::InvalidBinding),
+    }
+}
+
+type CallValues<'a> = (&'a mut BTreeMap<Id, Input>, &'a mut BTreeMap<Id, Id>);
+
+fn call_mut<'a>(body: &'a mut [Node], node_id: &Id) -> Result<CallValues<'a>, EditError> {
+    match node_mut(body, node_id)? {
+        Node::Call {
+            inputs, outputs, ..
+        } => Ok((inputs, outputs)),
         _ => Err(EditError::InvalidBinding),
     }
 }

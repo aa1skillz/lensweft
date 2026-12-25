@@ -404,11 +404,21 @@ impl Draft {
     pub fn localized_title(&self, node: &Node, locale: Locale) -> &str {
         self.workflow
             .node_label(node.id())
+            .or_else(|| self.called(node).map(|subflow| subflow.name.as_str()))
             .unwrap_or_else(|| locale.label(self.title_key(node)))
     }
 
+    /// The subflow that this step runs.
+    pub(super) fn called(&self, node: &Node) -> Option<&lensweft_editor::Subflow> {
+        match node {
+            Node::Call { subflow, .. } => self.document().subflow(subflow),
+            _ => None,
+        }
+    }
+
     fn anchor_title(&self, node: &Node) -> AnchorTitle {
-        match self.workflow.node_label(node.id()) {
+        let called = self.called(node).map(|subflow| subflow.name.as_str());
+        match self.workflow.node_label(node.id()).or(called) {
             Some(title) => AnchorTitle::Authored(title.to_owned()),
             None => AnchorTitle::Resource(self.title_key(node)),
         }
@@ -441,6 +451,7 @@ impl Draft {
             Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
             Node::ForEach { .. } => crate::catalog::LOOP_TITLE,
             Node::Try { .. } => Msg::Source("Try", "Thử"),
+            Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
         }
     }
@@ -907,6 +918,13 @@ impl Draft {
             if &candidate != document.id()
                 && !document.variables().iter().any(|v| v.id == candidate)
                 && find_node(document.body(), &candidate).is_none()
+                // An ID is unique in the workflow and all of its subflows.
+                && document.subflows().iter().all(|subflow| {
+                    let inside = &subflow.document;
+                    &candidate != inside.id()
+                        && !inside.variables().iter().any(|v| v.id == candidate)
+                        && find_node(inside.body(), &candidate).is_none()
+                })
             {
                 break;
             }
@@ -2266,7 +2284,11 @@ impl Draft {
     pub(super) fn supports_step_edits(node: &Node) -> bool {
         matches!(
             node,
-            Node::Action { .. } | Node::ForEach { .. } | Node::IfV2 { .. } | Node::Try { .. }
+            Node::Action { .. }
+                | Node::ForEach { .. }
+                | Node::IfV2 { .. }
+                | Node::Try { .. }
+                | Node::Call { .. }
         )
     }
 
@@ -2279,6 +2301,23 @@ impl Draft {
         }
 
         let source = self.selected_node()?;
+        if let Node::Call {
+            subflow,
+            inputs,
+            outputs,
+            ..
+        } = source
+        {
+            let copy = self.fresh_authored_id("call", target.after.revision);
+            let command = Command::InsertCall {
+                slot: target.after.clone(),
+                node_id: copy.clone(),
+                subflow: subflow.clone(),
+                inputs: inputs.clone(),
+                outputs: outputs.clone(),
+            };
+            return Some((copy, command));
+        }
         let declarations = self.editor().container_copy_declarations(source.id())?;
         let mut ids = Vec::new();
         collect(source, &mut ids);
@@ -2391,6 +2430,7 @@ impl Draft {
         let container_copy = self.container_copy(target);
         let action = match self.selected_node() {
             Some(Node::Action { action, .. }) => Some(action.clone()),
+            Some(Node::Call { .. }) => None,
             _ if container_copy.is_some() => None,
             _ => return Err(DraftEditError::Edit(EditError::InvalidAnchors)),
         };
@@ -2636,6 +2676,21 @@ fn find_node<'a>(nodes: &'a [Node], id: &Id) -> Option<&'a Node> {
     None
 }
 
+/// What a call runs, for its card and its properties.
+pub(crate) fn call_words(draft: &Draft, node: &Node, locale: Locale) -> String {
+    fn steps(nodes: &[Node]) -> usize {
+        let inside = nodes.iter().flat_map(Node::arms);
+        nodes.len() + inside.map(|(_, nodes)| steps(nodes)).sum::<usize>()
+    }
+    let subflow = draft.called(node);
+    let count = subflow.map_or(0, |subflow| steps(subflow.document.body()));
+    match (locale, count) {
+        (Locale::En, 1) => "Subflow · 1 step".into(),
+        (Locale::En, _) => format!("Subflow · {count} steps"),
+        (Locale::Vi, _) => format!("Quy trình con · {count} bước"),
+    }
+}
+
 pub fn node_detail(node: &Node) -> &str {
     match node {
         Node::Action {
@@ -2651,6 +2706,7 @@ pub fn node_detail(node: &Node) -> &str {
         } => "Condition · True",
         Node::ForEach { .. } => "control.for_each",
         Node::Try { .. } => "control.try",
+        Node::Call { .. } => "control.call",
         Node::If { .. } => "Condition · False",
         Node::IfV2 {
             condition: lensweft_editor::IfV2Condition::Literal(true),

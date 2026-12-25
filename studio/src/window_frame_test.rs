@@ -97,7 +97,7 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
                 "edit.redo-if",
                 "designer-canvas-view-tabs",
                 "search-commands",
-                Cmd::Variables.id(),
+                Cmd::Data.id(),
                 Cmd::Test.id(),
                 "runtime-v1-run",
             ];
@@ -129,10 +129,7 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
                 cx.debug_bounds(Cmd::RedoIfEdit.id()).is_some(),
                 "{at}"
             );
-            assert!(
-                !undo || cx.debug_bounds(Cmd::Variables.id()).is_some(),
-                "{at}"
-            );
+            assert!(!undo || cx.debug_bounds(Cmd::Data.id()).is_some(), "{at}");
             assert!(row.len() >= shown, "{at}");
             shown = row.len();
         }

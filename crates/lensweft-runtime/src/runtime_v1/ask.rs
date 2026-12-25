@@ -89,9 +89,19 @@ impl<'a> Confirm<'a> {
         let message = self.message.resolve(host, values)?;
         fits(message)?;
         budget.check()?;
-        let (work, began) = (budget.deadline, Instant::now());
-        budget.start_wait(self.timeout);
-        let ends = (began + self.timeout).min(budget.deadline.expires_at());
+        budget.waiting(self.timeout, |budget| {
+            self.wait_for(node, message, person, budget)
+        })
+    }
+
+    fn wait_for(
+        &self,
+        node: &Id,
+        message: &str,
+        person: Option<&dyn Person>,
+        budget: &Budget<'_>,
+    ) -> Result<bool, Failure> {
+        let ends = (Instant::now() + self.timeout).min(budget.deadline.expires_at());
         let question = Question {
             node,
             message,
@@ -99,28 +109,41 @@ impl<'a> Confirm<'a> {
         };
         let person = person.ok_or(Failure::NoPerson)?;
         let asked = person.ask(question).ok_or(Failure::NoPerson)?;
-        let approved = loop {
+        loop {
             // Stop wins over an answer that comes with it, and an answer that
             // is there wins over the end of its time.
             budget.check()?;
             if let Some(answer) = asked.answer() {
-                break answer;
+                return Ok(answer);
             }
             let left = ends.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                break false;
+                return Ok(false);
             }
             let pause = budget.control.delay(left.min(LOOK_AGAIN), budget.deadline);
             pause.map_err(Failure::Wait)?;
-        };
-        drop(asked);
-        budget.deadline = budget.after_wait(work, began.elapsed());
-        budget.check()?;
-        Ok(approved)
+        }
     }
 }
 
 impl Budget<'_> {
+    /// Something outside of the run may take this long. Afterwards the working time
+    /// that was left before is there again.
+    pub(super) fn waiting<T>(
+        &mut self,
+        longest: Duration,
+        wait: impl FnOnce(&Self) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let (work, began) = (self.deadline, Instant::now());
+        self.start_wait(longest);
+        let result = wait(self);
+        // A Try can go on after a failure, with the time that it really took.
+        self.deadline = self.after_wait(work, began.elapsed());
+        let given = result?;
+        self.check()?;
+        Ok(given)
+    }
+
     /// The working time that was left before a wait which took only this long.
     fn after_wait(&self, before: Deadline, took: Duration) -> Deadline {
         match self.waits_until {

@@ -19,7 +19,8 @@ use zeroize::Zeroizing;
 const LOOK: Duration = Duration::from_millis(50);
 
 /// Read `address`, with the secret of `connection` if there is one: it is sent only
-/// when the address is on the host of the connection.
+/// when the address is on the host of the connection, and `Connection::hide` takes
+/// it out of the answer.
 ///
 /// After a Stop or at the end of the time the caller goes on at once. The request
 /// itself ends a little later on its own thread, and its answer is dropped: WinHTTP
@@ -75,7 +76,11 @@ pub fn get(
         }
     };
     left.store(true, Ordering::Release);
-    result
+    let mut answer = result?;
+    if let Some((connection, secret)) = connection {
+        answer.bytes = connection.hide(secret, answer.bytes);
+    }
+    Ok(answer)
 }
 
 /// `Name: value`, wiped after use.
@@ -413,6 +418,18 @@ mod tests {
         let (connection, secret) = connection(&Host::read("127.0.0.1:10").unwrap());
         let refused = get(&address, Some((&connection, &secret)), LIMITS, &|| false);
         assert_eq!(refused, Err(WebError::Refused(Refused::OtherHost)));
+    }
+
+    #[test]
+    fn a_secret_that_the_server_repeats_is_taken_out() {
+        let (address, server) = serve(answer("200 OK", b"key-of-anna!"), Duration::ZERO);
+        let id = ConnectionId::new("a").unwrap();
+        let host = address.host().clone();
+        let connection = Connection::new(id, host, Method::Bearer).unwrap();
+        let secret = Secret::new("key-of-anna".to_owned().into()).unwrap();
+        let found = get(&address, Some((&connection, &secret)), LIMITS, &|| false).unwrap();
+        assert_eq!(found.bytes, b"***!");
+        assert!(server.join().unwrap().contains("Bearer key-of-anna"));
     }
 
     #[test]

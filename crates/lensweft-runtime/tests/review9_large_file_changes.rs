@@ -46,6 +46,7 @@ fn a_large_file_that_changes_at_any_point_of_its_read_is_never_mixed() {
     );
     let node = id("read");
     let asked = FileRead {
+        calls: &[],
         node: &node,
         path: "asked",
     };

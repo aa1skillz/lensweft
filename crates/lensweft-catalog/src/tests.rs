@@ -25,6 +25,7 @@ fn catalog_is_unique_sorted_and_versioned() {
                         (id, version),
                         (SYSTEM_WAIT_ID, Some(SYSTEM_WAIT_MILLISECONDS_VERSION))
                             | (SYSTEM_CONFIRM_ID, Some(SYSTEM_CONFIRM_AUTHORING_VERSION))
+                            | (HTTP_REQUEST_ID, Some(HTTP_GET_VERSION))
                             | (FILE_RENAME_ID, Some(FILE_RENAME_AUTHORING_VERSION))
                             | (SYSTEM_REQUEST_INPUT_ID, Some(SYSTEM_REQUEST_INPUT_VERSION))
                             | (
