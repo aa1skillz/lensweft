@@ -1044,6 +1044,7 @@ impl Studio {
                     today: crate::today::today(),
                     person: None,
                     web: None,
+                    script: crate::script::runner(),
                 },
                 &|update| {
                     #[cfg(test)]

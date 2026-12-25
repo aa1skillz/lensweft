@@ -220,7 +220,8 @@ impl Studio {
                         | Kind::Shape(_)
                         | Kind::Join(_)
                         | Kind::Read(_)
-                        | Kind::Compose(_) => Msg::Source("Settings", "Cài đặt"),
+                        | Kind::Compose(_)
+                        | Kind::Script(_) => Msg::Source("Settings", "Cài đặt"),
                     },
                     false,
                     rules,
@@ -229,6 +230,7 @@ impl Studio {
                     "table-form-rows",
                     match form.kind {
                         Kind::Compose(_) => Msg::Source("Text", "Văn bản"),
+                        Kind::Script(_) => Msg::Source("Code", "Code"),
                         _ => Msg::Source("Rows", "Hàng"),
                     },
                     true,
@@ -260,6 +262,7 @@ impl Studio {
         };
         let text = match &form.kind {
             Kind::Compose(compose) => Some(self.composed_side(form, compose, theme, cx)),
+            Kind::Script(script) => Some(self.script_side(form, script, theme, cx)),
             _ => None,
         };
         let body = match (&preview.state, &preview.shown) {
@@ -312,6 +315,7 @@ impl Studio {
             .role(Role::Group)
             .aria_label(match form.kind {
                 Kind::Compose(_) => say("The text so far", "Văn bản hiện tại"),
+                Kind::Script(_) => say("The code and what it gives", "Code và kết quả"),
                 _ => say("Rows with these settings", "Các hàng với cài đặt này"),
             })
             .flex_1()
@@ -505,6 +509,7 @@ impl Studio {
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
             Kind::Read(read) => self.read_settings(form, read, parts, cx),
             Kind::Compose(compose) => self.compose_settings(form, compose, parts, cx),
+            Kind::Script(script) => self.script_settings(form, script, parts, cx),
         };
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
         div()

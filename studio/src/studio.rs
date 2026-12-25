@@ -207,7 +207,7 @@ mod run_list;
 #[path = "run_presentation.rs"]
 mod run_presentation;
 #[path = "run_results.rs"]
-mod run_results;
+pub(crate) mod run_results;
 #[path = "run_rows.rs"]
 mod run_rows;
 #[path = "settings.rs"]
@@ -3126,6 +3126,9 @@ impl Studio {
             let settings = Msg::Source("Settings", "Cài đặt");
             Some((locale.label(settings), value))
         } else if let Some(value) = self.saved_text_properties(draft, action, theme, cx) {
+            let settings = Msg::Source("Settings", "Cài đặt");
+            Some((locale.label(settings), value))
+        } else if let Some(value) = self.saved_script_properties(draft, action, theme, cx) {
             let settings = Msg::Source("Settings", "Cài đặt");
             Some((locale.label(settings), value))
         } else if let Some(value) = self.saved_read_properties(draft, action, theme, cx) {

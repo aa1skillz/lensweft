@@ -27,6 +27,8 @@ mod read_tests;
 
 #[path = "join_tests.rs"]
 mod join_tests;
+#[path = "script_tests.rs"]
+mod script_tests;
 #[path = "shape_tests.rs"]
 mod shape_tests;
 #[path = "sort_tests.rs"]

@@ -13,6 +13,7 @@ mod join_text;
 mod list_text;
 mod preview;
 mod regex_sample;
+mod script;
 mod set_scalar;
 mod set_text;
 mod structured;
@@ -45,13 +46,16 @@ use lensweft_editor::{
     Action, Branch, Date, Id, IfV2Condition, Input, Node, Retry, Scalar, Scope, Subflow, Variable,
     WorkflowDocument,
 };
+pub use lensweft_script::{Problem as ScriptProblem, Runner as ScriptRunner};
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
 use reads::InCall;
 pub use reads::{
     chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
     FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey, TableHeader,
 };
-pub use registry::{is_supported, is_supported_control, needs_host, needs_person, needs_web};
+pub use registry::{
+    is_supported, is_supported_control, needs_host, needs_person, needs_script, needs_web,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
@@ -182,6 +186,9 @@ pub struct Host<'a> {
     /// The servers that the user confirmed for this very run. A run that asks one
     /// is refused before any step without it, and so is every preview.
     pub web: Option<&'a dyn WebHost>,
+    /// Runs the scripts of a workflow, which have no rights. A run that has one is
+    /// refused before any step without it. A preview may run them.
+    pub script: Option<&'a ScriptRunner>,
 }
 
 impl Default for Host<'_> {
@@ -192,6 +199,7 @@ impl Default for Host<'_> {
             today: None,
             person: None,
             web: None,
+            script: None,
         }
     }
 }
@@ -245,6 +253,11 @@ pub enum Failure {
     File(ReadError),
     /// A step could not read from a server.
     Web(WebProblem),
+    /// This computer has nothing that runs the scripts of a workflow.
+    NoScripts,
+    /// A script failed, or gave back something else than its step says.
+    /// `RunReport::script_problem` tells what.
+    Script,
     /// A Join found a key twice: version 1 on any side, version 2 in the right
     /// table where a row of the left one needs it.
     DuplicateKey,
@@ -313,7 +326,8 @@ impl Failure {
             | Self::OutOfRange
             | Self::NoRow
             | Self::SeveralRows
-            | Self::DuplicateKey => true,
+            | Self::DuplicateKey
+            | Self::Script => true,
             Self::StaleRevision
             | Self::InvalidWorkflow
             | Self::UnsupportedAction
@@ -323,6 +337,7 @@ impl Failure {
             | Self::UnknownColumn
             | Self::NoDate
             | Self::NoPerson
+            | Self::NoScripts
             | Self::NotRepeatable
             | Self::BusinessException
             | Self::WaitsTooLong
@@ -395,6 +410,12 @@ struct StepNotes {
     right_alone: Option<usize>,
     /// The variable of `Failure::ZeroDivisor`.
     refused_variable: Option<Id>,
+    /// The reason of `Failure::Script`.
+    script_problem: Option<ScriptProblem>,
+    /// What a script wrote on its console, also when it failed.
+    logs: Vec<String>,
+    /// Some of it is missing.
+    logs_cut: bool,
 }
 
 /// The counts of one step, added up over all its rounds in a loop.
@@ -442,6 +463,7 @@ pub struct Caught {
     pub refused_file: Option<String>,
     pub refused_column: Option<String>,
     pub refused_variable: Option<Id>,
+    pub script_problem: Option<ScriptProblem>,
 }
 
 /// The size of a table that a step gave. Never a cell or a column name.
@@ -510,6 +532,17 @@ impl RunLog {
             truncated: end < text.len(),
         });
     }
+
+    /// What a script wrote. `cut` when it wrote more than this.
+    fn console(&mut self, node: &Id, iteration: Option<usize>, lines: &[String], cut: bool) {
+        let before = self.entries.len();
+        for line in lines {
+            self.record(node, iteration, line);
+        }
+        if let Some(last) = self.entries[before..].last_mut() {
+            last.truncated |= cut;
+        }
+    }
 }
 
 pub struct RunReport {
@@ -530,6 +563,9 @@ pub struct RunReport {
     /// The variable whose value does not fit a rule of the If `rejected_node`,
     /// or gives that rule an empty text to look for.
     pub refused_variable: Option<Id>,
+    /// What went wrong in the script of `rejected_node`. It can have words of the
+    /// script and so data of the workflow: for the eye only, like the log.
+    pub script_problem: Option<ScriptProblem>,
     /// In execution order. No values, labels, workflow wire or diagnostics.
     pub events: Vec<Event>,
     /// Each step that compared typed cells and was completed, in the order they
@@ -578,6 +614,7 @@ struct Budget<'a> {
     last: bool,
     person: Option<&'a dyn Person>,
     web: Option<&'a dyn WebHost>,
+    script: Option<&'a ScriptRunner>,
     /// The calls around the step that runs, from the outside.
     calls: Vec<Id>,
 }
@@ -771,7 +808,7 @@ pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'
         return None;
     }
     let variables = document.variables().iter().map(|v| (&v.id, v)).collect();
-    match Operation::admit(action, &variables, &[], None, false) {
+    match Operation::admit(action, &variables, &[], None, false, false) {
         Err(Failure::UnsupportedOption(field)) => Some(field),
         _ => None,
     }
@@ -789,6 +826,8 @@ struct Planner<'a, 'b> {
     columns: &'b Columns,
     today: Option<Date>,
     person: bool,
+    /// Whether the host can run scripts.
+    script: bool,
     /// None for a run, which ends at the first refusal.
     findings: Option<Vec<Finding>>,
 }
@@ -868,6 +907,7 @@ impl<'a> Planner<'a, '_> {
                         self.columns,
                         self.today,
                         self.person,
+                        self.script,
                     );
                     let operation = match admitted {
                         Ok(operation) => operation,
@@ -1110,6 +1150,7 @@ struct Trace<'a> {
     refused_file: Option<String>,
     refused_column: Option<String>,
     refused_variable: Option<Id>,
+    script_problem: Option<ScriptProblem>,
     caught: &'a mut Vec<Caught>,
 }
 
@@ -1149,6 +1190,7 @@ impl Trace<'_> {
             refused_file: self.refused_file.take(),
             refused_column: self.refused_column.take(),
             refused_variable: self.refused_variable.take(),
+            script_problem: self.script_problem.take(),
         };
         self.caught
             .insert(known.unwrap_or(self.caught.len()), caught);
@@ -1264,34 +1306,35 @@ fn execute(
                     trace.failed_step = Some((*id).clone());
                 }
                 let mut notes = StepNotes::default();
-                let (batch, bytes) = operation
-                    .evaluate(id, host, values, files, budget, &mut notes)
-                    .inspect_err(|error| {
-                        if let Failure::File(error) = error {
-                            trace.refused_file = operation
-                                .read()
-                                .filter(|read| read.may_show_path(*error))
-                                .and_then(|read| read.path(host, values).ok())
-                                .map(str::to_owned);
-                        }
-                        if *error == Failure::MissingColumn {
-                            trace.refused_column =
-                                operation.missing_column(values).map(str::to_owned);
-                        }
-                        if *error == Failure::UnfitCell {
-                            let unfit = |key: &&KeyCells| key.unfit > 0;
-                            let column = notes.cells.iter().find(unfit);
-                            trace.refused_column = column.map(|key| key.column.clone());
-                            StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells));
-                        }
-                        if *error == Failure::ZeroDivisor {
-                            trace.refused_variable = notes.refused_variable.take();
-                        }
-                        // The contents of a file can be too long for a text step.
-                        if *error == Failure::Limit {
-                            trace.failed_step = Some((*id).clone());
-                        }
-                    })?;
+                let made = operation.evaluate(id, host, values, files, budget, &mut notes);
+                let round = iteration.map(|(_, number)| number);
+                trace.log.console(id, round, &notes.logs, notes.logs_cut);
+                let (batch, bytes) = made.inspect_err(|error| {
+                    if let Failure::File(error) = error {
+                        trace.refused_file = operation
+                            .read()
+                            .filter(|read| read.may_show_path(*error))
+                            .and_then(|read| read.path(host, values).ok())
+                            .map(str::to_owned);
+                    }
+                    if *error == Failure::MissingColumn {
+                        trace.refused_column = operation.missing_column(values).map(str::to_owned);
+                    }
+                    if *error == Failure::UnfitCell {
+                        let unfit = |key: &&KeyCells| key.unfit > 0;
+                        let column = notes.cells.iter().find(unfit);
+                        trace.refused_column = column.map(|key| key.column.clone());
+                        StepCells::add(trace.cells, id, std::mem::take(&mut notes.cells));
+                    }
+                    if *error == Failure::ZeroDivisor {
+                        trace.refused_variable = notes.refused_variable.take();
+                    }
+                    trace.script_problem = notes.script_problem.take();
+                    // The contents of a file can be too long for a text step.
+                    if *error == Failure::Limit {
+                        trace.failed_step = Some((*id).clone());
+                    }
+                })?;
                 let outputs = operation.outputs();
                 if batch.len() != outputs.len()
                     || batch
@@ -1798,6 +1841,7 @@ fn preflight<'a>(
         columns: host.columns,
         today: host.today,
         person: host.person.is_some(),
+        script: host.script.is_some(),
         findings: None,
     };
     let plan = match planner.body(document.body(), &mut known, 0) {
@@ -1850,6 +1894,7 @@ pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<
         last: false,
         person: None,
         web: None,
+        script: None,
         calls: Vec::new(),
     };
     let inputs = document.variables().iter();
@@ -1866,6 +1911,8 @@ pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<
         columns,
         today: Date::from_wire("2000-01-01"),
         person: asks,
+        // Every computer with this app can.
+        script: true,
         findings: Some(Vec::new()),
     };
     let plan = planner.body(document.body(), &mut known, 0);
@@ -2196,6 +2243,7 @@ fn run_inner(
         refused_file: None,
         refused_column: None,
         refused_variable: None,
+        script_problem: None,
         events: Vec::new(),
         cells: Vec::new(),
         tables: Vec::new(),
@@ -2223,6 +2271,7 @@ fn run_inner(
             last: false,
             person: host.person,
             web: host.web,
+            script: host.script,
             calls: Vec::new(),
         };
         let draft = decode_pinned(&request, &budget)?;
@@ -2291,6 +2340,7 @@ fn run_inner(
             refused_file: None,
             refused_column: None,
             refused_variable: None,
+            script_problem: None,
             caught: &mut report.caught,
         };
         let ran = if let Extent::Preview {
@@ -2327,6 +2377,7 @@ fn run_inner(
                 report.refused_file = trace.refused_file;
                 report.refused_column = trace.refused_column;
                 report.refused_variable = trace.refused_variable;
+                report.script_problem = trace.script_problem;
                 if matches!(err, Failure::LoopItemLimit | Failure::ExecutedStepLimit) {
                     report.rejected_node = trace.last_loop;
                 } else if matches!(err, Failure::Limit | Failure::OverLimit(_)) {
@@ -2465,6 +2516,7 @@ mod tests {
             last: false,
             person: None,
             web: None,
+            script: None,
             calls: Vec::new(),
         };
         let mut planner = Planner {
@@ -2478,6 +2530,7 @@ mod tests {
             columns: &[],
             today: None,
             person: false,
+            script: false,
             findings: None,
         };
         let plan = planner.body(&body, &mut HashSet::new(), 0).unwrap();
@@ -2503,6 +2556,7 @@ mod tests {
             refused_file: None,
             refused_column: None,
             refused_variable: None,
+            script_problem: None,
             caught: &mut Vec::new(),
         };
         execute(
@@ -2542,6 +2596,7 @@ mod tests {
             columns: &[],
             today: None,
             person: false,
+            script: false,
             findings: None,
         };
         let reversed = [body[1].clone(), body[0].clone()];
@@ -2594,6 +2649,7 @@ mod tests {
             last: false,
             person: None,
             web: None,
+            script: None,
             calls: Vec::new(),
         };
         let mut planner = Planner {
@@ -2607,6 +2663,7 @@ mod tests {
             columns: &[],
             today: None,
             person: false,
+            script: false,
             findings: None,
         };
         assert!(matches!(

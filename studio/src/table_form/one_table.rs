@@ -211,7 +211,7 @@ impl Studio {
             Kind::Sort(sort) => sort.take_table(table, locale),
             Kind::Group(group) => group.take_table(table, locale),
             Kind::Shape(shape) => shape.take_table(table, locale, cx),
-            Kind::Join(_) | Kind::Read(_) | Kind::Compose(_) => {}
+            Kind::Join(_) | Kind::Read(_) | Kind::Compose(_) | Kind::Script(_) => {}
         }
     }
 

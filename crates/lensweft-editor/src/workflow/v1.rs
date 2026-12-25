@@ -504,7 +504,8 @@ fn project_node(
                             || crate::recipe::find(action, version)
                                 .is_some_and(|recipe| recipe.composed().any(|one| one == key))
                             || ((action, version) == crate::formula::FORMULA_STEP
-                                && key == "formula");
+                                && key == "formula")
+                            || ((action, version) == crate::script::SCRIPT_STEP && key == "script");
                         let allow_integer = (action, version, key.as_str())
                             == ("date.add", 1, "amount")
                             || crate::recipe::find(action, version).is_some_and(|recipe| {

@@ -581,6 +581,7 @@ mod tests {
             refused_file: None,
             refused_column: None,
             refused_variable: None,
+            script_problem: None,
             events: vec![
                 Event {
                     node: condition.clone(),

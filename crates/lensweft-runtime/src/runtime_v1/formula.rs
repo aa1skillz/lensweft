@@ -84,6 +84,7 @@ pub fn evaluate_formula(
         last: false,
         person: None,
         web: None,
+        script: None,
         calls: Vec::new(),
     };
     let mut worker = Worker {
@@ -244,7 +245,7 @@ impl Worker<'_, '_> {
         }
         let action = Action::catalog(work.action, work.version, bindings).map_err(|_| NO)?;
         let variables = results.iter().map(|one| (&one.id, one)).collect();
-        let operation = Operation::admit(&action, &variables, &[], self.today, false)?;
+        let operation = Operation::admit(&action, &variables, &[], self.today, false, false)?;
         let outputs = operation.outputs();
         let place = outputs
             .iter()

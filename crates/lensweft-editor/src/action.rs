@@ -2052,8 +2052,14 @@ impl Action {
                 sort_columns: None,
             })));
         }
-        if (id, version) == crate::formula::FORMULA_STEP {
-            crate::formula::formula_step(&bindings).ok_or(InvalidBinding)?;
+        if (id, version) == crate::formula::FORMULA_STEP
+            || (id, version) == crate::script::SCRIPT_STEP
+        {
+            if id == SET_VARIABLE_ID {
+                crate::formula::formula_step(&bindings).ok_or(InvalidBinding)?;
+            } else {
+                crate::script::script_step(&bindings).ok_or(InvalidBinding)?;
+            }
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,
@@ -2497,6 +2503,28 @@ impl Action {
             return (target.ty == formula.ty())
                 .then_some(())
                 .ok_or(InvalidBinding);
+        }
+        if (node.id, node.version) == crate::script::SCRIPT_STEP {
+            let script = crate::script::script_step(&node.bindings).ok_or(InvalidBinding)?;
+            let declared = |id: &Id| {
+                let index = variables.by_id.get(id).ok_or(EditError::InvalidScope)?;
+                Ok::<_, EditError>(&variables.ordered[*index])
+            };
+            for (result, destination) in script.destinations(&node.bindings) {
+                let target = declared(destination)?;
+                if local.is_some() || !matches!(target.scope, Scope::Local | Scope::Output) {
+                    return Err(EditError::InvalidScope);
+                }
+                if target.ty != result.ty {
+                    return Err(InvalidBinding);
+                }
+            }
+            for given in &script.inputs {
+                if declared(&given.variable)?.ty != given.ty {
+                    return Err(InvalidBinding);
+                }
+            }
+            return Ok(());
         }
         if (node.id, node.version) == (SET_VARIABLE_ID, SET_VARIABLE_SCALAR_VERSION) {
             if local.is_some() {

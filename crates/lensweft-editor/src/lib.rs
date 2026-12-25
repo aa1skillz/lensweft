@@ -36,6 +36,7 @@ pub mod list_text;
 pub mod numeric_draft;
 pub mod recipe;
 pub mod scalar_ops;
+pub mod script;
 
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
@@ -458,6 +459,16 @@ pub enum Command {
         action: Action,
         variable: Variable,
     },
+    /// Write a script step and declare the new variables that take its results,
+    /// as one edit. The step is a new one in `slot`, or the saved one.
+    WriteScript {
+        workflow: Id,
+        revision: u64,
+        slot: Option<InsertionSlot>,
+        node_id: Id,
+        bindings: Bindings,
+        variables: Vec<Variable>,
+    },
     /// Remove one action directly inside the specified sequence.
     DeleteAction {
         workflow: Id,
@@ -589,7 +600,10 @@ impl Command {
     fn is_of_steps(&self) -> bool {
         matches!(
             self,
-            Self::DeleteSteps { .. } | Self::MoveSteps { .. } | Self::InsertSteps { .. }
+            Self::DeleteSteps { .. }
+                | Self::MoveSteps { .. }
+                | Self::InsertSteps { .. }
+                | Self::WriteScript { .. }
         )
     }
 
@@ -629,6 +643,12 @@ impl Command {
             | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
+            Self::WriteScript { revision, slot, .. } => {
+                *revision = current;
+                if let Some(slot) = slot {
+                    slot.revision = current;
+                }
+            }
             Self::Undo | Self::SetOrientation(_) => {}
         }
     }
@@ -1010,6 +1030,7 @@ impl EditorSession {
                 || scalar_ops::ScalarOperation::from_identity(id, version).is_some()
                 || recipe::find(id, version).is_some()
                 || (id, version) == formula::FORMULA_STEP
+                || (id, version) == script::SCRIPT_STEP
                 || action::is_confirm_insert_profile(id, version)
                 || action::is_http_get(id, version)
         };
@@ -1479,6 +1500,17 @@ impl EditorSession {
                 }
                 self.insert(slot, node_id, action, Some(variable))
             }
+            Command::WriteScript {
+                workflow,
+                revision,
+                slot,
+                node_id,
+                bindings,
+                variables,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.write_script(slot, node_id, bindings, &variables)
+            }
             Command::SetBinding {
                 workflow,
                 revision,
@@ -1816,6 +1848,47 @@ impl EditorSession {
                 added_locals,
             },
         );
+        Ok(())
+    }
+
+    /// Only on a candidate: a refusal can leave some of the variables.
+    fn write_script(
+        &mut self,
+        slot: Option<InsertionSlot>,
+        node_id: Id,
+        bindings: Bindings,
+        variables: &[Variable],
+    ) -> Result<(), EditError> {
+        let mut candidate = self.detached();
+        for variable in variables {
+            let takes = |to: &Id| *to == variable.id;
+            if !script::can_pass(variable.ty) || !bindings.outputs.values().any(takes) {
+                return Err(EditError::InvalidBinding);
+            }
+            candidate.validate_new_local(variable)?;
+            candidate.push_local(variable.clone());
+        }
+        let (id, version) = script::SCRIPT_STEP;
+        let action = Action::catalog(id, version, bindings)?;
+        if let Some(slot) = slot {
+            candidate.insert(slot, node_id, action, None)?;
+        } else {
+            let Action::Catalog(node) = action else {
+                return Err(EditError::InvalidBinding);
+            };
+            let saved = action_mut(&mut candidate.document.body, &node_id)?;
+            if (saved.id(), saved.version()) != script::SCRIPT_STEP {
+                return Err(EditError::InvalidBinding);
+            }
+            candidate.set_binding(node_id, Binding::Catalog(node))?;
+        }
+        if candidate.document.body == self.document.body {
+            return Ok(());
+        }
+        let revision = self.next_revision()?;
+        let state = self.last_issued.next()?;
+        let before = std::mem::replace(&mut self.document, candidate.document);
+        self.record_edit(revision, state, UndoEntry::Document(Box::new(before)));
         Ok(())
     }
 

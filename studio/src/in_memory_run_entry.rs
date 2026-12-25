@@ -76,7 +76,9 @@ fn error(failure: Failure) -> Error {
         | Failure::SeveralRows
         | Failure::BusinessException
         | Failure::Wait(_)
-        | Failure::Web(_) => Error::Step,
+        | Failure::Web(_)
+        | Failure::NoScripts
+        | Failure::Script => Error::Step,
     }
 }
 

@@ -44,6 +44,7 @@ pub mod inspection {
 mod model;
 mod run_log;
 mod saved_date_parse;
+mod script;
 mod studio;
 pub mod style;
 mod today;
@@ -58,6 +59,8 @@ use gpui::{
 use studio::Studio;
 
 fn main() {
+    // A script of a workflow runs in its own process, which is this program.
+    lensweft_script::worker_if_asked();
     gpui_platform::application()
         .with_assets(style::Assets)
         .run(|cx: &mut App| {

@@ -5960,9 +5960,14 @@ impl Studio {
             }
             return;
         }
-        if matches!(mode, FormMode::Insert) && entry.composes_text() {
+        if matches!(mode, FormMode::Insert) && entry.has_own_form() {
             let mut picker = self.picker.iter();
-            if picker.any(|p| p.searching() && !p.is_composing(cx)) {
+            if !picker.any(|p| p.searching() && !p.is_composing(cx)) {
+                return;
+            }
+            if entry.runs_script() {
+                self.open_script_form(None, window, cx);
+            } else {
                 self.open_compose_form(None, window, cx);
             }
             return;

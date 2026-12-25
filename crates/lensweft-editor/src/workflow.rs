@@ -116,6 +116,26 @@ impl JsonValue {
         }
     }
 
+    /// Whether each whole number in here is at most this far from zero. Code with
+    /// numbers of a limited size would round the others without a word, and such
+    /// a number is often the ID of something.
+    #[must_use]
+    pub fn whole_numbers_within(&self, limit: u64) -> bool {
+        fn within(value: &Value, limit: u64) -> bool {
+            match value {
+                Value::Number(number) => {
+                    let text = number.to_string();
+                    let whole = text.bytes().all(|b| b == b'-' || b.is_ascii_digit());
+                    !whole || text.parse().is_ok_and(|n: i64| n.unsigned_abs() <= limit)
+                }
+                Value::Array(parts) => parts.iter().all(|part| within(part, limit)),
+                Value::Object(fields) => fields.values().all(|part| within(part, limit)),
+                _ => true,
+            }
+        }
+        within(self.as_value(), limit)
+    }
+
     pub fn as_value(&self) -> &Value {
         &self.0
     }

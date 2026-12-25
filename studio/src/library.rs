@@ -1119,7 +1119,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 92); // 86 insertable and 6 view-only.
+        assert_eq!(checked, 93); // 87 insertable and 6 view-only.
     }
 
     #[test]
@@ -1243,14 +1243,14 @@ mod tests {
                     (Group::Excel, 7),
                     (Group::Pdf, 3),
                     (Group::Text, 25),
-                    (Group::Data, 27),
+                    (Group::Data, 28),
                     (Group::Clipboard, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                92
+                93
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1308,6 +1308,10 @@ mod tests {
                     ("list.slice", 1),
                     ("list.reverse", 1),
                     (crate::catalog::LOOP_ID, 1),
+                    (
+                        lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+                        lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION
+                    ),
                     ("data.map_columns", 1),
                     ("data.lookup", 1),
                     ("data.parse_json", 1),
@@ -1327,7 +1331,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 86);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 87);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

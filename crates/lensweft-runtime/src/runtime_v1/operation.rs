@@ -10,6 +10,7 @@ use super::{
     reads::{FileHost, FileRead, ReadOperation},
     recipe::RecipeStep,
     registry::{self, Family},
+    script::ScriptStep,
     set_scalar::SetScalarV2,
     set_text::SetTextV1,
     structured::{MemoryStructured, StructuredOutput},
@@ -265,6 +266,7 @@ pub(super) enum Operation<'a> {
     Wait(Duration),
     Confirm(Confirm<'a>),
     Web(WebStep<'a>),
+    Script(ScriptStep<'a>),
     Business(Binding<'a>, Option<Binding<'a>>),
 }
 
@@ -275,6 +277,7 @@ impl<'a> Operation<'a> {
         columns: &Columns,
         today: Option<Date>,
         person: bool,
+        script: bool,
     ) -> Result<Self, Failure> {
         if let Action::Log { message } = action {
             return Ok(Self::Log(Binding::Literal(message)));
@@ -308,6 +311,7 @@ impl<'a> Operation<'a> {
             }
             Family::Confirm => Self::Confirm(Confirm::admit(node, person)?),
             Family::Web => Self::Web(WebStep::admit(node)?),
+            Family::Script => Self::Script(ScriptStep::admit(node, script)?),
             Family::Business => {
                 let code =
                     Binding::text(bindings.inputs.get("code").ok_or(Failure::InvalidBinding)?)?;
@@ -437,7 +441,12 @@ impl<'a> Operation<'a> {
     pub(super) fn names_failure(&self) -> bool {
         matches!(
             self,
-            Self::Table(_) | Self::Read(_) | Self::Confirm(_) | Self::Web(_) | Self::Formula(_)
+            Self::Table(_)
+                | Self::Read(_)
+                | Self::Confirm(_)
+                | Self::Web(_)
+                | Self::Formula(_)
+                | Self::Script(_)
         )
     }
 
@@ -446,7 +455,7 @@ impl<'a> Operation<'a> {
         match self {
             Self::Table(step) => step.gives_table(),
             Self::Read(read) => read.gives_content(),
-            Self::Web(_) => true,
+            Self::Web(_) | Self::Script(_) => true,
             _ => false,
         }
     }
@@ -503,6 +512,7 @@ impl<'a> Operation<'a> {
                     refs.push((*id, Scalar::Text));
                 }
             }
+            Self::Script(a) => refs.extend(a.references()),
             Self::Read(a) => refs.extend(a.reference()),
             Self::Table(a) => {
                 refs.extend(a.sources().map(|id| (id, Scalar::DataTable)));
@@ -548,6 +558,7 @@ impl<'a> Operation<'a> {
             Self::Log(_) | Self::Wait(_) | Self::Business(..) => return Vec::new(),
             Self::Confirm(a) => (a.approved(), Scalar::Boolean),
             Self::Web(a) => (a.text(), Scalar::Text),
+            Self::Script(a) => return a.outputs().collect(),
             Self::Read(a) => a.output(),
             Self::Table(a) => return a.outputs().collect(),
             Self::SetText(a) => (a.destination(), Scalar::Text),
@@ -602,6 +613,7 @@ impl<'a> Operation<'a> {
                 Value::Boolean(a.evaluate(node, host, values, person, budget)?)
             }
             Self::Web(a) => return single(a.evaluate(node, host, values, budget)?),
+            Self::Script(a) => return a.evaluate(host, values, budget, notes),
             Self::Log(_) | Self::Business(..) => return Err(Failure::InvalidBinding),
             Self::Read(a) => {
                 let read = FileRead {

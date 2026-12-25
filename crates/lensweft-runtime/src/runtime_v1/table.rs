@@ -312,7 +312,7 @@ fn allocated(bytes: usize) -> usize {
 }
 
 /// Memory for the text of these cells or names, and for the list itself.
-fn list_bytes(texts: &[String]) -> usize {
+pub(super) fn list_bytes(texts: &[String]) -> usize {
     let text: usize = texts.iter().map(|text| allocated(text.capacity())).sum();
     text + allocated(SHARED_LIST_BYTES + size_of_val(texts))
 }
@@ -332,7 +332,7 @@ fn passed_bytes(table: &DataTable) -> usize {
 }
 
 /// Refuse a result with `rows` rows, before any of it is allocated.
-fn fits(columns: usize, rows: usize, text: usize) -> Result<(), Failure> {
+pub(super) fn fits(columns: usize, rows: usize, text: usize) -> Result<(), Failure> {
     Quantity::TableColumns.within(columns as u64, MAX_TABLE_COLUMNS)?;
     let cells = columns as u64 * (rows as u64 + 1);
     Quantity::TableCells.within(cells, MAX_TABLE_CELLS)?;

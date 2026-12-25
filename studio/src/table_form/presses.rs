@@ -92,7 +92,7 @@ pub(in crate::studio) fn columns(
         live.or(missing.clone()).unwrap_or_default()
     };
     form(studio, cx, |form, _| match &form.kind {
-        Kind::Read(_) | Kind::Compose(_) => Vec::new(),
+        Kind::Read(_) | Kind::Compose(_) | Kind::Script(_) => Vec::new(),
         Kind::Filter(filter) => {
             let rules = filter.rules.iter();
             let names = rules.map(|rule| {

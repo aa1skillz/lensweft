@@ -27,6 +27,8 @@ pub(super) enum Family {
     Confirm,
     /// Asks a server. See `web`.
     Web,
+    /// Runs code of the person that has no rights. See `script`.
+    Script,
     Business,
 }
 
@@ -50,6 +52,11 @@ const REGISTRY: &[(&str, u32, Family)] = &[
         lensweft_catalog::HTTP_REQUEST_ID,
         lensweft_catalog::HTTP_GET_VERSION,
         Web,
+    ),
+    (
+        lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+        lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
+        Script,
     ),
     ("queue.raise_business", 1, Business),
     ("var.set", 1, SetText),
@@ -130,13 +137,17 @@ pub fn is_supported(id: &str, version: u32) -> bool {
 
 /// Whether a run of this profile also needs something only the host can give:
 /// a file or folder the user confirmed, the column names behind saved
-/// identities, the day of today, a person to ask, or a server the user confirmed. `run_with` accepts them.
+/// identities, the day of today, a person to ask, a server the user confirmed, or
+/// a runner of scripts. `run_with` accepts them.
 pub fn needs_host(id: &str, version: u32) -> bool {
     match resolve(id, version) {
         Some(Recipe) => {
             recipe::find(id, version).is_some_and(|one| one.needs != recipe::Needs::Nothing)
         }
-        family => matches!(family, Some(Table | Read | Confirm | Web | Formula)),
+        family => matches!(
+            family,
+            Some(Table | Read | Confirm | Web | Formula | Script)
+        ),
     }
 }
 
@@ -150,6 +161,12 @@ pub fn needs_person(id: &str, version: u32) -> bool {
 /// as a step that runs.
 pub fn needs_web(id: &str, version: u32) -> bool {
     matches!(resolve(id, version), Some(Web))
+}
+
+/// Whether this step runs a script. A host without `Host::script` must not offer it
+/// as a step that runs.
+pub fn needs_script(id: &str, version: u32) -> bool {
+    matches!(resolve(id, version), Some(Script))
 }
 
 /// Whether some saved values of this profile are refused by name.
