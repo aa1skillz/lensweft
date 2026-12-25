@@ -171,7 +171,7 @@ pub(super) fn state_room(width: f32, text: Captions) -> StateRoom {
 #[derive(Default)]
 pub(super) struct Toast {
     seen: Option<(u64, SharedString, bool)>,
-    hidden: bool,
+    pub(super) hidden: bool,
 }
 
 /// Two masks of one size, one over the other. The colour of the wing belongs

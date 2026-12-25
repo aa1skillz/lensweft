@@ -388,6 +388,15 @@ impl WorkflowDraft {
         self.dispatch_edit(command, true)
     }
 
+    /// Whether the steps would take this edit, tried on a copy. Nothing changes,
+    /// and only the edit itself can tell that the file would get too large.
+    pub fn would_take(&self, command: Command) -> Result<(), DraftEditError> {
+        self.editor
+            .detached()
+            .dispatch_with_authoring_wire(command, true, true, |_| Ok(()))
+            .map_err(DraftEditError::Edit)
+    }
+
     fn dispatch_edit(
         &mut self,
         command: Command,

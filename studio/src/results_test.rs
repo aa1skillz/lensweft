@@ -457,7 +457,7 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
             cx.simulate_keystrokes(key);
             settle(cx);
             studio.read_with(cx, |s, c| {
-                assert!(s.picker.is_none(), "{control} {key}");
+                assert!(s.picker.is_none() && s.placing.is_none(), "{control} {key}");
                 assert!(bytes(s, c) == before, "{control} {key}");
             });
         }
@@ -503,6 +503,7 @@ fn data_and_results_share_one_panel_under_the_workflow(app: &mut TestAppContext)
         cx.simulate_keystrokes(key);
         settle(cx);
         assert!(studio.read_with(cx, bytes) == before, "{key}");
+        assert!(studio.read_with(cx, |s, _| s.placing.is_none()), "{key}");
     }
     // Both names stay in the corner.
     click(cx, "lower-data");

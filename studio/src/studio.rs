@@ -71,6 +71,8 @@ mod empty_workflow;
 mod flow_summary;
 #[path = "home.rs"]
 mod home;
+#[path = "paste_places.rs"]
+mod paste_places;
 #[path = "place_menu.rs"]
 mod place_menu;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
@@ -659,6 +661,8 @@ pub struct Studio {
     step_name: Option<step_name::StepName>,
     /// The steps of the last Copy or Cut. They never leave this window.
     copied_steps: Option<lensweft_editor::CopiedSteps>,
+    /// They look for their place now.
+    placing: Option<paste_places::Placing>,
     steps_scroll_rows: RefCell<Option<steps_projection::ScrollRows>>,
     dark: bool,
     /// The person has not chosen dark or light, so a change of the system's
@@ -1098,6 +1102,7 @@ impl Studio {
             reorder: None,
             canvas_controls: RefCell::default(),
             copied_steps: None,
+            placing: None,
             step_box: None,
             step_name: None,
             steps_scroll_rows: RefCell::default(),
@@ -2639,6 +2644,10 @@ impl Studio {
                         ))
                     })
                     .children(
+                        self.placing_dock(shell, reserve, theme, cx)
+                            .map(|dock| TabPlace::Below.wrap(dock)),
+                    )
+                    .children(
                         self.notice_view(shell, reserve, theme, cx)
                             .map(|notice| TabPlace::Below.wrap(notice)),
                     ),
@@ -3662,12 +3671,16 @@ impl Studio {
         let add = Msg::Source("Add a step", "Thêm bước");
         let slot = target.slot.clone();
         let menu_place = target.key();
+        let offer = self.offer(&target).filter(|_| !cx.has_active_drag());
+        let name = match &offer {
+            Some(offer) => offer.words.clone(),
+            None => { self.locale }
+                .label(if last { add } else { Msg::AddAction })
+                .to_owned(),
+        };
         let element = self.library_gap(element, target, lands.clone(), theme, cx);
         element
-            .aria_label(format!(
-                "{}. {description}",
-                self.locale.label(if last { add } else { Msg::AddAction })
-            ))
+            .aria_label(format!("{name}. {description}"))
             .on_action(cx.listener(move |this, _: &SearchCommands, window, cx| {
                 this.open_palette(Some(palette_target.clone()), window, cx)
             }))
@@ -3679,8 +3692,20 @@ impl Studio {
                 }),
             )
             .h(px(32.))
-            .map(|element| match (place, lands) {
-                (GapPlace::Line(ink, zoom), _) if !words => element
+            .map(|element| match (place, lands, &offer) {
+                (GapPlace::Line(_, zoom), _, Some(offer)) => {
+                    let orientation = { self.document.editable() }
+                        .map_or(Orientation::Vertical, |d| d.editor().orientation());
+                    let words = words || paste_places::worded(zoom, orientation);
+                    paste_places::offered(element, offer, zoom, words, theme)
+                }
+                (GapPlace::Row { level, .. }, Some(_), Some(offer)) => {
+                    paste_places::offered_row(element, offer, level, theme)
+                }
+                (GapPlace::Row { .. }, None, Some(offer)) => {
+                    paste_places::offered(element, offer, 1., true, theme).px_3()
+                }
+                (GapPlace::Line(ink, zoom), _, None) if !words => element
                     .justify_center()
                     .rounded_full()
                     .child(flowchart_paint::gap(
@@ -3690,7 +3715,7 @@ impl Studio {
                         (last, self.library_preview(aimed)),
                         theme,
                     )),
-                (GapPlace::Line(_, zoom), _) => element
+                (GapPlace::Line(_, zoom), _, None) => element
                     .justify_center()
                     .rounded_full()
                     .gap(px(4. * zoom))
@@ -3712,6 +3737,7 @@ impl Studio {
                         ..
                     },
                     Some(lands),
+                    None,
                 ) => self.thin_gap(
                     element,
                     &slot,
@@ -3720,7 +3746,7 @@ impl Studio {
                     (level, below_branch),
                     (theme, cx),
                 ),
-                (GapPlace::Row { level, .. }, None) => {
+                (GapPlace::Row { level, .. }, None, None) => {
                     // The end of the workflow is the one place that always
                     // asks for a step. The ends of branches stay quiet.
                     let end = level.depth() == 0;
@@ -3747,6 +3773,9 @@ impl Studio {
                 }
             })
             .on_click(cx.listener(move |this, _, window, cx| {
+                if this.put_in_place(&click_target, window, cx) {
+                    return;
+                }
                 this.open_picker(
                     click_target.clone(),
                     Some(control.focus.clone()),
@@ -4281,11 +4310,14 @@ impl Studio {
                 .collect(),
             arrows,
         );
+        // The words of a place take the room of the name beside the line.
+        let places =
+            self.placing.is_some() && paste_places::worded(z, orientation) && !cx.has_active_drag();
         let tables: Vec<_> = graph
             .items
             .iter()
             .filter_map(|item| match item.kind {
-                Kind::Node(node, _) if !is_passed(item.arm) => {
+                Kind::Node(node, _) if !places && !is_passed(item.arm) => {
                     let line = (
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
@@ -4306,6 +4338,11 @@ impl Studio {
                     let last = target.ends_workflow() && self.in_memory.is_none();
                     let place = flowchart_paint::gap_place((x, y, w, h), z, last, orientation);
                     (x, y, w, h) = (place.x, place.y, place.width, place.height);
+                    if places && self.offer(target).is_some() {
+                        let wide = paste_places::PILL * z;
+                        x -= (wide - w) / 2.;
+                        w = wide;
+                    }
                 }
                 Kind::Join => {
                     let visible = flowchart_paint::join_port(x, y, w, h);
@@ -4323,6 +4360,11 @@ impl Studio {
                 };
                 Some((lit.family(), lit.words(steps, folded, self.locale)))
             });
+            let leaves = match item.kind {
+                Kind::Node(node, _) => self.moves_away(node.id()),
+                Kind::Block(steps, _) => steps.iter().all(|node| self.moves_away(node.id())),
+                _ => false,
+            };
             let content = match item.kind {
                 Kind::Block(steps, at) => {
                     let ordinal = authored_ordinal + 1;
@@ -4433,7 +4475,9 @@ impl Studio {
                 .when(is_end, |terminal| {
                     terminal.debug_selector(|| "flowchart-end".into())
                 })
-                .when(matches!(does, Some((_, None))), |step| step.opacity(0.4))
+                .when(leaves || matches!(does, Some((_, None))), |step| {
+                    step.opacity(0.4)
+                })
                 .child(content)
                 .children(does.and_then(|(family, words)| {
                     flowchart_card::data_pill(words?, family, z, theme)
@@ -4594,6 +4638,11 @@ impl Studio {
             .into_iter()
             .map(|row| {
                 let key = row.key();
+                let leaves = match &row {
+                    Row::Node { node, .. } => self.moves_away(node.id()),
+                    Row::Block { steps, .. } => { steps.iter() }.all(|n| self.moves_away(n.id())),
+                    _ => false,
+                };
                 let (rails, start, content) = match row {
                     Row::Slot {
                         target,
@@ -4750,6 +4799,7 @@ impl Studio {
                 };
                 div()
                     .debug_selector(move || key)
+                    .when(leaves, |row| row.opacity(0.4))
                     .when(indexed, |row| row.flex_none().w_full())
                     .relative()
                     .flex()
@@ -5416,6 +5466,7 @@ impl Studio {
     /// Which screen is open has to be settled before the room for it is.
     fn retire_stale_screens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.track_notice(cx);
+        self.reconcile_placing(window);
         self.reconcile_typed_condition(window, cx);
         if self
             .in_memory
@@ -5540,7 +5591,9 @@ impl Studio {
                 if this.results_have_keys(window, cx) {
                     // The keys of the flowchart do nothing outside it.
                 } else if this.binding_lens.is_none() {
-                    if this.step_selection_key(event, window, cx) {
+                    if this.placing_key(event, window, cx)
+                        || this.step_selection_key(event, window, cx)
+                    {
                         window.prevent_default();
                         cx.stop_propagation();
                         return;
@@ -5553,7 +5606,12 @@ impl Studio {
             }))
             .capture_key_up(cx.listener(|this, event, window, cx| {
                 if this.binding_lens.is_none() {
+                    // A held Space moves the canvas and has to end first.
                     this.space_up(event, window, cx);
+                    if this.placing_key_up(event, window, cx) {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    }
                 } else {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -5702,6 +5760,9 @@ impl Studio {
                     return;
                 }
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
+                    return;
+                }
+                if this.picker.is_none() && this.stop_placing(window, cx) {
                     return;
                 }
                 if this.picker.is_none() && this.dismiss_results(window, cx) {
