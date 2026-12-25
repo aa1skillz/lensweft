@@ -459,11 +459,14 @@ pub enum Command {
         action: Action,
         variable: Variable,
     },
-    /// Write a script step and declare the new variables that take its results,
-    /// as one edit. The step is a new one in `slot`, or the saved one.
-    WriteScript {
+    /// Write a script or a formula step and declare the new variables that take
+    /// its results, as one edit. The step is a new one in `slot`, or the saved
+    /// one.
+    WriteStep {
         workflow: Id,
         revision: u64,
+        /// `script::SCRIPT_STEP` or `formula::FORMULA_STEP`.
+        step: (&'static str, u32),
         slot: Option<InsertionSlot>,
         node_id: Id,
         bindings: Bindings,
@@ -563,14 +566,16 @@ pub enum Command {
         node_id: Id,
         retry: Retry,
     },
-    /// Remove several steps of one sequence with all that is inside them.
+    /// Remove several steps with all that is inside them. They stand in `scope`
+    /// or in a branch inside it.
     DeleteSteps {
         workflow: Id,
         revision: u64,
         scope: Vec<BranchStep>,
         nodes: Vec<Id>,
     },
-    /// Bring several steps of one sequence together at a gap of it, in their order.
+    /// Bring several steps together at a gap, in their order, from any branch
+    /// to any other one.
     MoveSteps {
         slot: InsertionSlot,
         nodes: Vec<Id>,
@@ -595,6 +600,16 @@ pub enum Command {
     SetOrientation(Orientation),
 }
 
+/// The types that a step of `Command::WriteStep` takes and gives. None for any
+/// other step.
+pub(crate) fn types_of_written_step(step: (&str, u32)) -> Option<Vec<Scalar>> {
+    match step {
+        script::SCRIPT_STEP => Some(script::TYPES.map(|(ty, _)| ty).to_vec()),
+        formula::FORMULA_STEP => Some(formula::VARIABLE_TYPES.to_vec()),
+        _ => None,
+    }
+}
+
 impl Command {
     /// An edit of several steps: always checked as a whole workflow.
     fn is_of_steps(&self) -> bool {
@@ -603,7 +618,7 @@ impl Command {
             Self::DeleteSteps { .. }
                 | Self::MoveSteps { .. }
                 | Self::InsertSteps { .. }
-                | Self::WriteScript { .. }
+                | Self::WriteStep { .. }
         )
     }
 
@@ -643,7 +658,7 @@ impl Command {
             | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
-            Self::WriteScript { revision, slot, .. } => {
+            Self::WriteStep { revision, slot, .. } => {
                 *revision = current;
                 if let Some(slot) = slot {
                     slot.revision = current;
@@ -1500,16 +1515,17 @@ impl EditorSession {
                 }
                 self.insert(slot, node_id, action, Some(variable))
             }
-            Command::WriteScript {
+            Command::WriteStep {
                 workflow,
                 revision,
+                step,
                 slot,
                 node_id,
                 bindings,
                 variables,
             } => {
                 self.check_target(&workflow, revision)?;
-                self.write_script(slot, node_id, bindings, &variables)
+                self.write_step(step, slot, node_id, bindings, &variables)
             }
             Command::SetBinding {
                 workflow,
@@ -1852,24 +1868,25 @@ impl EditorSession {
     }
 
     /// Only on a candidate: a refusal can leave some of the variables.
-    fn write_script(
+    fn write_step(
         &mut self,
+        step: (&'static str, u32),
         slot: Option<InsertionSlot>,
         node_id: Id,
         bindings: Bindings,
         variables: &[Variable],
     ) -> Result<(), EditError> {
+        let types = types_of_written_step(step).ok_or(EditError::InvalidBinding)?;
         let mut candidate = self.detached();
         for variable in variables {
             let takes = |to: &Id| *to == variable.id;
-            if !script::can_pass(variable.ty) || !bindings.outputs.values().any(takes) {
+            if !types.contains(&variable.ty) || !bindings.outputs.values().any(takes) {
                 return Err(EditError::InvalidBinding);
             }
             candidate.validate_new_local(variable)?;
             candidate.push_local(variable.clone());
         }
-        let (id, version) = script::SCRIPT_STEP;
-        let action = Action::catalog(id, version, bindings)?;
+        let action = Action::catalog(step.0, step.1, bindings)?;
         if let Some(slot) = slot {
             candidate.insert(slot, node_id, action, None)?;
         } else {
@@ -1877,7 +1894,7 @@ impl EditorSession {
                 return Err(EditError::InvalidBinding);
             };
             let saved = action_mut(&mut candidate.document.body, &node_id)?;
-            if (saved.id(), saved.version()) != script::SCRIPT_STEP {
+            if (saved.id(), saved.version()) != step {
                 return Err(EditError::InvalidBinding);
             }
             candidate.set_binding(node_id, Binding::Catalog(node))?;
@@ -1933,13 +1950,8 @@ impl EditorSession {
         if !slot.scope.is_empty()
             && !matches!(
                 node,
-                Node::ForEach { .. } | Node::Try { .. } | Node::Call { .. }
+                Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } | Node::Call { .. }
             )
-            && !(matches!(node, Node::IfV2 { .. })
-                && slot
-                    .scope
-                    .iter()
-                    .any(|step| !matches!(step.branch, Branch::Then | Branch::Else)))
         {
             return Err(EditError::InvalidScope);
         }

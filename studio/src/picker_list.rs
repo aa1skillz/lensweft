@@ -47,11 +47,8 @@ impl Picker {
 
     /// What the keyboard can reach under the field, from the top to the end.
     pub(super) fn search_stops(&self, window: &Window, cx: &App) -> Vec<FocusHandle> {
-        let offers = self
-            .typed_if
-            .focus
-            .iter()
-            .chain([&self.table_choice_focus])
+        let offers = [&self.table_choice_focus]
+            .into_iter()
             .chain(&self.predicate_offer_focus)
             .chain([&self.grouping_offer_focus]);
         let results = self.search_results(cx);

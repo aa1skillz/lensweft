@@ -397,3 +397,44 @@ fn typed_if_does_not_offer_or_commit_a_blank_file_exists_output() {
         );
     }
 }
+
+#[test]
+fn an_if_goes_into_the_branch_of_another_if_and_one_undo_takes_it_out() {
+    let mut fork = typed("fork", literal(true));
+    fork["then"] = json!([producer("made", "result")]);
+    let original = wire(vec![fork]);
+    let mut draft = editable(&original);
+    let slot = InsertionSlot {
+        workflow: id("typed_if"),
+        revision: 1,
+        scope: vec![BranchStep {
+            parent: id("fork"),
+            branch: Branch::Then,
+        }],
+        left: Some(id("made")),
+        right: None,
+    };
+    // The value that the step before it in the branch makes is on offer.
+    assert_eq!(
+        draft
+            .editor()
+            .if_v2_sources(IfV2Target::Insert(&slot))
+            .unwrap(),
+        vec![&id("input_flag"), &id("result")]
+    );
+    draft
+        .dispatch(Command::InsertIfV2 {
+            slot,
+            node_id: id("inner"),
+            condition: IfV2Condition::Variable(id("result")),
+        })
+        .unwrap();
+    let inner = &current(&draft)["body"][0]["then"][1];
+    assert_eq!(inner["id"], "inner");
+    assert_eq!(inner["condition"], reference("result"));
+    assert_eq!(draft.editor().undo_depth(), 1);
+    // What is written opens again as a workflow that can be edited.
+    assert_eq!(current(&editable(&current(&draft))), current(&draft));
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(current(&draft)["body"], original["body"]);
+}

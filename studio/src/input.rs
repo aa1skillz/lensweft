@@ -527,6 +527,23 @@ impl TextInput {
         cx.notify()
     }
 
+    /// Where the next letter goes, in bytes.
+    pub(crate) fn caret(&self) -> usize {
+        self.cursor_offset()
+    }
+
+    /// Write this in the place of a part of the text, as one edit by the user.
+    pub(crate) fn put_text(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.range_to_utf16(&range);
+        self.replace_text_in_range(Some(range), text, window, cx);
+    }
+
     fn cursor_offset(&self) -> usize {
         if self.selection_reversed {
             self.selected_range.start

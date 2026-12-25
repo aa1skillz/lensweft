@@ -408,12 +408,24 @@ impl RuleRow {
         locale: Locale,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let mut row = Self::new(key, locale, cx);
+        let asked = (rule.compare, rule.operator, rule.values);
+        let mut row = Self::asking(key, asked, locale, cx);
         row.chosen.column = Some(rule.column);
-        row.compare = rule.compare;
-        row.operator = rule.operator;
-        let values = rule.values.into_iter();
-        let values = values.map(|value| shown_value(rule.compare, value));
+        row
+    }
+
+    /// The question of a saved rule, whatever it is about.
+    pub(super) fn asking(
+        key: usize,
+        (compare, operator, values): (CellCompare, RuleOperator, Vec<RuleValue>),
+        locale: Locale,
+        cx: &mut Context<Studio>,
+    ) -> Self {
+        let mut row = Self::new(key, locale, cx);
+        row.compare = compare;
+        row.operator = operator;
+        let values = values.into_iter();
+        let values = values.map(|value| shown_value(compare, value));
         row.fit_values(values.collect(), locale, cx);
         row
     }
@@ -510,17 +522,33 @@ impl RuleRow {
     }
 
     pub(super) fn rule(&self, cx: &App) -> Option<TypedRule> {
+        let column = self.chosen.column.clone()?;
+        let (compare, operator, values) = self.asked(cx);
         Some(TypedRule {
-            column: self.chosen.column.clone()?,
-            compare: self.compare,
-            operator: self.operator,
-            values: self
-                .values
-                .iter()
-                // An empty line of a list is no value.
-                .filter(|value| self.operator != RuleOperator::OneOf || !value.is_untouched(cx))
-                .map(|value| self.typed(value, cx))
-                .collect(),
+            column,
+            compare,
+            operator,
+            values,
+        })
+    }
+
+    /// What is asked, whatever it is about.
+    pub(super) fn asked(&self, cx: &App) -> (CellCompare, RuleOperator, Vec<RuleValue>) {
+        // An empty line of a list is no value.
+        let list = self.operator == RuleOperator::OneOf;
+        let values = self.values.iter();
+        let values = values.filter(|value| !list || !value.is_untouched(cx));
+        let values = values.map(|value| self.typed(value, cx)).collect();
+        (self.compare, self.operator, values)
+    }
+
+    pub(super) fn part_focus(&self, part: Part) -> Option<FocusHandle> {
+        Some(match part {
+            Part::Column => self.focus[0].clone(),
+            Part::Reading => self.focus[1].clone(),
+            Part::Operator => self.focus[2].clone(),
+            Part::Decimals => return None,
+            Part::Value(at) => self.values.get(at)?.focus.clone(),
         })
     }
 

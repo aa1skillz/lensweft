@@ -172,7 +172,7 @@ fn a_place_on_the_line_grows_under_the_pointer_and_the_keyboard(cx: &mut TestApp
         let (studio, cx) = open(cx, (1920., 1080.), Draft::sample());
         studio.update_in(cx, |s, w, c| {
             if orientation == Orientation::Horizontal {
-                s.execute(palette::Command::Horizontal, w, c);
+                s.execute(palette::Command::OneLine, w, c);
             }
         });
         cx.simulate_keystrokes("ctrl-0");
@@ -366,8 +366,8 @@ fn a_condition_reads_as_a_sentence() {
     );
     // Two inputs with one name are told apart.
     assert_eq!(of(variable("twin"))[0], "Same · twin is true");
-    assert_eq!(of(literal(true)), ["Always true", "Luôn đúng"]);
-    assert_eq!(of(literal(false)), ["Always false", "Luôn sai"]);
+    assert_eq!(of(literal(true)), ["Always yes", "Luôn đúng"]);
+    assert_eq!(of(literal(false)), ["Always no", "Luôn sai"]);
 }
 
 #[test]

@@ -50,11 +50,6 @@ impl Palette {
             .as_ref()
             .is_some_and(|receipt| receipt.reserves_bottom_strip())
     }
-    pub(super) fn reserves_side_overview(&self) -> bool {
-        self.overview_return
-            .as_ref()
-            .is_some_and(|receipt| receipt.reserves_side_column())
-    }
 
     pub(super) fn composing(&self, cx: &App) -> bool {
         self.input.read(cx).is_composing()
@@ -87,6 +82,7 @@ pub(super) enum Command {
     Steps,
     Vertical,
     Horizontal,
+    OneLine,
     FitSelection,
     FitBlock,
     ActualSize,
@@ -294,13 +290,13 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (
         EnterThen,
         "view.enter-then",
-        Msg::Source("Go to first Yes step", "Đến bước đầu nhánh Nếu đúng"),
+        Msg::Source("Go to first Yes step", "Đến bước đầu nhánh Có"),
         "branch first then navigate bước đầu nhánh nếu đúng",
     ),
     (
         EnterElse,
         "view.enter-else",
-        Msg::Source("Go to first No step", "Đến bước đầu nhánh Nếu sai"),
+        Msg::Source("Go to first No step", "Đến bước đầu nhánh Không"),
         "branch first else navigate bước đầu nhánh nếu sai",
     ),
     (
@@ -411,13 +407,19 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         Vertical,
         "view.vertical",
         Msg::Vertical,
-        "flowchart sơ đồ alt+1",
+        "vertical layout flowchart dọc sơ đồ alt+1",
     ),
     (
         Horizontal,
         "view.horizontal",
         Msg::Horizontal,
-        "flowchart sơ đồ alt+2",
+        "horizontal across layout flowchart ngang sơ đồ alt+2",
+    ),
+    (
+        OneLine,
+        "view.one_line",
+        Msg::Source("One line", "Một hàng"),
+        "horizontal long layout flowchart ngang dài sơ đồ",
     ),
     (Focus, "view.focus", Msg::FocusMode, "focus"),
     (
@@ -546,6 +548,7 @@ impl Command {
             Steps => "Alt+3",
             Vertical => "Alt+1",
             Horizontal => "Alt+2",
+            OneLine => "Alt+4",
             Fold => "Left",
             Unfold => "Right",
             Fit => "F",
@@ -1047,7 +1050,7 @@ impl Studio {
             Save | SaveAs => self.save_file(command == SaveAs, window, cx),
             Steps => self.set_view(View::Steps, Orientation::Vertical, window, cx),
             Vertical => self.set_view(View::Flowchart, Orientation::Vertical, window, cx),
-            Horizontal => self.set_view(View::Flowchart, Orientation::Horizontal, window, cx),
+            Horizontal | OneLine => self.lay_across(command == OneLine, window, cx),
         }
     }
 

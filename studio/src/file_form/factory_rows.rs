@@ -426,7 +426,7 @@ mod tests {
         for entry in Filter::default().results("") {
             let expected = entry.fields().collect::<Vec<_>>();
             // Its fields are the user's own, so it has a form of its own.
-            if entry.runs_script() {
+            if entry.runs_script() || entry.calculates_value() {
                 for mode in [FormMode::Insert, FormMode::All] {
                     assert!(form_fields(entry, mode).is_none());
                 }

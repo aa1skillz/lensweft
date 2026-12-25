@@ -1,11 +1,14 @@
 use crate::catalog::Msg;
 use lensweft_editor::{Branch, Node, Orientation};
 
+#[path = "graph/rows.rs"]
+mod rows;
+
 use crate::model::{CATCH_ARM, Sequence, TRY_ARM, Target};
 
 type Coordinate = (f32, f32);
 
-pub const LOOP_CAPTION: Msg = Msg::Source("Each item", "Mỗi phần tử");
+pub const LOOP_CAPTION: Msg = Msg::Source("Each time", "Mỗi lượt");
 
 pub struct Graph<'a> {
     orientation: Orientation,
@@ -14,9 +17,21 @@ pub struct Graph<'a> {
     pub arrows: Vec<Arrow<'a>>,
     /// Where a loop's return line meets the side of its card.
     pub returns: Vec<Arrow<'a>>,
+    /// In rows that line comes up from under the card.
+    pub rises: Vec<Arrow<'a>>,
     pub items: Vec<Item<'a>>,
     // The step that what is being laid out comes from.
     source: Source<'a>,
+    /// Every branch and loop body, an outer one before those inside it.
+    pub arms: Vec<Arm<'a>>,
+    arm: Option<usize>,
+}
+
+/// A branch or a loop body. What lies in it names it by its place in
+/// [`Graph::arms`], so paint can show whether the last run came by.
+pub struct Arm<'a> {
+    pub steps: Sequence<'a>,
+    pub outer: Option<usize>,
 }
 
 /// The step a line leaves, so paint can say what flows along it. A branch, a
@@ -27,17 +42,20 @@ pub struct Segment<'a> {
     pub from: Coordinate,
     pub to: Coordinate,
     pub source: Source<'a>,
+    pub arm: Option<usize>,
 }
 
 pub struct Arrow<'a> {
     pub tip: Coordinate,
     pub source: Source<'a>,
+    pub arm: Option<usize>,
 }
 
 pub struct Item<'a> {
     pub origin: Coordinate,
     pub size: Coordinate,
     pub source: Source<'a>,
+    pub arm: Option<usize>,
     pub kind: Kind<'a>,
 }
 
@@ -118,16 +136,34 @@ impl<'a> Graph<'a> {
         Self::layout(root, orientation, Widths::Cached(Vec::new()))
     }
 
-    fn layout(root: Sequence<'a>, orientation: Orientation, mut widths: Widths) -> Self {
-        let mut graph = Self {
+    fn empty(orientation: Orientation) -> Self {
+        Self {
             orientation,
             size: (0., 0.),
             segments: Vec::new(),
             arrows: Vec::new(),
             returns: Vec::new(),
+            rises: Vec::new(),
             items: Vec::new(),
             source: None,
-        };
+            arms: Vec::new(),
+            arm: None,
+        }
+    }
+
+    /// Goes into a branch or a loop body and gives its place in `arms`.
+    fn enter(&mut self, steps: Sequence<'a>) -> usize {
+        let at = self.arms.len();
+        self.arms.push(Arm {
+            steps,
+            outer: self.arm,
+        });
+        self.arm = Some(at);
+        at
+    }
+
+    fn layout(root: Sequence<'a>, orientation: Orientation, mut widths: Widths) -> Self {
+        let mut graph = Self::empty(orientation);
         let cross_size = match &mut widths {
             Widths::Cached(pairs) => graph.measure(root.nodes, pairs),
             #[cfg(test)]
@@ -185,18 +221,27 @@ impl<'a> Graph<'a> {
                 let else_c = c + (then_width + Self::PAD) / 2.;
                 let fork = p + 32.;
                 self.line(p, c, fork, c);
-                self.line(fork, then_c, fork, else_c);
+                let outer = self.arm;
+                let then_arm = self.enter(sequence.branch(id, first.branch, first.nodes));
+                self.line(fork, then_c, fork, c);
                 self.branch_label(fork, then_c, first.label);
-                self.branch_label(fork, else_c, second.label);
                 let then_end = self.sequence(&then_seq, fork, then_c, widths);
                 let then_source = self.source.replace(node);
+                self.arm = outer;
+                self.enter(sequence.branch(id, second.branch, second.nodes));
+                self.line(fork, c, fork, else_c);
+                self.branch_label(fork, else_c, second.label);
                 let else_end = self.sequence(&else_seq, fork, else_c, widths);
                 let join = then_end.max(else_end) + 8.;
                 self.line(else_end, else_c, join, else_c);
+                self.source = Some(node);
+                self.line(join, c, join, else_c);
+                self.arm = Some(then_arm);
+                self.line(join, then_c, join, c);
                 self.source = then_source;
                 self.line(then_end, then_c, join, then_c);
+                self.arm = outer;
                 self.source = Some(node);
-                self.line(join, then_c, join, else_c);
                 self.push(join - 4., c, 8., 8., Kind::Join);
                 p = join;
             } else if let Node::ForEach { id, body, .. } = node {
@@ -210,6 +255,8 @@ impl<'a> Graph<'a> {
                 let card = p - node_length / 2.;
                 let start = p + self.loop_lead();
                 self.line(p, c, start, c);
+                let outer = self.arm;
+                self.enter(sequence.branch(id, Branch::Body, body));
                 self.branch_label(start, c, LOOP_CAPTION);
                 let end = self.sequence(&body_seq, start, c, widths);
                 let turn = end + 8.;
@@ -222,7 +269,9 @@ impl<'a> Graph<'a> {
                 self.returns.push(Arrow {
                     tip: self.xy(card, c - node_width / 2. - 1.),
                     source: self.source,
+                    arm: self.arm,
                 });
+                self.arm = outer;
                 self.push(turn - 4., c, 8., 8., Kind::Join);
                 p = turn;
             }
@@ -305,6 +354,7 @@ impl<'a> Graph<'a> {
             origin: self.xy(p, c),
             size: (0., 0.),
             source: self.source,
+            arm: self.arm,
             kind: Kind::Branch(label),
         });
     }
@@ -345,6 +395,7 @@ impl<'a> Graph<'a> {
             from,
             to,
             source: self.source,
+            arm: self.arm,
         });
     }
 
@@ -352,6 +403,7 @@ impl<'a> Graph<'a> {
         self.arrows.push(Arrow {
             tip: self.xy(p - 1., c),
             source: self.source,
+            arm: self.arm,
         });
     }
 
@@ -360,6 +412,7 @@ impl<'a> Graph<'a> {
             origin: self.xy(p, c - width / 2.),
             size: self.xy(length, width),
             source: self.source,
+            arm: self.arm,
             kind,
         });
     }
@@ -444,6 +497,76 @@ mod tests {
                 .filter(|item| matches!(item.kind, Kind::Join))
                 .map(|item| name(item.source));
             assert_eq!(joins.collect::<Vec<_>>(), ["inner", "outer"]);
+        }
+    }
+
+    #[test]
+    fn a_branch_owns_its_steps_places_and_lines_in_every_layout() {
+        use lensweft_editor::{EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+        let id = |id: &str| Id::new(id).unwrap();
+        let log = |name: &str| Node::Action {
+            id: id(name),
+            action: lensweft_editor::Action::Log {
+                message: "ok".into(),
+            },
+        };
+        let fork = |name: &str, then_body, else_body| Node::If {
+            id: id(name),
+            condition: true,
+            then_body,
+            else_body,
+        };
+        let inner = fork("inner", vec![log("deep")], vec![]);
+        let body = vec![fork("outer", vec![inner], vec![log("other")]), log("last")];
+        let doc = WorkflowDocument::new(id("arms"), 0, body).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Arms", EditorSession::new(doc)));
+        for (name, graph) in [
+            ("down", Graph::new(draft.root(), Orientation::Vertical)),
+            ("line", Graph::new(draft.root(), Orientation::Horizontal)),
+            ("rows", Graph::rows(draft.root(), 2000.)),
+            ("many rows", Graph::rows(draft.root(), 700.)),
+        ] {
+            // The way from the outermost branch to the one that is named.
+            let path = |arm: Option<usize>| {
+                let mut path = Vec::new();
+                let mut next = arm;
+                while let Some(at) = next {
+                    let step = graph.arms[at].steps.scope.last().unwrap();
+                    path.insert(0, format!("{} {:?}", step.parent.as_str(), step.branch));
+                    next = graph.arms[at].outer;
+                }
+                path
+            };
+            assert_eq!(graph.arms.len(), 4, "{name}");
+            for item in &graph.items {
+                let scope = match &item.kind {
+                    Kind::Slot(target) => &target.slot.scope,
+                    Kind::Node(node, _) => {
+                        let (steps, _) = draft.root().locate(node.id()).unwrap();
+                        let steps = steps
+                            .scope
+                            .iter()
+                            .map(|one| format!("{} {:?}", one.parent.as_str(), one.branch));
+                        assert_eq!(path(item.arm), steps.collect::<Vec<_>>(), "{name}");
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let scope = scope
+                    .iter()
+                    .map(|one| format!("{} {:?}", one.parent.as_str(), one.branch));
+                assert_eq!(path(item.arm), scope.collect::<Vec<_>>(), "{name}");
+            }
+            // An empty branch has lines of its own as well.
+            for arm in 0..graph.arms.len() {
+                let lines = graph.segments.iter().filter(|line| line.arm == Some(arm));
+                assert!(lines.count() > 0, "{name}: {:?}", path(Some(arm)));
+                let labels = graph
+                    .items
+                    .iter()
+                    .filter(|item| item.arm == Some(arm) && matches!(item.kind, Kind::Branch(_)));
+                assert_eq!(labels.count(), 1, "{name}");
+            }
         }
     }
 }

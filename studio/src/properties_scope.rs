@@ -438,7 +438,7 @@ mod tests {
     fn expected(depth: usize, locale: Locale) -> String {
         let (root, then, otherwise) = match locale {
             Locale::En => ("Location: Main", "Yes branch", "No branch"),
-            Locale::Vi => ("Vị trí: Luồng chính", "Nhánh đúng", "Nhánh sai"),
+            Locale::Vi => ("Vị trí: Luồng chính", "Nhánh Có", "Nhánh Không"),
         };
         let mut s = root.to_owned();
         for level in 0..depth {

@@ -496,10 +496,15 @@ impl EditorSession {
         self.values_before(cursor)
     }
 
-    /// The variables that a script can get at this place: the inputs of the
-    /// workflow, and what earlier steps certainly made. In the order of the
-    /// declarations. Dispatch checks them again.
-    pub fn script_sources(&self, target: PriorTextTarget<'_>) -> Result<Vec<&Id>, EditError> {
+    /// The variables that a script or a formula, `step`, can get at this place:
+    /// the inputs of the workflow, and what earlier steps certainly made. In the
+    /// order of the declarations. Dispatch checks them again.
+    pub fn sources_of_step(
+        &self,
+        step: (&str, u32),
+        target: PriorTextTarget<'_>,
+    ) -> Result<Vec<&Id>, EditError> {
+        let types = crate::types_of_written_step(step).ok_or(EditError::InvalidBinding)?;
         let document = self.document();
         let cursor = match target {
             PriorTextTarget::Insert(slot) => {
@@ -514,7 +519,7 @@ impl EditorSession {
                 self.check_target(workflow, revision)?;
                 match all_nodes(document.body()).find(|candidate| candidate.id() == node) {
                     Some(Node::Action { id, action })
-                        if (action.id(), action.version()) == crate::script::SCRIPT_STEP =>
+                        if (action.id(), action.version()) == step =>
                     {
                         Cursor::Before(id)
                     }
@@ -522,7 +527,7 @@ impl EditorSession {
                 }
             }
         };
-        self.known_before(cursor, &crate::script::TYPES.map(|(ty, _)| ty))
+        self.known_before(cursor, &types)
     }
 
     /// Text, whole numbers and dates that are there for certain at this place.

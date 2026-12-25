@@ -518,7 +518,8 @@ impl WorkflowDraft {
                         // Copies can name something that is gone by now. What
                         // Open would not take is not put in either.
                         if copied {
-                            let OpenedWorkflow::Editable(opened) = decode(&bytes)? else {
+                            let opened = column_identity::saved::decode_for_run(&bytes)?;
+                            let OpenedWorkflow::Editable(opened) = opened else {
                                 return Err(WorkflowError::Invalid("a copied step"));
                             };
                             if opened.editor.document() != candidate.document() {
@@ -589,7 +590,7 @@ impl WorkflowDraft {
         Ok(())
     }
 
-    /// These steps of one sequence, to put copies of them somewhere with
+    /// These steps in `scope` or inside it, to put copies of them somewhere with
     /// [`Command::InsertSteps`].
     pub fn copy_steps(
         &self,

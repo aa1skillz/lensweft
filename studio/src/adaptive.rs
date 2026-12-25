@@ -107,6 +107,7 @@ impl Studio {
                 if self.offers_table_edit(action)
                     || self.offers_text_edit(action)
                     || table_form::holds_script(action)
+                    || table_form::holds_formula(action)
                     || table_form::holds_read(action) =>
             {
                 &self.edit_all_focus
@@ -1046,6 +1047,9 @@ mod tests {
         for (id, version) in [
             (crate::catalog::CLIPBOARD_WRITE_ID, 1),
             (crate::catalog::CLIPBOARD_READ_ID, 1),
+            (crate::catalog::TRY_ID, 1),
+            (crate::catalog::LOOP_ID, 1),
+            (crate::catalog::IF_ID, 1),
             (crate::catalog::EXTRACT_JSON_ID, 2),
             (crate::catalog::EXTRACT_JSON_ID, 1),
             ("data.parse_json", 1),
@@ -1055,7 +1059,6 @@ mod tests {
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
                 lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
             ),
-            (crate::catalog::LOOP_ID, 1),
             ("list.reverse", 1),
             ("list.slice", 1),
             ("list.contains", 1),
@@ -1075,6 +1078,7 @@ mod tests {
             ("boolean.or", 1),
             ("boolean.not", 1),
             ("boolean.and", 1),
+            (crate::catalog::SET_VARIABLE_ID, 3),
             (crate::catalog::SET_VARIABLE_ID, 2),
             (crate::catalog::SET_VARIABLE_ID, 1),
             ("date.components", 1),
@@ -1303,6 +1307,14 @@ mod tests {
             crate::catalog::CLIPBOARD_READ_ID,
             "library-clipboard.read",
         );
+        for (id, selector) in [
+            (crate::catalog::TRY_ID, "library-control.try"),
+            (crate::catalog::LOOP_ID, "library-control.for_each"),
+            (crate::catalog::IF_ID, "library-control.if"),
+        ] {
+            cx.simulate_keystrokes("up");
+            check(cx, id, selector);
+        }
         cx.simulate_keystrokes("up");
         check_versioned(
             cx,
@@ -1330,7 +1342,6 @@ mod tests {
             "library-script.javascript",
         );
         for (id, selector) in [
-            (crate::catalog::LOOP_ID, "library-control.for_each"),
             ("list.reverse", "library-list.reverse"),
             ("list.slice", "library-list.slice"),
             ("list.contains", "library-list.contains"),
@@ -1354,6 +1365,8 @@ mod tests {
             cx.simulate_keystrokes("up");
             check(cx, id, selector);
         }
+        cx.simulate_keystrokes("up");
+        check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 3, "library-var.set@3");
         cx.simulate_keystrokes("up");
         check_versioned(cx, crate::catalog::SET_VARIABLE_ID, 2, "library-var.set@2");
         cx.simulate_keystrokes("up");

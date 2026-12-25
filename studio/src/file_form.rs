@@ -5967,6 +5967,8 @@ impl Studio {
             }
             if entry.runs_script() {
                 self.open_script_form(None, window, cx);
+            } else if entry.calculates_value() {
+                self.open_formula_form(None, window, cx);
             } else {
                 self.open_compose_form(None, window, cx);
             }

@@ -2,7 +2,8 @@
 //! that the step would give, and the buttons. It opens for a new step and for
 //! one that is there, and the workflow changes once, when Apply is pressed.
 //! What each step asks is in its own file: `filter.rs`, `sort.rs`, `group.rs`,
-//! `join.rs`, `read.rs`, `shape.rs`, `compose.rs`.
+//! `join.rs`, `read.rs`, `shape.rs`, `compose.rs`, `formula.rs`,
+//! `condition.rs`, `row_loop.rs`.
 use super::*;
 use crate::catalog::Msg;
 use gpui::Subscription;
@@ -24,8 +25,12 @@ use tabular_authoring::saved::{STALE, column_label, lost_label};
 
 #[path = "table_form/compose.rs"]
 mod compose;
+#[path = "table_form/condition.rs"]
+mod condition;
 #[path = "table_form/filter.rs"]
 mod filter;
+#[path = "table_form/formula.rs"]
+mod formula;
 #[path = "table_form/group.rs"]
 mod group;
 #[path = "table_form/in_words.rs"]
@@ -43,6 +48,8 @@ pub(super) mod presses;
 mod preview;
 #[path = "table_form/read.rs"]
 mod read;
+#[path = "table_form/row_loop.rs"]
+mod row_loop;
 #[path = "table_form/rules.rs"]
 mod rules;
 #[path = "table_form/script.rs"]
@@ -59,7 +66,10 @@ mod view;
 #[path = "table_form/waiting.rs"]
 mod waiting;
 use compose::Compose;
+use condition::Condition;
 use filter::Filter;
+use formula::Calculation;
+pub(super) use formula::holds_formula;
 use group::Group;
 pub(super) use in_words::in_words;
 use join::Join;
@@ -68,6 +78,7 @@ use one_table::OneTable;
 use preview::Preview;
 use read::Read;
 pub(super) use read::holds_read;
+use row_loop::Rows;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
 use script::Script;
@@ -139,7 +150,10 @@ enum Kind {
     Join(Box<Join>),
     Read(Box<Read>),
     Compose(Box<Compose>),
+    Formula(Box<Calculation>),
     Script(Box<Script>),
+    If(Box<Condition>),
+    Rows(Box<Rows>),
 }
 
 /// What the form was opened for. Apply does nothing once it is another.
@@ -198,8 +212,12 @@ enum Config {
     /// The inputs of the step.
     Read(Vec<(String, lensweft_editor::Input)>),
     Text(lensweft_editor::recipe::Pieces),
+    Formula(lensweft_editor::formula::Formula),
     /// The step keeps its settings its own way.
     Script,
+    Condition(lensweft_editor::IfV2Condition),
+    /// The chosen columns of a loop, by their place in the form.
+    Rows,
 }
 
 /// A checked edit that is not made yet.
@@ -220,7 +238,10 @@ impl Kind {
             Self::Join(_) => "data.join",
             Self::Read(_) => read::ID,
             Self::Compose(_) => compose::ID,
+            Self::Formula(_) => formula::ID,
             Self::Script(_) => script::ID,
+            Self::If(_) => condition::ID,
+            Self::Rows(_) => row_loop::ID,
         }
     }
 
@@ -233,7 +254,10 @@ impl Kind {
             Self::Join(_) => join::NAME,
             Self::Read(_) => read::NAME,
             Self::Compose(_) => compose::NAME,
+            Self::Formula(_) => formula::NAME,
             Self::Script(_) => script::NAME,
+            Self::If(_) => condition::NAME,
+            Self::Rows(_) => row_loop::NAME,
         }
     }
 
@@ -246,8 +270,9 @@ impl Kind {
             Self::Join(_) => &join::GIVES,
             Self::Read(_) => &read::GIVES,
             Self::Compose(_) => &compose::GIVES,
+            Self::Formula(_) => &formula::GIVES,
             // Its results are part of its settings.
-            Self::Script(_) => &[],
+            Self::Script(_) | Self::If(_) | Self::Rows(_) => &[],
         }
     }
 
@@ -255,6 +280,7 @@ impl Kind {
     fn gives_a(&self) -> Scalar {
         match self {
             Self::Compose(_) => Scalar::Text,
+            Self::Formula(formula) => formula.ty(),
             _ => Scalar::DataTable,
         }
     }
@@ -269,7 +295,10 @@ impl Kind {
             Self::Join(join) => join.blocks(),
             Self::Read(read) => read.blocks(cx),
             Self::Compose(compose) => compose.blocks(cx),
+            Self::Formula(formula) => formula.blocks(cx),
             Self::Script(script) => script.blocks(cx),
+            Self::If(condition) => condition.blocks(cx),
+            Self::Rows(rows) => rows.blocks(),
         }
     }
 
@@ -280,8 +309,10 @@ impl Kind {
             Self::Shape(shape) => shape.is_composing(cx),
             Self::Read(read) => read.path.input.read(cx).is_composing(),
             Self::Compose(compose) => compose.is_composing(cx),
+            Self::Formula(formula) => formula.is_composing(cx),
             Self::Script(script) => script.is_composing(cx),
-            Self::Sort(_) | Self::Join(_) => false,
+            Self::If(condition) => condition.is_composing(cx),
+            Self::Sort(_) | Self::Join(_) | Self::Rows(_) => false,
         }
     }
 
@@ -295,7 +326,10 @@ impl Kind {
             Self::Join(join) => join.config(locale).map(Config::Join),
             Self::Read(read) => read.config(locale, cx).map(Config::Read),
             Self::Compose(compose) => compose.config(locale, cx).map(Config::Text),
+            Self::Formula(formula) => formula.config(locale).map(Config::Formula),
             Self::Script(script) => script.config(locale, cx).map(|_| Config::Script),
+            Self::If(condition) => condition.config(locale, cx).map(Config::Condition),
+            Self::Rows(rows) => rows.config(locale).map(|_| Config::Rows),
         }
     }
 
@@ -309,7 +343,10 @@ impl Kind {
             Self::Join(join) => join.wrong_part(at),
             Self::Read(read) => Some(read.first_focus(cx)),
             Self::Compose(compose) => compose.wrong_part(at, cx),
+            Self::Formula(formula) => Some(formula.line_focus(cx)),
             Self::Script(script) => script.wrong_part(at, cx),
+            Self::If(condition) => condition.wrong_part(at, cx),
+            Self::Rows(rows) => rows.wrong_part(at),
         }
     }
 
@@ -320,7 +357,13 @@ impl Kind {
             Self::Sort(sort) => Some(&sort.table),
             Self::Group(group) => Some(&group.table),
             Self::Shape(shape) => Some(&shape.table),
-            Self::Join(_) | Self::Read(_) | Self::Compose(_) | Self::Script(_) => None,
+            Self::Rows(rows) => Some(&rows.table),
+            Self::Join(_)
+            | Self::Read(_)
+            | Self::Compose(_)
+            | Self::Formula(_)
+            | Self::Script(_)
+            | Self::If(_) => None,
         }
     }
 
@@ -331,9 +374,13 @@ impl Kind {
             Self::Sort(sort) => sort.refused(issue, locale),
             Self::Group(group) => group.refused(issue, locale),
             Self::Shape(shape) => shape.refused(issue, locale),
-            Self::Join(_) | Self::Read(_) | Self::Compose(_) | Self::Script(_) => {
-                Problem::form(STALE, locale)
-            }
+            Self::Rows(rows) => rows.refused(issue, locale),
+            Self::Join(_)
+            | Self::Read(_)
+            | Self::Compose(_)
+            | Self::Formula(_)
+            | Self::Script(_)
+            | Self::If(_) => Problem::form(STALE, locale),
         }
     }
 }
@@ -372,6 +419,7 @@ impl TableForm {
         let tabs = self.tabs.iter().cloned();
         tabs.chain(self.blocks(cx).into_iter().flatten())
             .chain(self.script().into_iter().flat_map(|one| one.side_stops(cx)))
+            .chain({ self.formula().into_iter() }.flat_map(|one| one.side_stops(cx)))
             .chain(self.preview.stops(cx))
             .collect()
     }
@@ -401,6 +449,23 @@ impl TableForm {
     fn filter_mut(&mut self) -> Option<&mut Filter> {
         match &mut self.kind {
             Kind::Filter(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    /// The rule of a filter or of an If.
+    fn rule_mut(&mut self, key: usize) -> Option<&mut rules::RuleRow> {
+        match &mut self.kind {
+            Kind::Filter(filter) => filter.rule_mut(key),
+            Kind::If(condition) => condition.rule_mut(key),
+            _ => None,
+        }
+    }
+
+    fn remove_rule(&mut self, key: usize) -> Option<FocusHandle> {
+        match &mut self.kind {
+            Kind::Filter(filter) => filter.remove_rule(key),
+            Kind::If(condition) => condition.remove_rule(key),
             _ => None,
         }
     }
@@ -450,10 +515,12 @@ impl TableForm {
                 Kind::Shape(shape) => shape.part_focus(key, part),
                 Kind::Compose(compose) => compose.part_focus(key, part),
                 Kind::Script(script) => script.part_focus(place),
-                Kind::Join(_) | Kind::Read(_) => None,
+                Kind::If(condition) => condition.part_focus(key, part),
+                Kind::Join(_) | Kind::Read(_) | Kind::Formula(_) | Kind::Rows(_) => None,
             },
             Open::File | Open::Option(_) => match &self.kind {
                 Kind::Read(read) => read.part_focus(place),
+                Kind::Formula(formula) => formula.part_focus(place),
                 Kind::Script(script) => script.part_focus(place),
                 _ => None,
             },
@@ -505,7 +572,8 @@ impl Studio {
         };
         let results = match &kind {
             Kind::Compose(_) => compose::results(draft),
-            Kind::Script(_) => Vec::new(),
+            Kind::Formula(_) => formula::results(draft),
+            Kind::Script(_) | Kind::If(_) | Kind::Rows(_) => Vec::new(),
             _ => predicate_picker::result_tables(draft, &sources),
         };
         let names: Vec<_> = kind
@@ -516,6 +584,7 @@ impl Studio {
         let saved = saved.map(|node| {
             let keys = match &kind {
                 Kind::Compose(_) => ["text", ""],
+                Kind::Formula(_) => ["value", ""],
                 _ => ["table", "unmatched"],
             };
             let keys = keys.into_iter().take(names.len());
@@ -719,7 +788,10 @@ impl Studio {
             match form.kind {
                 Kind::Read(_) => self.edit_with_read_form(window, cx),
                 Kind::Compose(_) => self.edit_with_compose_form(window, cx),
+                Kind::Formula(_) => self.edit_with_formula_form(window, cx),
                 Kind::Script(_) => self.edit_with_script_form(window, cx),
+                Kind::If(_) => self.edit_with_condition_form(window, cx),
+                Kind::Rows(_) => self.edit_with_row_loop_form(window, cx),
                 _ => self.edit_with_table_form(window, cx),
             }
         } else if form.is_composing(cx) {
@@ -809,7 +881,10 @@ impl Studio {
             return Err(Problem::form(STALE, locale));
         };
         let prefix = form.kind.action().rsplit('.').next().unwrap_or("step");
-        let target = picker.saved_table.clone().map_or_else(
+        // The rows of a loop are looked at before it, never in its place.
+        let saved = picker.saved_table.clone();
+        let saved = saved.filter(|_| !matches!(form.kind, Kind::Rows(_)));
+        let target = saved.map_or_else(
             || TypedTableTarget::Insert {
                 slot: form.place.slot.clone(),
                 node_id: draft.fresh_authored_id(prefix, draft.document().revision()),

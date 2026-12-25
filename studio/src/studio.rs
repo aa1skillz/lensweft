@@ -140,8 +140,6 @@ mod picker_family;
 mod picker_list;
 #[path = "picker_result_paging.rs"]
 mod picker_result_paging;
-#[path = "picker_typed_if.rs"]
-mod picker_typed_if;
 #[path = "predicate_picker.rs"]
 mod predicate_picker;
 #[cfg(all(test, target_os = "linux"))]
@@ -154,6 +152,8 @@ mod sort_test;
 mod step_selection;
 #[path = "table_form.rs"]
 mod table_form;
+#[path = "try_step.rs"]
+mod try_step;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
 #[path = "choices.rs"]
@@ -304,6 +304,7 @@ actions!(
         SaveAs,
         Vertical,
         Horizontal,
+        OneLine,
         Steps
     ]
 );
@@ -394,6 +395,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-1", Vertical, Some("Results")),
         KeyBinding::new("alt-2", Horizontal, Some("Results")),
         KeyBinding::new("alt-3", Steps, Some("Results")),
+        KeyBinding::new("alt-4", OneLine, Some("Results")),
         KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("enter", OpenFileMenu, Some("FileTrigger")),
@@ -430,6 +432,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-1", Vertical, workspace),
         KeyBinding::new("alt-2", Horizontal, workspace),
         KeyBinding::new("alt-3", Steps, workspace),
+        KeyBinding::new("alt-4", OneLine, workspace),
         KeyBinding::new("alt-3", Steps, Some("LibraryQuery")),
         KeyBinding::new("escape", Dismiss, Some("Home")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Home")),
@@ -633,6 +636,7 @@ pub struct Studio {
     inline_followed: Option<Point<Pixels>>,
     inline_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     loop_focus: [FocusHandle; 2],
+    try_focus: try_step::TryFocus,
     edit_all_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     property: Option<MessageEdit>,
     typed_json_edit: Option<typed_json_editor::Edit>,
@@ -717,6 +721,8 @@ enum NodePresentation {
     Flow {
         scale: f32,
         ordinal: usize,
+        /// In a branch that the last run did not take.
+        passed: bool,
     },
 }
 
@@ -793,7 +799,6 @@ struct Picker {
     /// The table a new table step reads, when the user chose another one.
     table_choice: Option<Id>,
     table_choice_focus: FocusHandle,
-    typed_if: picker_typed_if::IfOffer,
     predicate: Option<predicate_picker::PredicatePicker>,
     /// The form of a step on a table, in place of the popup.
     table_form: Option<table_form::TableForm>,
@@ -1074,6 +1079,7 @@ impl Studio {
             inline_bounds: Rc::default(),
             edit_all_focus: cx.focus_handle().tab_stop(true),
             loop_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            try_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             edit_all_bounds: Rc::default(),
             property: None,
             typed_json_edit: None,
@@ -1797,10 +1803,6 @@ impl Studio {
             saved_table: None,
             table_choice: None,
             table_choice_focus: cx.focus_handle().tab_stop(true),
-            typed_if: picker_typed_if::IfOffer::new(
-                DraftPin::current(self).expect("editable picker"),
-                cx,
-            ),
             predicate: None,
             table_form: None,
             grouping: None,
@@ -1967,14 +1969,33 @@ impl Studio {
         else {
             return;
         };
-        if picker.typed_if.focus[0].is_rendered(window) {
-            window.focus(&picker.typed_if.focus[0], cx);
-            return;
-        }
         let Some(entry) = picker.available(cx) else {
             return;
         };
         self.choose_entry(entry, window, cx);
+    }
+
+    /// Open what a row of the flow group needs before it stands in the workflow.
+    fn configure_control(&mut self, entry: &'static Entry, w: &mut Window, c: &mut Context<Self>) {
+        match entry.id {
+            crate::catalog::IF_ID => {
+                let returning = self.configuration_search_return(entry, w, c);
+                self.open_condition_form(w, c);
+                if let Some(picker) = self.picker.as_mut().filter(|p| p.table_form.is_some()) {
+                    picker.configuration_return = returning;
+                }
+            }
+            crate::catalog::TRY_ID => self.insert_try(w, c),
+            _ => {
+                let returning = self.configuration_search_return(entry, w, c);
+                // A table that is ready here is what a loop is mostly for.
+                if !self.open_row_loop_form(w, c) {
+                    self.configure_loop(w, c);
+                } else if let Some(picker) = self.picker.as_mut() {
+                    picker.configuration_return = returning;
+                }
+            }
+        }
     }
 
     fn choose_entry(&mut self, entry: &'static Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -1985,8 +2006,8 @@ impl Studio {
         {
             return;
         }
-        if entry.is_loop() {
-            self.configure_loop(window, cx);
+        if entry.is_control() {
+            self.configure_control(entry, window, cx);
             return;
         }
         if entry.uses_binding_form() {
@@ -2071,6 +2092,11 @@ impl Studio {
             };
             let locale = picker.filter.locale;
             let file = form.chosen_table_file(cx);
+            let said = if form.editing() {
+                Msg::ActionUpdated
+            } else {
+                crate::model::STEP_ADDED
+            };
             match form.apply(
                 draft,
                 &picker.target,
@@ -2085,7 +2111,7 @@ impl Studio {
                         if let Some(message) = form.batch_label(locale, true) {
                             self.set_status(message, false);
                         } else {
-                            self.set_notice(Msg::ActionUpdated, false);
+                            self.set_notice(said, false);
                         }
                     }
                     self.close_picker(window, cx);
@@ -2191,9 +2217,6 @@ impl Studio {
         match view {
             View::Flowchart => draft.orient(orientation),
             View::Steps => draft.select_view(View::Steps),
-        }
-        if orientation_changed {
-            self.set_notice(Msg::LayoutChanged, false);
         }
         self.finish_reveal_view_switch(continuation, window, cx);
         cx.notify();
@@ -3141,6 +3164,9 @@ impl Studio {
         } else if let Some(value) = self.saved_text_properties(draft, action, theme, cx) {
             let settings = Msg::Source("Settings", "Cài đặt");
             Some((locale.label(settings), value))
+        } else if let Some(value) = self.saved_formula_properties(draft, action, theme, cx) {
+            let settings = Msg::Source("Settings", "Cài đặt");
+            Some((locale.label(settings), value))
         } else if let Some(value) = self.saved_script_properties(draft, action, theme, cx) {
             let settings = Msg::Source("Settings", "Cài đặt");
             Some((locale.label(settings), value))
@@ -3307,10 +3333,9 @@ impl Studio {
                     (label, value)
                 }
                 Node::ForEach { .. } => ("", self.loop_properties(draft, node, theme, cx)),
-                Node::Try { retry, .. } => (
-                    locale.label(Msg::Source("Attempts", "Số lần thử")),
-                    Self::property_value(&crate::model::retry_words(*retry, locale), theme)
-                        .into_any_element(),
+                Node::Try { id, retry, .. } => (
+                    locale.label(try_step::TIMES),
+                    self.try_properties(draft, id, *retry, theme, cx),
                 ),
                 Node::Call { .. } => (
                     locale.label(Msg::Source("Subflow", "Quy trình con")),
@@ -3758,7 +3783,7 @@ impl Studio {
         let id = node.id().clone();
         let (row, zoom, flow_ordinal) = match presentation {
             NodePresentation::Step { index, depth, .. } => (Some((index, depth)), 1., None),
-            NodePresentation::Flow { scale, ordinal } => (None, scale, Some(ordinal)),
+            NodePresentation::Flow { scale, ordinal, .. } => (None, scale, Some(ordinal)),
         };
         let (columns, quiet, digits) = match presentation {
             NodePresentation::Step {
@@ -3767,21 +3792,32 @@ impl Studio {
                 digits,
                 ..
             } => (columns, quiet, digits),
-            NodePresentation::Flow { .. } => (steps_place::Columns::Step, false, 0),
+            NodePresentation::Flow { passed, .. } => (steps_place::Columns::Step, passed, 0),
         };
         let title = draft.localized_title(node, self.locale).to_owned();
         let wrap_step_title = row.is_some() && self.comfortable;
         let step_height = self.step_row_height();
         let words;
+        let mut aloud = None;
         let detail = match node {
             // Never the id of an action: a step without a line of its own says
-            // whether it runs.
+            // what it uses, or that it does not run.
             Node::Action {
                 action: Action::Catalog(_),
                 ..
-            } => self
-                .locale
-                .label(library::RunSupport::of_node(draft.document(), node).short()),
+            } => {
+                let support = library::RunSupport::of_node(draft.document(), node);
+                words = support
+                    .runs()
+                    .then(|| flowchart_node_output::uses(draft, node, self.locale))
+                    .flatten()
+                    .map(|(shown, said)| {
+                        aloud = Some(said);
+                        shown
+                    })
+                    .unwrap_or_else(|| self.locale.label(support.short()).to_owned());
+                &words
+            }
             Node::If { condition, .. } => self.locale.label(flowchart_card::always(*condition)),
             Node::IfV2 { condition, .. } => {
                 words = flowchart_card::condition_words(draft, condition, self.locale);
@@ -3836,14 +3872,15 @@ impl Studio {
                 let folded = row.is_some() && self.folded_words(draft, node).is_some();
                 self.check_mark(node, folded)
             });
+        let said = aloud.as_deref().unwrap_or(detail);
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
-            format!("{step}. {title}. {detail}. {scope}")
+            format!("{step}. {title}. {said}. {scope}")
         } else if let Some(ordinal) = flow_ordinal {
             let step = self.locale.format(Pattern::StepPosition { row: ordinal });
-            format!("{step}. {title}. {detail}. {scope}")
+            format!("{step}. {title}. {said}. {scope}")
         } else {
-            format!("{title}. {detail}. {scope}")
+            format!("{title}. {said}. {scope}")
         };
         if let Some(mark) = mark {
             accessible_label.push_str(". ");
@@ -3889,6 +3926,11 @@ impl Studio {
             mark.map(|mark| mark.label),
             self.locale,
         );
+        // The pale card and its dashed line say it, as in Steps the heading does.
+        let passed = row.is_none() && quiet;
+        let mark = mark.filter(|_| !passed);
+        // A chosen step is read, so it keeps its colours.
+        let pale = passed && !selected;
         let naming = self.step_name_input(&id, cx);
         let name_id = id.clone();
         let names = cx.listener(move |s, event: &gpui::ClickEvent, w, c| {
@@ -4011,7 +4053,7 @@ impl Studio {
                     div().flex_none().flex().items_center().justify_center()
                         .size(px(side))
                         .rounded(px(radius))
-                        .when(quiet, |tile| tile.opacity(0.6))
+                        .when(quiet, |tile| tile.opacity(if passed { 0.4 } else { 0.6 }))
                         .bg(rgb(tone.fill))
                         .child(glyph)
                         .into_any_element()
@@ -4026,6 +4068,7 @@ impl Studio {
                     })
                     .min_w_0()
                     .flex_1()
+                    .when(pale, |label| label.opacity(0.7))
                     .child(visual_title)
                     .when(row.is_some() && !writes, |label| {
                         let selector = format!("steps-detail-{}", id.as_str());
@@ -4130,6 +4173,17 @@ impl Studio {
         cx.notify();
     }
 
+    /// The arms that the last run did not come by, an outer one with all that
+    /// lies in it.
+    fn passed_arms(&self, arms: &[crate::graph::Arm]) -> Vec<bool> {
+        let mut passed: Vec<bool> = Vec::with_capacity(arms.len());
+        for arm in arms {
+            let outer = arm.outer.is_some_and(|outer| passed[outer]);
+            passed.push(outer || self.run_passed_by(&arm.steps));
+        }
+        passed
+    }
+
     fn flowchart(
         &self,
         draft: &Draft,
@@ -4153,11 +4207,33 @@ impl Studio {
         };
         // A loop's return line meets its card from the side.
         let side = (by, bx, dy, dx);
+        let rise = (0., 7., 4., 0.);
+        let passed = self.passed_arms(&graph.arms);
+        let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);
+        // The other arm was passed by, so the run went along this one.
+        let parent = |arm: &crate::graph::Arm| arm.steps.scope.last().map(|s| s.parent.clone());
+        let forks: std::collections::HashSet<_> = (graph.arms.iter().zip(&passed))
+            .filter(|(_, passed)| **passed)
+            .map(|(arm, _)| parent(arm))
+            .collect();
+        let went: Vec<bool> = (graph.arms.iter().zip(&passed))
+            .map(|(arm, passed)| !passed && forks.contains(&parent(arm)))
+            .collect();
+        let ink = |source, arm| {
+            let passed = is_passed(arm);
+            let color = if passed {
+                theme.control_outline
+            } else {
+                flows.ink(source, theme)
+            };
+            flowchart_paint::Ink { color, passed }
+        };
         let arrows = graph
             .arrows
             .into_iter()
             .map(|arrow| (arrow, (bx, by, dx, dy)))
             .chain(graph.returns.into_iter().map(|arrow| (arrow, side)))
+            .chain(graph.rises.into_iter().map(|arrow| (arrow, rise)))
             .filter(|_| flowchart_paint::show_arrowheads(z))
             .map(|(arrow, (bx, by, dx, dy))| {
                 let (x, y) = (arrow.tip.0 * z, arrow.tip.1 * z);
@@ -4166,7 +4242,7 @@ impl Studio {
                     (x + bx + dx, y + by + dy),
                     (x + bx - dx, y + by - dy),
                 ];
-                (corners, flows.ink(arrow.source, theme))
+                (corners, ink(arrow.source, arrow.arm))
             })
             .collect();
         let connectors = Self::flowchart_paths(
@@ -4177,7 +4253,7 @@ impl Studio {
                     let ((x1, y1), (x2, y2)) = (line.from, line.to);
                     (
                         ((x1 * z, y1 * z), (x2 * z, y2 * z)),
-                        flows.ink(line.source, theme),
+                        ink(line.source, line.arm),
                     )
                 })
                 .collect(),
@@ -4187,7 +4263,7 @@ impl Studio {
             .items
             .iter()
             .filter_map(|item| match item.kind {
-                Kind::Node(node, _) => {
+                Kind::Node(node, _) if !is_passed(item.arm) => {
                     let line = (
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
@@ -4232,6 +4308,7 @@ impl Studio {
                         NodePresentation::Flow {
                             scale: z,
                             ordinal: authored_ordinal,
+                            passed: is_passed(item.arm),
                         },
                         theme,
                         cx,
@@ -4242,7 +4319,7 @@ impl Studio {
                 Kind::Slot(target) => self
                     .slot(
                         target,
-                        GapPlace::Line(flows.ink(item.source, theme), z),
+                        GapPlace::Line(ink(item.source, item.arm).color, z),
                         theme,
                         cx,
                     )
@@ -4262,17 +4339,24 @@ impl Studio {
                 }
                 Kind::Branch(label) => flowchart_paint::branch_caption(
                     orientation,
-                    label == Msg::FlowThen,
+                    label == Msg::FlowThen || label == crate::model::TRY_ARM,
                     self.locale.label(label),
                     z,
                 )
-                .text_color(rgb(theme.muted))
+                .map(|name| {
+                    if item.arm.is_some_and(|arm| went[arm]) {
+                        return name
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.ink));
+                    }
+                    name.text_color(rgb(theme.muted))
+                })
                 .into_any_element(),
                 Kind::Join => div()
                     .debug_selector(|| "flowchart-merge-port".into())
                     .size_full()
                     .rounded_full()
-                    .bg(rgb(flows.ink(item.source, theme)))
+                    .bg(rgb(ink(item.source, item.arm).color))
                     .into_any_element(),
             };
             div()
@@ -4317,8 +4401,8 @@ impl Studio {
     }
 
     fn flowchart_paths(
-        segments: Vec<(flowchart_paint::Line, u32)>,
-        arrows: Vec<(flowchart_paint::ArrowHead, u32)>,
+        segments: Vec<(flowchart_paint::Line, flowchart_paint::Ink)>,
+        arrows: Vec<(flowchart_paint::ArrowHead, flowchart_paint::Ink)>,
     ) -> AnyElement {
         canvas(
             |_, _, _| {},
@@ -4345,7 +4429,13 @@ impl Studio {
                     {
                         counts.submitted += 1;
                     }
-                    window.paint_quad(fill(wire, rgb(ink)));
+                    if ink.passed {
+                        for dash in flowchart_paint::dashes(wire, mask) {
+                            window.paint_quad(fill(dash, rgb(ink.color)));
+                        }
+                    } else {
+                        window.paint_quad(fill(wire, rgb(ink.color)));
+                    }
                 }
                 for ([(x, y), (lx, ly), (rx, ry)], ink) in arrows {
                     #[cfg(test)]
@@ -4374,7 +4464,7 @@ impl Studio {
                         {
                             counts.submitted += 1;
                         }
-                        window.paint_path(path, rgb(ink));
+                        window.paint_path(path, rgb(ink.color));
                     }
                 }
                 #[cfg(test)]
@@ -4611,7 +4701,8 @@ impl Studio {
         self.steps_scroll_rows.borrow_mut().take();
         let view = match draft.view {
             View::Flowchart => {
-                let graph = Graph::new(draft.root(), draft.editor().orientation());
+                self.navigation.rows.set(self.row_width(draft, shell));
+                let graph = self.flow_graph(draft);
                 let z = self
                     .camera
                     .scale(graph.size, self.graph_viewport_with_overview(shell));
@@ -4671,20 +4762,22 @@ impl Studio {
         // or list's intrinsic height. A relative h_full in this flex pane
         // can otherwise resolve to the full content and admit no scrolling.
         let pane_height = shell.layout.canvas.h as f32;
+        // Rows reach both edges, where the buttons of closed panels stand.
+        let head = if draft.view == View::Steps && adaptive::has_closed_panel(&shell.layout) {
+            adaptive::PANEL_HEAD
+        } else {
+            0.
+        };
         let scroll_height = if draft.view == View::Flowchart {
             self.graph_viewport_with_overview(shell).1
         } else {
-            pane_height
+            pane_height - head
         };
-        let side_width = self.overview_side_width(shell);
         let scroll = div()
             .id("designer-scroll")
             .debug_selector(|| "designer-scroll".into())
             .flex_none()
             .w_full()
-            .when(side_width > 0., |scroll| {
-                scroll.w(px(self.graph_viewport_with_overview(shell).0))
-            })
             .min_w_0()
             .min_h_0()
             .h(px(scroll_height + under))
@@ -4692,17 +4785,7 @@ impl Studio {
             .track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::step_box_start))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::open_canvas_menu))
-            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, window, cx| {
-                if event.modifiers.shift && this.scroll.max_offset().x > px(0.) {
-                    let delta = event.delta.pixel_delta(px(36.));
-                    if delta.x == px(0.) {
-                        this.scroll
-                            .set_offset(this.scroll.offset() + point(delta.y, px(0.)));
-                        cx.stop_propagation();
-                        window.refresh();
-                    }
-                }
-            }))
+            .on_scroll(cx.listener(Self::wheel_sideways))
             .when_some(view, |scroll, view| scroll.child(view))
             .when_some(indexed_rows, |scroll, (rows, receipt)| {
                 scroll
@@ -4740,6 +4823,7 @@ impl Studio {
                     )
                 }))
                 .child(scroll)
+                .child(self.sideways_bar(theme, cx))
                 .into_any_element()
         } else {
             scroll.into_any_element()
@@ -4760,12 +4844,7 @@ impl Studio {
             .when(!shell.layout.focus, |sheet| {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
-            // Rows reach both edges, where the buttons of closed panels stand.
-            .when(
-                draft.view == View::Steps && adaptive::has_closed_panel(&shell.layout),
-                |sheet| sheet.pt(px(adaptive::PANEL_HEAD)),
-            )
-            .children(self.canvas_tools(draft, shell, theme, cx))
+            .pt(px(head))
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
                 // map. Search retains the reserved geometry until return.
@@ -4780,24 +4859,9 @@ impl Studio {
                         }),
                 )
             })
-            .child(TabPlace::Steps.wrap(if side_width > 0. {
-                div()
-                    .flex()
-                    .flex_none()
-                    .w_full()
-                    .h(px(scroll_height + under))
-                    .child(scroll)
-                    .child(self.overview_side_column(theme, cx).unwrap_or_else(|| {
-                        div()
-                            .id("overview-side-reserved")
-                            .flex_none()
-                            .w(px(side_width))
-                            .h_full()
-                    }))
-                    .into_any_element()
-            } else {
-                scroll
-            }))
+            .child(TabPlace::Steps.wrap(scroll))
+            // After the steps, so the dots of the ground stay below it.
+            .children(self.canvas_tools(draft, shell, theme, cx))
             .when(draft.view == View::Flowchart, |designer| {
                 designer.child(
                     div()
@@ -4835,7 +4899,6 @@ impl Studio {
             picker.predicate_offer_epoch.borrow_mut().fill(None);
             Vec::new()
         };
-        let typed_if = self.typed_if_offer(picker, theme, cx);
         let grouping = picker.grouping.as_ref();
         let grouping_offer = if searching {
             self.native_grouping_offer(picker, theme, cx)
@@ -4846,9 +4909,8 @@ impl Studio {
         let table_choice = (!predicate_offers.is_empty() || grouping_offer.is_some())
             .then(|| self.table_choice_button(picker, theme, cx))
             .flatten();
-        let show_regular_results = typed_if.is_none()
-            && ((predicate_offers.is_empty() && grouping_offer.is_none())
-                || !picker.search_results(cx).is_empty());
+        let show_regular_results = (predicate_offers.is_empty() && grouping_offer.is_none())
+            || !picker.search_results(cx).is_empty();
         let edit = match &picker.phase {
             _ if picker.saved_table.is_some() => Some(
                 locale
@@ -4909,22 +4971,19 @@ impl Studio {
         };
         let place = self.picker_place(&picker.target, locale);
         // Steps that this place and these words can take beside the actions.
-        let offers = (typed_if.is_some()
-            || table_choice.is_some()
-            || !predicate_offers.is_empty()
-            || grouping_offer.is_some())
-        .then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .px_2()
-                .pt_1()
-                .children(typed_if)
-                .children(table_choice)
-                .children(predicate_offers)
-                .children(grouping_offer)
-        });
+        let offers =
+            (table_choice.is_some() || !predicate_offers.is_empty() || grouping_offer.is_some())
+                .then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .px_2()
+                        .pt_1()
+                        .children(table_choice)
+                        .children(predicate_offers)
+                        .children(grouping_offer)
+                });
         let form = div()
             .id("insert-picker")
             .debug_selector(|| "insert-picker".into())
@@ -5586,6 +5645,7 @@ impl Studio {
             .on_action(
                 cx.listener(|this, _: &Horizontal, w, c| this.execute(Cmd::Horizontal, w, c)),
             )
+            .on_action(cx.listener(|this, _: &OneLine, w, c| this.execute(Cmd::OneLine, w, c)))
             .on_action(cx.listener(|this, _: &Steps, w, c| {
                 let draft = this.document.editable();
                 let shown = draft.is_some_and(|draft| draft.view == View::Steps);

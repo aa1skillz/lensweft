@@ -57,12 +57,19 @@ pub(super) fn branch_caption(
         .child(label);
     // Vertical: above the fork, outside each arm. Horizontal: before the fork,
     // outside each arm.
-    let place = if orientation == Horizontal || then_arm {
+    let place = if orientation == Horizontal && then_arm && zoom < 0.5 {
+        // Between the card and its fork there is no more room than that. The
+        // insertion target is under the line then.
+        place.right(px(2.))
+    } else if orientation == Horizontal || then_arm {
         place.right(px(GAP))
     } else {
         place.left(px(GAP))
     };
-    if orientation == Vertical || then_arm {
+    if orientation == Horizontal && then_arm && zoom < 0.5 {
+        // The line that comes back from the row above is close by then.
+        place.bottom(px(4.))
+    } else if orientation == Vertical || then_arm {
         place.bottom(px(GAP))
     } else {
         place.top(px(GAP))
@@ -412,6 +419,52 @@ pub(super) fn join_port(x: f32, y: f32, width: f32, height: f32) -> PaintBox {
     }
 }
 
+/// The colour of a line, and whether the last run passed it by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Ink {
+    pub(super) color: u32,
+    pub(super) passed: bool,
+}
+
+impl From<u32> for Ink {
+    fn from(color: u32) -> Self {
+        Self {
+            color,
+            passed: false,
+        }
+    }
+}
+
+const DASH: f32 = 4.;
+
+/// The dashes of a line that can be seen. They start where the line starts, so
+/// they stay in place while the canvas scrolls.
+pub(super) fn dashes(
+    wire: gpui::Bounds<gpui::Pixels>,
+    clip: gpui::Bounds<gpui::Pixels>,
+) -> impl Iterator<Item = gpui::Bounds<gpui::Pixels>> {
+    use gpui::{Bounds, point, px, size};
+    let down = wire.size.height > wire.size.width;
+    let (start, end, from, to) = if down {
+        (wire.top(), wire.bottom(), clip.top(), clip.bottom())
+    } else {
+        (wire.left(), wire.right(), clip.left(), clip.right())
+    };
+    let step = 2. * DASH;
+    let first = (f32::from(from - start) / step).floor().max(0.) as usize;
+    (first..)
+        .map(move |at| start + px(at as f32 * step))
+        .take_while(move |at| *at < end && *at <= to)
+        .map(move |at| {
+            let long = px(DASH).min(end - at);
+            if down {
+                Bounds::new(point(wire.left(), at), size(wire.size.width, long))
+            } else {
+                Bounds::new(point(at, wire.top()), size(long, wire.size.height))
+            }
+        })
+}
+
 /// The GPUI content mask is already translated by the real scroll transform.
 /// Do not cull a route crossing the aperture merely because its endpoints are
 /// outside it. Touching edges are retained conservatively.
@@ -547,6 +600,28 @@ mod tests {
             };
             assert!(drawn < 12_000, "{drawn} dots at {zoom}");
         }
+    }
+
+    #[test]
+    fn dashes_stay_in_place_and_only_the_visible_ones_are_drawn() {
+        use gpui::{Bounds, point, px, size};
+        let wire = Bounds::new(point(px(10.), px(20.)), size(px(2.), px(100_000.)));
+        let seen = |top: f32| {
+            let clip = Bounds::new(point(px(0.), px(top)), size(px(500.), px(400.)));
+            dashes(wire, clip).collect::<Vec<_>>()
+        };
+        let first = seen(0.);
+        assert_eq!(first[0].origin, wire.origin);
+        assert_eq!(first[1].top() - first[0].bottom(), px(DASH));
+        let later = seen(200.);
+        assert!(first.contains(&later[0]));
+        assert!(later.len() < 60, "{}", later.len());
+        // The last one ends with the line.
+        let short = Bounds::new(point(px(0.), px(0.)), size(px(10.), px(2.)));
+        let clip = Bounds::new(point(px(-5.), px(-5.)), size(px(50.), px(50.)));
+        let last = dashes(short, clip).last().unwrap();
+        assert_eq!(last.right(), px(10.));
+        assert_eq!(last.size.height, px(2.));
     }
 
     #[test]

@@ -26,6 +26,8 @@ impl Studio {
             return;
         };
         let id = node.id().clone();
+        let is_condition = matches!(node, Node::IfV2 { .. });
+        let is_loop = matches!(node, Node::ForEach { .. });
         // The keyboard comes back to the card when the form closes.
         let card = { self.canvas_controls.borrow() }
             .get(&format!("node-{}", id.as_str()))
@@ -35,6 +37,12 @@ impl Studio {
                 && let Some(pin) = DraftPin::current(self)
             {
                 self.reopen_compose_form(&pin, &id, card, w, c);
+                return;
+            }
+            if table_form::holds_formula(action)
+                && let Some(pin) = DraftPin::current(self)
+            {
+                self.reopen_formula_form(&pin, &id, card, w, c);
                 return;
             }
             if table_form::holds_script(action)
@@ -57,6 +65,16 @@ impl Studio {
                 self.edit_every_field(entry, card, w, c);
                 return;
             }
+        }
+        if is_condition && let Some(pin) = DraftPin::current(self) {
+            self.reopen_condition_form(&pin, &id, card, w, c);
+            return;
+        }
+        if is_loop
+            && let Some(pin) = DraftPin::current(self)
+            && self.reopen_row_loop_form(&pin, &id, card.clone(), w, c)
+        {
+            return;
         }
         if !self.show_panel(Panel::Properties, w) {
             self.toggle_panel(Panel::Properties, w, c);

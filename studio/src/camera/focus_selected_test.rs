@@ -67,6 +67,7 @@ fn mount_with_trailing_root_steps(
         draft.selected = Some(id(TARGET));
         s.locale = locale;
         s.apply_theme(locale == Locale::Vi, c);
+        s.choices.one_line = true;
         s.replace_document(Document::Editable(Box::new(draft)), "Fixture", w, c);
         w.activate_window();
     });
@@ -77,7 +78,7 @@ fn mount_with_trailing_root_steps(
 
 fn layout_open(studio: &Entity<Studio>, test: &mut VisualTestContext) {
     studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-    test.simulate_keystrokes("enter home down down down");
+    test.simulate_keystrokes("enter home down down down down");
     draw(test);
 }
 
@@ -108,7 +109,7 @@ fn focus_selected_card_resumes_keyboard_navigation_without_changing_zoom_or_hist
             // Existing Reveal pans, but deliberately leaves focus with
             // Layout. Don't silently change that established behavior.
             studio.update_in(test, |s, w, c| w.focus(&s.layout_trigger, c));
-            test.simulate_keystrokes("enter home down down enter");
+            test.simulate_keystrokes("enter home down down down enter");
             draw(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -644,7 +645,7 @@ fn enter_camera_pan_for_whole_fit(
     locale: Locale,
 ) {
     test.simulate_keystrokes(if locale == Locale::Vi {
-        "alt-2 ctrl-0 ctrl-k"
+        "alt-4 ctrl-0 ctrl-k"
     } else {
         "alt-1 ctrl-0 ctrl-k"
     });
@@ -838,7 +839,7 @@ fn overview_exploration_can_return_to_the_exact_original_selected_step(cx: &mut 
         test.simulate_keystrokes(if locale == Locale::En {
             "alt-1 ctrl-0"
         } else {
-            "alt-2 ctrl-0"
+            "alt-4 ctrl-0"
         });
         draw(test);
         layout_open(&studio, test);
@@ -921,7 +922,7 @@ fn mount_far_horizontal_camera(
     locale: Locale,
 ) -> (Entity<Studio>, &mut VisualTestContext) {
     let (studio, test) = mount(cx, locale, 1640., 900.);
-    test.simulate_keystrokes("alt-2 ctrl-0 home");
+    test.simulate_keystrokes("alt-4 ctrl-0 home");
     draw(test);
     test.simulate_keystrokes("ctrl-k");
     test.simulate_input(if locale == Locale::Vi {

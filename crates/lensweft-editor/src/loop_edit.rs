@@ -106,9 +106,19 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         let next = self.next_revision();
         let (items, saved) = rows_mut(&mut self.document.body, node_id)?;
+        // Every session issues its columns anew. The same names in the same
+        // table are no change.
+        let same = *items == table
+            && saved.len() == cells.len()
+            && saved.iter().zip(&cells).all(|(old, (new, _))| {
+                let name = old.column.saved_name();
+                old.item == new.item && name.is_some() && name == new.column.saved_name()
+            });
         let before = (items.clone(), saved.clone());
         *items = table;
-        *saved = cells.iter().map(|(cell, _)| cell.clone()).collect();
+        if !same {
+            *saved = cells.iter().map(|(cell, _)| cell.clone()).collect();
+        }
         let after = (items.clone(), saved.clone());
 
         let variables = self.document.variables.clone();

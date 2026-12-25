@@ -224,7 +224,10 @@ impl Studio {
                         | Kind::Join(_)
                         | Kind::Read(_)
                         | Kind::Compose(_)
-                        | Kind::Script(_) => Msg::Source("Settings", "Cài đặt"),
+                        | Kind::Formula(_)
+                        | Kind::Script(_)
+                        | Kind::Rows(_) => Msg::Source("Settings", "Cài đặt"),
+                        Kind::If(_) => Msg::Source("Rules", "Quy tắc"),
                     },
                     false,
                     rules,
@@ -233,7 +236,9 @@ impl Studio {
                     "table-form-rows",
                     match form.kind {
                         Kind::Compose(_) => Msg::Source("Text", "Văn bản"),
+                        Kind::Formula(_) => Msg::Source("Try it", "Thử"),
                         Kind::Script(_) => Msg::Source("Code", "Code"),
+                        Kind::If(_) => Msg::Source("In words", "Bằng lời"),
                         _ => Msg::Source("Rows", "Hàng"),
                     },
                     true,
@@ -265,7 +270,9 @@ impl Studio {
         };
         let text = match &form.kind {
             Kind::Compose(compose) => Some(self.composed_side(form, compose, theme, cx)),
+            Kind::Formula(formula) => Some(self.formula_side(form, formula, theme, cx)),
             Kind::Script(script) => Some(self.script_side(form, script, theme, cx)),
+            Kind::If(condition) => Some(self.condition_side(form, condition, theme, cx)),
             _ => None,
         };
         let body = match (&preview.state, &preview.shown) {
@@ -318,7 +325,9 @@ impl Studio {
             .role(Role::Group)
             .aria_label(match form.kind {
                 Kind::Compose(_) => say("The text so far", "Văn bản hiện tại"),
+                Kind::Formula(_) => say("Try the formula", "Thử công thức"),
                 Kind::Script(_) => say("The code and what it gives", "Code và kết quả"),
+                Kind::If(_) => say("The condition in words", "Điều kiện bằng lời"),
                 _ => say("Rows with these settings", "Các hàng với cài đặt này"),
             })
             .flex_1()
@@ -430,6 +439,19 @@ impl Studio {
             }))
     }
 
+    /// The variables that can take this result, and the chosen one in any case.
+    fn fitting_results(&self, form: &TableForm, at: usize) -> Vec<(Id, String)> {
+        let mut items = form.results.clone();
+        if let (Some(formula), Some(draft)) = (form.formula(), self.document.editable()) {
+            let variables = draft.document().variables();
+            items.retain(|(id, _)| {
+                form.result[at].variable.as_ref() == Some(id) || { variables.iter() }
+                    .any(|one| one.id == *id && one.ty == formula.ty())
+            });
+        }
+        items
+    }
+
     fn result_field(
         &self,
         form: &TableForm,
@@ -445,7 +467,7 @@ impl Studio {
             .as_ref()
             .is_some_and(|p| p.saved_table.is_some());
         let (button, gone, again, icon) = match form.kind {
-            Kind::Compose(_) => (
+            Kind::Compose(_) | Kind::Formula(_) => (
                 say("Use a variable that is there", "Dùng biến đã có"),
                 say("Variable not found", "Không tìm thấy biến"),
                 say("Make a new variable", "Tạo biến mới"),
@@ -473,9 +495,9 @@ impl Studio {
                 gone,
                 icon,
                 // The table of a saved step has its name in Data.
-                type_again: (!saved).then_some(again),
+                type_again: (!saved || form.formula().is_some()).then_some(again),
                 kind: form.kind.gives_a(),
-                items: form.results.clone(),
+                items: self.fitting_results(form, at),
             },
             move |form| form.result.get_mut(at),
             parts,
@@ -512,7 +534,10 @@ impl Studio {
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
             Kind::Read(read) => self.read_settings(form, read, parts, cx),
             Kind::Compose(compose) => self.compose_settings(form, compose, parts, cx),
+            Kind::Formula(formula) => self.formula_settings(form, formula, parts, cx),
             Kind::Script(script) => self.script_settings(form, script, parts, cx),
+            Kind::If(condition) => self.condition_settings(form, condition, parts, cx),
+            Kind::Rows(rows) => self.row_loop_settings(form, rows, parts, cx),
         };
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
         div()

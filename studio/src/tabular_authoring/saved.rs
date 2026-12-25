@@ -29,7 +29,7 @@ pub(in crate::studio) const STALE: Msg = Msg::Source(
     "The draft, selection or schema changed. Nothing was saved. Close and reopen this form.",
     "Bản nháp, lựa chọn hoặc lược đồ đã đổi. Chưa lưu thay đổi. Hãy đóng và mở lại biểu mẫu.",
 );
-const DEFINE: Msg = Msg::Source(
+pub(in crate::studio) const DEFINE: Msg = Msg::Source(
     "Define the source columns in Variables before editing this step.",
     "Khai báo cột nguồn trong Biến trước khi sửa bước này.",
 );

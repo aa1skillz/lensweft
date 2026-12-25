@@ -742,7 +742,10 @@ impl Studio {
             },
             None => PriorTextTarget::Insert(&form.place.slot),
         };
-        let made = draft.editor().script_sources(place).unwrap_or_default();
+        let made = draft
+            .editor()
+            .sources_of_step(SCRIPT_STEP, place)
+            .unwrap_or_default();
         let variables = draft.document().variables();
         let names = file_form::name_counts(variables);
         let fit = variables.iter().filter(|one| made.contains(&&one.id));
@@ -847,7 +850,7 @@ impl Studio {
         let draft = self.document.editable_mut().ok_or_else(stale)?;
         let slot = saved.is_none().then_some(&target.slot);
         draft
-            .write_script(slot, saved, bindings, declare)
+            .write_step(SCRIPT_STEP, slot, saved, bindings, declare)
             .map_err(|error| match error {
                 DraftEditError::WireTooLarge => Problem::form(TOO_LARGE, locale),
                 DraftEditError::Edit(_) => stale(),
@@ -905,7 +908,8 @@ impl Studio {
                 slot.revision = revision;
                 slot
             });
-            copy.dispatch(lensweft_editor::Command::WriteScript {
+            copy.dispatch(lensweft_editor::Command::WriteStep {
+                step: SCRIPT_STEP,
                 workflow,
                 revision,
                 slot,
@@ -993,7 +997,7 @@ impl Studio {
                 .flex_col()
                 .flex_none()
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(words))
-                .child(parts.caption(more).whitespace_normal())
+                .child(parts.note(more))
         };
         let block = |heading: Option<Div>, item: AnyElement| {
             let block = div().flex().flex_col().flex_none().gap_2();
@@ -1213,7 +1217,7 @@ impl Studio {
                 format!("script-{key}-name"),
                 theme,
             ))
-            .children(help.map(|words| parts.caption(words).whitespace_normal()))
+            .children(help.map(|words| parts.note(words)))
             .children(problem.map(|words| problem_line("script-problem", words, theme)))
             .into_any_element()
     }
@@ -1331,7 +1335,7 @@ impl Studio {
                     )
                     .flex_none(),
             )
-            .children(same.map(|words| parts.caption(words).whitespace_normal()))
+            .children(same.map(|words| parts.note(words)))
             .children(problem.map(|one| problem_line("script-problem", one.words, theme)))
             .into_any_element()
     }
@@ -1485,7 +1489,7 @@ impl Studio {
         let locale = form.place.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
-        let line = |words: &'static str| parts.caption(words).flex_none().whitespace_normal();
+        let line = |words: &'static str| parts.note(words).flex_none();
         let old = last.tried != script.now(cx) || last.selection != form.preview.selection;
         let old = old.then(|| {
             line(say(

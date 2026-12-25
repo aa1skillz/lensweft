@@ -336,3 +336,184 @@ fn a_name_and_a_path_that_are_too_long_for_the_file_change_nothing() {
         assert_eq!(draft.editor().history_state(), history);
     }
 }
+
+/// head -> gate { yes: [one -> two], no: [other] } -> tail. Every step reads the
+/// input, except for `two`, which reads what `one` gives.
+fn branches() -> WorkflowDraft {
+    let local =
+        |id: &str| json!({"id": id, "name": id.to_uppercase(), "type": "Text", "scope": "local"});
+    let gate = json!({
+        "kind": "if", "version": 2, "id": "gate",
+        "condition": {"kind": "literal", "value": {"type": "Boolean", "value": true}},
+        "then": [trim("one", "start", "a"), trim("two", "a", "b")],
+        "else": [trim("other", "start", "c")]
+    });
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "wf", "name": "Branches", "revision": 1,
+        "resources": [], "subflows": [], "layout": {"positions": {}},
+        "variables": [
+            {"id": "start", "name": "Start", "type": "Text", "scope": "input"},
+            local("a"), local("b"), local("c"), local("d"), local("e")
+        ],
+        "body": [trim("head", "start", "d"), gate, trim("tail", "start", "e")]
+    });
+    let OpenedWorkflow::Editable(draft) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable")
+    };
+    draft
+}
+
+/// The steps of the workflow, of Then and of Else.
+fn arms(draft: &WorkflowDraft) -> [Vec<String>; 3] {
+    let now = wire(draft);
+    let names = |steps: &Value| {
+        let steps = steps.as_array().unwrap().iter();
+        steps
+            .map(|one| one["id"].as_str().unwrap().into())
+            .collect()
+    };
+    let gate = now["body"].as_array().unwrap().iter();
+    let gate = gate.clone().find(|one| one["id"] == "gate").unwrap();
+    [
+        names(&now["body"]),
+        names(&gate["then"]),
+        names(&gate["else"]),
+    ]
+}
+
+fn inside(
+    draft: &WorkflowDraft,
+    branch: lensweft_editor::Branch,
+    left: Option<&str>,
+    right: Option<&str>,
+) -> InsertionSlot {
+    InsertionSlot {
+        scope: vec![BranchStep {
+            parent: id("gate"),
+            branch,
+        }],
+        ..slot(draft, left, right)
+    }
+}
+
+#[test]
+fn steps_move_to_another_branch_and_out_of_it_with_one_undo() {
+    use lensweft_editor::Branch::{Else, Then};
+    let mut draft = branches();
+    let before = arms(&draft);
+    let mut go = |to: &dyn Fn(&WorkflowDraft) -> InsertionSlot, nodes: &[&str]| {
+        let slot = to(&draft);
+        let nodes = nodes.iter().copied().map(id).collect();
+        draft
+            .dispatch_step_edit(Command::MoveSteps { slot, nodes })
+            .unwrap();
+        let after = arms(&draft);
+        assert_eq!(draft.editor().undo_depth(), 1);
+        draft.dispatch(Command::Undo).unwrap();
+        assert_eq!(arms(&draft), before);
+        after.map(|steps| steps.join(" "))
+    };
+    assert_eq!(
+        go(&|d| inside(d, Else, Some("other"), None), &["two", "one"]),
+        ["head gate tail", "", "other one two"]
+    );
+    assert_eq!(
+        go(&|d| slot(d, Some("gate"), Some("tail")), &["one", "two"]),
+        ["head gate one two tail", "", "other"]
+    );
+    // From everywhere into one place, also beside a step that goes too.
+    assert_eq!(
+        go(
+            &|d| inside(d, Then, Some("one"), Some("two")),
+            &["tail", "head", "other", "one"]
+        ),
+        ["gate", "head one other tail two", ""]
+    );
+    assert_eq!(
+        go(&|d| slot(d, Some("head"), Some("gate")), &["head", "other"]),
+        ["head other gate tail", "one two", ""]
+    );
+}
+
+#[test]
+fn a_step_does_not_go_into_itself_and_a_refusal_changes_nothing() {
+    use lensweft_editor::Branch::{Else, Then};
+    let mut draft = branches();
+    let before = draft.to_bytes().unwrap();
+    for nodes in [vec!["gate"], vec!["tail", "gate", "one"]] {
+        let slot = inside(&draft, Else, None, Some("other"));
+        let nodes = nodes.into_iter().map(id).collect();
+        let refused = draft.dispatch_step_edit(Command::MoveSteps { slot, nodes });
+        assert_eq!(refused, Err(DraftEditError::Edit(EditError::InvalidScope)));
+    }
+    // What `two` reads is made in the other branch only.
+    let slot = inside(&draft, Else, Some("other"), None);
+    let nodes = vec![id("two")];
+    assert_eq!(
+        draft.dispatch_step_edit(Command::MoveSteps { slot, nodes }),
+        Err(DraftEditError::Edit(EditError::UnavailableBinding {
+            node: id("two"),
+            variable: id("a")
+        }))
+    );
+    let slot = inside(&draft, Then, Some("two"), Some("one"));
+    let nodes = vec![id("other")];
+    assert!(draft.dispatch(Command::MoveSteps { slot, nodes }).is_err());
+    assert_eq!(draft.to_bytes().unwrap(), before);
+    assert!(!draft.editor().can_undo());
+}
+
+#[test]
+fn steps_of_several_branches_are_copied_and_removed_together() {
+    use lensweft_editor::Branch::Else;
+    let mut draft = branches();
+    let before = arms(&draft);
+    // What is chosen inside a chosen step goes with it and not twice.
+    let all = draft.copy_steps(&[], &[id("one"), id("gate")]).unwrap();
+    assert_eq!((all.len(), all.ids().count()), (1, 4));
+
+    let steps = draft
+        .copy_steps(&[], &[id("tail"), id("two"), id("one")])
+        .unwrap();
+    let gap = inside(&draft, Else, Some("other"), None);
+    paste(&mut draft, &steps, gap, "new").unwrap();
+    let after = arms(&draft);
+    assert_eq!(after[2], ["other", "new_one", "new_two", "new_tail"]);
+    assert_eq!(after[..2], before[..2]);
+    let now = wire(&draft);
+    let copies = &now["body"][1]["else"];
+    assert_eq!(
+        copies[2]["inputs"]["text"]["id"],
+        copies[1]["outputs"]["text"]
+    );
+    assert_eq!(copies[1]["outputs"]["text"], "new_a");
+    draft.dispatch(Command::Undo).unwrap();
+
+    delete(&mut draft, &["two", "other", "head"]).unwrap();
+    assert_eq!(
+        arms(&draft).map(|steps| steps.join(" ")),
+        ["gate tail", "one", ""]
+    );
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(arms(&draft), before);
+    // An empty branch takes steps too.
+    delete(&mut draft, &["other"]).unwrap();
+    let gap = inside(&draft, Else, None, None);
+    paste(&mut draft, &steps, gap, "more").unwrap();
+    assert_eq!(arms(&draft)[2].len(), 3);
+}
+
+#[test]
+fn copies_can_read_another_value_than_the_steps_did() {
+    use lensweft_editor::Branch::Else;
+    let mut draft = branches();
+    let steps = draft.copy_steps(&[], &[id("two")]).unwrap();
+    let gap = inside(&draft, Else, Some("other"), None);
+    assert!(paste(&mut draft, &steps, gap.clone(), "new").is_err());
+    assert!(steps.reading(&id("b"), &id("c")).is_err(), "it makes B");
+    let steps = steps.reading(&id("a"), &id("c")).unwrap();
+    paste(&mut draft, &steps, gap, "new").unwrap();
+    let copy = wire(&draft)["body"][1]["else"][1].clone();
+    assert_eq!(copy["inputs"]["text"]["id"], "c");
+}

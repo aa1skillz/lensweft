@@ -90,6 +90,7 @@ fn listed(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> (usize, usize)
                 (runtime_v1::is_supported(entry.id, entry.version)
                     && !runtime_v1::needs_person(entry.id, entry.version))
                     || runtime_v1::is_supported_control(entry.id)
+                    || entry.id == crate::catalog::TRY_ID
             })
             .count();
         (rows.len(), runs)

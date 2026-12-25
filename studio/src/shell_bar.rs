@@ -12,6 +12,8 @@ const GAP: f32 = 4.;
 /// The ends of the bar stand above the edges of the sheets.
 const EDGE: f32 = crate::workbench::m::GUTTER as f32;
 const NOTICE_INSET: f32 = 12.;
+/// What a message takes of the foot of the canvas.
+pub(super) const NOTICE_ROOM: f32 = NOTICE_INSET + 48.;
 /// Glyph, gap, both insets and borders around a caption.
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;

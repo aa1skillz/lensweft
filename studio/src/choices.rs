@@ -11,6 +11,8 @@ const VIEW: &str = "view";
 pub(super) struct Choices {
     /// Each step shows its place, "#4".
     pub(super) numbers: bool,
+    /// Left to right, all steps stand on one line and not in rows.
+    pub(super) one_line: bool,
     /// The height that the user gave the results under the workflow. None: as
     /// high as the rows need.
     pub(super) sheet: Option<u16>,
@@ -24,6 +26,7 @@ impl Default for Choices {
     fn default() -> Self {
         Self {
             numbers: true,
+            one_line: false,
             sheet: None,
             separator: Separator::Comma,
             closed: Vec::new(),
@@ -83,6 +86,7 @@ impl Choices {
         if let Some(numbers) = view["step_numbers"].as_bool() {
             choices.numbers = numbers;
         }
+        choices.one_line = view["one_line"].as_bool().unwrap_or(false);
         let height = view["results_height"].as_u64();
         choices.sheet = height.and_then(|height| u16::try_from(height).ok());
         let separator = view["csv_separator"].as_str();
@@ -102,6 +106,7 @@ impl Choices {
         let closed: Vec<_> = self.closed.iter().copied().map(group_code).collect();
         data[VIEW] = serde_json::json!({
             "step_numbers": self.numbers,
+            "one_line": self.one_line,
             "results_height": self.sheet,
             "csv_separator": self.separator.code(),
             "closed_groups": closed,
@@ -117,6 +122,7 @@ mod tests {
     fn choices_come_back_and_wrong_values_are_left_out() {
         let mut choices = Choices {
             numbers: false,
+            one_line: true,
             sheet: Some(312),
             separator: Separator::Semicolon,
             closed: vec![Group::Excel, Group::Data],

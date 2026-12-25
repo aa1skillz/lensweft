@@ -488,6 +488,10 @@ impl Kind {
             Self::Sort(sort) => one(&sort.table, sort.config(locale)),
             Self::Group(group) => one(&group.table, group.config(locale, cx)),
             Self::Shape(shape) => one(&shape.table, shape.config(locale, cx)),
+            Self::Rows(rows) => {
+                let every = rows.table.every_row().ok_or_else(|| say(NO_ROWS))?;
+                Ok(vec![Config::Table(every)])
+            }
             Self::Join(join) if join.guesses() => join
                 .probe()
                 .map(|probe| vec![Config::Join(probe)])
@@ -505,7 +509,7 @@ impl Kind {
                     .map_err(|p| p.words),
             },
             // The form shows the text itself.
-            Self::Compose(_) => Err(""),
+            Self::Compose(_) | Self::Formula(_) | Self::If(_) => Err(""),
             // It has a workflow of its own to try.
             Self::Script(_) => Err(""),
         }
@@ -545,7 +549,12 @@ impl Kind {
             Self::Group(group) => grouped_rows(group, set, made, locale, view),
             Self::Shape(_) => shaped_rows(set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
-            Self::Read(_) | Self::Compose(_) | Self::Script(_) => read_rows(made, locale, view),
+            Self::Read(_)
+            | Self::Compose(_)
+            | Self::Formula(_)
+            | Self::Script(_)
+            | Self::If(_)
+            | Self::Rows(_) => read_rows(made, locale, view),
         }
     }
 }
@@ -896,7 +905,12 @@ impl Studio {
             return;
         };
         // A text has no rows, and is shown as it is typed.
-        if matches!(form.kind, Kind::Compose(_)) {
+        if matches!(form.kind, Kind::Compose(_) | Kind::If(_)) {
+            return;
+        }
+        // A formula is worked out at once for the examples in the form.
+        if matches!(form.kind, Kind::Formula(_)) {
+            self.refresh_formula(cx);
             return;
         }
         // Code runs only when the user asks for it. What waits for a file goes on
@@ -1150,6 +1164,12 @@ impl Studio {
                 declare.push(table);
                 id
             }));
+        }
+        // A loop gives no table. Its rows need one here, and nowhere else.
+        if matches!(form.kind, Kind::Rows(_)) {
+            let table = new_result(draft, 0, draft.free_name("Rows", &[]), Scalar::DataTable);
+            outputs.push(table.id.clone());
+            declare.push(table);
         }
         let mut wires = Vec::with_capacity(tries.len());
         let mut step = None;

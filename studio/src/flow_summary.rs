@@ -51,7 +51,8 @@ impl Studio {
     pub(super) fn flow_summary(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let name = draft.workflow_draft().name().to_owned();
+        let title = self.document.title();
+        let name = title.strip_suffix(".lwflow").unwrap_or(&title).to_owned();
         let document = draft.document();
         let steps = steps(draft);
         let files = in_memory_run::files::Files::of(draft, document, locale, cx);

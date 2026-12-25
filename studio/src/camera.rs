@@ -33,6 +33,8 @@ mod resize_focus;
 mod resize_focus_tests;
 #[path = "camera/reveal_journey.rs"]
 mod reveal_journey;
+#[path = "camera/sideways.rs"]
+mod sideways;
 
 // GPUI delivers the first callback before layout. The following
 // frame can consume geometry measured for the new aperture.
@@ -109,6 +111,8 @@ pub(super) struct Navigation {
     zoom_reset: OnceCell<FocusHandle>,
     compact_continuation: OnceCell<FocusHandle>,
     zoom_in: OnceCell<FocusHandle>,
+    /// How wide the rows are, as painted last. None: the steps are not in rows.
+    pub(super) rows: Cell<Option<f32>>,
     /// The part of the canvas behind its floating buttons.
     pub(super) under: Cell<f32>,
     /// Where they are, as painted last.
@@ -263,6 +267,8 @@ pub(super) struct InsertEditPoint {
     viewport: Bounds<Pixels>,
     offset: Point<Pixels>,
     camera: Camera,
+    /// The place was out of sight, so there is nothing to keep still.
+    away: bool,
 }
 
 impl Studio {
@@ -276,14 +282,12 @@ impl Studio {
         let controls = self.canvas_controls.borrow();
         let gap = controls.get(&key)?;
         let bounds = gap.bounds.get();
-        if !gap.drawn
+        let away = !gap.drawn
             || !gap.focus.is_rendered(window)
             || bounds.is_empty()
-            || !viewport.contains(&bounds.center())
-        {
-            return None;
-        }
+            || !viewport.contains(&bounds.center());
         Some(InsertEditPoint {
+            away,
             key,
             center: bounds.center(),
             viewport,
@@ -298,6 +302,10 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if anchor.away {
+            self.show_chosen_step(window, cx);
+            return;
+        }
         let Some((pin, id, focus)) = DraftPin::current(self)
             .zip(
                 self.document
@@ -472,7 +480,7 @@ impl Studio {
             .is_some_and(|bounds| bounds.contains(&position))
     }
 
-    fn flow_bounds(&self) -> Option<Bounds<Pixels>> {
+    pub(crate) fn flow_bounds(&self) -> Option<Bounds<Pixels>> {
         let bounds = self.clear_view();
         (self.document.editable()?.view == View::Flowchart
             && bounds.size.width > px(0.)
@@ -738,7 +746,7 @@ impl Studio {
         let viewport = self.graph_viewport_with_overview(shell);
         let extent = self.navigation.extent.get();
         let scale = self.camera.scale(extent, viewport);
-        let vertical = draft.orientation == Orientation::Vertical;
+        let vertical = self.flow_goes_down(draft.orientation);
         let overflow = if vertical {
             extent.1 * scale - viewport.1
         } else {
@@ -902,7 +910,7 @@ impl Studio {
                     return;
                 };
                 let max = self.scroll.max_offset();
-                let vertical = draft.orientation == Orientation::Vertical;
+                let vertical = self.flow_goes_down(draft.orientation);
                 let (current, span, maximum) = if vertical {
                     (previous.y, viewport.size.height, max.y)
                 } else {
@@ -1027,7 +1035,7 @@ impl Studio {
             return false;
         }
         let dy = edge_speed(p.y - bounds.top()) - edge_speed(bounds.bottom() - p.y);
-        let Some(dy) = self.steps_reorder_edge(p, bounds, dy) else {
+        let Some(dy) = self.steps_reorder_edge(bounds, dy) else {
             return false;
         };
         let offset = self.scroll.offset();
@@ -1840,7 +1848,7 @@ impl Studio {
         // the opposite arm of the enclosing If, its card, or any outer lane.
         block_members(block.nodes, &mut remaining);
 
-        let graph = Graph::new(draft.root(), draft.editor().orientation());
+        let graph = self.flow_graph(draft);
         if self.navigation.extent.get() != graph.size {
             return None;
         }
@@ -2538,7 +2546,7 @@ mod tests {
             cx.simulate_keystrokes(keys);
             studio.read_with(cx, |s, _| {
                 let draft = s.document.editable().unwrap();
-                let graph = Graph::new(draft.root(), draft.editor().orientation());
+                let graph = s.flow_graph(draft);
                 for item in graph.items {
                     if let Kind::Node(node, _) = item.kind {
                         let actual = s.canvas_controls.borrow()
@@ -3242,6 +3250,7 @@ mod selection_fit_tests {
     ) -> (Entity<Studio>, &mut VisualTestContext) {
         cx.update(bind_keys);
         let (studio, cx) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        studio.update(cx, |s, _| s.choices.one_line = true);
         let mut wire: Value =
             serde_json::from_str(include_str!("../samples/route-request.lwflow")).unwrap();
         let mut nested = wire["body"][0].clone();
@@ -3286,7 +3295,7 @@ mod selection_fit_tests {
         draw(cx);
         cx.update(|w, _| assert!(w.is_window_active(), "SETUP: active mounted window"));
         cx.simulate_keystrokes(if compact {
-            "alt-2 end ctrl-0"
+            "alt-4 end ctrl-0"
         } else {
             "alt-1 end ctrl-0"
         });
@@ -3294,11 +3303,11 @@ mod selection_fit_tests {
         (studio, cx)
     }
 
-    /// Overview opens beside, over or under the graph, by the width there is.
+    /// Overview opens over or under the graph, by the width there is.
     #[gpui::test]
     fn canvas_buttons_stand_still_and_the_map_stays_open(cx: &mut TestAppContext) {
         for (width, height, place) in [
-            (1600., 820., "flowchart-overview-side-column"),
+            (1600., 820., "flowchart-overview-inset"),
             (800., 620., "flowchart-overview-map"),
             (420., 560., "flowchart-overview-bottom-strip"),
         ] {
@@ -3645,10 +3654,10 @@ mod selection_fit_tests {
         let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
         // The walk starts at the percentage: plus, the first place to add a
         // step, the steps with their places, Properties, the
-        // bar, Actions with its switch, Overview, Layout and minus.
+        // bar, Actions with its switch, Overview, Layout, the three layouts and minus.
         assert_eq!(first(At::Step), 3, "{walk:?}");
         assert!(last(At::Step) + 3 < first(At::Action), "{walk:?}");
-        assert!(walk.len() - last(At::Action) <= 7, "{walk:?}");
+        assert!(walk.len() - last(At::Action) <= 10, "{walk:?}");
     }
 
     fn block_paint(s: &Studio, c: &App) -> FitBlockPaint {
@@ -4007,7 +4016,7 @@ mod selection_fit_tests {
             let (studio, cx) = mount_block(cx, false);
             cx.simulate_resize(size(px(1600.), px(900.)));
             if horizontal {
-                cx.simulate_keystrokes("alt-2 end ctrl-0");
+                cx.simulate_keystrokes("alt-4 end ctrl-0");
             }
             draw(cx);
             let (reset, before, selected, wire, history) = studio.read_with(cx, |s, _| {
@@ -4871,7 +4880,7 @@ mod r3_aperture_producer_witness {
         });
         draw(test);
         test.simulate_keystrokes(if compact {
-            "alt-2 ctrl-0 end"
+            "alt-4 ctrl-0 end"
         } else {
             "alt-1 ctrl-0 end"
         });
@@ -5391,7 +5400,7 @@ mod r3_aperture_producer_witness {
     }
 
     #[gpui::test]
-    fn r4_wide_overview_is_actual_side_column_preserving_selection_search_and_return(
+    fn r4_wide_overview_lies_over_the_canvas_preserving_selection_search_and_return(
         cx: &mut TestAppContext,
     ) {
         cx.update(|c| {
@@ -5422,10 +5431,7 @@ mod r3_aperture_producer_witness {
                     d.selected.clone(),
                 )
             });
-            assert!(
-                test.debug_bounds("flowchart-overview-side-column")
-                    .is_none()
-            );
+            assert!(test.debug_bounds("flowchart-overview-inset").is_none());
             let opener = test
                 .debug_bounds("flowchart-overview-toggle")
                 .unwrap()
@@ -5441,16 +5447,15 @@ mod r3_aperture_producer_witness {
             };
             settle(test);
             let column = test
-                .debug_bounds("flowchart-overview-side-column")
-                .expect("native side column");
+                .debug_bounds("flowchart-overview-inset")
+                .expect("the map in its frame");
             let map = test
                 .debug_bounds("flowchart-overview-map")
-                .expect("native side map");
+                .expect("the map");
             let graph = studio.read_with(test, |s, _| s.flow_bounds().unwrap());
-            assert_eq!(column.size.width, px(222.));
-            assert_eq!(graph.size.width + column.size.width, before.size.width);
-            assert_eq!(graph.size.height, before.size.height);
-            assert!(column.left() >= graph.right() && column.contains(&map.center()));
+            // It lies over the canvas and takes no room from the steps.
+            assert_eq!(graph, before);
+            assert!(graph.contains(&column.origin) && column.contains(&map.center()));
             test.simulate_keystrokes("pagedown");
             settle(test);
             let explored = studio.read_with(test, |s, _| s.camera_pose());
@@ -5462,17 +5467,11 @@ mod r3_aperture_producer_witness {
             assert_eq!(studio.read_with(test, |s, _| s.flow_bounds()), Some(graph));
             test.simulate_keystrokes("escape");
             settle(test);
-            assert!(
-                test.debug_bounds("flowchart-overview-side-column")
-                    .is_some()
-            );
+            assert!(test.debug_bounds("flowchart-overview-inset").is_some());
             assert!(studio.read_with(test, |s, _| s.camera_pose()) == explored);
             test.simulate_keystrokes("ctrl-enter");
             settle(test);
-            assert!(
-                test.debug_bounds("flowchart-overview-side-column")
-                    .is_none()
-            );
+            assert!(test.debug_bounds("flowchart-overview-inset").is_none());
             test.update(|w, c| {
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
@@ -5498,7 +5497,7 @@ mod r3_aperture_producer_witness {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
         });
-        for (locale, keys) in [(Locale::En, "alt-1 ctrl-0"), (Locale::Vi, "alt-2 ctrl-0")] {
+        for (locale, keys) in [(Locale::En, "alt-1 ctrl-0"), (Locale::Vi, "alt-4 ctrl-0")] {
             let fixture = WorkflowDocument::new(
                 Id::new("compact-continuation").unwrap(),
                 0,
@@ -5521,6 +5520,7 @@ mod r3_aperture_producer_witness {
                     EditorSession::new(fixture),
                 ));
                 d.selected = Some(Id::new("continuation-00").unwrap());
+                s.choices.one_line = true;
                 s.locale = locale;
                 s.apply_theme(locale == Locale::Vi, c);
                 s.replace_document(Document::Editable(Box::new(d)), "Fixture", w, c);
@@ -5772,7 +5772,11 @@ mod r3_aperture_producer_witness {
                 assert!(s.document.editable().unwrap().view == View::Steps);
                 let shell = s.measure_shell(w, c.text_scale_factor());
                 let b = s.scroll.bounds();
-                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32));
+                let head = match crate::studio::adaptive::has_closed_panel(&shell.layout) {
+                    true => crate::studio::adaptive::PANEL_HEAD,
+                    false => 0.,
+                };
+                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32 - head));
                 assert!(b.bottom() <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 let rows = s.canvas_controls.borrow();

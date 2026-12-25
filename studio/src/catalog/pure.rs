@@ -13,8 +13,13 @@ impl Entry {
         (self.id, self.version) == lensweft_editor::script::SCRIPT_STEP
     }
 
+    /// One line as in Excel. It has a form of its own.
+    pub(crate) fn calculates_value(&self) -> bool {
+        (self.id, self.version) == lensweft_editor::formula::FORMULA_STEP
+    }
+
     pub(crate) fn has_own_form(&self) -> bool {
-        self.composes_text() || self.runs_script()
+        self.composes_text() || self.calculates_value() || self.runs_script()
     }
 
     pub(crate) fn typed_pure_form(&self) -> bool {

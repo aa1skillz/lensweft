@@ -1661,12 +1661,21 @@ mod tests {
                     assert_eq!(s.run_terminal_mark(&id(node)), mark);
                 }
             });
-            for (terminal, live) in [
-                ("r4-run-terminal-mark-first", "r4-run-node-mark-first"),
-                ("r4-run-terminal-mark-last", "r4-run-node-mark-last"),
-                ("r4-run-terminal-mark-never", "r4-run-node-mark-never"),
+            // A card that the run did not come to is pale and has no mark; a row
+            // of Steps has the mark.
+            let flowchart = studio.read_with(test, |s, _| {
+                s.document.editable().unwrap().view == View::Flowchart
+            });
+            for (terminal, live, marked) in [
+                ("r4-run-terminal-mark-first", "r4-run-node-mark-first", true),
+                ("r4-run-terminal-mark-last", "r4-run-node-mark-last", true),
+                (
+                    "r4-run-terminal-mark-never",
+                    "r4-run-node-mark-never",
+                    !flowchart,
+                ),
             ] {
-                assert!(test.debug_bounds(terminal).is_some());
+                assert_eq!(test.debug_bounds(terminal).is_some(), marked, "{terminal}");
                 assert!(test.debug_bounds(live).is_none());
             }
             assert_eq!(
@@ -1687,6 +1696,10 @@ mod tests {
             };
             let shown = studio.read_with(test, |s, _| s.document.editable().unwrap().view);
             show(test, View::Flowchart);
+            // The words still say what the pale card shows.
+            assert!(test.debug_bounds("r4-run-terminal-mark-never").is_none());
+            let tree = test.update(|w, _| w.debug_a11y_tree_json().unwrap());
+            assert!(tree.contains(Mark::NotTaken.label(locale)), "{tree}");
             // Only the card where the run ended has a frame.
             for (step, framed) in [
                 ("flowchart-ended-first", false),
