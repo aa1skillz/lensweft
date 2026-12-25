@@ -101,7 +101,7 @@ Documents are edited only through `lensweft-editor`; preview and observation nev
 1. The catalog describes; it never grants. Catalog presence, form authoring, backend availability, simulation and run eligibility are five different questions.
 2. Workflow strings are inert data. A path never opens a file; only a trusted host supplies grants and snapshots.
 3. The Editor is the sole mutator of workflow documents; Studio presents and routes typed commands.
-4. The [Text](../../studio/src/portable_draft.rs) and [Split](../../studio/src/portable_split_draft.rs) checks already call bounded portable adapters for explicit literal drafts. [JSON inspection](../../studio/src/portable_json_draft.rs) assesses syntax and type only. Keep those paths separate from F5 simulation and lab hosts. No new Runtime caller, queue publisher or execution grant follows from a Studio surface.
+4. The [Text](../../studio/src/portable_draft.rs) and [Split](../../studio/src/portable_split_draft.rs) checks already call bounded portable adapters for explicit literal drafts. [JSON inspection](../../studio/src/portable_json_draft.rs) assesses syntax and type only. Keep those paths separate from the draft simulation and lab hosts. F5 opens Check, which asks the runner whether a run would begin. No new Runtime caller, queue publisher or execution grant follows from a Studio surface.
 5. Native effects follow [G2 foundation](../decisions/G2-FOUNDATION.md): durable intent before dispatch, fencing, independent verification, unknown-effect reconciliation, independent stop.
 
 ## Column names in saved table steps
@@ -179,7 +179,7 @@ Studio has no window for these questions yet. It says that it cannot run the ste
 - `in_memory_run_entry.rs` follows a run from its start. A run gives exactly one line: with its report, or as stopped when its window, page or workflow is closed first. A setup that never ran gives none.
 - **Row counts** are of the whole run or missing: only of a run that finished, and never of a table that a loop made, because the report has the tables of its last round only. `folder` says that files of a chosen folder may have been read too; they are not listed.
 - One thread writes. A slow or damaged disk never delays a run; only a closing window waits, at most two seconds.
-- `run_log::SHOWN` is false in the product, so nothing is written yet. The page that shows the list, turns it off and clears it makes it true.
+- The page Earlier runs in Results shows the list, turns it off and clears it. A run that went on after an error in a Try has an ending of its own, so it is never listed as one without errors.
 
 ## Target direction (PROPOSED)
 

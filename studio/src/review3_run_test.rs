@@ -54,7 +54,7 @@ fn review3_live_inner_loop_drops_the_number_of_the_previous_outer_item(app: &mut
         let (resume, worker_resume) = mpsc::channel();
         studio.read_with(test, |s, _| {
             let panel = s.in_memory.as_ref().unwrap();
-            *panel.worker_pause.borrow_mut() = Some(observer::WorkerPause {
+            *panel.worker_pause.borrow_mut() = Some(progress::WorkerPause {
                 after: 14,
                 reached,
                 resume: worker_resume,
@@ -71,7 +71,7 @@ fn review3_live_inner_loop_drops_the_number_of_the_previous_outer_item(app: &mut
         }
         let (inner, latest) = studio.read_with(test, |s, _| {
             let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let latest = active.latest().unwrap().event.node.as_str().to_owned();
+            let latest = active.progress.latest().unwrap().event.node.as_str().to_owned();
             (s.run_loop_progress(&Id::new("inner").unwrap()), latest)
         });
         resume.send(()).expect("the worker still waits");
@@ -101,14 +101,11 @@ fn review3_a_failure_outside_any_loop_does_not_blame_a_loop(app: &mut TestAppCon
         let (studio, test) = loop_mount(app, review3_editable(&raw), locale, (1440., 900.));
         review3_run(test);
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
             assert_eq!(
-                active.report.as_ref().unwrap().terminal,
+                s.last_report().unwrap().terminal,
                 runtime_v1::Terminal::Failed(runtime_v1::Failure::Limit)
             );
         });
-        click_on(test, "run-dock-tool-problems");
-        loop_draw(test);
         let shown = loop_tree(test);
         let at = shown.find("“").map(|at| {
             let start = shown[..at].rfind('"').unwrap_or(0);
@@ -116,7 +113,7 @@ fn review3_a_failure_outside_any_loop_does_not_blame_a_loop(app: &mut TestAppCon
         });
         assert!(
             !shown.contains(&format!("{word} “")),
-            "the workflow has no loop, but Problems says: {at:?}"
+            "the workflow has no loop, but the results say: {at:?}"
         );
     }
 }

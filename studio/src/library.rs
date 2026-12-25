@@ -16,7 +16,7 @@ mod live_status;
 mod panel;
 #[path = "library/run_support.rs"]
 mod run_support;
-pub(super) use run_support::{RunSupport, runs_action};
+pub(super) use run_support::RunSupport;
 
 #[cfg(test)]
 #[path = "library/test_presses.rs"]

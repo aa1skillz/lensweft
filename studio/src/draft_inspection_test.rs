@@ -31,7 +31,7 @@ fn blank_log_opens_properties_then_repairs_in_one_edit(cx: &mut TestAppContext) 
     let before = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
     for (locale, finish) in [(Locale::En, "escape"), (Locale::Vi, "enter")] {
         studio.update(cx, |s, _| s.locale = locale);
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         studio.read_with(cx, |s, _| {
             let panel = s.test_panel.as_ref().unwrap();
             assert!(matches!(
@@ -77,7 +77,7 @@ fn blank_log_opens_properties_then_repairs_in_one_edit(cx: &mut TestAppContext) 
             }
         });
     }
-    press(cx, "f5");
+    press(cx, "ctrl-alt-f5");
     assert!(studio.read_with(cx, |s, _| matches!(
         s.test_panel.as_ref().unwrap().state,
         State::Ready(_)
@@ -128,7 +128,7 @@ fn stale_log_problem_cannot_select_or_edit_another_draft(cx: &mut TestAppContext
         cx.simulate_keystrokes("ctrl-o");
         cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
         cx.run_until_parked();
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         let mut replacement: serde_json::Value = serde_json::from_slice(bytes).unwrap();
         replacement[key] = changed;
         fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
@@ -197,7 +197,7 @@ fn help_returns_to_the_same_text_field_on_an_inactive_branch(cx: &mut TestAppCon
             s.locale = locale;
             s.document.editable().unwrap().workflow_bytes()
         });
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         if field == TextField::Find {
             press(cx, "down");
         }
@@ -292,7 +292,7 @@ fn help_follows_the_selected_problem_without_touching_the_draft(cx: &mut TestApp
         s.locale = Locale::Vi;
         s.document.editable().unwrap().editor().history_state()
     });
-    press(cx, "f5");
+    press(cx, "ctrl-alt-f5");
     press(cx, "end");
     let offset = studio.read_with(cx, |s, _| s.test_panel.as_ref().unwrap().scroll.offset());
     assert!(offset.y < px(0.));
@@ -347,7 +347,7 @@ fn help_follows_the_selected_problem_without_touching_the_draft(cx: &mut TestApp
         assert_eq!(draft.selected.as_ref().unwrap().as_str(), "decision");
     });
     studio.update(cx, |s, _| s.locale = Locale::En);
-    for key in ["f5", "down", "tab", "tab", "enter"] {
+    for key in ["ctrl-alt-f5", "down", "tab", "tab", "enter"] {
         press(cx, key);
     }
     cx.update(|w, c| {
@@ -384,7 +384,7 @@ fn help_for_an_empty_draft_has_no_navigation_target(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![path]));
     cx.run_until_parked();
-    for key in ["f5", "f1", "left", "down"] {
+    for key in ["ctrl-alt-f5", "f1", "left", "down"] {
         press(cx, key);
     }
     studio.read_with(cx, |s, _| {
@@ -438,7 +438,7 @@ fn draft_inspection_keyboard_reveals_second_blocker_without_editing(cx: &mut Tes
 
     let second = Id::new("read_second").unwrap();
     for (key, expected_selection) in [("escape", selection.as_ref()), ("enter", Some(&second))] {
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         assert!(studio.read_with(cx, |s, _| s.test_panel.is_some()));
         press(cx, "down");
         press(cx, key);
@@ -484,7 +484,7 @@ fn stopped_trace_keeps_home_visible_across_pending_tick(cx: &mut TestAppContext)
     cx.simulate_keystrokes("ctrl-o");
     cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
     cx.run_until_parked();
-    press(cx, "f5");
+    press(cx, "ctrl-alt-f5");
     press(cx, "enter");
     for _ in 0..8 {
         cx.executor().advance_clock(Duration::from_millis(310));
@@ -568,7 +568,7 @@ fn blocked_draft_distinguishes_skipped_arm_and_jumps_to_the_correct_if(cx: &mut 
         });
     };
 
-    press(cx, "f5");
+    press(cx, "ctrl-alt-f5");
     studio.read_with(cx, |s, _| {
         let panel = s.test_panel.as_ref().unwrap();
         let State::Blocked(problems) = &panel.state else {
@@ -590,13 +590,13 @@ fn blocked_draft_distinguishes_skipped_arm_and_jumps_to_the_correct_if(cx: &mut 
     assert_selection(cx, "outer");
 
     // Reverse tab from the primary control and activate the If shortcut.
-    for key in ["f5", "down", "shift-tab", "enter"] {
+    for key in ["ctrl-alt-f5", "down", "shift-tab", "enter"] {
         press(cx, key);
     }
     assert_selection(cx, "inner");
 
     // Main has no parent: no stale shortcut, and Enter still reveals the blocker.
-    for key in ["f5", "end", "left"] {
+    for key in ["ctrl-alt-f5", "end", "left"] {
         press(cx, key);
     }
     studio.read_with(cx, |s, _| {
@@ -609,7 +609,7 @@ fn blocked_draft_distinguishes_skipped_arm_and_jumps_to_the_correct_if(cx: &mut 
     {
         studio.update(cx, |s, _| s.locale = Locale::Vi);
         cx.simulate_resize(size(px(352.), px(320.)));
-        press(cx, "f5");
+        press(cx, "ctrl-alt-f5");
         let button = cx.debug_bounds("test-condition").unwrap();
         let action = cx.debug_bounds("test-action").unwrap();
         assert!(button.left() >= px(0.) && button.right() <= action.left());

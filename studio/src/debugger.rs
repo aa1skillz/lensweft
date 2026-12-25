@@ -7499,8 +7499,8 @@ mod search_tests {
         cx.simulate_keystrokes("escape");
         repaint(cx);
         assert!(studio.read_with(cx, |s, _| s.debugger.is_none()));
-        // Ordinary public F5 still owns the old diagnostic return, not Review.
-        cx.simulate_keystrokes("f5");
+        // Opened by itself, it still owns the old diagnostic return, not Review.
+        cx.simulate_keystrokes("ctrl-alt-f5");
         repaint(cx);
         assert!(cx.debug_bounds("test-results").is_some());
         cx.simulate_keystrokes("escape");

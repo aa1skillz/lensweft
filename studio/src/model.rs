@@ -2599,10 +2599,9 @@ pub(super) fn bounded_authoring_error(error: DraftEditError) -> Msg {
                 ),
             }
         }
-        DraftEditError::Edit(EditError::TextLimit { .. }) => Msg::Source(
-            "Use at most 8192 UTF-8 bytes.",
-            "Nhập tối đa 8192 byte UTF-8.",
-        ),
+        DraftEditError::Edit(EditError::TextLimit { .. }) => {
+            Msg::Source("This text is too long.", "Đoạn chữ này quá dài.")
+        }
         DraftEditError::Edit(_) => Msg::FormStale,
     }
 }

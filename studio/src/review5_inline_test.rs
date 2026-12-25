@@ -205,7 +205,7 @@ fn review5_one_click_on_the_view_menu_from_an_open_field(cx: &mut TestAppContext
 
 #[gpui::test]
 fn review5_one_click_on_check_from_an_open_field(cx: &mut TestAppContext) {
-    one_click(cx, "draft.test", |s| s.test_panel.is_some());
+    one_click(cx, "draft.test", |s| s.check_open());
 }
 
 #[gpui::test]
@@ -444,7 +444,7 @@ fn review5_a_step_the_runtime_always_refuses_is_not_said_to_run(cx: &mut TestApp
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(20));
         settle(cx);
-        if cx.debug_bounds("run-results-reading").is_some() {
+        if cx.debug_bounds("run-results-status").is_some() {
             break;
         }
     }

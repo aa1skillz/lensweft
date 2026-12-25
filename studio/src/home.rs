@@ -230,8 +230,8 @@ impl Studio {
 
     pub(super) fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Results that are read have nothing left to stop.
-        if self.home.is_none() && self.can_leave_results() {
-            self.leave_results(window, cx);
+        if self.home.is_none() && self.can_leave_run() {
+            self.leave_run(window, cx);
         }
         // Data keeps what was typed there, so it is closed on its own first.
         if self.home.is_some()

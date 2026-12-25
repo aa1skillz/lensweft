@@ -153,6 +153,13 @@ impl TextInput {
         self
     }
 
+    /// Start with a value that the next typed letter replaces.
+    pub(crate) fn with_offered_value(self, value: &str) -> Self {
+        let mut input = self.with_value(value);
+        input.selected_range = 0..value.len();
+        input
+    }
+
     /// Edit the exact path on focus and show its file name first at rest.
     pub(crate) fn file_path(
         theme: Theme,

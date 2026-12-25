@@ -216,6 +216,10 @@ impl Studio {
         self.known_columns.0.clone()
     }
 
+    pub(super) fn known_column_count(&self) -> usize {
+        self.known_columns.0.len()
+    }
+
     /// UI status only, with no new handle, issuer, column identity or row read.
     /// Native schema access validates the current exact Input table and pin.
     pub(super) fn live_input_schema_column_count(&self, table: &Id) -> Option<usize> {

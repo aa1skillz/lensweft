@@ -179,34 +179,20 @@ fn exact_csv_and_page_clipboard_limit() {
         out,
         b"\xef\xbb\xbfa,b,c\r\n\"\",0007,\"quotes\"\"\r\n\0\"\r\n=1+2,a\tb,c\r\n"
     );
-    let page = Page {
-        output: 0,
-        rows: 1..2,
-        columns: 0..2,
-    };
+    // The sign in the first row cannot be on the clipboard.
     assert_eq!(
-        copy_page(&table, &page).unwrap(),
-        ("a\tb\r\n=1+2\t\"a\tb\"\r\n".into(), 1)
-    );
-
-    let nul_page = Page {
-        output: 0,
-        rows: 0..1,
-        columns: 2..3,
-    };
-    assert_eq!(
-        copy_page(&table, &nul_page).unwrap_err().kind(),
+        copy_text(&table).unwrap_err().kind(),
         io::ErrorKind::InvalidData
+    );
+    let table = read_table(b"a,b\n0007,x\n=1+2,\"a\tb\"\n");
+    assert_eq!(
+        copy_text(&table).unwrap(),
+        ("a\tb\r\n0007\tx\r\n=1+2\t\"a\tb\"\r\n".into(), 1)
     );
 
     for size in [COPY_LIMIT - 5, COPY_LIMIT - 4, COPY_LIMIT + 1] {
         let table = read_table(format!("h\n{}\n", "a".repeat(size)).as_bytes());
-        let page = Page {
-            output: 0,
-            rows: 0..1,
-            columns: 0..1,
-        };
-        let copied = copy_page(&table, &page);
+        let copied = copy_text(&table);
         if size == COPY_LIMIT - 5 {
             assert_eq!(copied.unwrap().0.len(), COPY_LIMIT);
         } else {

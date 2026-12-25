@@ -339,10 +339,6 @@ impl Files {
         self.rows.is_empty()
     }
 
-    pub(in crate::studio) fn len(&self) -> usize {
-        self.rows.len()
-    }
-
     /// Whether choosing a file here also gives this Input its value.
     pub(in crate::studio) fn covers(&self, input: &Id) -> bool {
         self.rows
@@ -400,6 +396,14 @@ impl Files {
         Ok(granted)
     }
 
+    /// The files that are being opened now.
+    pub(in crate::studio) fn opening(&self) -> impl Iterator<Item = Rc<()>> {
+        self.rows.iter().filter_map(|row| match &row.choice {
+            Choice::Opening(ticket) => Some(ticket.clone()),
+            _ => None,
+        })
+    }
+
     /// Like `grant`, and the choices stay for the next time.
     pub(in crate::studio) fn lend(&mut self, run: RunKey) -> Result<Granted, FocusHandle> {
         let mut grants = FileGrants::for_run(run);
@@ -453,14 +457,16 @@ impl Studio {
             // The rows beside an open form come from the same files.
             return self.preview_files();
         };
-        if panel.active.is_some() || panel.authored_check.is_some() || !panel.current(self) {
+        if panel.active.is_some() || !panel.current(self) {
             return None;
         }
         Some(&mut self.in_memory.as_mut()?.files)
     }
 
     fn choose_run_file(&mut self, painted: &FocusHandle, w: &mut Window, c: &mut Context<Self>) {
-        if w.is_window_active() && painted.is_rendered(w) {
+        let panel = self.in_memory.as_ref();
+        let early = panel.is_some_and(|panel| panel.just_opened(c));
+        if w.is_window_active() && painted.is_rendered(w) && !early {
             self.open_run_file(painted, w, c);
         }
     }
@@ -510,35 +516,37 @@ impl Studio {
                 (Some(path), _) => Ok(path),
                 (None, Some(prompt)) => match prompt.await {
                     // Cancelling the dialog keeps whatever was chosen before.
-                    Ok(Ok(None)) => Err(before),
+                    Ok(Ok(None)) => Err((before, true)),
                     Ok(Ok(Some(paths))) => match paths.first() {
                         Some(path) => path
                             .to_str()
                             .map(str::to_owned)
-                            .ok_or(Choice::Failed(NOT_TEXT)),
-                        None => Err(before),
+                            .ok_or((Choice::Failed(NOT_TEXT), false)),
+                        None => Err((before, true)),
                     },
-                    _ => Err(Choice::Failed(DIALOG_FAILED)),
+                    _ => Err((Choice::Failed(DIALOG_FAILED), false)),
                 },
                 (None, None) => return,
             };
-            let choice = match picked {
+            let (choice, kept) = match picked {
                 Err(choice) => choice,
                 Ok(path) => match executor.spawn(async move { want.hold(path) }).await {
-                    Ok(chosen) => Choice::Ready(Box::new(chosen)),
-                    Err(error) => Choice::Refused(error),
+                    Ok(chosen) => (Choice::Ready(Box::new(chosen)), false),
+                    Err(error) => (Choice::Refused(error), false),
                 },
             };
-            let _ = this.update_in(cx, |s, w, c| s.settle_run_file(&ticket, choice, w, c));
+            let _ = this.update_in(cx, |s, w, c| s.settle_run_file(&ticket, choice, kept, w, c));
         })
         .detach();
     }
 
     /// Only the setup that asked can take the answer.
+    /// `kept`: the user left the dialog, and the choice is the one before it.
     fn settle_run_file(
         &mut self,
         ticket: &Rc<()>,
         choice: Choice,
+        kept: bool,
         w: &mut Window,
         c: &mut Context<Self>,
     ) {
@@ -566,15 +574,13 @@ impl Studio {
             if held && let Some((_, focus)) = next {
                 w.focus(&focus, c);
             }
-            self.preview_file_settled(c);
+            self.preview_file_settled(ticket, kept, c);
             return;
         };
         if ready && held {
             if let Some((row, focus)) = next {
                 // In a short window the next row can be below the fold.
-                panel
-                    .setup_scroll
-                    .scroll_to_item(panel.inputs.len() + 1 + row);
+                panel.setup_scroll.scroll_to_item(panel.inputs.len() + row);
                 w.focus(&focus, c);
             } else {
                 // An Input field that comes first may still need its value.
@@ -613,7 +619,6 @@ impl Studio {
             .aria_label(title)
             .aria_description(note)
             .flex_none()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(run_rows::note(theme, note))
     }
 
@@ -756,21 +761,23 @@ impl Studio {
                 Role::Status,
             ),
         };
+        let ready = match &row.choice {
+            Choice::Ready(chosen) => Some(chosen.path.as_str()),
+            _ => None,
+        };
+        // After another choice the file of the workflow can come back.
+        let offers = row.literal().is_some() && ready != row.literal();
+        let ready = ready.is_some();
         let control = |focus: &FocusHandle, name: &'static str, text: &'static str| {
-            let click = focus.clone();
-            let key = focus.clone();
-            button(theme, (ElementId::from(focus), name))
+            let painted = focus.clone();
+            let button = button(theme, (ElementId::from(focus), name))
                 .debug_selector(move || format!("{name}-{index}"))
                 .track_focus(focus)
-                .key_context("ActivateChoice")
                 .aria_label(format!("{text} · {} · {steps}", row.caption))
                 .px_2()
                 .border_color(rgb(theme.control_outline))
-                .child(text)
-                .on_action(
-                    c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_file(&key, w, c)),
-                )
-                .on_click(c.listener(move |s, _, w, c| s.choose_run_file(&click, w, c)))
+                .child(text);
+            pressed(button, c, move |s, w, c| s.choose_run_file(&painted, w, c))
         };
         div()
             .id(("run-file", index))
@@ -820,7 +827,7 @@ impl Studio {
                             .child(state),
                     ),
             )
-            .when(row.literal().is_some(), |line| {
+            .when(offers, |line| {
                 line.child(control(
                     &row.confirm,
                     "run-file-confirm",
@@ -838,7 +845,13 @@ impl Studio {
                     &row.browse,
                     "run-file-browse",
                     l.label(if row.want.folder {
-                        Msg::Source("Choose folder…", "Chọn thư mục…")
+                        if ready {
+                            Msg::Source("Choose another folder…", "Chọn thư mục khác…")
+                        } else {
+                            Msg::Source("Choose folder…", "Chọn thư mục…")
+                        }
+                    } else if ready {
+                        Msg::Source("Choose another file…", "Chọn tệp khác…")
                     } else {
                         Msg::Source("Choose file…", "Chọn tệp…")
                     }),

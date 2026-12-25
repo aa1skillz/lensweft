@@ -5,30 +5,27 @@
 //!
 //! A run only hands an entry over. One thread per window owns the file, so a
 //! slow, locked, full or damaged disk delays and fails nothing but the list.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the page that shows the list comes separately")
-)]
 use lensweft_publication::{Mode, PublicationError, publish};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
     io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// Runs are kept only by a Studio in which the user can see the list, turn it
-/// off and clear it. The page that does so makes this true.
-pub(crate) const SHOWN: bool = cfg!(test);
 const FILE: &str = "run-log.json";
 const LOCK: &str = "run-log.lock";
 const STAGE: &str = ".run-log-";
 const VERSION: u64 = 1;
 const KEEP_MS: u64 = 90 * 24 * 60 * 60 * 1000;
-const MAX_RUNS: usize = 1000;
+pub(crate) const MAX_RUNS: usize = 1000;
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_NAME: usize = 120;
 const MAX_FILES: usize = 8;
@@ -51,14 +48,17 @@ pub(crate) enum End {
     /// The workflow itself ended the run for a business reason. Only the fact:
     /// its code and message are values.
     BusinessReason,
+    /// It came to its end, but a Try gave up on some of the work.
+    FinishedAfterErrors,
 }
 
 impl End {
-    const ALL: [(Self, &str); 4] = [
+    const ALL: [(Self, &str); 5] = [
         (Self::Finished, "finished"),
         (Self::Failed, "failed"),
         (Self::Stopped, "stopped"),
         (Self::BusinessReason, "business_reason"),
+        (Self::FinishedAfterErrors, "finished_after_errors"),
     ];
 
     fn key(self) -> &'static str {
@@ -186,6 +186,16 @@ pub(crate) struct Snapshot {
     /// None until the file was read, and while its content is unknown.
     pub(crate) recording: Option<bool>,
     pub(crate) problem: Option<Problem>,
+    /// What the user asked for and the file does not hold yet.
+    pub(crate) unsaved: Unsaved,
+    /// The requests of the user that this already shows, saved or not.
+    handled: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Unsaved {
+    pub(crate) clear: bool,
+    pub(crate) recording: Option<bool>,
 }
 
 /// Requests of the user carry the time at which they were made.
@@ -199,6 +209,10 @@ enum Command {
 
 pub(crate) struct RunLog {
     commands: mpsc::Sender<Command>,
+    /// A request to read is on its way, so another one would change nothing.
+    asked: Arc<AtomicBool>,
+    /// How often the user asked for something in this window.
+    requests: AtomicU64,
     shared: Arc<Mutex<Snapshot>>,
 }
 
@@ -208,10 +222,13 @@ impl RunLog {
     pub(crate) fn open(dir: PathBuf) -> Self {
         let (commands, inbox) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Snapshot::default()));
+        let asked = Arc::new(AtomicBool::new(false));
         let writer = Writer {
             dir,
+            asked: asked.clone(),
             saved: None,
             pending: Pending::default(),
+            handled: 0,
             shared: shared.clone(),
         };
         if thread::Builder::new()
@@ -221,7 +238,12 @@ impl RunLog {
         {
             hold(&shared).problem = Some(Problem::Unavailable);
         }
-        Self { commands, shared }
+        Self {
+            commands,
+            asked,
+            requests: AtomicU64::new(0),
+            shared,
+        }
     }
 
     /// Hands one ended run over. Never waits, never fails.
@@ -231,19 +253,21 @@ impl RunLog {
 
     /// Off keeps the entries there are. They still go after 90 days.
     pub(crate) fn set_recording(&self, on: bool) {
-        self.send(Command::Recording(on, millis(SystemTime::now())));
+        self.request(Command::Recording(on, millis(SystemTime::now())));
     }
 
     /// Removes every entry, those of other windows too, and replaces a file
     /// that cannot be read. After that case recording stays off unless this
     /// window saw it on: the user may have turned it off in the lost file.
     pub(crate) fn clear(&self) {
-        self.send(Command::Clear(millis(SystemTime::now())));
+        self.request(Command::Clear(millis(SystemTime::now())));
     }
 
     /// Reads what other windows saved.
     pub(crate) fn refresh(&self) {
-        self.send(Command::Refresh);
+        if !self.asked.swap(true, Ordering::AcqRel) {
+            self.send(Command::Refresh);
+        }
     }
 
     pub(crate) fn snapshot(&self) -> Snapshot {
@@ -279,6 +303,18 @@ impl RunLog {
         let (done, answer) = mpsc::channel();
         self.send(Command::Flush(done));
         answer.recv_timeout(limit).unwrap_or(false)
+    }
+
+    /// False while the snapshot is older than what the user last asked for here.
+    pub(crate) fn is_current(&self) -> bool {
+        hold(&self.shared).handled >= self.requests.load(Ordering::Acquire)
+    }
+
+    /// Without the thread nothing ever handles it, so it does not count.
+    fn request(&self, command: Command) {
+        if self.commands.send(command).is_ok() {
+            self.requests.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     fn send(&self, command: Command) {
@@ -325,6 +361,21 @@ fn whole_millis(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
+/// The name under which the runs of this workflow are in the list.
+pub(crate) fn name_of(workflow: &str) -> String {
+    tidy(workflow)
+}
+
+/// The start and the name with which this run is in the list.
+pub(crate) fn key_of(started: SystemTime, workflow: &str) -> (SystemTime, String) {
+    (stored_time(started), tidy(workflow))
+}
+
+/// The file has whole milliseconds.
+fn stored_time(time: SystemTime) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(millis(time))
+}
+
 /// One bounded line. The caller passes a name. If a full path arrives anyway,
 /// only its last part is kept.
 fn tidy(text: &str) -> String {
@@ -362,7 +413,7 @@ impl Run {
     fn stored(self) -> Self {
         Self {
             workflow: tidy(&self.workflow),
-            started: UNIX_EPOCH + Duration::from_millis(millis(self.started)),
+            started: stored_time(self.started),
             duration: Duration::from_millis(whole_millis(self.duration)),
             end: self.end,
             step: self.step.map(|step| Step {
@@ -582,9 +633,11 @@ impl Pending {
 
 struct Writer {
     dir: PathBuf,
+    asked: Arc<AtomicBool>,
     /// The last content that could be read.
     saved: Option<Log>,
     pending: Pending,
+    handled: u64,
     shared: Arc<Mutex<Snapshot>>,
 }
 
@@ -609,16 +662,19 @@ impl Writer {
                     }
                 }
                 Ok(Command::Recording(on, at)) => {
+                    self.handled += 1;
                     self.pending.recording = Some((on, at));
                     if !on {
                         self.pending.runs.clear();
                     }
                 }
                 Ok(Command::Clear(at)) => {
+                    self.handled += 1;
                     self.pending.clear = Some(at);
                     self.pending.runs.clear();
                 }
-                Ok(Command::Refresh) | Err(Timeout) => (),
+                Ok(Command::Refresh) => self.asked.store(false, Ordering::Release),
+                Err(Timeout) => (),
                 Ok(Command::Flush(done)) => {
                     if !self.pending.is_empty() {
                         problem = self.sync();
@@ -663,6 +719,11 @@ impl Writer {
             runs: log.runs,
             recording,
             problem,
+            unsaved: Unsaved {
+                clear: self.pending.clear.is_some(),
+                recording: self.pending.recording.map(|(on, _)| on),
+            },
+            handled: self.handled,
         };
         problem
     }
@@ -864,6 +925,7 @@ mod tests {
             End::Failed,
             End::Stopped,
             End::BusinessReason,
+            End::FinishedAfterErrors,
         ];
         let chosen = |count| Files::of(vec![r"C:\secret\Đơn hàng.csv".into(); count], count == 5);
         let runs = ends.map(|end| Run {
@@ -906,6 +968,7 @@ mod tests {
             json!({
                 "version": 1, "recording": true, "switched": 0, "cleared": 0,
                 "runs": [
+                    entry(4, "finished_after_errors", &step),
                     entry(3, "business_reason", &step), entry(2, "stopped", &step),
                     entry(1, "failed", &Value::Null), entry(0, "finished", &step),
                 ],

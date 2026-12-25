@@ -53,6 +53,8 @@ mod binding_lens;
 mod binding_lens_query;
 #[path = "camera.rs"]
 mod camera;
+#[path = "check.rs"]
+mod check;
 #[path = "commands.rs"]
 mod commands;
 #[path = "date_parse_properties.rs"]
@@ -182,6 +184,10 @@ mod rail;
 mod reorder;
 #[path = "result_export.rs"]
 mod result_export;
+#[path = "results.rs"]
+mod results;
+#[path = "run_list.rs"]
+mod run_list;
 #[path = "run_presentation.rs"]
 mod run_presentation;
 #[path = "run_results.rs"]
@@ -235,6 +241,7 @@ actions!(
         PreviousCommand,
         RunCommand,
         CheckDraft,
+        SimulateDraft,
         RunInMemory,
         Fit,
         ResetZoom,
@@ -309,6 +316,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-right", ReturnBranchCaller, canvas_keys),
         KeyBinding::new("up", PreviousLibraryResult, Some("LibraryRow")),
         KeyBinding::new("f5", CheckDraft, context),
+        // The older check with its simulation opens only from the review of a
+        // draft. Its own tests come in directly.
+        #[cfg(test)]
+        KeyBinding::new("ctrl-alt-f5", SimulateDraft, context),
         KeyBinding::new("ctrl-f5", RunInMemory, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
@@ -331,7 +342,23 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, Some("Appearance")),
         KeyBinding::new("shift-tab", BackTab, Some("Appearance")),
         KeyBinding::new("escape", Dismiss, Some("Appearance")),
-        KeyBinding::new("escape", Dismiss, Some("RuntimeRunResults")),
+        KeyBinding::new("escape", Dismiss, Some("Results")),
+        KeyBinding::new("tab", Tab, Some("Results")),
+        KeyBinding::new("shift-tab", BackTab, Some("Results")),
+        KeyBinding::new("ctrl-k", SearchCommands, Some("Results")),
+        KeyBinding::new("f5", CheckDraft, Some("Results")),
+        #[cfg(test)]
+        KeyBinding::new("ctrl-alt-f5", SimulateDraft, Some("Results")),
+        KeyBinding::new("ctrl-f5", RunInMemory, Some("Results")),
+        KeyBinding::new("ctrl-z", Undo, Some("Results")),
+        KeyBinding::new("ctrl-shift-z", RedoIfEdit, Some("Results")),
+        KeyBinding::new("ctrl-n", NewWorkflow, Some("Results")),
+        KeyBinding::new("ctrl-o", Open, Some("Results")),
+        KeyBinding::new("ctrl-s", Save, Some("Results")),
+        KeyBinding::new("ctrl-shift-s", SaveAs, Some("Results")),
+        KeyBinding::new("alt-1", Vertical, Some("Results")),
+        KeyBinding::new("alt-2", Horizontal, Some("Results")),
+        KeyBinding::new("alt-3", Steps, Some("Results")),
         KeyBinding::new("enter", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("space", FocusWorkflow, Some("WorkflowRail")),
         KeyBinding::new("enter", OpenFileMenu, Some("FileTrigger")),
@@ -449,6 +476,14 @@ impl DraftPin {
             && self.orientation == draft.editor().orientation()
     }
 
+    /// The steps are the same. The flowchart can be turned meanwhile.
+    fn same_steps(&self, studio: &Studio) -> bool {
+        studio.document.editable().is_some_and(|draft| {
+            Rc::ptr_eq(&self.session, &studio.document_session)
+                && self.revision == draft.document().revision()
+        })
+    }
+
     fn matches(&self, studio: &Studio) -> bool {
         studio
             .document
@@ -506,7 +541,7 @@ pub struct Studio {
     retired_lab_stop: bool,
     test_panel: Option<draft_test::Panel>,
     log_recheck: Option<draft_test::LogRecheck>,
-    run_recheck: Option<in_memory_run::RecheckNotice>,
+    check: check::Check,
     variables: Option<variables::Variables>,
     right_tabs: variables_tab::RightTabs,
     flow_summary_focus: FocusHandle,
@@ -519,8 +554,18 @@ pub struct Studio {
     test_trigger: FocusHandle,
     runtime_run_trigger: FocusHandle,
     in_memory: Option<in_memory_run::Panel>,
+    /// The last run that ended, until the next one starts.
+    results: Option<results::Results>,
+    /// The view Results shows in place of the flowchart or the steps.
+    results_open: bool,
     in_memory_generation: u64,
-    in_memory_history: Option<run_results::RunHistory>,
+    run_list: Option<run_list::RunList>,
+    /// What the user answered before the last run, by the id of the question.
+    last_answers: HashMap<Id, (lensweft_editor::Scalar, String)>,
+    own_runs: run_list::OwnRuns,
+    /// When the user left a run that gave no report.
+    run_left: Option<std::time::Instant>,
+    run_key: Option<in_memory_run::RunPress>,
     run_log: Option<Rc<crate::run_log::Keeper>>,
     comfortable: bool,
     locale: Locale,
@@ -714,7 +759,6 @@ struct Picker {
     show_every: FocusHandle,
     widen_search: FocusHandle,
     standalone_repair: Option<draft_test::StandaloneRepairReturn>,
-    run_repair: Option<in_memory_run::RepairOrigin>,
     cancel: FocusHandle,
     submit: FocusHandle,
     error: Option<&'static str>,
@@ -929,7 +973,7 @@ impl Studio {
             retired_lab_stop: false,
             test_panel: None,
             log_recheck: None,
-            run_recheck: None,
+            check: check::Check::new(cx),
             variables: None,
             right_tabs: variables_tab::RightTabs::new(cx),
             flow_summary_focus: cx.focus_handle().tab_stop(true),
@@ -942,8 +986,14 @@ impl Studio {
             test_trigger: cx.focus_handle().tab_stop(true),
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
+            results: None,
+            results_open: false,
             in_memory_generation: 0,
-            in_memory_history: None,
+            run_list: None,
+            last_answers: HashMap::new(),
+            own_runs: Default::default(),
+            run_left: None,
+            run_key: None,
             run_log: None,
             comfortable: false,
             locale: Locale::En,
@@ -1380,7 +1430,11 @@ impl Studio {
         self.home = None;
         self.nothing_open = false;
         self.in_memory = None;
-        self.in_memory_history = None;
+        self.results = None;
+        self.results_open = false;
+        self.run_list = None;
+        self.last_answers.clear();
+        self.own_runs = Default::default();
         self.typed_condition_editor = None;
         self.binding_lens = None;
         self.debugger = None;
@@ -1698,7 +1752,6 @@ impl Studio {
             show_every: cx.focus_handle().tab_stop(true),
             widen_search: cx.focus_handle().tab_stop(true),
             standalone_repair: None,
-            run_repair: None,
             cancel: cx.focus_handle().tab_stop(true),
             submit: cx.focus_handle().tab_stop(true),
             error: None,
@@ -1935,7 +1988,6 @@ impl Studio {
                 .as_ref()?
                 .standalone_typed_recheck(self)
         });
-        let run_recheck = self.run_recheck_origin();
         let edit_point = self.picker.as_ref().and_then(|picker| match &picker.phase {
             Phase::Configure(..) => self.capture_insert_edit_point(&picker.target, window),
             Phase::Bindings(form) if !form.editing() => {
@@ -1981,9 +2033,6 @@ impl Studio {
                     }
                     if changed && let Some(recheck) = recheck {
                         self.offer_log_recheck(recheck, cx);
-                    }
-                    if changed && let Some(repaired) = run_recheck {
-                        self.offer_run_recheck(repaired, cx);
                     }
                 }
                 Err(error) => {
@@ -2348,12 +2397,62 @@ impl Studio {
         }
     }
 
-    fn editor_body(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> impl IntoElement {
-        self.editor_body_above(shell, theme, 0., cx)
+    /// The flowchart or the steps with the panels, the sheet with the results of
+    /// a run over their lower part, or the view Results over the whole width.
+    fn workbench_body(
+        &self,
+        mut shell: Shell,
+        window: &Window,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let gap = shell.layout.chrome.status;
+        let body = div().relative().flex().flex_col().flex_1().min_h_0();
+        if self.results_open {
+            let width = f32::from(window_frame::screen_size(window).width);
+            return body
+                .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .px(px(gap as f32))
+                        .pb(px(gap as f32))
+                        .child(TabPlace::Below.wrap(self.results_page_view(width, theme, cx))),
+                );
+        }
+        let Some(results) = self.results_sheet(window) else {
+            return body.child(self.editor_body_above(&shell, theme, 0., cx));
+        };
+        let height = f32::from(window_frame::screen_size(window).height);
+        // One line of words needs no room of a table.
+        let height = if results.is_empty() {
+            108.
+        } else {
+            (height * 0.42).clamp(260., 440.).floor()
+        };
+        shell.layout.canvas.h = (shell.layout.canvas.h - height as i32 - gap).max(0);
+        let (left, width) = (shell.layout.canvas.x, shell.layout.canvas.w);
+        body.child(self.editor_body_above(&shell, theme, height + gap as f32, cx))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(gap as f32))
+                    .left(px(left as f32))
+                    .w(px(width as f32))
+                    .h(px(height))
+                    .child(TabPlace::Below.wrap(self.results_sheet_view(
+                        results,
+                        width as f32,
+                        theme,
+                        cx,
+                    ))),
+            )
     }
 
-    /// The same body with `reserve` DIP kept free below the Canvas only, so a
-    /// Run dock can sit in the centre column while both panels keep full height.
+    /// The same body with `reserve` DIP kept free below the Canvas only, so what
+    /// lies there keeps to the centre column and both panels keep full height.
     fn editor_body_above(
         &self,
         shell: &Shell,
@@ -3158,6 +3257,9 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        if self.check_open() {
+            return self.check_panel(draft, theme, cx);
+        }
         if self.variables_tab_open() {
             return div()
                 // Canvas keys such as Delete never reach the hidden step.
@@ -3766,7 +3868,7 @@ impl Studio {
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
         let mark = self
-            .run_observation_mark(&id)
+            .running_mark(&id)
             .map(|mark| flowchart_card::RunMark {
                 kind: "node",
                 label: mark.label(self.locale),
@@ -3781,6 +3883,10 @@ impl Studio {
                     glyph: mark.glyph(theme),
                     ended: mark.ended(),
                 })
+            })
+            .or_else(|| {
+                let folded = row.is_some() && self.folded_words(draft, node).is_some();
+                self.check_mark(node, folded)
             });
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
@@ -5139,6 +5245,7 @@ impl Studio {
             // Retiring this exact visit cancels only its run and drops all results.
             self.in_memory = None;
         }
+        self.retire_results();
         if self.in_memory.is_none() {
             self.reconcile_smart_layout_preview(window, cx);
         }
@@ -5146,9 +5253,8 @@ impl Studio {
 
     /// The one screen that is open.
     fn screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.reconcile_in_memory_dock_focus(window, cx);
         if let Some(panel) = &self.in_memory {
-            // The dock view has its own frame, without the notices.
+            // The run has its own frame, without the notices.
             self.recheck_height.set(0.);
             return self.in_memory_view(panel, window, cx);
         }
@@ -5167,7 +5273,7 @@ impl Studio {
         self.reconcile_properties_scope(window, cx);
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
-        self.prune_run_recheck();
+        self.refresh_check(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
@@ -5216,8 +5322,7 @@ impl Studio {
             .try_global::<StudioHeaderTestScale>()
             .map_or(scale, |s| s.0);
         let log_recheck = self.log_recheck_view(theme, cx);
-        let run_recheck = self.run_recheck_view(theme, cx);
-        let notices = [&log_recheck, &run_recheck].into_iter().flatten().count();
+        let notices = usize::from(log_recheck.is_some());
         self.recheck_height
             .set(notices as f32 * draft_test::RECHECK_HEIGHT);
         let shell = if let Some(aperture) = self.contextual_lens_workbench_aperture(window) {
@@ -5232,11 +5337,17 @@ impl Studio {
         let root = div()
             .id("lensweft-studio")
             .on_action(cx.listener(|this, _: &CheckDraft, w, c| this.execute(Cmd::Test, w, c)))
-            .on_action(cx.listener(|this, _: &RunInMemory, w, c| {
-                if this.leave_inline(w, c) {
-                    this.run_in_memory(None, w, c)
-                }
-            }))
+            .map(|root| {
+                #[cfg(test)]
+                let root = root.on_action(cx.listener(|this, _: &SimulateDraft, w, c| {
+                    if !this.blocked(c) {
+                        this.check_draft(w, c)
+                    }
+                }));
+                root
+            })
+            .on_action(cx.listener(|this, _: &RunInMemory, w, c| this.run_key(w, c)))
+            .capture_key_up(cx.listener(Self::run_key_up))
             .on_action(
                 cx.listener(|this, _: &ToggleFocus, window, cx| this.toggle_focus(window, cx)),
             )
@@ -5244,7 +5355,9 @@ impl Studio {
                 this.toggle_panel(Panel::Properties, window, cx)
             }))
             .capture_key_down(cx.listener(|this, event, window, cx| {
-                if this.binding_lens.is_none() {
+                if this.results_have_keys(window, cx) {
+                    // The keys of the flowchart do nothing outside it.
+                } else if this.binding_lens.is_none() {
                     if this.step_selection_key(event, window, cx) {
                         window.prevent_default();
                         cx.stop_propagation();
@@ -5278,6 +5391,8 @@ impl Studio {
             .track_focus(&self.focus)
             .key_context(if self.settings.is_some() {
                 "Appearance"
+            } else if self.results_have_keys(window, cx) {
+                "Results"
             } else {
                 "Studio"
             })
@@ -5371,6 +5486,9 @@ impl Studio {
                 if this.close_menu(window, cx) || this.file_busy || cx.stop_active_drag(window) {
                     return;
                 }
+                if this.picker.is_none() && this.dismiss_results(window, cx) {
+                    return;
+                }
                 if this.dismiss_library_family_menu(window, cx)
                     || this.dismiss_picker_family_menu(window, cx)
                     || this.dismiss_table_form_list(window, cx)
@@ -5401,6 +5519,9 @@ impl Studio {
                         window.focus(&this.library_trigger, cx);
                         return;
                     }
+                }
+                if this.close_check(window, cx) {
+                    return;
                 }
                 if let Some(draft) = this.document.editable_mut()
                     && !draft.additional_steps.is_empty()
@@ -5465,9 +5586,8 @@ impl Studio {
                             .flex_1()
                             .min_h_0()
                             .when_some(lens_width, |below, width| below.pr(px(width)))
-                            .child(self.editor_body(&shell, theme, cx))
-                            .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar)))
-                            .children(run_recheck.map(|bar| TabPlace::Below.wrap(bar))),
+                            .child(self.workbench_body(shell.clone(), window, theme, cx))
+                            .children(log_recheck.map(|bar| TabPlace::Below.wrap(bar))),
                     ),
             )
             .when(self.menu.is_some(), |root| {
@@ -5509,9 +5629,11 @@ impl Studio {
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
                 |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
-        self.canvas_controls
-            .get_mut()
-            .retain(|_, control| control.drawn);
+        if !self.results_open {
+            self.canvas_controls
+                .get_mut()
+                .retain(|_, control| control.drawn);
+        }
         if let Some(panel) = &self.binding_lens {
             self.contextual_binding_lens(panel, root, theme, window, cx)
                 .into_any_element()

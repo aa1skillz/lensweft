@@ -84,8 +84,9 @@ impl Studio {
         if self.home.is_some() && self.in_memory.is_none() {
             return true;
         }
-        if self.in_memory.is_some() {
-            return f32::from(window.viewport_size().height) >= BAR_MIN_HEIGHT;
+        if let Some(panel) = &self.in_memory {
+            // Stop is on the bar, so a run keeps it in every window.
+            return panel.runs() || f32::from(window.viewport_size().height) >= BAR_MIN_HEIGHT;
         }
         self.smart_layout_preview.is_none()
             && self.typed_json_edit.is_none()

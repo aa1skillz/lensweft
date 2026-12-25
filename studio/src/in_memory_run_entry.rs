@@ -176,14 +176,36 @@ impl Entry {
         }
     }
 
+    pub(super) fn workflow(&self) -> &str {
+        &self.workflow
+    }
+
+    pub(super) fn started(&self) -> SystemTime {
+        self.started
+    }
+
     /// The run begins. Before that nothing goes into the list.
     pub(super) fn listed(mut self, log: Option<&Rc<Keeper>>) -> Self {
         self.log = log.cloned();
         self
     }
 
-    pub(super) fn finish(&mut self, draft: Option<&Draft>, report: &RunReport, locale: Locale) {
-        let (end, error) = end(report.terminal);
+    /// `stopped`: the user asked to stop. A run that came to its end all the
+    /// same is a stopped one, as in Results.
+    pub(super) fn finish(
+        &mut self,
+        draft: Option<&Draft>,
+        report: &RunReport,
+        stopped: bool,
+        locale: Locale,
+    ) {
+        let (end, error) = match end(report.terminal) {
+            (End::Finished, _) if stopped => (End::Stopped, None),
+            (End::Finished, _) if report.caught.iter().any(|caught| caught.gave_up > 0) => {
+                (End::FinishedAfterErrors, None)
+            }
+            ended => ended,
+        };
         // Where the run was, when it did not come to its end.
         let running = || {
             let last = report.events.last();
@@ -191,13 +213,13 @@ impl Entry {
                 .map(|event| &event.node)
         };
         let step = match end {
-            End::Finished => None,
+            End::Finished | End::FinishedAfterErrors => None,
             _ => report.rejected_node.as_ref().or_else(running),
         };
         let step = step.and_then(|node| step_of(draft?, node, locale));
         // A run that ended early has only a part of them.
         let rows = draft
-            .filter(|_| end == End::Finished)
+            .filter(|_| matches!(end, End::Finished | End::FinishedAfterErrors))
             .map(|draft| rows(draft, report));
         self.record(end, error, step, rows.unwrap_or_default());
     }

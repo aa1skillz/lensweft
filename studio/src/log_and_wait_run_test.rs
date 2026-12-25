@@ -51,11 +51,9 @@ mod log_and_wait {
             let at = format!("{width}x{height}");
             let buttons = cx.debug_bounds("window-buttons").expect("window buttons");
             assert_eq!((buttons.top(), buttons.right()), (px(0.), px(width)), "{at}");
-            assert_eq!(cx.debug_bounds("window-strip").is_some(), height < 430., "{at}");
-            let stop = ["runtime-v1-toolbar-stop", "run-dock-stop", "runtime-v1-submit"]
-                .into_iter()
-                .find_map(|id| cx.debug_bounds(id))
-                .unwrap_or_else(|| panic!("{at}: no Stop"));
+            assert!(cx.debug_bounds("window-strip").is_none(), "{at}: the bar stays");
+            let stop = cx.debug_bounds("runtime-v1-toolbar-stop");
+            let stop = stop.unwrap_or_else(|| panic!("{at}: no Stop"));
             assert!(stop.bottom() <= px(height) && !stop.intersects(&buttons), "{at}: {stop:?}");
             assert!(stop.right() + px(12.) <= buttons.left() || stop.top() >= buttons.bottom());
         }
@@ -83,7 +81,7 @@ mod log_and_wait {
             let (resume, worker_resume) = mpsc::channel();
             studio.read_with(cx, |s, _| {
                 *s.in_memory.as_ref().unwrap().worker_pause.borrow_mut() =
-                    Some(observer::WorkerPause {
+                    Some(progress::WorkerPause {
                         after: 0,
                         reached,
                         resume: worker_resume,
@@ -106,7 +104,9 @@ mod log_and_wait {
                 cx.executor().advance_clock(Duration::from_millis(20));
                 loop_draw(cx);
             }
-            assert!(cx.debug_bounds("runtime-v1-time-left").is_some());
+            cx.executor().advance_clock(Duration::from_millis(200));
+            loop_draw(cx);
+            assert!(cx.debug_bounds("run-progress-step-hold").is_some());
             let shown = studio.read_with(cx, |s, _| {
                 s.in_memory.as_ref().unwrap().time_left(s).unwrap()
             });
@@ -123,9 +123,9 @@ mod log_and_wait {
                 Err(mpsc::RecvTimeoutError::Disconnected)
             );
             loop_finish(cx);
-            assert_eq!(status(&studio, cx), ExecutionStatus::Stopped);
-            assert!(cx.debug_bounds("runtime-v1-time-left").is_none());
-            assert!(cx.debug_bounds("run-results-log").is_some());
+            assert!(loop_tree(cx).contains(ExecutionStatus::Stopped.label(locale)));
+            assert!(cx.debug_bounds("run-progress").is_none());
+            assert!(cx.debug_bounds("result-viewer").is_some());
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(cx.debug_bounds("run-log-entry-2").is_none());
         }
@@ -138,15 +138,14 @@ mod log_and_wait {
         cx.simulate_keystrokes("ctrl-f5");
         loop_finish(cx);
         studio.read_with(cx, |s, _| {
-            let panel = s.in_memory.as_ref().unwrap();
-            let report = panel.active.as_ref().unwrap().report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(
                 report.terminal,
                 runtime_v1::Terminal::Rejected(runtime_v1::Failure::WaitsTooLong)
             );
             assert_eq!(report.rejected_node, Some(Id::new("day").unwrap()));
         });
-        assert!(cx.debug_bounds("run-results-remediation").is_some());
+        assert!(cx.debug_bounds("run-results-next").is_some());
         assert!(loop_tree(cx).contains("Shorten or remove a Wait step."));
     }
 
@@ -159,15 +158,13 @@ mod log_and_wait {
             let inputs = json!({"code":text("NO_INVOICE"),"message":text("Ask the supplier")});
             let raise = step("raise", "queue.raise_business", 1, inputs);
             let (studio, cx) = mount(app, json!([raise]), locale, (1440., 900.));
+            let kept = tempfile::tempdir().unwrap();
+            let log = Rc::new(crate::run_log::Keeper::open(kept.path().into()));
+            studio.update(cx, |s, _| s.run_log = Some(log.clone()));
             cx.simulate_keystrokes("ctrl-f5");
             loop_finish(cx);
             studio.read_with(cx, |s, _| {
-                let panel = s.in_memory.as_ref().unwrap();
-                assert_eq!(
-                    panel.execution_status(s),
-                    Some(ExecutionStatus::BusinessException)
-                );
-                let summary = panel.active.as_ref().unwrap().summary.as_ref().unwrap();
+                let summary = s.results_summary().unwrap();
                 assert_eq!(
                     summary.terminal_mark(&Id::new("raise").unwrap()),
                     Some(run_summary::TerminalMark::Raised)
@@ -175,25 +172,51 @@ mod log_and_wait {
             });
             let tree = loop_tree(cx);
             let reason = match locale {
-                Locale::En => "Business exception · NO_INVOICE · Ask the supplier",
-                Locale::Vi => "Ngoại lệ nghiệp vụ · NO_INVOICE · Ask the supplier",
+                Locale::En => "NO_INVOICE: Ask the supplier",
+                Locale::Vi => "NO_INVOICE: Ask the supplier",
             };
             assert!(tree.contains(ended) && tree.contains(reason));
-            studio.update_in(cx, |s, w, c| {
-                let controls = &s.in_memory.as_ref().unwrap().controls;
-                w.focus(controls.tab_focus(run_results::NativeTab::Summary), c);
-            });
-            cx.simulate_keystrokes("end");
+            click_on(cx, "results-open");
             loop_draw(cx);
-            assert!(cx.debug_bounds("run-history-attempt-1").is_some());
+            assert!(log.flush(Duration::from_secs(10)));
+            click_on(cx, "results-tab-earlier");
+            cx.executor().advance_clock(Duration::from_secs(1));
+            loop_draw(cx);
+            assert!(cx.debug_bounds("run-list-row-0").is_some());
             let tree = loop_tree(cx);
-            assert!(tree.contains(&format!("1 · {ended}")), "History");
+            assert!(tree.contains(&format!("{ended} ")), "Earlier runs: {ended}");
             assert!(!tree.contains(failed), "{failed}");
         }
     }
 
     #[gpui::test]
-    fn a_long_log_message_opens_in_full_and_gives_the_focus_back(app: &mut TestAppContext) {
+    fn a_run_that_ends_while_it_is_being_stopped_is_a_stopped_one(app: &mut TestAppContext) {
+        let (studio, cx) = mount(app, json!([log("say", "done")]), Locale::En, (1440., 900.));
+        let kept = tempfile::tempdir().unwrap();
+        let list = Rc::new(crate::run_log::Keeper::open(kept.path().into()));
+        studio.update(cx, |s, _| s.run_log = Some(list.clone()));
+        cx.simulate_keystrokes("ctrl-f5");
+        let hold = studio.read_with(cx, |s, _| {
+            s.in_memory.as_ref().unwrap().hold_terminal_delivery.clone()
+        });
+        hold.set(true);
+        // The workflow is over, but the window does not know yet.
+        cx.executor().advance_clock(Duration::from_millis(300));
+        loop_draw(cx);
+        cx.simulate_keystrokes("shift-f5");
+        hold.set(false);
+        loop_finish(cx);
+        assert!(loop_tree(cx).contains("Stopped, "));
+        assert!(list.flush(Duration::from_secs(10)));
+        let runs = list.snapshot().runs;
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0];
+        assert_eq!((run.end, run.error), (crate::run_log::End::Stopped, None));
+        assert_eq!((run.rows_read, run.rows_made), (None, None));
+    }
+
+    #[gpui::test]
+    fn a_long_log_message_is_there_in_full_and_scrolls_with_the_keyboard(app: &mut TestAppContext) {
         let long = format!("L1_FIRST {}L1_LAST", "Đơn hàng số 2026 ".repeat(200));
         let raise = step(
             "raise",
@@ -201,58 +224,27 @@ mod log_and_wait {
             1,
             json!({"code":text("STOP")}),
         );
-        for tab in ["", "right right"] {
-            let body = json!([log("short", "brief"), log("long", &long), raise.clone()]);
-            let (studio, cx) = mount(app, body, Locale::En, (640., 430.));
-            cx.simulate_keystrokes("ctrl-f5");
-            loop_finish(cx);
-            studio.update_in(cx, |s, w, c| {
-                let controls = &s.in_memory.as_ref().unwrap().controls;
-                w.focus(controls.tab_focus(run_results::NativeTab::Summary), c);
-            });
-            if !tab.is_empty() {
-                cx.simulate_keystrokes(tab);
-            }
-            loop_draw(cx);
-            assert!(cx.debug_bounds("run-log-read-1").is_none());
-            let offer = studio.read_with(cx, |s, _| {
-                s.in_memory.as_ref().unwrap().controls.placed()[0]
-                    .focus
-                    .clone()
-            });
-            for _ in 0..16 {
-                if cx.update(|w, _| offer.is_focused(w)) {
-                    break;
-                }
-                cx.simulate_keystrokes("tab");
-                loop_draw(cx);
-            }
-            assert!(cx.update(|w, _| offer.is_focused(w)), "Tab reaches it");
-            let at = cx.debug_bounds("run-log-read-2").unwrap();
-            let view = cx.debug_bounds("run-results-reading").unwrap();
-            assert!(view.contains(&at.center()), "{at:?} outside {view:?}");
-
-            cx.simulate_keystrokes("enter");
-            loop_draw(cx);
-            assert!(cx.debug_bounds("run-reader-page").is_some());
-            let (_, pages) = studio.read_with(cx, |s, _| {
-                let panel = s.in_memory.as_ref().unwrap();
-                panel.controls.reader_position().unwrap()
-            });
-            assert!(pages > 1);
-            for _ in 1..pages {
-                // Reading keeps the focus, so Right turns each page.
-                cx.simulate_keystrokes("right");
-                loop_draw(cx);
-            }
-            studio.read_with(cx, |s, _| {
-                let panel = s.in_memory.as_ref().unwrap();
-                assert_eq!(panel.controls.reader_position(), Some((pages - 1, pages)));
-            });
-            cx.simulate_keystrokes("escape");
-            loop_draw(cx);
-            assert!(cx.debug_bounds("run-reader-page").is_none());
-            assert!(cx.update(|w, _| offer.is_focused(w)));
-        }
+        let body = json!([log("short", "brief"), log("long", &long), raise.clone()]);
+        let (studio, cx) = mount(app, body, Locale::En, (640., 430.));
+        cx.simulate_keystrokes("ctrl-f5");
+        loop_finish(cx);
+        // The reason of the end comes first, the log is one key further.
+        cx.simulate_keystrokes("down");
+        loop_draw(cx);
+        assert!(cx.debug_bounds("run-log-entry-1").is_some());
+        let tree = loop_tree(cx);
+        assert!(tree.contains("L1_FIRST") && tree.contains("L1_LAST"));
+        let reading = cx.debug_bounds("result-reading").unwrap();
+        let entry = |cx: &mut VisualTestContext| cx.debug_bounds("run-log-entry-2").unwrap();
+        assert!(entry(cx).bottom() > reading.bottom(), "control: it is long");
+        // Tab reaches the text, End shows its end, Shift+Tab gives the list back.
+        let list = cx.update(|w, c| w.focused(c)).unwrap();
+        cx.simulate_keystrokes("tab end");
+        loop_draw(cx);
+        assert!(entry(cx).bottom() <= reading.bottom());
+        cx.simulate_keystrokes("shift-tab");
+        loop_draw(cx);
+        assert!(cx.update(|w, _| list.is_focused(w)));
+        studio.read_with(cx, |s, _| assert!(s.results_open));
     }
 }

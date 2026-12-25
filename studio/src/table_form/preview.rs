@@ -25,7 +25,12 @@ use lensweft_runtime::{
 };
 use lensweft_wait::{Deadline, StopSignal, WaitError};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use waiting::Stage;
 
 /// Typing goes on for a moment before rows are worth making.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -61,12 +66,24 @@ const NO_ROWS: Msg = Msg::Source(
     "Không xem được các hàng ở đây. Hãy chạy quy trình để biết điều gì chặn lại.",
 );
 
+const NOT_WAITED: Msg = Msg::Source(
+    "Stopped. You can press Apply without the rows.",
+    "Đã dừng. Vẫn nhấn Áp dụng được khi chưa có các hàng.",
+);
+const TOO_LONG: Msg = Msg::Source(
+    "The rows took longer than 30 seconds, so Studio stopped. You can press Apply without them.",
+    "Các hàng cần hơn 30 giây nên Studio đã dừng. Vẫn nhấn Áp dụng được khi chưa có chúng.",
+);
+
 pub(super) enum State {
     /// Nothing has been asked yet.
     Waiting,
     /// A file on the way is not chosen.
     Files,
     Working,
+    /// The user did not want to wait for the rows, or they took too long. One
+    /// press makes them after all.
+    Stopped(Msg),
     Shown,
     /// Why there are no rows.
     None(SharedString),
@@ -126,6 +143,21 @@ pub(super) struct Preview {
     own: Rc<()>,
     window: AnyWindowHandle,
     stop: StopSignal,
+    /// When the work on the rows began, as long as it goes on.
+    pub(super) since: Option<Instant>,
+    /// The files are read, and not only this step run again.
+    reads: bool,
+    /// Stop, and show the rows after all.
+    pub(super) press: FocusHandle,
+    /// When it was last pressed: the second half of a double click does not undo
+    /// the first press.
+    pub(super) pressed: Option<Instant>,
+    /// The files that were being opened when the user stopped. They stay for
+    /// the next look, and their arrival is no reason for one.
+    left: Vec<Rc<()>>,
+    /// How long a test lets the work take.
+    #[cfg(test)]
+    pub(super) hold: Duration,
 }
 
 impl Drop for Preview {
@@ -240,7 +272,9 @@ impl Job {
                 made.right_alone = size.right_alone;
             }
         }
-        let stopped = || control.check().is_err();
+        // Counting the cells has the same time as everything else.
+        let late = || deadline.remaining().is_zero();
+        let stopped = || control.check().is_err() || late();
         let unread = &mut made.unread;
         let every = &made.tables[0][0];
         for (name, compare) in std::mem::take(&mut self.rules) {
@@ -254,8 +288,11 @@ impl Job {
         }
         unread.1.sort_unstable();
         unread.1.dedup();
-        if stopped() {
+        if control.check().is_err() {
             return Ending::Stopped;
+        }
+        if late() {
+            return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
         }
         Ending::Made(made)
     }
@@ -276,6 +313,47 @@ impl Preview {
             own: Rc::new(()),
             window: window.window_handle(),
             stop: StopSignal::default(),
+            since: None,
+            reads: true,
+            press: cx.focus_handle().tab_stop(true),
+            pressed: None,
+            left: Vec::new(),
+            #[cfg(test)]
+            hold: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn stage(&self, cx: &App) -> Option<Stage> {
+        let since = self
+            .since
+            .filter(|_| matches!(self.state, State::Working))?;
+        let now = cx.background_executor().now();
+        Some(Stage::after(now.duration_since(since)))
+    }
+
+    /// The user does not want to wait.
+    pub(super) fn halt(&mut self) {
+        self.stop.stop();
+        self.left = self.files.iter().flat_map(Files::opening).collect();
+        (self.state, self.since, self.shown) = (State::Stopped(NOT_WAITED), None, None);
+    }
+
+    /// "Reading orders.csv", or that the rows are made again.
+    pub(super) fn work_words(&self, locale: Locale) -> String {
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let names = self.files.as_ref().map(Files::names).unwrap_or_default();
+        let short = |path: &String| {
+            let name = std::path::Path::new(path).file_name();
+            let name = name.and_then(|name| name.to_str()).unwrap_or(path);
+            run_results::readable(name)
+        };
+        match (names.as_slice(), self.reads, locale) {
+            (_, false, _) => say("Working out the rows", "Đang tính các hàng").into(),
+            ([], ..) => say("Reading the rows", "Đang đọc các hàng").into(),
+            ([one], _, Locale::En) => format!("Reading {}", short(one)),
+            ([one], _, Locale::Vi) => format!("Đang đọc {}", short(one)),
+            (more, _, Locale::En) => format!("Reading {} files", more.len()),
+            (more, _, Locale::Vi) => format!("Đang đọc {} tệp", more.len()),
         }
     }
 
@@ -291,7 +369,12 @@ impl Preview {
     }
 
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
-        let mut stops = self.piles.to_vec();
+        let mut stops = Vec::new();
+        let waits = self.stage(cx).is_some_and(|stage| stage >= Stage::Words);
+        if waits || matches!(self.state, State::Stopped(_)) {
+            stops.push(self.press.clone());
+        }
+        stops.extend(self.piles.iter().cloned());
         stops.extend(self.rows().map(|rows| rows.focus_handle(cx)));
         if let Some(files) = &self.files {
             if matches!(self.state, State::Files) {
@@ -651,12 +734,28 @@ impl Studio {
     }
 
     /// A file was chosen, or could not be opened.
-    pub(in crate::studio) fn preview_file_settled(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::studio) fn preview_file_settled(
+        &mut self,
+        ticket: &Rc<()>,
+        kept: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let mut stopped = false;
         if let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) {
-            form.preview.selection += 1;
+            let preview = &mut form.preview;
+            // The same file as before is no reason to read what the user stopped.
+            if kept && matches!(preview.state, State::Stopped(_)) {
+                cx.notify();
+                return;
+            }
+            preview.selection += 1;
+            stopped = matches!(preview.state, State::Stopped(_))
+                && preview.left.iter().any(|left| Rc::ptr_eq(left, ticket));
         }
         self.allow_read_file(cx);
-        self.refresh_preview(cx);
+        if !stopped {
+            self.refresh_preview(cx);
+        }
     }
 
     /// Make the rows again, a moment after the last change.
@@ -666,7 +765,7 @@ impl Studio {
         };
         let preview = &mut form.preview;
         // What is there belongs to the settings before.
-        if matches!(preview.state, State::Shown) {
+        if matches!(preview.state, State::Shown | State::Stopped(_)) {
             preview.state = State::Working;
             cx.notify();
         }
@@ -688,8 +787,17 @@ impl Studio {
         let Some(form) = self.table_form() else {
             return;
         };
+        let preview = &form.preview;
+        if !Rc::ptr_eq(&preview.visit, visit) || matches!(preview.state, State::Stopped(_)) {
+            return;
+        }
+        // The next work of a row of changes goes on with the time of the first.
+        if !matches!(preview.state, State::Working) || preview.since.is_none() {
+            self.preview_begins(false, cx);
+        }
+        let form = self.table_form().expect("the same form");
         // While older work still has the tables, its end starts this again.
-        if !Rc::ptr_eq(&form.preview.visit, visit) || form.preview.kept.is_none() {
+        if form.preview.kept.is_none() {
             return;
         }
         let locale = form.place.locale;
@@ -823,9 +931,13 @@ impl Studio {
         let Some(mut kept) = preview.kept.take() else {
             return;
         };
-        preview.state = State::Working;
+        preview.reads = matches!(form.kind, Kind::Read(_)) || kept.is_empty();
         cx.notify();
+        #[cfg(test)]
+        let hold = cx.background_executor().timer(preview.hold);
         let work = cx.background_spawn(async move {
+            #[cfg(test)]
+            hold.await;
             let ending = job.run(&mut kept);
             (ending, kept)
         });
@@ -910,6 +1022,11 @@ impl Studio {
             return;
         }
         preview.kept = Some(kept);
+        // The user did not wait, and what came in the same moment does not
+        // change that.
+        if matches!(preview.state, State::Stopped(_)) {
+            return;
+        }
         if !Rc::ptr_eq(&preview.visit, visit) {
             let newest = preview.visit.clone();
             self.make_preview(&newest, window, cx);
@@ -924,6 +1041,9 @@ impl Studio {
         });
         (preview.state, preview.shown) = match ending {
             Ending::Stopped => return,
+            Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
+                (State::Stopped(TOO_LONG), None)
+            }
             Ending::NotReached => (none(NOT_REACHED), None),
             Ending::Failed(failure, here) => {
                 let words = form.kind.failure_words(failure, here, locale);
@@ -946,6 +1066,8 @@ impl Studio {
                 (State::Shown, Some(shown))
             }
         };
+        preview.since = None;
+        let held = held || preview.press.is_focused(window);
         if held && let Some(rows) = preview.rows() {
             window.focus(&rows.focus_handle(cx), cx);
         }

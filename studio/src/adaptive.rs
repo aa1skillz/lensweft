@@ -42,13 +42,8 @@ impl Studio {
     }
 
     pub(super) fn blocked(&self, cx: &App) -> bool {
-        self.in_memory.is_some() || self.blocked_except_in_memory(cx)
-    }
-
-    // Only exact current Run-check navigation may use this projection.
-    // All ordinary Designer commands retain the complete Run lock.
-    pub(super) fn blocked_except_in_memory(&self, cx: &App) -> bool {
-        self.property.is_some()
+        self.in_memory.is_some()
+            || self.property.is_some()
             || self.typed_json_edit.is_some()
             || self.library_search.is_composing(cx)
             || self.menu.is_some()
@@ -85,6 +80,7 @@ impl Studio {
     pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
             _ if self.variables_tab_open() => self.variables_tab_focus(),
+            _ if self.check_open() => self.check_focus(),
             Some(Node::Action {
                 action: Action::Log { .. },
                 ..
@@ -129,6 +125,20 @@ impl Studio {
                 window.focus(first.as_ref().unwrap_or(&picker.cancel), cx);
             }
             return;
+        }
+        // A smaller window can take the control that had the keyboard during a
+        // run. The run goes on, so its keys have to as well.
+        if let Some(panel) = &self.in_memory {
+            let stops = panel.key_stops().into_iter();
+            let mut stops = stops.chain([&self.runtime_run_trigger]);
+            let stop = stops.find(|stop| stop.is_rendered(window));
+            let held = window
+                .focused(cx)
+                .is_some_and(|held| held.is_rendered(window));
+            if let Some(stop) = stop.filter(|_| !held) {
+                window.focus(stop, cx);
+                return;
+            }
         }
         let bar = [
             &self.search_trigger,
@@ -516,6 +526,8 @@ impl Studio {
             (Panel::Actions, _) => self
                 .actions_panel(self.document.editable(), theme, cx)
                 .into_any_element(),
+            // The list of the run lies here, above the locked workbench.
+            (Panel::Properties, _) if self.progress_beside() => div().into_any_element(),
             (Panel::Properties, Document::Editable(draft)) => {
                 self.properties_panel(draft, theme, cx).into_any_element()
             }
@@ -538,7 +550,7 @@ impl Studio {
                     .rounded(px(metrics::CARD_RADIUS))
             })
             // A docked panel stretches with its row. A percentage height cannot
-            // resolve above the Run dock and would end at the panel's content.
+            // resolve above the run view and would end at the panel's content.
             .when(solved.mode == Mode::Overlay, |d| {
                 d.absolute()
                     .overflow_hidden()
@@ -559,6 +571,7 @@ impl Studio {
 
 pub(super) const FAMILY: &str = crate::style::FAMILY;
 
+#[derive(Clone)]
 pub(super) struct Shell {
     pub layout: Layout,
     pub detail: shell_bar::Detail,
@@ -568,8 +581,6 @@ pub(super) struct Shell {
     pub centred: bool,
     /// Room for the state of the file on the narrowest bar.
     pub state: shell_bar::StateRoom,
-    /// Room for the run status in words beside every named command.
-    pub wide_status: bool,
     pub font: f32,
     pub line: f32,
     pub caption: f32,
@@ -710,7 +721,6 @@ impl Studio {
             centred: w as f32 >= widths.centre.max(widths.full),
             search: shell_bar::has_search(w as f32 - bar_end, self.workbench.focus),
             state: shell_bar::state_room(w as f32 - bar_end, captions),
-            wide_status: w as f32 >= widths.full + 180.,
             font,
             line,
             caption,

@@ -36,15 +36,23 @@ fn a_run_that_went_on_after_an_error_says_so(app: &mut TestAppContext) {
         (Locale::En, (640., 430.)),
     ] {
         let (studio, test) = loop_mount(app, try_run_draft(&big), locale, extent);
+        let kept = tempfile::tempdir().unwrap();
+        let list = Rc::new(crate::run_log::Keeper::open(kept.path().into()));
+        studio.update(test, |s, _| s.run_log = Some(list.clone()));
         test.simulate_keystrokes("ctrl-f5");
         loop_finish(test);
+        // The list of runs does not call it a run without errors either.
+        assert!(list.flush(Duration::from_secs(10)));
+        let runs = list.snapshot().runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].end, crate::run_log::End::FinishedAfterErrors);
+        assert_eq!((&runs[0].step, runs[0].error), (&None, None));
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
             assert_eq!(report.caught.len(), 1);
             assert_eq!((report.caught[0].failed, report.caught[0].gave_up), (2, 1));
-            let summary = active.summary.as_ref().unwrap();
+            let summary = s.results_summary().unwrap();
             let mark = |v: &str| summary.terminal_mark(&Id::new(v).unwrap());
             assert_eq!(mark("risky"), Some(run_summary::TerminalMark::Caught));
             assert_eq!(mark("instead"), Some(run_summary::TerminalMark::Completed));
@@ -60,22 +68,26 @@ fn a_run_that_went_on_after_an_error_says_so(app: &mut TestAppContext) {
         assert!(!shown.contains("SECRETSECRET"), "a value is on screen");
         // A run that ended before the next attempt neither went on nor worked.
         studio.read_with(test, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let mut caught = active.report.as_ref().unwrap().caught[0].clone();
+            let mut caught = s.last_report().unwrap().caught[0].clone();
             caught.gave_up = 0;
             let words = |ended| run_results::caught_outcome(ended, &caught, Locale::En);
             let (done, stopped) = (runtime_v1::Terminal::Succeeded, runtime_v1::Terminal::Stopped);
             assert_eq!(words(done), "Worked after trying again");
             assert_eq!(words(stopped), "An attempt failed");
         });
-        // The narrow view has no tools beside the report.
-        if let Some(tool) = test.debug_bounds("run-dock-tool-problems") {
-            test.simulate_click(tool.center(), Modifiers::default());
-            loop_draw(test);
-            assert!(test.debug_bounds("run-problem-0").is_some());
-        } else {
-            assert_eq!(extent, (640., 430.));
-        }
+        // Beside how it ended, so that nobody takes it for a run without errors.
+        assert!(shown.contains(match locale {
+            Locale::En => "s, went on after an error",
+            Locale::Vi => "giây, đã đi tiếp sau lỗi",
+        }));
+        // The step is one press away.
+        let show = test.debug_bounds("result-caught-show-0").unwrap();
+        test.simulate_click(show.center(), Modifiers::default());
+        loop_draw(test);
+        studio.read_with(test, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected, Some(Id::new("risky").unwrap()));
+        });
     }
 }
 
@@ -85,9 +97,8 @@ fn a_try_without_an_error_says_nothing(app: &mut TestAppContext) {
     test.simulate_keystrokes("ctrl-f5");
     loop_finish(test);
     studio.read_with(test, |s, _| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-        assert!(active.report.as_ref().unwrap().caught.is_empty());
-        let summary = active.summary.as_ref().unwrap();
+        assert!(s.last_report().unwrap().caught.is_empty());
+        let summary = s.results_summary().unwrap();
         let mark = |v: &str| summary.terminal_mark(&Id::new(v).unwrap());
         assert_eq!(mark("risky"), Some(run_summary::TerminalMark::Completed));
         assert_eq!(mark("instead"), Some(run_summary::TerminalMark::NotTaken));

@@ -44,7 +44,7 @@ Text on the canvas follows zoom but never falls below 11.
 
 **Space and density.** Compact controls start at 32 DIP and comfortable controls at 36. Allow 5 DIP from a field to its label or supporting line, 14 between groups, 12 at sheet edges and 16 to 24 inside dialogs. Keep hit targets at least 24 DIP.
 
-**Shape.** Use `CONTROL_RADIUS` 8 for controls, `CARD_RADIUS` 10 for cards and for the sheets that lie on the ground (panels, canvas, Run dock), and `DIALOG_RADIUS` 12 for what floats. A docked sheet has no shadow. Use light shadows for selected rows and cards, and stronger shadows for floating layers.
+**Shape.** Use `CONTROL_RADIUS` 8 for controls, `CARD_RADIUS` 10 for cards and for the sheets that lie on the ground (panels, canvas, Results), and `DIALOG_RADIUS` 12 for what floats. A docked sheet has no shadow. Use light shadows for selected rows and cards, and stronger shadows for floating layers.
 
 **Parts.** Build screens with `crate::parts::Parts` and a density; [the table below](#building-a-screen-from-the-parts) says which part to use. Native editors retain their focus, composition and selection. Callers supply translated labels, stable IDs and validated commands. Keep the same icon slot for normal and busy states. Never attach an activation handler to an unavailable button. Field errors keep the value in ink, with a crimson border and a warning icon and sentence below.
 
@@ -199,7 +199,7 @@ inspecting and cancelling leave the document and canvas unchanged.
 - **One document, several views.** Steps and both Flowchart orientations present one structured document owned by `lensweft-editor`; one committed edit is one Undo.
 - **Command palette** (Ctrl+K) searches commands in English or Vietnamese. The action picker is specified to return focus to its invoking slot; interactive Windows verification of that is pending.
 - **Typed binding forms.** [The form policy](../../studio/src/file_form.rs) enables Text mode drafts for Trim, Replace and Date boundary v1. Split and Sanitize filename v1 also preserve drafts for the canonical required `text` input in Single mode. This adds no modes to Insert, Edit All or destination pickers. Only the first three forms show the five-axis [support disclosure](ACTION_FACTORY.md).
-- **Observation is presentation.** The Debugger, run presentation, floating controller and CSV preview consume bounded, redacted observations; they add no runner, grant or mutation. F5 validates the whole draft, then runs only the bounded simulation.
+- **Observation is presentation.** The Debugger, run presentation, floating controller and CSV preview consume bounded, redacted observations; they add no runner, grant or mutation. F5 opens Check, one list of what stops a run and what is worth a look; `runtime_v1::check` names every step that a run would refuse, and opens no file.
 - **Localization and accessibility.** EN/VI resources are offline and stable-keyed; user-authored values never change with locale. Native accessibility, IME and DPI behavior on Windows 11 is **NOT TESTED** for the current `main`; hosted compile and Linux headless GPUI tests are separate evidence.
 
 ## PROPOSED: V2.1 UI direction

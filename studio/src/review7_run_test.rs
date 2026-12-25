@@ -37,6 +37,7 @@ mod review7 {
         (width, height): (f32, f32),
     ) -> (Entity<Studio>, &mut VisualTestContext) {
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -74,7 +75,7 @@ mod review7 {
         for _ in 0..16 {
             cx.executor().advance_clock(Duration::from_millis(20));
             settle(cx);
-            if cx.debug_bounds("run-results-reading").is_some() {
+            if cx.debug_bounds("run-results-status").is_some() {
                 return;
             }
         }
@@ -82,7 +83,7 @@ mod review7 {
     }
 
     #[gpui::test]
-    fn l1_log_is_accessible_in_results_and_debugger_at_compact_size(app: &mut TestAppContext) {
+    fn l1_log_is_accessible_in_results_at_compact_size(app: &mut TestAppContext) {
         for locale in [Locale::En, Locale::Vi] {
             let (studio, cx) = mount(
                 app,
@@ -106,28 +107,14 @@ mod review7 {
             studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
             finish(cx);
             studio.read_with(cx, |s, _| {
-                let report = s
-                    .in_memory
-                    .as_ref()
-                    .unwrap()
-                    .active
-                    .as_ref()
-                    .unwrap()
-                    .report
-                    .as_ref()
+                let report = s.last_report()
                     .unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
                 assert_eq!(report.log.entries.len(), 1);
             });
-            assert!(cx.debug_bounds("run-results-log").is_some());
-            assert!(tree(cx).contains("L1 synthetic message"));
-            studio.update_in(cx, |s, w, c| {
-                let controls = &s.in_memory.as_ref().unwrap().controls;
-                w.focus(controls.tab_focus(run_results::NativeTab::Summary), c);
-            });
-            keys(cx, "right right");
-            assert!(cx.debug_bounds("run-results-log").is_some());
-            assert!(cx.debug_bounds("run-results-native-history").is_some());
+            // The log is all that this run gave, so it is what opens.
+            assert!(cx.debug_bounds("results-page").is_some());
+            assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(tree(cx).contains("L1 synthetic message"));
         }
     }
@@ -150,8 +137,7 @@ mod review7 {
             });
             finish(cx);
             studio.read_with(cx, |s, _| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                let report = active.report.as_ref().unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Stopped);
                 assert!(report.events.is_empty() && report.outputs.is_empty());
             });
@@ -176,8 +162,7 @@ mod review7 {
         studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
         finish(cx);
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
             assert!(report.outputs.is_empty());
         });
@@ -243,8 +228,8 @@ mod review7 {
         assert_eq!(caption.as_deref(), Some("Final"));
     }
 
-    /// Problems and Data Lens: seen, reachable by Tab, Enter returns, Escape
-    /// goes up one level at a time. Narrow and wide, both languages.
+    /// What a run gave never holds the user back: Tab goes through the sheet,
+    /// Close and Escape put it away, and Results brings it back.
     #[gpui::test]
     fn review7_every_run_view_leads_back_to_editing(app: &mut TestAppContext) {
         for (locale, viewport) in [
@@ -253,57 +238,38 @@ mod review7 {
             (Locale::Vi, (640., 720.)),
             (Locale::Vi, (640., 430.)),
         ] {
-            for tab in ["run-dock-tool-problems", "run-dock-tool-data-lens"] {
-                let (studio, cx) = mount(app, trim("output"), locale, viewport);
-                let start =
-                    studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
-                open_run_setup(&studio, cx);
+            let (studio, cx) = mount(app, trim("output"), locale, viewport);
+            let start =
+                studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+            open_run_setup(&studio, cx);
+            settle(cx);
+            studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
+            finish(cx);
+            studio.read_with(cx, |s, c| assert!(s.in_memory.is_none() && !s.blocked(c)));
+            let low = viewport.1 < 640.;
+            let shown = if low { "results-page" } else { "results-sheet" };
+            let area = cx.debug_bounds(shown).expect("the results");
+            assert!(area.right() <= px(viewport.0) && area.bottom() <= px(viewport.1));
+            // The keys of the flowchart do nothing on the text of a result.
+            keys(cx, "delete");
+            if !low {
+                let close = cx.debug_bounds("results-close").unwrap();
+                assert!(area.contains(&close.center()) && close.right() <= area.right());
+                cx.simulate_click(close.center(), Modifiers::default());
                 settle(cx);
-                studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
-                finish(cx);
-                if viewport.1 < 700. {
-                    // Short windows have no such views, so the report leads back.
-                    assert!(cx.debug_bounds(tab).is_none());
-                    let back = cx.debug_bounds("run-results-back").unwrap();
-                    assert!(back.right() <= px(viewport.0) && back.bottom() <= px(viewport.1));
-                    keys(cx, "escape");
-                    assert!(studio.read_with(cx, |s, _| s.in_memory.is_none()));
-                    continue;
-                }
-                let at = cx.debug_bounds(tab).expect("the view's tab").center();
-                cx.simulate_click(at, Modifiers::default());
+                assert!(cx.debug_bounds(shown).is_none());
+                let tab = cx.debug_bounds("designer-canvas-results").unwrap();
+                cx.simulate_click(tab.center(), Modifiers::default());
                 settle(cx);
-                let strip = cx.debug_bounds("run-dock-tools").unwrap();
-                let back = cx.debug_bounds("run-tool-back").expect("a way back");
-                let last = cx.debug_bounds("run-dock-tool-data-lens").unwrap();
-                assert!(
-                    back.left() >= last.right() && back.right() <= strip.right(),
-                    "{locale:?} {viewport:?}: {back:?} in {strip:?} after {last:?}"
-                );
-                keys(cx, "escape");
-                assert!(cx.debug_bounds("run-tool-back").is_none());
-                assert!(studio.read_with(cx, |s, _| s.in_memory.is_some()));
-                cx.simulate_click(at, Modifiers::default());
-                settle(cx);
-                let target = studio.read_with(cx, |s, _| {
-                    s.in_memory.as_ref().unwrap().controls.back.clone()
-                });
-                let mut reached = false;
-                for _ in 0..12 {
-                    keys(cx, "tab");
-                    if cx.update(|w, _| target.is_focused(w)) {
-                        reached = true;
-                        break;
-                    }
-                }
-                assert!(reached, "Tab reaches Return to editing");
-                keys(cx, "enter");
-                studio.read_with(cx, |s, _| {
-                    assert!(s.in_memory.is_none(), "Enter returns to editing");
-                    assert_eq!(s.document.editable().unwrap().workflow_bytes(), start);
-                });
-                assert!(cx.debug_bounds("runtime-v1-run").is_some());
+                assert!(cx.debug_bounds("results-page").is_some());
             }
+            keys(cx, "escape");
+            assert!(cx.debug_bounds("results-page").is_none());
+            studio.read_with(cx, |s, _| {
+                assert!(s.last_report().is_some());
+                assert_eq!(s.document.editable().unwrap().workflow_bytes(), start);
+            });
+            assert!(cx.debug_bounds("runtime-v1-run").is_some());
         }
     }
 

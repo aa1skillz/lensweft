@@ -181,7 +181,7 @@ mod ui_tests {
         });
         cx.simulate_keystrokes("f5");
         studio.read_with(cx, |s, _| {
-            assert!(s.test_panel.is_some());
+            assert!(s.check_open());
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.document(), &initial);
             assert!(!draft.editor().can_undo());

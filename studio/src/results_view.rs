@@ -1,0 +1,1110 @@
+//! How the results of a run look: the sheet over the flowchart and the view
+//! Results. Both show the same list and the same viewer.
+use super::*;
+use crate::ui::parts::{Button, Density, Parts};
+use gpui::{ClickEvent, Modifiers};
+use run_rows::disc;
+
+const LIST: f32 = 248.;
+const LIST_NARROW: f32 = 168.;
+const ITEM: f32 = 44.;
+/// The list and the viewer stand beside each other from here on.
+const WIDE: f32 = 900.;
+/// The sheet has room for every button beside the outcome from here on.
+const SHEET_WIDE: f32 = 620.;
+
+fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
+    let word = match (locale, total) {
+        (Locale::En, 1) => one,
+        (Locale::En, _) => many,
+        (Locale::Vi, _) => vi,
+    };
+    format!("{} {word}", locale.quantity(total))
+}
+
+pub(in crate::studio) fn row_words(rows: usize, locale: Locale) -> String {
+    count(locale, rows, ["row", "rows", "hàng"])
+}
+
+/// "First 5 of 1,284 rows", or how many there are when it shows them all.
+pub(super) fn first_rows_words(shown: usize, total: usize, locale: Locale) -> String {
+    let all = row_words(total, locale);
+    if shown >= total {
+        return all;
+    }
+    let shown = locale.quantity(shown);
+    match locale {
+        Locale::En => format!("First {shown} of {all}"),
+        Locale::Vi => format!("{shown} hàng đầu trong {all}"),
+    }
+}
+
+/// How long the run took, as short as it can be said.
+pub(in crate::studio) fn took_words(took: Duration, locale: Locale) -> String {
+    let tenths = took.as_millis() / 100;
+    let seconds = took.as_secs();
+    let vi = matches!(locale, Locale::Vi);
+    match seconds {
+        _ if tenths == 0 && vi => "dưới 0,1 giây".into(),
+        _ if tenths == 0 => "under 0.1 s".into(),
+        0..10 if vi => format!("{},{} giây", tenths / 10, tenths % 10),
+        0..10 => format!("{}.{} s", tenths / 10, tenths % 10),
+        10..60 if vi => format!("{seconds} giây"),
+        10..60 => format!("{seconds} s"),
+        60..3600 => format!("{}:{:02}", seconds / 60, seconds % 60),
+        _ => format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        ),
+    }
+}
+
+/// A value as it is copied.
+pub(super) fn plain_text(value: &Value) -> String {
+    match value {
+        Value::Text(text) | Value::FilePath(text) | Value::FolderPath(text) => text.clone(),
+        Value::Boolean(value) => value.to_string(),
+        Value::Integer(number) => number.to_string(),
+        Value::Date(date) => date.to_string(),
+        value => run_results::structured(value).unwrap_or_default(),
+    }
+}
+
+/// A value as it is read, with every invisible sign spelled out.
+pub(super) fn shown_text(value: &Value, locale: Locale) -> String {
+    let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
+    match value {
+        Value::Text(text) if text.is_empty() => say("An empty text", "Văn bản trống"),
+        Value::Text(text) => {
+            // Spaces at the ends are easy to miss, so they show as dots.
+            let inner = text.trim_matches(' ');
+            let before = text.len() - text.trim_start_matches(' ').len();
+            let after = text.len() - before - inner.len();
+            let dots = |count| "·".repeat(count);
+            let inner = run_results::readable(inner);
+            format!("{}{inner}{}", dots(before), dots(after))
+        }
+        Value::Boolean(true) => say("Yes", "Có"),
+        Value::Boolean(false) => say("No", "Không"),
+        Value::Json(_) | Value::Record(_) => run_results::readable_json(&plain_text(value)),
+        value => run_results::readable(&plain_text(value)),
+    }
+}
+
+fn kind_words(value: &Value, locale: Locale) -> String {
+    let (en, vi) = match value {
+        Value::Table(table) => return row_words(table.rows().len(), locale),
+        Value::ListText(texts) => return count(locale, texts.len(), ["text", "texts", "văn bản"]),
+        Value::Text(_) => ("Text", "Văn bản"),
+        Value::Boolean(_) => ("Yes or no", "Có hoặc không"),
+        Value::Integer(_) => ("Number", "Số"),
+        Value::Date(_) => ("Date", "Ngày"),
+        Value::Json(_) => ("JSON", "JSON"),
+        Value::FilePath(_) => ("File", "Tệp"),
+        Value::FolderPath(_) => ("Folder", "Thư mục"),
+        Value::Record(_) => ("Facts about a file", "Thông tin tệp"),
+    };
+    locale.label(Msg::Source(en, vi)).to_owned()
+}
+
+fn value_icon(value: &Value) -> Icon {
+    match value {
+        Value::Table(_) => Icon::Table,
+        _ => Icon::Log,
+    }
+}
+
+impl Results {
+    /// "Succeeded, 0.4 s".
+    fn heading(&self, locale: Locale) -> String {
+        let status = self.status().label(locale);
+        format!("{status}, {}", took_words(self.took, locale))
+    }
+
+    fn item_words(&self, item: Item, locale: Locale) -> (Icon, String, String) {
+        let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
+        match item {
+            Item::Problem => (
+                Icon::Warning,
+                say("Problem", "Vấn đề"),
+                match self.failed_step() {
+                    Some(step) => self.summary.title(step),
+                    None => String::new(),
+                },
+            ),
+            Item::Caught => (
+                Icon::Warning,
+                say("Errors in Try", "Lỗi trong Thử"),
+                count(locale, self.report.caught.len(), ["step", "steps", "bước"]),
+            ),
+            Item::Output(at) => {
+                let (id, value) = &self.report.outputs[at];
+                (value_icon(value), self.name(id), kind_words(value, locale))
+            }
+            Item::Log => (
+                Icon::Log,
+                say("Log", "Nhật ký"),
+                count(
+                    locale,
+                    self.report.log.entries.len(),
+                    ["message", "messages", "thông báo"],
+                ),
+            ),
+            Item::Answers => (
+                Icon::Properties,
+                say("Your answers", "Giá trị bạn nhập"),
+                count(
+                    locale,
+                    self.sent_inputs.len(),
+                    ["value", "values", "giá trị"],
+                ),
+            ),
+        }
+    }
+}
+
+impl Studio {
+    /// The outcome of the run, in the sheet and at the top of the view.
+    fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
+        let locale = self.locale;
+        let status = results.status();
+        let mut heading = results.heading(locale);
+        let went_on = results.went_on() && status == ExecutionStatus::Succeeded;
+        if went_on {
+            let (en, vi) = run_results::WENT_ON;
+            heading = format!("{heading}, {}", locale.label(Msg::Source(en, vi)));
+        }
+        let old = !results.pin.same_steps(self);
+        let old = old.then(|| {
+            locale.label(Msg::Source(
+                "From before your last change",
+                "Từ trước lần sửa gần nhất của bạn",
+            ))
+        });
+        let spoken = match old {
+            Some(old) => format!("{heading}. {old}"),
+            None => heading.clone(),
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(px(10.))
+            .child(if went_on {
+                disc(Icon::Warning, theme.warning)
+            } else {
+                disc(status.icon(), status.tone(theme))
+            })
+            .child(
+                div()
+                    .id("run-results-status")
+                    .debug_selector(|| "run-results-status".into())
+                    .role(Role::Status)
+                    .aria_label(spoken)
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(metrics::TITLE))
+                            .line_height(px(metrics::TITLE_LINE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(heading),
+                    )
+                    .when_some(old, |words, old| {
+                        words.child(
+                            div()
+                                .debug_selector(|| "run-results-old".into())
+                                .truncate()
+                                .text_size(px(metrics::CAPTION))
+                                .line_height(px(metrics::CAPTION_LINE))
+                                .text_color(rgb(theme.muted))
+                                .child(old),
+                        )
+                    }),
+            )
+    }
+
+    fn again_button(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let words = self.locale.label(if results.direct {
+            Msg::Source("Run again", "Chạy lại")
+        } else {
+            Msg::Source("Run again…", "Chạy lại…")
+        });
+        Parts::new(theme, Density::Compact)
+            .button("run-again", Button::Secondary, words, Some(Icon::Start))
+            .debug_selector(|| "run-again".into())
+            .flex_none()
+            .key_context("ActivateChoice")
+            .track_focus(&results.focus.again)
+            .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.run_again(w, c)))
+            .on_click(cx.listener(|s, _, w, c| s.run_again(w, c)))
+    }
+
+    /// Over the lower part of the flowchart, after a run from there.
+    pub(in crate::studio) fn results_sheet_view(
+        &self,
+        results: &Results,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let title = say("Results of the run", "Kết quả lượt chạy");
+        let open = say("Open Results", "Mở Kết quả");
+        let close = say("Close", "Đóng");
+        // One result needs no list. The flowchart is there to look at the rest.
+        let list = results.items.len() > 1;
+        div()
+            .id("results-sheet")
+            .debug_selector(|| "results-sheet".into())
+            .role(Role::Group)
+            .aria_label(title)
+            .occlude()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(theme.workspace))
+            .rounded(px(metrics::CARD_RADIUS))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .h(px(52.))
+                    .pl_4()
+                    .pr_2()
+                    .border_b_1()
+                    .border_color(rgb(theme.border))
+                    .child(self.run_outcome(results, theme))
+                    // Run on the bar is as near where the outcome needs the room.
+                    .when(width >= SHEET_WIDE, |head| {
+                        head.child(self.again_button(results, theme, cx))
+                    })
+                    .child(
+                        parts
+                            .button("results-open", Button::Secondary, open, None)
+                            .debug_selector(|| "results-open".into())
+                            .flex_none()
+                            .key_context("ActivateChoice")
+                            .track_focus(&results.focus.open)
+                            .on_action(
+                                cx.listener(|s, _: &ActivateChoice, w, c| s.open_results(w, c)),
+                            )
+                            .on_click(cx.listener(|s, _, w, c| s.open_results(w, c))),
+                    )
+                    .child(
+                        parts
+                            .button("results-close", Button::Icon, close, Some(Icon::Close))
+                            .debug_selector(|| "results-close".into())
+                            .flex_none()
+                            .key_context("ActivateChoice")
+                            .track_focus(&results.focus.close)
+                            .tooltip(commands::tip(theme, close))
+                            .on_action(cx.listener(|s, _: &ActivateChoice, w, c| {
+                                s.close_results_sheet(w, c)
+                            }))
+                            .on_click(cx.listener(|s, _, w, c| s.close_results_sheet(w, c))),
+                    ),
+            )
+            .child(self.results_and_viewer(results, list, LIST_NARROW, theme, cx))
+    }
+
+    /// The view Results, over the whole width.
+    pub(in crate::studio) fn results_page_view(
+        &self,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let wide = width >= WIDE;
+        let page = div()
+            .id("results-page")
+            .debug_selector(|| "results-page".into())
+            .role(Role::Main)
+            .aria_label(say("Results", "Kết quả"))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(theme.workspace))
+            .rounded(px(metrics::CARD_RADIUS));
+        let Some(results) = &self.results else {
+            if self.has_run_list() {
+                return page.child(self.run_list_view(width, theme, cx));
+            }
+            let words = say(
+                "Run the workflow to see its results here.",
+                "Hãy chạy quy trình để xem kết quả ở đây.",
+            );
+            return page.items_center().justify_center().gap_2().child(
+                div()
+                    .id("results-none")
+                    .debug_selector(|| "results-none".into())
+                    .role(Role::Status)
+                    .text_color(rgb(theme.muted))
+                    .child(words),
+            );
+        };
+        let list = if wide { LIST } else { LIST_NARROW };
+        let body = match results.page {
+            Page::Results => self
+                .results_and_viewer(results, true, list, theme, cx)
+                .into_any_element(),
+            Page::Steps => self.run_steps(results, wide, theme, cx).into_any_element(),
+            Page::Earlier => self.run_list_view(width, theme, cx),
+        };
+        page.child(
+            div()
+                .flex()
+                .flex_none()
+                .flex_wrap()
+                .items_center()
+                .gap_x_3()
+                .gap_y_2()
+                .px_4()
+                .py(px(10.))
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .child(self.run_outcome(results, theme).min_w(px(230.)))
+                .child(self.results_pages(results, theme, cx))
+                // Run on the bar is as near in a narrow window.
+                .when(wide, |head| {
+                    head.child(self.again_button(results, theme, cx))
+                }),
+        )
+        .child(body)
+    }
+
+    fn results_pages(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let parts = Parts::new(theme, Density::Compact);
+        let pages =
+            Page::ALL.map(|page| {
+                let (id, en, vi) = match page {
+                    Page::Results => ("results-tab-results", "Results", "Kết quả"),
+                    Page::Steps => ("results-tab-steps", "Steps", "Các bước"),
+                    Page::Earlier => ("results-tab-earlier", "Earlier runs", "Lượt chạy trước"),
+                };
+                parts
+                    .segment(id, locale.label(Msg::Source(en, vi)), results.page == page)
+                    .debug_selector(move || id.into())
+                    .flex_none()
+                    .key_context("ActivateChoice")
+                    .track_focus(&results.focus.pages[page as usize])
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.choose_results_page(page, w, c)
+                    }))
+                    .on_click(cx.listener(move |s, _, w, c| s.choose_results_page(page, w, c)))
+            });
+        parts
+            .segments(
+                "results-tabs",
+                locale.label(Msg::Source("What to show", "Phần hiển thị")),
+            )
+            .flex_none()
+            .children(pages)
+    }
+
+    fn results_and_viewer(
+        &self,
+        results: &Results,
+        list: bool,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let viewer = match results.item {
+            Some(item) => self.result_viewer(results, item, theme, cx),
+            None => div()
+                .id("results-nothing")
+                .debug_selector(|| "results-nothing".into())
+                .role(Role::Status)
+                .p_4()
+                .text_color(rgb(theme.muted))
+                .child(match results.report.terminal {
+                    Terminal::Succeeded if !results.stopped => say(
+                        "This workflow gives no result.",
+                        "Quy trình này không đưa ra kết quả nào.",
+                    ),
+                    _ => say(
+                        "The run was stopped before it gave a result.",
+                        "Lượt chạy đã dừng trước khi có kết quả.",
+                    ),
+                }),
+        };
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .when(list && !results.items.is_empty(), |body| {
+                body.child(self.results_list(results, width, theme, cx))
+            })
+            .child(viewer.flex_1().min_w_0().min_h_0())
+    }
+
+    fn results_list(
+        &self,
+        results: &Results,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
+        let rows = results.items.iter().enumerate().map(|(at, (item, focus))| {
+            let item = *item;
+            let on = results.item == Some(item);
+            let (icon, name, caption) = results.item_words(item, locale);
+            let tone = match item {
+                Item::Problem => results.status().tone(theme),
+                Item::Caught => theme.warning,
+                _ => theme.muted,
+            };
+            let selector: SharedString = match item {
+                Item::Problem => "result-problem".into(),
+                Item::Caught => "result-caught".into(),
+                Item::Output(at) => {
+                    let id = results.report.outputs[at].0.as_str();
+                    format!("run-results-output-{id}").into()
+                }
+                Item::Log => "result-log".into(),
+                Item::Answers => "result-answers".into(),
+            };
+            let order = order.clone();
+            button_base(theme, selector.clone())
+                .debug_selector(move || selector.to_string())
+                .role(Role::ListItem)
+                .aria_label(format!("{name}, {caption}"))
+                .aria_selected(on)
+                .key_context("ActivateChoice")
+                // One stop for Tab. The arrows walk the list.
+                .track_focus(&focus.clone().tab_stop(on))
+                .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
+                .when(on, |row| row.bg(rgb(theme.selection)))
+                .h_auto()
+                .min_h(px(ITEM))
+                .w_full()
+                .flex_none()
+                .px_2()
+                .gap(px(10.))
+                .child(icon.glyph(tone).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(metrics::CAPTION))
+                                .line_height(px(metrics::CAPTION_LINE))
+                                .text_color(rgb(theme.muted))
+                                .child(caption),
+                        ),
+                )
+                .on_action(
+                    cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.choose_result_item(item, w, c)
+                    }),
+                )
+                .on_click(
+                    cx.listener(move |s, _: &ClickEvent, w, c| s.choose_result_item(item, w, c)),
+                )
+                .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
+                    let next = match event.keystroke.key.as_str() {
+                        _ if event.keystroke.modifiers != Modifiers::default() => return,
+                        "up" => at.checked_sub(1),
+                        "down" => Some(at + 1),
+                        _ => return,
+                    };
+                    if let Some(next) = next.and_then(|next| order.get(next)) {
+                        s.choose_result_item(*next, w, c);
+                    }
+                    c.stop_propagation();
+                }))
+        });
+        div()
+            .id("results-list")
+            .debug_selector(|| "results-list".into())
+            .role(Role::List)
+            .aria_label(locale.label(Msg::Source("What the run gave", "Lượt chạy đưa ra")))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&results.scroll[0])
+            .p_2()
+            .gap(px(2.))
+            .border_r_1()
+            .border_color(rgb(theme.border))
+            .children(rows)
+    }
+
+    /// What is chosen in the list, with what can be done with it.
+    fn result_viewer(
+        &self,
+        results: &Results,
+        item: Item,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let (_, name, caption) = results.item_words(item, locale);
+        let caption = match results.open_table().map(|at| &results.report.outputs[at].1) {
+            Some(Value::Table(table)) => {
+                let columns = ["column", "columns", "cột"];
+                format!(
+                    "{caption}, {}",
+                    count(locale, table.columns().len(), columns)
+                )
+            }
+            _ => caption,
+        };
+        let body = match item {
+            Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
+            Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
+            Item::Output(_) => match &results.rows {
+                Some(rows) => div()
+                    .debug_selector(|| "result-rows".into())
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(rows.view(&name))
+                    .into_any_element(),
+                None => {
+                    let text = results.text.clone();
+                    self.reading(results, theme)
+                        .child(
+                            div()
+                                .id("result-value")
+                                .debug_selector(|| "result-value".into())
+                                .role(Role::Label)
+                                .aria_label(text.clone())
+                                .whitespace_normal()
+                                .child(text),
+                        )
+                        .into_any_element()
+                }
+            },
+            Item::Log => self
+                .reading(results, theme)
+                .children(self.log_rows(results, theme))
+                .into_any_element(),
+            Item::Answers => self
+                .reading(results, theme)
+                .child(run_results::render_sent_inputs(
+                    &results.sent_inputs,
+                    true,
+                    locale,
+                    theme,
+                ))
+                .into_any_element(),
+        };
+        let output = matches!(item, Item::Output(_));
+        div()
+            .id("result-viewer")
+            .debug_selector(|| "result-viewer".into())
+            .role(Role::Group)
+            .aria_label(format!("{name}, {caption}"))
+            .flex()
+            .flex_col()
+            .when(output, |viewer| {
+                viewer.child(self.viewer_bar(results, item, name, caption, theme, cx))
+            })
+            .child(body)
+    }
+
+    fn viewer_bar(
+        &self,
+        results: &Results,
+        item: Item,
+        name: String,
+        caption: String,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        let locale = self.locale;
+        // Without a list, the name of the only result stands here.
+        let selector = match item {
+            Item::Output(at) if results.sheet && results.items.len() == 1 => {
+                format!(
+                    "run-results-output-{}",
+                    results.report.outputs[at].0.as_str()
+                )
+            }
+            _ => "result-name".into(),
+        };
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let table = results.open_table();
+        let saving = self.result_export.active.is_some();
+        let note =
+            table.and_then(|table| self.result_export.feedback_for((results.identity, table)));
+        let save = table.map(|_| {
+            let (id, words) = if saving {
+                ("run-export-cancel", say("Cancel CSV save", "Hủy lưu CSV"))
+            } else {
+                ("run-export-save", say("Save as CSV…", "Lưu thành CSV…"))
+            };
+            let act = move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+                if saving {
+                    s.cancel_result_save(c);
+                } else {
+                    s.save_open_result(w, c);
+                }
+            };
+            parts
+                .button(id, Button::Secondary, words, None)
+                .debug_selector(move || id.into())
+                .flex_none()
+                .key_context("ActivateChoice")
+                .track_focus(&results.focus.save)
+                .tooltip(rail::status_tip(
+                    theme,
+                    say(
+                        "Save the whole table. Spreadsheet apps may run formula-like values.",
+                        "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                    ),
+                ))
+                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
+                .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
+        });
+        let copy = if table.is_some() {
+            say("Copy table", "Sao chép bảng")
+        } else {
+            say("Copy", "Sao chép")
+        };
+        div()
+            .flex_none()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .child(
+                // The buttons go under the name where both do not fit.
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .debug_selector(move || selector)
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            )
+                            .child(
+                                div()
+                                    .debug_selector(|| "result-size".into())
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(rgb(theme.muted))
+                                    .child(caption),
+                            ),
+                    )
+                    .child(
+                        div().flex().flex_none().gap_2().children(save).child(
+                            parts
+                                .button("run-export-copy", Button::Secondary, copy, None)
+                                .debug_selector(|| "run-export-copy".into())
+                                .flex_none()
+                                .key_context("ActivateChoice")
+                                .track_focus(&results.focus.copy)
+                                .on_action(
+                                    cx.listener(|s, _: &ActivateChoice, _, c| {
+                                        s.copy_open_result(c)
+                                    }),
+                                )
+                                .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
+                        ),
+                    ),
+            )
+            .when_some(note, |bar, (text, error)| {
+                bar.child(
+                    div()
+                        .id("run-export-status")
+                        .debug_selector(|| "run-export-status".into())
+                        .role(Role::Status)
+                        .aria_label(text.clone())
+                        .truncate()
+                        .text_color(rgb(if error { theme.danger } else { theme.muted }))
+                        .tooltip(rail::status_tip(theme, &text))
+                        .child(text),
+                )
+            })
+    }
+
+    /// Room for words that can be longer than the window. It takes the keyboard
+    /// for the keys that scroll.
+    fn reading(&self, results: &Results, theme: Theme) -> Stateful<Div> {
+        let reading = results.focus.reading.clone();
+        let scroll = results.scroll[1].clone();
+        div()
+            .id("result-reading")
+            .debug_selector(|| "result-reading".into())
+            .track_focus(&reading)
+            .focus_visible(move |area| theme.focus_ring(area))
+            .aria_keyshortcuts("PageUp PageDown Home End")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            // The ring stands clear of the edges of the sheet.
+            .m_1()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .gap_3()
+            .px_3()
+            .py_2()
+            .overflow_y_scroll()
+            .track_scroll(&scroll)
+            .on_key_down(move |event, w, c| {
+                if reading.is_focused(w)
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && run_results::scroll_reading(&scroll, &event.keystroke.key, w)
+                {
+                    c.stop_propagation();
+                }
+            })
+    }
+
+    /// Why the run did not come to its end, where, and what to do about it.
+    fn problem_body(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let report = &results.report;
+        let line = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Status)
+                .aria_label(text.clone())
+                .whitespace_normal()
+                .child(text)
+        };
+        let failed = results.failed_step().cloned();
+        let show = failed.clone().filter(|step| self.step_is_there(step));
+        let refused_variable = report.refused_variable.as_ref();
+        let refused_variable = refused_variable.map(|id| results.name(id));
+        let refused = [
+            (
+                "run-results-refused-file",
+                Msg::Source("File", "Tệp"),
+                &report.refused_file,
+            ),
+            (
+                "run-results-refused-column",
+                Msg::Source("Column", "Cột"),
+                &report.refused_column,
+            ),
+            (
+                "run-results-refused-variable",
+                Msg::Source("Variable", "Biến"),
+                &refused_variable,
+            ),
+        ];
+        let refused = refused.into_iter().filter_map(|(id, caption, name)| {
+            let name = run_results::readable(name.as_ref()?);
+            Some(line(id, format!("{}: {name}", locale.label(caption))))
+        });
+        let reason = report.business_reason.as_ref().map(|reason| {
+            let code = run_results::readable(&reason.code);
+            match reason.message.as_deref().filter(|words| !words.is_empty()) {
+                Some(words) => format!("{code}: {}", run_results::readable(words)),
+                None => code,
+            }
+        });
+        let next = run_results::next_step(report, locale);
+        let known = next.is_some() || reason.is_some();
+        let problem = run_results::problem(report, locale).filter(|_| !known);
+        let failed = results
+            .failed_words(locale)
+            .map(|words| line("run-results-failed-step", words).font_weight(FontWeight::SEMIBOLD));
+        self.reading(results, theme)
+            .children(failed)
+            .children(problem.map(|words| line("run-results-problem", words.to_owned())))
+            .children(reason.map(|words| {
+                line("run-results-business-reason", words).font_weight(FontWeight::SEMIBOLD)
+            }))
+            .children(next.map(|words| line("run-results-next", words)))
+            .children(refused)
+            .when_some(show, |body, step| {
+                let words = locale.label(Msg::Source("Show the step", "Hiện bước này"));
+                let click = step.clone();
+                body.child(
+                    div().flex().child(
+                        Parts::new(theme, Density::Compact)
+                            .button("run-results-show-step", Button::Primary, words, None)
+                            .debug_selector(|| "run-results-show-step".into())
+                            .key_context("ActivateChoice")
+                            .track_focus(&results.focus.show)
+                            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                s.show_run_step(&step, w, c)
+                            }))
+                            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&click, w, c))),
+                    ),
+                )
+            })
+    }
+
+    /// What failed inside a Try: the step, how often, why and what helps. No
+    /// value of the workflow is said here.
+    fn caught_body(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let report = &results.report;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let entries = report.caught.iter().zip(&results.focus.caught);
+        let entries = entries.enumerate().map(|(at, (caught, focus))| {
+            let outcome = run_results::caught_outcome(report.terminal, caught, locale);
+            let step = results.summary.title(&caught.step);
+            let times = locale.quantity(caught.failed);
+            let mut lines = vec![match locale {
+                Locale::En => format!("{step}. Failed attempts: {times}."),
+                Locale::Vi => format!("{step}. Số lần thử bị lỗi: {times}."),
+            }];
+            let variable = caught.refused_variable.as_ref();
+            let variable = variable.map(|id| results.name(id));
+            let refused = [
+                (say("File", "Tệp"), &caught.refused_file),
+                (say("Column", "Cột"), &caught.refused_column),
+                (say("Variable", "Biến"), &variable),
+            ];
+            lines.extend(refused.into_iter().filter_map(|(caption, name)| {
+                let name = run_results::readable(name.as_ref()?);
+                Some(format!("{caption}: {name}"))
+            }));
+            lines.extend(run_results::caught_advice(caught.failure, locale));
+            let spoken = format!("{outcome}. {}", lines.join(" "));
+            let show =
+                self.step_is_there(&caught.step).then(|| {
+                    let words = say("Show the step", "Hiện bước này");
+                    let (step, click) = (caught.step.clone(), caught.step.clone());
+                    Parts::new(theme, Density::Compact)
+                        .button(("result-caught-show", at), Button::Secondary, words, None)
+                        .debug_selector(move || format!("result-caught-show-{at}"))
+                        .aria_label(format!("{words}. {}", results.summary.title(&step)))
+                        .key_context("ActivateChoice")
+                        .track_focus(focus)
+                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                            s.show_run_step(&step, w, c)
+                        }))
+                        .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&click, w, c)))
+                });
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap_1()
+                .child(
+                    div()
+                        .id(("run-results-caught", at))
+                        .debug_selector(move || format!("run-results-caught-{at}"))
+                        .role(Role::Status)
+                        .aria_label(spoken)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(outcome))
+                        .children(
+                            lines
+                                .into_iter()
+                                .map(|line| div().whitespace_normal().child(line)),
+                        ),
+                )
+                .children(show.map(|show| div().flex().pt_1().child(show)))
+        });
+        self.reading(results, theme).children(entries)
+    }
+
+    fn log_rows(&self, results: &Results, theme: Theme) -> Vec<Stateful<Div>> {
+        let locale = self.locale;
+        let log = &results.report.log;
+        let entries = log.entries.iter().enumerate().map(|(at, entry)| {
+            let title = results.summary.title(&entry.node);
+            let from = match entry.iteration {
+                Some(item) => format!(
+                    "{title}, {} {}",
+                    locale.label(Msg::Source("item", "phần tử")),
+                    locale.quantity(item)
+                ),
+                None => title,
+            };
+            let mut text = run_results::readable(&entry.text);
+            if entry.truncated {
+                text.push('…');
+            }
+            div()
+                .id(("run-log-entry", at))
+                .debug_selector(move || format!("run-log-entry-{}", at + 1))
+                .role(Role::ListItem)
+                .aria_label(format!("{from}. {text}"))
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(rgb(theme.muted))
+                        .child(from),
+                )
+                .child(div().whitespace_normal().child(text))
+        });
+        let mut rows: Vec<_> = entries.collect();
+        if log.omitted > 0 {
+            let words = count(
+                locale,
+                log.omitted,
+                [
+                    "more message was left out.",
+                    "more messages were left out.",
+                    "thông báo nữa đã được bỏ bớt.",
+                ],
+            );
+            rows.push(
+                div()
+                    .id("run-log-omitted")
+                    .debug_selector(|| "run-log-omitted".into())
+                    .role(Role::ListItem)
+                    .aria_label(words.clone())
+                    .text_color(rgb(theme.muted))
+                    .child(words),
+            );
+        }
+        rows
+    }
+
+    /// The steps of this run, and the first rows of the chosen one.
+    fn run_steps(&self, results: &Results, wide: bool, theme: Theme, cx: &Context<Self>) -> Div {
+        let locale = self.locale;
+        let sizes = |step: &Id| {
+            let tables = results.report.tables.iter();
+            let tables = tables.filter(|table| table.node == *step);
+            let words = tables.map(|table| {
+                format!(
+                    "{} {}",
+                    results.name(&table.output),
+                    row_words(table.rows, locale)
+                )
+            });
+            words.collect::<Vec<_>>().join(", ")
+        };
+        let open = results.peek.as_ref().map(|peek| &peek.step);
+        let list = results
+            .summary
+            .view(open, sizes, &results.scroll[2], (locale, theme), cx);
+        let peek = results.peek.as_ref().map(|peek| {
+            let step = peek.step.clone();
+            let there = self.step_is_there(&step);
+            let show = locale.label(Msg::Source("Show the step", "Hiện bước này"));
+            let words = results.summary.words(&step, locale);
+            div()
+                .id("run-step-detail")
+                .debug_selector(|| "run-step-detail".into())
+                .role(Role::Group)
+                .aria_label(results.summary.title(&step))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .overflow_y_scroll()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(results.summary.title(&step)),
+                                )
+                                .child(
+                                    div()
+                                        .whitespace_normal()
+                                        .text_color(rgb(theme.muted))
+                                        .child(words),
+                                ),
+                        )
+                        .when(there, |head| {
+                            let click = step.clone();
+                            head.child(
+                                Parts::new(theme, Density::Compact)
+                                    .button("run-step-show", Button::Secondary, show, None)
+                                    .debug_selector(|| "run-step-show".into())
+                                    .flex_none()
+                                    .key_context("ActivateChoice")
+                                    .track_focus(&results.focus.show)
+                                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                                        s.show_run_step(&step, w, c)
+                                    }))
+                                    .on_click(
+                                        cx.listener(move |s, _, w, c| {
+                                            s.show_run_step(&click, w, c)
+                                        }),
+                                    ),
+                            )
+                        }),
+                )
+                .children(peek.tables.iter().map(|(name, rows)| {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_color(rgb(theme.muted)).child(name.clone()))
+                        .child(
+                            div()
+                                .h(px(metrics::ROW_COMPACT * 6. + 2.))
+                                .child(rows.view(name)),
+                        )
+                }))
+        });
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .w(px(if wide { 420. } else { 260. }))
+                    .border_r_1()
+                    .border_color(rgb(theme.border))
+                    .child(list),
+            )
+            .children(peek)
+    }
+}

@@ -428,8 +428,7 @@ fn edit_after_reopening(app: &mut TestAppContext, kind: &str) {
         click(cx, "runtime-v1-submit");
         assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let outputs = &active.report.as_ref().unwrap().outputs;
+            let outputs = &s.last_report().unwrap().outputs;
             // The tables that no step reads are results as well.
             let result = outputs.iter().find(|(name, _)| name.as_str() == "result");
             let Some((_, Value::Table(table))) = result else {

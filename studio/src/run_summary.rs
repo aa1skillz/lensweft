@@ -133,9 +133,9 @@ impl TerminalMark {
     }
 }
 
-pub(super) struct Step {
-    pub(super) id: Id,
-    pub(super) focus: FocusHandle,
+struct Step {
+    id: Id,
+    focus: FocusHandle,
     ordinal: usize,
     title: String,
     state: State,
@@ -146,12 +146,9 @@ pub(super) struct Step {
     /// A loop that reported no item of its own in its last run.
     no_items: bool,
 }
-pub(super) struct Summary {
-    pub(super) steps: Vec<Step>,
-    pub(super) scroll: ScrollHandle,
-    pub(super) revealed: Option<Id>,
+pub(in crate::studio) struct Summary {
+    steps: Vec<Step>,
     truncated: bool,
-    locale: Locale,
 }
 
 impl Step {
@@ -174,7 +171,12 @@ impl Step {
 type ItemsAround = (Vec<Id>, Vec<(usize, usize)>);
 
 impl Summary {
-    pub(super) fn capture(draft: &Draft, report: &RunReport, locale: Locale, c: &App) -> Self {
+    pub(in crate::studio) fn capture(
+        draft: &Draft,
+        report: &RunReport,
+        locale: Locale,
+        c: &App,
+    ) -> Self {
         let mut facts = HashMap::<Id, Facts>::new();
         let mut position = loop_progress::Position::default();
         let mut around = HashMap::<Id, ItemsAround>::new();
@@ -333,18 +335,37 @@ impl Summary {
         walk.nodes(draft.document().body(), false);
         Self {
             steps: walk.steps,
-            scroll: ScrollHandle::new(),
-            revealed: None,
             truncated: walk.visited > MAX_STEPS,
-            locale,
         }
     }
 
-    pub(super) fn titles(&self) -> Vec<(Id, String)> {
-        self.steps
-            .iter()
-            .map(|step| (step.id.clone(), step.title.clone()))
-            .collect()
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(in crate::studio) fn step_ids(&self) -> Vec<&Id> {
+        self.steps.iter().map(|step| &step.id).collect()
+    }
+
+    pub(in crate::studio) fn title(&self, node: &Id) -> String {
+        let title = self.step(node).map(|step| step.title.clone());
+        title.unwrap_or_else(|| node.as_str().to_owned())
+    }
+
+    /// The place of a step in the list, and its row there.
+    pub(in crate::studio) fn place(&self, node: &Id) -> Option<(usize, &FocusHandle)> {
+        let at = self.steps.iter().position(|step| &step.id == node)?;
+        Some((at, &self.steps[at].focus))
+    }
+
+    /// What happened to this step, in a sentence.
+    pub(in crate::studio) fn words(&self, node: &Id, locale: Locale) -> String {
+        let Some(step) = self.step(node) else {
+            return String::new();
+        };
+        let mut words = step.state.label(locale).to_owned();
+        if let Some(progress) = step.progress(locale) {
+            words.push_str(". ");
+            words.push_str(&progress);
+        }
+        words
     }
 
     fn step(&self, node: &Id) -> Option<&Step> {
@@ -352,12 +373,12 @@ impl Summary {
     }
 
     /// The item a loop reached, or the item on which a step did not finish.
-    pub(super) fn progress(&self, node: &Id) -> Option<String> {
-        self.step(node)?.progress(self.locale)
+    pub(in crate::studio) fn progress(&self, node: &Id, locale: Locale) -> Option<String> {
+        self.step(node)?.progress(locale)
     }
 
     /// The loop limit this run hit, naming the loop.
-    pub(super) fn loop_limit(
+    pub(in crate::studio) fn loop_limit(
         &self,
         report: &RunReport,
         node: &Id,
@@ -372,31 +393,29 @@ impl Summary {
 
     /// The failure in one line for the terminal report, when a loop is
     /// involved: the limit it hit, or the step and its item number.
-    pub(super) fn loop_failure(&self, report: &RunReport, locale: Locale) -> Option<String> {
-        if let Some(node) = &report.rejected_node {
-            let limit = self.loop_limit(report, node, locale);
-            let too_long = lensweft_runtime::runtime_v1::Failure::Limit;
-            // A step inside the loop, not the loop, can be over a limit.
-            if limit.is_some()
-                || report.terminal != lensweft_runtime::runtime_v1::Terminal::Failed(too_long)
-            {
-                return limit;
-            }
+    pub(in crate::studio) fn loop_failure(
+        &self,
+        report: &RunReport,
+        locale: Locale,
+    ) -> Option<String> {
+        let node = report.rejected_node.as_ref();
+        if let Some(limit) = node.and_then(|node| self.loop_limit(report, node, locale)) {
+            return Some(limit);
         }
         let step = self.step(self.failed_step()?)?;
         let progress = step.progress(locale)?;
-        let caption = locale.label(Msg::Source("Failed step", "Bước thất bại"));
-        Some(format!("{caption}: {} · {progress}", step.title))
+        let caption = locale.label(Msg::Source("Stopped at step", "Dừng ở bước"));
+        Some(format!("{caption}: {}, {progress}", step.title))
     }
 
-    pub(super) fn failed_step(&self) -> Option<&Id> {
+    pub(in crate::studio) fn failed_step(&self) -> Option<&Id> {
         self.steps
             .iter()
             .find(|step| matches!(step.state, State::Failed))
             .map(|step| &step.id)
     }
 
-    pub(super) fn terminal_mark(&self, node: &Id) -> Option<TerminalMark> {
+    pub(in crate::studio) fn terminal_mark(&self, node: &Id) -> Option<TerminalMark> {
         match self.steps.iter().find(|step| &step.id == node)?.state {
             State::Completed => Some(TerminalMark::Completed),
             State::Failed => Some(TerminalMark::Failed),
@@ -409,184 +428,135 @@ impl Summary {
     }
 
     /// The branch that this condition took last.
-    pub(super) fn taken(&self, node: &Id) -> Option<Branch> {
+    pub(in crate::studio) fn taken(&self, node: &Id) -> Option<Branch> {
         let step = self.steps.iter().find(|step| &step.id == node)?;
         step.selected
             .filter(|branch| matches!(branch, Branch::Then | Branch::Else))
     }
 
-    pub(super) fn view(
+    /// The steps with what became of each. `sizes` are the tables that a step
+    /// gave. Choosing one shows its first rows and selects it in the workflow.
+    pub(in crate::studio) fn view(
         &self,
-        studio: &Studio,
-        identity: RunIdentity,
-        w: &Window,
+        open: Option<&Id>,
+        sizes: impl Fn(&Id) -> String,
+        scroll: &ScrollHandle,
+        (locale, theme): (Locale, Theme),
         c: &Context<Studio>,
-    ) -> AnyElement {
-        let locale = studio.locale;
-        let theme = studio.theme();
+    ) -> Stateful<Div> {
         let msg = |en, vi| locale.label(Msg::Source(en, vi));
-        let title = msg("Steps", "Các bước");
-        let mut rows = div()
-            .id("run-summary-step-rows")
-            .debug_selector(|| "run-summary-step-rows".into())
-            .role(Role::List)
-            .aria_label(title)
-            .flex()
-            .flex_col()
-            .min_w_0()
-            .max_h(px(172.))
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll);
-        for step in &self.steps {
-            let state = step.state.label(locale);
-            let mut caption = format!(
-                "{} · {} · {} · {state}",
+        let order: Rc<[Id]> = self.steps.iter().map(|step| step.id.clone()).collect();
+        let rows = self.steps.iter().enumerate().map(|(at, step)| {
+            let on = open == Some(&step.id);
+            let (icon, tone) = step.state.glyph(theme);
+            let sizes = sizes(&step.id);
+            let branch = step.selected.and_then(|branch| match branch {
+                Branch::Body => None,
+                Branch::Then => Some(msg("Took Yes", "Đã chọn nhánh Thì")),
+                Branch::Else => Some(msg("Took No", "Đã chọn nhánh Khác")),
+                Branch::Try => None,
+                Branch::Catch => Some(msg("Went on after an error", "Đã đi tiếp sau lỗi")),
+            });
+            let progress = step.progress(locale);
+            let facts = [
+                (step.state != State::Completed).then(|| step.state.word(locale).to_owned()),
+                branch.map(str::to_owned),
+                progress,
+                (!sizes.is_empty()).then_some(sizes),
+            ];
+            let facts: Vec<_> = facts.into_iter().flatten().collect();
+            let facts = facts.join(". ");
+            let mut name = format!(
+                "{}. {}. {}",
                 step.ordinal,
                 step.title,
-                step.id.as_str()
+                step.state.label(locale)
             );
-            if let Some(branch) = step.selected {
-                caption.push_str(" · ");
-                caption.push_str(match branch {
-                    Branch::Body => msg("Loop body", "Thân vòng lặp"),
-                    Branch::Then => msg("Took Yes", "Đã chọn nhánh Thì"),
-                    Branch::Else => msg("Took No", "Đã chọn nhánh Khác"),
-                    Branch::Try => locale.label(crate::model::TRY_ARM),
-                    Branch::Catch => msg("Went on after an error", "Đã đi tiếp sau lỗi"),
-                });
+            if !facts.is_empty() {
+                name.push_str(". ");
+                name.push_str(&facts);
             }
-            let progress = step.progress(locale);
-            if let Some(progress) = &progress {
-                caption.push_str(" · ");
-                caption.push_str(progress);
-            }
-            if self.revealed.as_ref() == Some(&step.id) {
-                caption.push_str(" · ");
-                caption.push_str(msg("Shown in Designer", "Đã hiện trong trình thiết kế"));
-            }
-            let revealed = self.revealed.as_ref() == Some(&step.id);
-            let (icon, tone) = step.state.glyph(theme);
-            let cells = div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .min_w_0()
-                .gap_2()
-                .child(icon.glyph(tone))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(format!("{:02}", step.ordinal)),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(
-                    if step.state == State::Rejected {
-                        format!("{} · {}", msg("Show step", "Hiện bước"), step.title)
-                    } else {
-                        step.title.clone()
-                    },
-                ))
-                .when_some(step.selected, |row, branch| {
-                    row.child(run_rows::badge(
-                        theme,
-                        match branch {
-                            Branch::Body => msg("Loop body", "Thân vòng lặp"),
-                            Branch::Then => msg("Yes", "Thì"),
-                            Branch::Else => msg("No", "Khác"),
-                            Branch::Try => locale.label(crate::model::TRY_ARM),
-                            Branch::Catch => msg("After an error", "Sau lỗi"),
-                        },
-                        theme.muted,
-                    ))
-                })
-                .when_some(progress, |row, progress| {
-                    let selector = format!("run-summary-progress-{}", step.id.as_str());
-                    row.child(
-                        div()
-                            .debug_selector(move || selector)
-                            .flex_none()
-                            .text_size(px(metrics::CAPTION))
-                            .child(progress),
-                    )
-                })
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(metrics::CAPTION))
-                        .text_color(rgb(theme.muted))
-                        .child(step.state.word(locale)),
-                );
             let selector = format!("run-summary-step-{}", step.id.as_str());
-            if studio.run_summary_reveal_bounds(&step.id, w).is_some() {
-                let node = step.id.clone();
-                let key_node = node.clone();
-                let focus = step.focus.clone();
-                let key_focus = focus.clone();
-                let click_focus = focus.clone();
-                let reveal = msg("Reveal in Designer", "Hiện trong trình thiết kế");
-                rows = rows.child(
-                    button(theme, (ElementId::from(&focus), "run-summary-step"))
-                        .debug_selector(move || selector.clone())
-                        .track_focus(&focus)
-                        .min_w_0()
-                        .w_full()
-                        .h(px(run_rows::ROW))
-                        .px_2()
-                        .when(revealed, |row| row.bg(rgb(theme.selection)))
-                        .aria_label(format!("{caption} · {reveal}"))
-                        .aria_keyshortcuts("Enter Space")
-                        .child(cells)
-                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                        .on_click(c.listener(move |s, _, w, c| {
-                            s.invoke_run_summary_reveal(identity, &node, &click_focus, w, c)
-                        }))
-                        .capture_key_down(c.listener(move |s, e: &KeyDownEvent, w, c| {
-                            if key_focus.is_focused(w)
-                                && !e.keystroke.modifiers.modified()
-                                && matches!(e.keystroke.key.as_str(), "enter" | "space")
-                            {
-                                w.prevent_default();
-                                c.stop_propagation();
-                                if !e.is_held {
-                                    s.invoke_run_summary_reveal(
-                                        identity, &key_node, &key_focus, w, c,
-                                    );
-                                }
-                            }
-                        })),
-                );
-            } else {
-                rows = rows.child(
+            let id = step.id.clone();
+            let press = id.clone();
+            let order = order.clone();
+            button_base(theme, SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::ListItem)
+                .aria_label(name)
+                .aria_selected(on)
+                .key_context("ActivateChoice")
+                .track_focus(&step.focus)
+                .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
+                .when(on, |row| row.bg(rgb(theme.selection)))
+                .h_auto()
+                .min_h(px(metrics::ROW_COMFORTABLE))
+                .w_full()
+                .flex_none()
+                .px_2()
+                .py(px(5.))
+                .gap(px(10.))
+                .child(icon.glyph(tone).flex_none())
+                .child(
                     div()
-                        .id(selector.clone())
-                        .debug_selector(move || selector.clone())
-                        .role(Role::Label)
-                        .aria_label(caption)
-                        .flex()
-                        .items_center()
+                        .flex_none()
+                        .min_w(px(18.))
+                        .text_color(rgb(theme.muted))
+                        .child(locale.quantity(step.ordinal)),
+                )
+                .child(
+                    div()
+                        .flex_1()
                         .min_w_0()
-                        .h(px(run_rows::ROW))
-                        .px_2()
-                        .child(cells),
-                );
-            }
-        }
-        if self.steps.is_empty() {
-            rows = rows.child(div().child(msg("No steps", "Không có bước")));
-        }
+                        .child(div().truncate().child(step.title.clone()))
+                        .when(!facts.is_empty(), |words| {
+                            words.child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(metrics::CAPTION))
+                                    .line_height(px(metrics::CAPTION_LINE))
+                                    .text_color(rgb(theme.muted))
+                                    .child(facts),
+                            )
+                        }),
+                )
+                .on_action(
+                    c.listener(move |s, _: &ActivateChoice, w, c| s.choose_run_step(&id, w, c)),
+                )
+                .on_click(c.listener(move |s, _, w, c| s.choose_run_step(&press, w, c)))
+                .on_key_down(c.listener(move |s, event: &KeyDownEvent, w, c| {
+                    let next = match event.keystroke.key.as_str() {
+                        _ if event.keystroke.modifiers != Modifiers::default() => return,
+                        "up" => at.checked_sub(1),
+                        "down" => Some(at + 1),
+                        _ => return,
+                    };
+                    if let Some(next) = next.and_then(|next| order.get(next)) {
+                        s.choose_run_step(next, w, c);
+                    }
+                    c.stop_propagation();
+                }))
+        });
         div()
             .id("run-summary-steps")
             .debug_selector(|| "run-summary-steps".into())
+            .role(Role::List)
+            .aria_label(msg("Steps of this run", "Các bước của lượt chạy"))
             .flex()
             .flex_col()
+            .size_full()
             .min_w_0()
-            .child(run_rows::heading(theme, msg("Steps", "Các bước"), None))
-            .when(self.truncated, |group| {
-                group.child(msg("Showing the first 256 steps", "Hiện 256 bước đầu tiên"))
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .p_2()
+            .gap(px(2.))
+            .children(rows)
+            .when(self.truncated, |list| {
+                list.child(div().px_2().text_color(rgb(theme.muted)).child(msg(
+                    "Only the first 256 steps are here.",
+                    "Chỉ hiện 256 bước đầu.",
+                )))
             })
-            .child(rows)
-            .into_any_element()
     }
 }
 

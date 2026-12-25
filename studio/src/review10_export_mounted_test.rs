@@ -7,16 +7,14 @@ struct Review10<'a> {
 
 impl Review10<'_> {
     fn show_table(&mut self, prefix: &str) {
-        wait_for(self.test, "run-results-reading");
+        wait_for(self.test, "run-results-status");
         let mut csv = String::from("order,note\n");
         for row in 0..21 {
             csv.push_str(&format!("{prefix}{row},plain\n"));
         }
         let table = result_export::tests::read_table(csv.as_bytes());
-        self.studio.update_in(self.test, |s, _, c| {
-            let panel = s.in_memory.as_mut().unwrap();
-            let active = panel.active.as_mut().unwrap();
-            let old = active.report.as_ref().unwrap();
+        self.studio.update_in(self.test, |s, w, c| {
+            let old = s.last_report().unwrap();
             let finished = RunReport {
                 workflow_id: old.workflow_id.clone(),
                 revision: old.revision,
@@ -35,13 +33,9 @@ impl Review10<'_> {
                 events: Vec::new(),
                 outputs: vec![(Id::new("table").unwrap(), Value::Table(table))],
             };
-            panel.controls.offer_values(&finished, c);
-            active.report = Some(Arc::new(finished));
-            c.notify();
+            s.replace_report(finished, w, c);
         });
         self.test.run_until_parked();
-        wait_for(self.test, "run-results-read-0");
-        self.click("run-results-read-0");
         wait_for(self.test, "run-export-save");
     }
 
@@ -70,6 +64,7 @@ impl Review10<'_> {
 
 fn review10(app: &mut TestAppContext, size: (f32, f32)) -> Review10<'_> {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -116,9 +111,8 @@ fn review10_a_new_run_does_not_show_the_last_save_as_its_own(app: &mut TestAppCo
     assert!(path.exists());
     assert!(r.test.debug_bounds("run-export-status").is_some());
 
-    r.studio
-        .update_in(r.test, |s, w, c| s.close_in_memory(w, c));
-    r.test.run_until_parked();
+    // A run right after another one waits: Stop was in that place.
+    r.test.executor().advance_clock(Duration::from_secs(1));
     r.studio
         .update_in(r.test, |s, w, c| s.run_in_memory(None, w, c));
     r.test.run_until_parked();
@@ -160,25 +154,15 @@ fn review10_closing_the_window_does_not_silently_drop_a_save(app: &mut TestAppCo
 fn review10_table_stays_readable_at_minimum_size_after_a_save(app: &mut TestAppContext) {
     let mut r = review10(app, (640., 430.));
     r.show_table("small");
-    let before = r.test.debug_bounds("run-results-reading").unwrap();
+    let before = r.test.debug_bounds("result-rows").unwrap();
     let path = r.dir.path().join("small.csv");
     r.click("run-export-save");
     r.test.simulate_new_path_selection(|_| Some(path.clone()));
     r.settle();
     r.test.run_until_parked();
-    let after = r.test.debug_bounds("run-results-reading").unwrap();
+    let after = r.test.debug_bounds("result-rows").unwrap();
     let bar = r.test.debug_bounds("run-export-save").unwrap();
     println!("READING before={before:?} after={after:?} button={bar:?}");
-    let focused = r.test.update(|w, c| {
-        let s = r.studio.read(c);
-        s.in_memory
-            .as_ref()
-            .unwrap()
-            .controls
-            .export_save
-            .is_focused(w)
-    });
-    println!("FOCUS on save={focused}");
     // The heading row and one row of data.
     assert!(after.size.height >= px(36.), "{after:?}");
 }

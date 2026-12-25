@@ -1,6 +1,7 @@
 #[gpui::test]
 fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut TestAppContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -33,7 +34,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
         let before = draft.workflow_bytes();
         let dirty_before = draft.is_dirty();
         let (studio, test) = run_draft(app, draft, (locale, false), (640., 430.));
-        wait_for(test, "run-results-reading");
+        wait_for(test, "run-results-status");
 
         let source = |prefix: &str| {
             let mut csv = String::from("đơn hàng,ghi chú\n");
@@ -43,15 +44,13 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             }
             result_export::tests::read_table(csv.as_bytes())
         };
-        let install = |test: &mut VisualTestContext, table, offer: bool| {
-            studio.update_in(test, |s, _, c| {
-                let panel = s.in_memory.as_mut().unwrap();
-                let active = panel.active.as_mut().unwrap();
-                let old = active.report.as_ref().unwrap();
+        let install = |test: &mut VisualTestContext, table| {
+            studio.update_in(test, |s, w, c| {
+                let old = s.last_report().unwrap();
                 let finished = RunReport {
                     workflow_id: old.workflow_id.clone(),
                     revision: old.revision,
-                    generation: old.generation + u64::from(!offer),
+                    generation: old.generation,
                     terminal: old.terminal,
                     rejected_node: None,
                     refused_file: None,
@@ -66,22 +65,16 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
                     events: Vec::new(),
                     outputs: vec![(id("table"), Value::Table(table))],
                 };
-                if offer {
-                    panel.controls.offer_values(&finished, c);
-                }
-                active.report = Some(Arc::new(finished));
-                c.notify();
+                s.replace_report(finished, w, c);
             });
             test.run_until_parked();
         };
-        install(test, source("original"), true);
-        wait_for(test, "run-results-read-0");
-        let tab_to = |test: &mut VisualTestContext,
-                      target: fn(&run_results::Controls) -> FocusHandle| {
-            for _ in 0..20 {
-                if test.update(|w, c| {
-                    target(&studio.read(c).in_memory.as_ref().unwrap().controls).is_focused(w)
-                }) {
+        install(test, source("original"));
+        wait_for(test, "run-export-copy");
+        // Tab alone reaches the buttons of the table.
+        let tab_to = |test: &mut VisualTestContext, button: results::tests::Button| {
+            for _ in 0..30 {
+                if test.update(|w, c| button(studio.read(c)).is_focused(w)) {
                     return;
                 }
                 test.simulate_keystrokes("tab");
@@ -106,14 +99,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             }
             panic!("CSV save did not settle");
         };
-        tab_to(test, |controls| controls.placed()[0].focus.clone());
-        enter(test);
-        wait_for(test, "run-export-copy");
-        let copy_label = if locale == Locale::En {
-            "Copy page (max 256 KiB)"
-        } else {
-            "Sao chép trang (tối đa 256 KiB)"
-        };
+        let copy_label = locale.label(Msg::Source("Copy table", "Sao chép bảng"));
         let save_label = if locale == Locale::En {
             "Save as CSV…"
         } else {
@@ -124,31 +110,30 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
             assert!(tree.contains(copy_label));
             assert!(tree.contains(save_label));
         });
-        let reading = test.debug_bounds("run-results-reading").unwrap();
-        assert!(reading.size.height > px(18.));
-        tab_to(test, |controls| controls.export_copy.clone());
+        let rows = test.debug_bounds("result-rows").unwrap();
+        assert!(rows.size.height > px(36.), "a heading and a row of {rows:?}");
+        tab_to(test, results::tests::copy_button);
         enter(test);
         test.update(|_, c| {
             let copied = c.read_from_clipboard().unwrap().text().unwrap();
             assert!(copied.starts_with("đơn hàng\tghi chú\r\n"));
-            assert!(copied.contains("original19\t=1+2"));
-            assert!(!copied.contains("original20"));
+            assert!(copied.contains("original20\t=1+2"), "the whole table");
         });
-        assert!(notice(test).contains("20"));
+        assert!(notice(test).contains("21"));
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Báo cáo.csv");
-        tab_to(test, |controls| controls.export_save.clone());
+        tab_to(test, results::tests::save_button);
         enter(test);
         assert!(test.did_prompt_for_new_path());
         test.simulate_new_path_selection(|_| None);
         wait_for_save(test);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 
-        tab_to(test, |controls| controls.export_save.clone());
+        tab_to(test, results::tests::save_button);
         enter(test);
         assert!(test.did_prompt_for_new_path());
-        install(test, source("replacement"), false);
+        install(test, source("replacement"));
         test.simulate_new_path_selection(|_| Some(path.clone()));
         wait_for_save(test);
         let saved = std::fs::read_to_string(&path).unwrap();
@@ -164,7 +149,7 @@ fn result_export_keyboard_at_minimum_size_keeps_the_selected_snapshot(app: &mut 
 
         // The second Save As still chooses a path, even though the first just used it.
         for replace in [false, true] {
-            tab_to(test, |controls| controls.export_save.clone());
+            tab_to(test, results::tests::save_button);
             enter(test);
             assert!(test.did_prompt_for_new_path());
             test.simulate_new_path_selection(|_| Some(path.clone()));

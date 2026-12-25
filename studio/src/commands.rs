@@ -122,7 +122,34 @@ impl Studio {
             .collect()
     }
 
+    /// Bring the chosen step into sight and leave the keyboard where it is. The
+    /// step may have to be drawn first.
+    pub(super) fn show_chosen_step(&self, w: &mut Window, c: &mut Context<Self>) {
+        c.on_next_frame(w, |_, w, c| {
+            c.on_next_frame(w, |s, w, c| {
+                let step = s.document.editable().and_then(|d| d.selected.clone());
+                let Some(step) = step else {
+                    return;
+                };
+                let controls = s.canvas_controls.borrow();
+                let control = controls.get(&format!("node-{}", step.as_str()));
+                let bounds = control.map(|control| control.bounds.get());
+                drop(controls);
+                if !s.reveal_indexed_steps_row(&step, w)
+                    && let Some(bounds) = bounds
+                {
+                    s.reveal(bounds, w);
+                }
+                c.notify();
+            });
+            c.notify();
+        });
+    }
+
     pub(super) fn focus_selection(&self, w: &mut Window, c: &mut Context<Self>) {
+        if self.focus_open_result(w, c) {
+            return;
+        }
         let controls = self.canvas_controls.borrow();
         let control = self
             .document
@@ -1129,7 +1156,8 @@ mod tests {
             });
             assert!(test.debug_bounds("runtime-v1-submit").is_none());
             studio.read_with(test, |s, _| {
-                assert!(s.in_memory.is_some() && s.test_panel.is_none());
+                assert!(s.in_memory.is_some() || s.last_report().is_some());
+                assert!(s.test_panel.is_none());
                 assert_eq!(
                     s.in_memory_generation,
                     generation + 1,
@@ -1478,8 +1506,8 @@ mod tests {
                         })
                         .expect("R3 active canvas has one named native tab list");
                     let children = list["children"].as_array().unwrap();
-                    // Results joins the two views once there is room to name it.
-                    assert_eq!(children.len(), if width < 600. { 2 } else { 3 });
+                    // Results is one of the views at every size.
+                    assert_eq!(children.len(), 3);
                     for cmd in [Cmd::Flowchart, Cmd::Steps] {
                         let tab = children
                             .iter()

@@ -37,6 +37,9 @@ mod run_files_journey {
     }
 
     fn click(cx: &mut VisualTestContext, selector: &'static str) {
+        if selector == "runtime-v1-submit" || selector.starts_with("run-file-") {
+            questions::read_first(cx);
+        }
         let at = cx
             .debug_bounds(selector)
             .unwrap_or_else(|| panic!("missing {selector}"))
@@ -54,26 +57,6 @@ mod run_files_journey {
         cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
     }
 
-    /// Move the focus with Tab alone to the first output that opens in the
-    /// reader. The report scrolls it into view.
-    fn reach_table(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-        let mut reached = false;
-        for _ in 0..16 {
-            keys(cx, "tab");
-            reached = cx.update(|w, c| {
-                let controls = &studio.read(c).in_memory.as_ref().unwrap().controls;
-                controls
-                    .placed()
-                    .first()
-                    .is_some_and(|place| place.focus.is_focused(w))
-            });
-            if reached {
-                break;
-            }
-        }
-        assert!(reached, "the table is in the Tab order");
-    }
-
     fn mount<'a>(
         app: &'a mut TestAppContext,
         wire: &Wire,
@@ -81,6 +64,7 @@ mod run_files_journey {
         dark: bool,
     ) -> (Entity<Studio>, &'a mut VisualTestContext) {
         app.update(|c| {
+            crate::ui::init_studio_kit(c);
             bind_keys(c);
             crate::input::bind_keys(c);
         });
@@ -225,6 +209,7 @@ mod run_files_journey {
     fn setup(cx: &mut VisualTestContext) {
         keys(cx, "ctrl-f5");
         assert!(cx.debug_bounds("run-file-0").is_some(), "setup lists the file");
+        questions::read_first(cx);
     }
 
     #[gpui::test]
@@ -295,45 +280,34 @@ mod run_files_journey {
                 assert!(focused(cx, true), "the keyboard moves on to Run");
                 keys(cx, "enter");
             }
-            wait_for(cx, "run-results-reading");
+            wait_for(cx, "run-results-status");
             settle(cx);
             studio.read_with(cx, |s, _| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                let report = active.report.as_ref().unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
                 assert_eq!(
                     s.document.editable().unwrap().workflow_bytes(),
                     before,
                     "a run changes no draft"
                 );
-                assert!(!active.direct, "Run again asks for the file again");
             });
 
-            // The table opens from its output row, by Tab or by mouse.
-            reach_table(&studio, cx);
-            if mouse {
-                click(cx, "run-results-read-0");
-            } else {
-                keys(cx, "enter");
-            }
-            for selector in [
-                "run-reader-page",
-                "run-table-column-0",
-                "run-table-column-1",
-                "run-table-row-1",
-                "run-table-row-2",
-            ] {
-                assert!(cx.debug_bounds(selector).is_some(), "missing {selector}");
-            }
-            assert!(cx.debug_bounds("run-table-row-3").is_none());
+            // The table is open at once, and the keyboard walks its rows.
+            assert!(cx.debug_bounds("result-rows").is_some());
+            assert!(cx.debug_bounds("rows-row-1").is_some());
+            assert!(cx.debug_bounds("rows-row-2").is_none(), "Filter dropped a row");
+            studio.read_with(cx, |s, c| {
+                assert_eq!(s.open_rows_text(c), ["East,1", "North,2"]);
+            });
             for text in ["Region", "Orders", "East", "North"] {
                 assert!(says(cx, text), "missing {text}");
             }
-            assert!(!says(cx, "South"), "Filter dropped the row");
-            keys(cx, "escape");
 
-            // Nothing is remembered for the next run.
-            click(cx, "run-dock-again");
+            // Nothing is remembered for the next run. It asks for the file again.
+            cx.executor().advance_clock(Duration::from_secs(1));
+            // A narrow window has Run on the bar only.
+            let wide = cx.debug_bounds("run-again").is_some();
+            click(cx, if wide { "run-again" } else { "runtime-v1-run" });
             assert!(cx.debug_bounds("run-file-0").is_some());
             studio.read_with(cx, |s, _| {
                 assert!(s.in_memory.as_ref().unwrap().active.is_none());
@@ -371,10 +345,9 @@ mod run_files_journey {
         cx.simulate_path_prompt_response(|_| Some(vec![path.clone()]));
         settle(cx);
         click(cx, "runtime-v1-submit");
-        wait_for(cx, "run-results-reading");
+        wait_for(cx, "run-results-status");
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
             for (_, value) in &report.outputs {
                 let Value::Table(table) = value else {
@@ -442,9 +415,9 @@ mod run_files_journey {
         setup(cx);
         click(cx, "run-file-confirm-0");
         click(cx, "runtime-v1-submit");
-        wait_for(cx, "run-results-reading");
+        wait_for(cx, "run-results-status");
         studio.read_with(cx, |s, _| {
-            let report = s.in_memory.as_ref().unwrap().active.as_ref().unwrap().report.as_ref().unwrap();
+            let report = s.last_report().unwrap();
             assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
             let entries = report.log.entries.iter();
             let said: Vec<_> = entries.map(|entry| entry.text.as_str()).collect();
@@ -506,7 +479,7 @@ mod run_files_journey {
         click(cx, "run-file-confirm-0");
         assert!(newest(cx, &studio).is_empty(), "a setup is no run");
         click(cx, "runtime-v1-submit");
-        wait_for(cx, "run-results-reading");
+        wait_for(cx, "run-results-status");
         let runs = newest(cx, &studio);
         assert_eq!(runs.len(), 1);
         let run = &runs[0];
@@ -515,11 +488,12 @@ mod run_files_journey {
         assert_eq!((&run.files.names[..], run.files.more), (&["orders.csv".into()][..], 0));
 
         // The file is another one than the user chose.
-        click(cx, "run-dock-again");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        click(cx, "run-again");
         click(cx, "run-file-confirm-0");
         std::fs::write(&path, "Region,Item\nWest,Secret\n").unwrap();
         click(cx, "runtime-v1-submit");
-        wait_for(cx, "run-results-reading");
+        wait_for(cx, "run-results-status");
         let runs = newest(cx, &studio);
         assert_eq!(runs.len(), 2);
         assert_eq!((runs[0].end, runs[0].error), (End::Failed, Some(Error::File)));
@@ -528,7 +502,8 @@ mod run_files_journey {
 
         // Closed before its report came.
         let start = |cx: &mut VisualTestContext| {
-            click(cx, "run-dock-again");
+            cx.executor().advance_clock(Duration::from_secs(1));
+            click(cx, "run-again");
             click(cx, "run-file-confirm-0");
             studio.read_with(cx, |s, _| {
                 s.in_memory.as_ref().unwrap().hold_terminal_delivery.set(true);
@@ -561,7 +536,7 @@ mod run_files_journey {
         cx.simulate_path_prompt_response(|_| Some(vec![folder.path().to_owned()]));
         settle(cx);
         click(cx, "runtime-v1-submit");
-        wait_for(cx, "run-results-reading");
+        wait_for(cx, "run-results-status");
         let runs = newest(cx, &studio);
         assert_eq!((runs.len(), runs[0].end), (4, End::Finished));
         assert_eq!((runs[0].rows_read, runs[0].rows_made), (None, None));
@@ -570,7 +545,8 @@ mod run_files_journey {
 
         // The window goes while a run is still on. Its line is on disk before
         // the application can end.
-        click(cx, "run-dock-again");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        click(cx, "run-again");
         for row in ["run-file-confirm-0", "run-file-confirm-1"] {
             if cx.debug_bounds(row).is_some() {
                 click(cx, row);
@@ -613,11 +589,10 @@ mod run_files_journey {
             assert!(says(cx, locale.label(Msg::Source("Ready:", "Sẵn sàng:"))));
             std::fs::write(&path, "Region,Item\nWest,Secret\n").unwrap();
             click(cx, "runtime-v1-submit");
-            wait_for(cx, "run-results-reading");
+            wait_for(cx, "run-results-status");
             settle(cx);
             studio.read_with(cx, |s, _| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                let report = active.report.as_ref().unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(
                     report.terminal,
                     runtime_v1::Terminal::Failed(runtime_v1::Failure::File(
@@ -677,11 +652,10 @@ mod run_files_journey {
     }
 
     fn terminal(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> runtime_v1::Terminal {
-        wait_for(cx, "run-results-reading");
+        wait_for(cx, "run-results-status");
         settle(cx);
         studio.read_with(cx, |s, _| {
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-            active.report.as_ref().unwrap().terminal
+            s.last_report().unwrap().terminal
         })
     }
 
@@ -858,7 +832,7 @@ mod run_files_journey {
             }
             assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
             studio.read_with(cx, |s, _| {
-                let report = s.in_memory.as_ref().unwrap().active.as_ref().unwrap().report.as_ref().unwrap();
+                let report = s.last_report().unwrap();
                 let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
                 assert_eq!(table.rows()[0].cells(), ["Hue", "1,50"]);
             });
@@ -876,7 +850,7 @@ mod run_files_journey {
             keys(cx, "enter");
             assert_eq!(terminal(&reopened, cx), runtime_v1::Terminal::Succeeded);
             reopened.read_with(cx, |s, _| {
-                let report = s.in_memory.as_ref().unwrap().active.as_ref().unwrap().report.as_ref().unwrap();
+                let report = s.last_report().unwrap();
                 let Value::Table(table) = &report.outputs[0].1 else { panic!("CSV table output") };
                 assert_eq!(table.rows()[0].cells(), ["Old", "1"]);
             });
@@ -1028,8 +1002,7 @@ mod run_files_journey {
             click(cx, "runtime-v1-submit");
             assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
             studio.read_with(cx, |s, _| {
-                let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-                let outputs = &active.report.as_ref().unwrap().outputs;
+                let outputs = &s.last_report().unwrap().outputs;
                 assert!(matches!(outputs[0].1, Value::Boolean(false)));
                 assert!(matches!(&outputs[1].1, Value::Record(facts) if facts.len() == 4));
             });
@@ -1063,8 +1036,7 @@ mod run_files_journey {
                 let ended = terminal(&studio, cx);
                 if sheet == "Data" {
                     assert_eq!(ended, runtime_v1::Terminal::Succeeded);
-                    click(cx, "run-results-read-0");
-                    assert!(cx.debug_bounds("run-table-row-2").is_some());
+                    assert!(cx.debug_bounds("rows-row-1").is_some());
                     assert!(says(cx, "Region") && says(cx, "Mực"));
                 } else {
                     let error = lensweft_runtime::ReadError::MissingSheet;
@@ -1084,4 +1056,5 @@ mod run_files_journey {
     include!("review8_edit_saved_test.rs");
     include!("file_sizes_test.rs");
     include!("unpaid_orders_test.rs");
+    include!("next_month_test.rs");
 }

@@ -59,6 +59,7 @@ fn review2_setup(
     doc: WorkflowDocument,
 ) -> (Entity<Studio>, &mut VisualTestContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -84,6 +85,7 @@ fn review2_setup(
 
 fn review2_run(test: &mut VisualTestContext) {
     // Without an input, Run has already started.
+    questions::read_first(test);
     if let Some(submit) = test.debug_bounds("runtime-v1-submit") {
         test.simulate_click(submit.center(), Default::default());
     }
@@ -91,7 +93,7 @@ fn review2_run(test: &mut VisualTestContext) {
     for _ in 0..16 {
         test.executor().advance_clock(Duration::from_millis(20));
         test.run_until_parked();
-        if test.debug_bounds("run-results-reading").is_some() {
+        if test.debug_bounds("run-results-status").is_some() {
             break;
         }
     }
@@ -114,8 +116,7 @@ fn review2_run_setup_asks_for_an_input_used_only_inside_a_loop(app: &mut TestApp
     test.simulate_input("Q4");
     review2_run(test);
     studio.read_with(test, |s, _| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-        let report = active.report.as_ref().unwrap();
+        let report = s.last_report().unwrap();
         assert_eq!(
             (asked, report.terminal),
             (vec!["prefix".to_owned()], runtime_v1::Terminal::Succeeded),
@@ -134,16 +135,13 @@ fn review2_run_refused_inside_a_loop_offers_that_step(app: &mut TestAppContext) 
     let (studio, test) = review2_setup(app, doc);
     review2_run(test);
     studio.read_with(test, |s, _| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-        let report = active.report.as_ref().unwrap();
+        let report = s.last_report().unwrap();
         assert_eq!(report.rejected_node.as_ref(), Some(&refused));
-        let steps: Vec<_> = active
-            .summary
-            .as_ref()
+        let steps: Vec<_> = s.results_summary()
             .unwrap()
-            .steps
-            .iter()
-            .map(|step| step.id.as_str().to_owned())
+            .step_ids()
+            .into_iter()
+            .map(|step| step.as_str().to_owned())
             .collect();
         assert!(
             steps.iter().any(|step| step == "refused"),
@@ -181,8 +179,7 @@ fn an_if_with_rules_is_told_in_words_and_names_a_value_that_does_not_fit(
     test.simulate_input("Q4");
     review2_run(test);
     studio.update(test, |s, cx| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-        let report = active.report.as_ref().unwrap();
+        let report = s.last_report().unwrap();
         let failed = runtime_v1::Terminal::Failed(runtime_v1::Failure::UnfitValue);
         assert_eq!(report.terminal, failed);
         assert_eq!(report.refused_variable, Some(id("prefix")));
@@ -241,12 +238,11 @@ fn review2_run_failed_on_the_second_item_is_not_shown_as_completed(app: &mut Tes
     let (studio, test) = review2_setup(app, review2_loop_over("x,".into(), vec![around]));
     review2_run(test);
     studio.read_with(test, |s, _| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
         assert_eq!(
-            active.report.as_ref().unwrap().terminal,
+            s.last_report().unwrap().terminal,
             runtime_v1::Terminal::Failed(runtime_v1::Failure::EmptyPattern)
         );
-        let summary = active.summary.as_ref().unwrap();
+        let summary = s.results_summary().unwrap();
         assert_eq!(summary.failed_step(), Some(&id("replace")));
         assert_eq!(
             summary.terminal_mark(&id("around")),
@@ -268,8 +264,7 @@ fn review2_run_loop_stopped_by_the_size_limit_is_failed_not_refused(app: &mut Te
     let (studio, test) = review2_setup(app, review2_loop_over(["a"; 256].join(","), vec![trim]));
     review2_run(test);
     studio.read_with(test, |s, _| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-        let report = active.report.as_ref().unwrap();
+        let report = s.last_report().unwrap();
         assert_eq!(
             (report.terminal, report.rejected_node.as_ref()),
             (
@@ -278,7 +273,7 @@ fn review2_run_loop_stopped_by_the_size_limit_is_failed_not_refused(app: &mut Te
             )
         );
         assert_eq!(
-            active.summary.as_ref().unwrap().terminal_mark(&id("each")),
+            s.results_summary().unwrap().terminal_mark(&id("each")),
             Some(run_summary::TerminalMark::Failed)
         );
     });
@@ -296,12 +291,13 @@ fn review2_run_setup_checks_fields_inside_a_loop(app: &mut TestAppContext) {
         ],
         ("text", "clean"),
     );
-    let (_studio, test) = review2_setup(app, review2_loop(vec![replace]));
-    assert!(
-        test.debug_bounds("runtime-v1-authored-check-detail")
-            .is_some(),
-        "the empty Find value is found before the run"
-    );
+    let (studio, test) = review2_setup(app, review2_loop(vec![replace]));
+    studio.read_with(test, |s, _| {
+        assert!(
+            s.check_open() && s.in_memory.is_none(),
+            "the empty Find value is found before the run"
+        );
+    });
 }
 
 #[gpui::test]
@@ -425,7 +421,7 @@ fn steps_say_which_branches_the_run_did_not_take(app: &mut TestAppContext) {
             "two/then/~",
         ]
     );
-    // The words of a place to add a step go during a visit, their room stays.
+    // The words of the last run take no room from the steps.
     let last = |test: &mut VisualTestContext| test.debug_bounds("steps-row-node-last").unwrap();
     let (key, during) = ("insert/one/then/a", last(test));
     let height = |test: &mut VisualTestContext| {
@@ -433,7 +429,7 @@ fn steps_say_which_branches_the_run_did_not_take(app: &mut TestAppContext) {
         row.unwrap().size.height
     };
     let held = height(test);
-    studio.update_in(test, |s, w, c| s.close_in_memory(w, c));
+    studio.update(test, |s, _| s.results = None);
     assert_eq!(review2_not_run(&studio, test), Vec::<String>::new());
     assert_eq!(height(test), held);
     assert_eq!(last(test).top(), during.top());

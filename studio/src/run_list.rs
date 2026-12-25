@@ -1,0 +1,1122 @@
+//! The page "Earlier runs" of the view Results: when this workflow ran, how
+//! each run ended, with which files and how many rows. The list itself, and
+//! what it may hold, is `run_log.rs`.
+use super::results::{Page, row_words, took_words};
+use super::*;
+use crate::run_log::{self, End, Error, Problem, Run, Unsaved};
+use crate::ui::parts::{Button, Density, Parts};
+use gpui::{Modifiers, ScrollHandle, UniformListScrollHandle, uniform_list};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use std::{
+    ops::Range,
+    time::{Duration, SystemTime},
+};
+
+const ROW: f32 = 40.;
+const DETAILS: f32 = 320.;
+/// The details stand beside the list from here on, and the list has a column
+/// for the files, one for the time a run took, and two for the rows.
+const WITH_DETAILS: f32 = 1100.;
+const WITH_FILES: f32 = 930.;
+const WITH_TIME: f32 = 700.;
+const WITH_ROWS: f32 = 600.;
+/// Another window can add a run at any time.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// The writing thread has read the file by then, or it is slow.
+const FIRST_LOOK: Duration = Duration::from_millis(50);
+
+/// The runs of this window since this workflow was opened, by their start. A new
+/// workflow is saved under another name after its first runs, and the list only
+/// has names.
+#[derive(Default)]
+pub(super) struct OwnRuns(Vec<(SystemTime, String)>);
+
+impl OwnRuns {
+    /// A run that began then goes into the list under this name.
+    pub(super) fn begin(&mut self, started: SystemTime, workflow: &str) {
+        self.0.push(run_log::key_of(started, workflow));
+        let extra = self.0.len().saturating_sub(run_log::MAX_RUNS);
+        self.0.drain(..extra);
+    }
+
+    fn has(&self, run: &Run) -> bool {
+        let same = |(started, name): &(SystemTime, String)| {
+            (*started, name) == (run.started, &run.workflow)
+        };
+        self.0.iter().any(same)
+    }
+}
+
+pub(super) struct RunList {
+    /// Of this workflow, the newest first.
+    runs: Rc<[Run]>,
+    /// None until the file was read.
+    recording: Option<bool>,
+    problem: Option<Problem>,
+    unsaved: Unsaved,
+    only_problems: bool,
+    /// The run that was chosen, by its place among those that are shown.
+    chosen: usize,
+    /// The day that the rows were drawn for.
+    today: Option<Date>,
+    /// The question before the list is removed is open.
+    clearing: bool,
+    focus: ListFocus,
+    scroll: UniformListScrollHandle,
+    details: ScrollHandle,
+    /// The page that looks at the list. A new visit ends the one before.
+    visit: Rc<()>,
+}
+
+struct ListFocus {
+    /// All, and only problems.
+    which: [FocusHandle; 2],
+    list: FocusHandle,
+    details: FocusHandle,
+    keep: FocusHandle,
+    clear: FocusHandle,
+    /// Remove, and not.
+    answers: [FocusHandle; 2],
+}
+
+/// The time of a run, as the clock of this computer says it.
+struct Clock {
+    zone: TimeZone,
+    /// The zone of the computer is not known, so the time is in UTC.
+    utc: bool,
+    today: Date,
+}
+
+impl Clock {
+    fn now() -> Self {
+        let zone = TimeZone::try_system().ok();
+        let utc = zone.is_none();
+        let zone = zone.unwrap_or(TimeZone::UTC);
+        let today = Timestamp::now().to_zoned(zone.clone()).date();
+        Self { zone, utc, today }
+    }
+
+    /// "Today" or "Dec 22", and "8:14 AM".
+    fn words(&self, time: SystemTime, locale: Locale) -> (String, String) {
+        let Ok(stamp) = Timestamp::try_from(time) else {
+            return Default::default();
+        };
+        let at = stamp.to_zoned(self.zone.clone());
+        let day = at.date();
+        let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
+        let (month, number, year) = (day.month(), day.day(), day.year());
+        let words = if day == self.today {
+            say("Today", "Hôm nay")
+        } else if self.today.yesterday().is_ok_and(|before| before == day) {
+            say("Yesterday", "Hôm qua")
+        } else {
+            let same = year == self.today.year();
+            match locale {
+                Locale::En => {
+                    const MONTHS: [&str; 12] = [
+                        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+                        "Nov", "Dec",
+                    ];
+                    let month = MONTHS[month as usize - 1];
+                    match same {
+                        true => format!("{month} {number}"),
+                        false => format!("{month} {number}, {year}"),
+                    }
+                }
+                Locale::Vi if same => format!("{number}/{month}"),
+                Locale::Vi => format!("{number}/{month}/{year}"),
+            }
+        };
+        let (hour, minute) = (at.hour(), at.minute());
+        let mut time = match locale {
+            Locale::En => {
+                let half = if hour < 12 { "AM" } else { "PM" };
+                format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+            }
+            Locale::Vi => format!("{hour:02}:{minute:02}"),
+        };
+        if self.utc {
+            time.push_str(" UTC");
+        }
+        (words, time)
+    }
+}
+
+/// How a run ended: the mark, its colour and the words.
+fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
+    use in_memory_run::ExecutionStatus as Status;
+    let status = match run.end {
+        End::Finished | End::FinishedAfterErrors => Status::Succeeded,
+        End::Failed => Status::Failed,
+        End::Stopped => Status::Stopped,
+        End::BusinessReason => Status::BusinessException,
+    };
+    let words = status.label(locale);
+    if run.end == End::FinishedAfterErrors {
+        let (en, vi) = run_results::WENT_ON;
+        let words = format!("{words}, {}", locale.label(Msg::Source(en, vi)));
+        return (Icon::Warning, theme.warning, words);
+    }
+    let words = match (&run.step, locale) {
+        (None, _) => words.to_owned(),
+        (Some(step), Locale::En) => format!("{words} at step {}", step.number),
+        (Some(step), Locale::Vi) => format!("{words} ở bước {}", step.number),
+    };
+    (status.icon(), status.tone(theme), words)
+}
+
+fn reason(error: Error, locale: Locale) -> &'static str {
+    locale.label(match error {
+        Error::Step => Msg::Source(
+            "The step or one of its settings cannot run as it is.",
+            "Bước này hoặc một cài đặt của nó chưa chạy được.",
+        ),
+        Error::File => Msg::Source("A file could not be read.", "Không đọc được một tệp."),
+        Error::FileTooLarge => Msg::Source("A file is too large.", "Một tệp quá lớn."),
+        Error::Column => Msg::Source(
+            "A table does not have a column that the step needs, or has two with one name.",
+            "Bảng thiếu một cột mà bước này cần, hoặc có hai cột trùng tên.",
+        ),
+        Error::Cell => Msg::Source(
+            "A cell is not a number or a date where the step needs one.",
+            "Một ô không phải số hoặc ngày ở nơi bước này cần.",
+        ),
+        Error::RepeatedKey => Msg::Source(
+            "Two rows have the same value where only one row may have it.",
+            "Hai hàng có cùng một giá trị ở nơi chỉ được có một hàng.",
+        ),
+        Error::Limit => Msg::Source(
+            "It had more data, items or waiting than one run may have.",
+            "Dữ liệu, số phần tử hoặc thời gian chờ vượt giới hạn của một lượt chạy.",
+        ),
+        Error::Time => Msg::Source(
+            "The time for one run was over.",
+            "Đã hết thời gian cho một lượt chạy.",
+        ),
+        Error::Lost => Msg::Source(
+            "The run ended without saying how.",
+            "Lượt chạy kết thúc mà không báo kết quả.",
+        ),
+    })
+}
+
+/// The step that ended the run, and what was wrong there.
+fn where_and_why(run: &Run, locale: Locale) -> Option<Vec<String>> {
+    let step = run.step.as_ref().map(|step| match locale {
+        Locale::En => format!("Step {}: {}", step.number, step.name),
+        Locale::Vi => format!("Bước {}: {}", step.number, step.name),
+    });
+    let why = run.error.map(|error| reason(error, locale).to_owned());
+    let lines: Vec<_> = step.into_iter().chain(why).collect();
+    (!lines.is_empty()).then_some(lines)
+}
+
+fn trouble(problem: Problem, locale: Locale) -> &'static str {
+    locale.label(match problem {
+        Problem::Damaged => Msg::Source(
+            "The file with the list cannot be read. Remove the list to start a new one.",
+            "Không đọc được tệp chứa danh sách. Hãy xóa danh sách để bắt đầu lại.",
+        ),
+        Problem::Newer => Msg::Source(
+            "A newer Studio wrote the list. This one leaves it as it is.",
+            "Danh sách do một bản Studio mới hơn ghi. Bản này để nguyên.",
+        ),
+        Problem::ReadOnly => Msg::Source(
+            "The list cannot be saved: its file is read-only.",
+            "Không lưu được danh sách vì tệp chỉ cho đọc.",
+        ),
+        Problem::Busy => Msg::Source(
+            "Another window is using the list. Studio tries again soon.",
+            "Cửa sổ khác đang dùng danh sách. Studio sẽ thử lại sau.",
+        ),
+        Problem::Unavailable => Msg::Source(
+            "The list cannot be saved now. Studio tries again soon.",
+            "Chưa lưu được danh sách. Studio sẽ thử lại sau.",
+        ),
+    })
+}
+
+/// What the user asked for that did not reach the file: another window, and the
+/// next start, still have the list as it was.
+fn not_yet(unsaved: Unsaved, locale: Locale) -> Option<&'static str> {
+    Some(locale.label(match unsaved {
+        Unsaved { clear: true, .. } => {
+            Msg::Source("The list is not removed yet.", "Danh sách chưa được xóa.")
+        }
+        Unsaved {
+            recording: Some(false),
+            ..
+        } => Msg::Source(
+            "The list is not turned off yet.",
+            "Danh sách chưa được tắt.",
+        ),
+        Unsaved {
+            recording: Some(true),
+            ..
+        } => Msg::Source("The list is not turned on yet.", "Danh sách chưa được bật."),
+        _ => return None,
+    }))
+}
+
+/// "orders.csv", "orders.csv and 2 more", or the folder.
+fn file_words(run: &Run, locale: Locale) -> String {
+    let files = &run.files;
+    let more = files.names.len().saturating_sub(1) + files.more as usize;
+    let more = locale.quantity(more);
+    match (files.names.first(), more.as_str(), locale) {
+        (Some(first), "0", _) => first.clone(),
+        (Some(first), more, Locale::En) => format!("{first} and {more} more"),
+        (Some(first), more, Locale::Vi) => format!("{first} và {more} tệp nữa"),
+        (None, ..) if files.folder => {
+            let words = Msg::Source("Files in a folder", "Các tệp trong một thư mục");
+            locale.label(words).to_owned()
+        }
+        (None, ..) => String::new(),
+    }
+}
+
+fn rows_words(rows: Option<u64>, locale: Locale) -> Option<String> {
+    let rows = rows.and_then(|rows| usize::try_from(rows).ok())?;
+    Some(locale.quantity(rows))
+}
+
+/// A line in small print that goes on in the next one where it has to.
+fn small(theme: Theme) -> impl Fn(SharedString) -> Div {
+    move |words| {
+        div()
+            .whitespace_normal()
+            .text_size(px(metrics::CAPTION))
+            .text_color(rgb(theme.muted))
+            .child(words)
+    }
+}
+
+/// "33 more than the last time it succeeded". None when one of them is not known.
+fn change(now: Option<u64>, before: Option<u64>, locale: Locale) -> Option<String> {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let (now, before) = (now?, before?);
+    let by = locale.quantity(usize::try_from(now.abs_diff(before)).ok()?);
+    Some(match (now.cmp(&before), locale) {
+        (Equal, Locale::En) => "The same as the last time it succeeded".into(),
+        (Equal, Locale::Vi) => "Bằng lần thành công trước".into(),
+        (Greater, Locale::En) => format!("{by} more than the last time it succeeded"),
+        (Greater, Locale::Vi) => format!("Nhiều hơn lần thành công trước {by}"),
+        (Less, Locale::En) => format!("{by} fewer than the last time it succeeded"),
+        (Less, Locale::Vi) => format!("Ít hơn lần thành công trước {by}"),
+    })
+}
+
+impl RunList {
+    fn new(cx: &App) -> Self {
+        let stop = || cx.focus_handle().tab_stop(true);
+        Self {
+            runs: Rc::new([]),
+            recording: None,
+            problem: None,
+            unsaved: Unsaved::default(),
+            only_problems: false,
+            chosen: 0,
+            today: None,
+            clearing: false,
+            focus: ListFocus {
+                which: [stop(), stop()],
+                list: stop(),
+                details: stop(),
+                keep: stop(),
+                clear: stop(),
+                answers: [stop(), stop()],
+            },
+            scroll: UniformListScrollHandle::new(),
+            details: ScrollHandle::new(),
+            visit: Rc::new(()),
+        }
+    }
+
+    fn troubled(run: &Run) -> bool {
+        matches!(
+            run.end,
+            End::Failed | End::BusinessReason | End::FinishedAfterErrors
+        )
+    }
+
+    /// The places in `runs` of those that are shown.
+    fn shown(&self) -> Vec<usize> {
+        let runs = self.runs.iter().enumerate();
+        let runs = runs.filter(|(_, run)| !self.only_problems || Self::troubled(run));
+        runs.map(|(at, _)| at).collect()
+    }
+}
+
+impl Studio {
+    /// The page that the view Results shows. Without a run in this window the
+    /// earlier ones are all there is.
+    pub(super) fn results_page(&self) -> Page {
+        let results = self.results.as_ref();
+        results.map_or(Page::Earlier, |results| results.page)
+    }
+
+    fn run_list_visible(&self) -> bool {
+        self.results_open && self.results_page() == Page::Earlier
+    }
+
+    fn workflow_name(&self) -> String {
+        let title = self.document.title();
+        run_log::name_of(title.strip_suffix(".lwflow").unwrap_or(&title))
+    }
+
+    /// The page opens: read the list, and look again while it is there.
+    pub(super) fn visit_run_list(&mut self, cx: &mut Context<Self>) {
+        let list = self.run_list.get_or_insert_with(|| RunList::new(cx));
+        let visit = Rc::new(());
+        list.visit = visit.clone();
+        (list.chosen, list.clearing) = (0, false);
+        if let Some(log) = &self.run_log {
+            log.refresh();
+        }
+        self.read_run_list(cx);
+        cx.spawn(async move |this, cx| {
+            let mut pause = FIRST_LOOK;
+            loop {
+                cx.background_executor().timer(pause).await;
+                let goes_on = this.update(cx, |studio, cx| {
+                    let same = |list: &RunList| Rc::ptr_eq(&list.visit, &visit);
+                    let goes_on =
+                        studio.run_list.as_ref().is_some_and(same) && studio.run_list_visible();
+                    // Under Home or during a run nobody sees the list.
+                    if goes_on && !studio.is_covered() && studio.in_memory.is_none() {
+                        studio.read_run_list(cx);
+                        // The answer is there at the next look.
+                        if let Some(log) = &studio.run_log {
+                            log.refresh();
+                        }
+                    }
+                    goes_on
+                });
+                if !matches!(goes_on, Ok(true)) {
+                    break;
+                }
+                // A slow disk has not answered the user yet.
+                let current = this.read_with(cx, |studio, _| {
+                    let log = studio.run_log.as_ref();
+                    log.is_none_or(|log| log.is_current())
+                });
+                pause = match current {
+                    Ok(false) => FIRST_LOOK,
+                    _ => LOOK_AGAIN,
+                };
+            }
+        })
+        .detach();
+    }
+
+    fn read_run_list(&mut self, cx: &mut Context<Self>) {
+        let name = self.workflow_name();
+        let Some((log, list)) = self.run_log.as_ref().zip(self.run_list.as_mut()) else {
+            return;
+        };
+        // What the user just asked for shows already. The list from before that
+        // must not come back until the writing thread has seen it.
+        if !log.is_current() {
+            return;
+        }
+        let snapshot = log.snapshot();
+        let mut runs = snapshot.runs;
+        // Every new workflow has the same name until it is saved, so the runs of
+        // others that never were are not taken for its own.
+        let (saved, own) = (self.document.path().is_some(), &self.own_runs);
+        runs.retain(|run| own.has(run) || (saved && run.workflow == name));
+        let today = Some(Clock::now().today);
+        if *list.runs == *runs
+            && list.today == today
+            && (list.recording, list.problem) == (snapshot.recording, snapshot.problem)
+            && list.unsaved == snapshot.unsaved
+        {
+            return;
+        }
+        // The chosen run stays chosen when a newer one comes.
+        let chosen = list.shown().get(list.chosen).map(|&at| &list.runs[at]);
+        let chosen = chosen.map(|run| run.started);
+        list.runs = runs.into();
+        list.today = today;
+        // The choice between all and problems goes with the last run.
+        list.only_problems &= !list.runs.is_empty();
+        (list.recording, list.problem) = (snapshot.recording, snapshot.problem);
+        list.unsaved = snapshot.unsaved;
+        let shown = list.shown();
+        let place = shown
+            .iter()
+            .position(|&at| Some(list.runs[at].started) == chosen);
+        list.chosen = place.unwrap_or_default();
+        cx.notify();
+    }
+
+    fn choose_run(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.run_list else {
+            return;
+        };
+        list.chosen = at.min(list.shown().len().saturating_sub(1));
+        list.scroll
+            .scroll_to_item(list.chosen, gpui::ScrollStrategy::Nearest);
+        list.details.set_offset(Default::default());
+        window.focus(&list.focus.list, cx);
+        cx.notify();
+    }
+
+    fn run_list_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(list) = &self.run_list else {
+            return false;
+        };
+        let at = list.chosen;
+        let next = match key {
+            "down" => at + 1,
+            "up" => at.saturating_sub(1),
+            "pagedown" => at + 10,
+            "pageup" => at.saturating_sub(10),
+            "home" => 0,
+            "end" => usize::MAX,
+            _ => return false,
+        };
+        self.choose_run(next, window, cx);
+        true
+    }
+
+    fn show_problem_runs(&mut self, only: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.run_list else {
+            return;
+        };
+        (list.only_problems, list.chosen) = (only, 0);
+        list.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
+        window.focus(&list.focus.which[usize::from(only)], cx);
+        cx.notify();
+    }
+
+    fn keep_run_list(&mut self, cx: &mut Context<Self>) {
+        let Some((log, list)) = self.run_log.as_ref().zip(self.run_list.as_mut()) else {
+            return;
+        };
+        let Some(on) = list.recording else {
+            return;
+        };
+        // The writing thread says when it could not save this.
+        log.set_recording(!on);
+        list.recording = Some(!on);
+        cx.notify();
+    }
+
+    fn ask_to_clear_runs(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = &mut self.run_list else {
+            return;
+        };
+        list.clearing = open;
+        let focus = match open {
+            // Not the one that removes.
+            true => &list.focus.answers[1],
+            false => &list.focus.clear,
+        };
+        window.focus(focus, cx);
+        cx.notify();
+    }
+
+    fn clear_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((log, list)) = self.run_log.as_ref().zip(self.run_list.as_mut()) {
+            log.clear();
+            (list.runs, list.only_problems) = (Rc::new([]), false);
+        }
+        self.ask_to_clear_runs(false, window, cx);
+        self.visit_run_list(cx);
+    }
+
+    /// Escape closes the question first.
+    pub(super) fn dismiss_clearing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.run_list.as_ref().is_some_and(|list| list.clearing);
+        let open = open && self.run_list_visible();
+        if open {
+            self.ask_to_clear_runs(false, window, cx);
+        }
+        open
+    }
+
+    /// The view Results opened. Where the list is what it shows, the list has
+    /// the keyboard.
+    pub(super) fn open_run_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.run_list_visible() {
+            self.visit_run_list(cx);
+            if let Some(list) = self.run_list.as_ref().filter(|_| self.results.is_none()) {
+                window.focus(&list.focus.list, cx);
+            }
+        }
+    }
+
+    /// Without a run in this window the earlier ones are the whole view.
+    pub(in crate::studio) fn has_run_list(&self) -> bool {
+        self.run_log.is_some() && self.run_list.is_some()
+    }
+
+    pub(in crate::studio) fn run_list_view(
+        &self,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let small = small(theme);
+        let page = div()
+            .id("results-earlier")
+            .debug_selector(|| "results-earlier".into())
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .min_w_0();
+        let words = |words: &'static str| {
+            div()
+                .id("run-list-words")
+                .debug_selector(|| "run-list-words".into())
+                .role(Role::Status)
+                .aria_label(words)
+                .p_4()
+                .text_color(rgb(theme.muted))
+                .child(words)
+        };
+        let (Some(_), Some(list)) = (&self.run_log, &self.run_list) else {
+            return page
+                .child(words(say(
+                    "Studio cannot keep a list of runs here, because it has no folder for its settings.",
+                    "Studio không lưu được danh sách lượt chạy ở đây vì không có thư mục cài đặt.",
+                )))
+                .into_any_element();
+        };
+        let clock = Clock::now();
+        let shown = list.shown();
+        let problems = list.runs.iter().filter(|run| RunList::troubled(run));
+        let problems = problems.count();
+        let name = self.document.title();
+        let name = name.strip_suffix(".lwflow").unwrap_or(&name);
+        let title = match locale {
+            Locale::En => format!("Runs of {name}"),
+            Locale::Vi => format!("Các lượt chạy của {name}"),
+        };
+        let which = [
+            ("run-list-all", say("All", "Tất cả"), list.runs.len()),
+            ("run-list-problems", say("Problems", "Có vấn đề"), problems),
+        ];
+        let which = which
+            .into_iter()
+            .enumerate()
+            .map(|(at, (id, name, count))| {
+                let only = at == 1;
+                parts
+                    .segment(
+                        id,
+                        format!("{name} {}", locale.quantity(count)),
+                        list.only_problems == only,
+                    )
+                    .debug_selector(move || id.into())
+                    .flex_none()
+                    .key_context("ActivateChoice")
+                    .track_focus(&list.focus.which[at])
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
+                        s.show_problem_runs(only, w, c)
+                    }))
+                    .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
+            });
+        let head = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_x_3()
+            .gap_y_2()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(220.))
+                    .child(
+                        div()
+                            .id("run-list-title")
+                            .role(Role::Heading)
+                            .aria_label(title.clone())
+                            .truncate()
+                            .text_size(px(metrics::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(small(
+                        say(
+                            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
+                            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
+                        )
+                        .into(),
+                    )),
+            )
+            .when(!list.runs.is_empty(), |head| {
+                head.child(
+                    parts
+                        .segments("run-list-which", say("Which runs", "Lượt chạy nào"))
+                        .flex_none()
+                        .children(which),
+                )
+            });
+        let beside = width >= WITH_DETAILS && !shown.is_empty();
+        // Without room for the details, at least why the chosen run failed.
+        let chosen = shown.get(list.chosen).filter(|_| !beside);
+        let why = chosen.and_then(|&at| where_and_why(&list.runs[at], locale));
+        let why = why.map(|lines| lines.join(". "));
+        let room = if beside { width - DETAILS } else { width };
+        let body = if shown.is_empty() {
+            // The keyboard has a place here before the first run is listed.
+            words(match (list.recording, list.only_problems) {
+                // What is wrong with it stands under the list.
+                (None, _) if list.problem.is_some() => {
+                    say("The list cannot be shown.", "Chưa hiện được danh sách.")
+                }
+                (None, _) => {
+                    say("Reading the list…", "Đang đọc danh sách…")
+                }
+                (_, true) => say("No run had a problem.", "Không lượt chạy nào có vấn đề."),
+                (Some(false), _) => say(
+                    "The list is off, so no runs are added to it.",
+                    "Danh sách đang tắt nên không ghi thêm lượt chạy nào.",
+                ),
+                _ => say(
+                    "No run of this workflow is in the list. The next one is added when it ends.",
+                    "Danh sách chưa có lượt chạy nào của quy trình này. Lượt chạy tới sẽ được thêm khi kết thúc.",
+                ),
+            })
+            .track_focus(&list.focus.list)
+            .focus_visible(move |area| theme.focus_ring(area))
+            .flex_1()
+            .into_any_element()
+        } else {
+            self.run_rows(list, shown.clone(), room, theme, cx)
+                .into_any_element()
+        };
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(head)
+            .child(body)
+            .children(why.map(|why| {
+                small(why.clone().into())
+                    .id("run-list-why")
+                    .debug_selector(|| "run-list-why".into())
+                    .role(Role::Status)
+                    .aria_label(why)
+                    .flex_none()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(rgb(theme.border))
+            }))
+            .child(self.run_list_foot(list, theme, cx));
+        page.child(main)
+            .when(beside, |page| {
+                page.child(self.run_details(list, &shown, &clock, theme))
+            })
+            .into_any_element()
+    }
+
+    fn run_rows(
+        &self,
+        list: &RunList,
+        shown: Vec<usize>,
+        width: f32,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let files = width >= WITH_FILES;
+        let with_time = width >= WITH_TIME;
+        let counts = width >= WITH_ROWS;
+        let cell = |width: f32| div().flex_none().w(px(width)).truncate();
+        let number = move |width: f32| cell(width).text_right();
+        let header = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .h(px(32.))
+            .px_4()
+            .border_b_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .text_size(px(metrics::CAPTION))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(cell(84.).child(say("Day", "Ngày")))
+            .child(cell(76.).child(say("Time", "Giờ")))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(say("How it ended", "Kết thúc")),
+            )
+            .when(files, |row| row.child(cell(200.).child(say("File", "Tệp"))))
+            .when(counts, |row| {
+                row.child(number(84.).child(say("Rows read", "Hàng đọc")))
+                    .child(number(84.).child(say("Rows made", "Hàng ra")))
+            })
+            .when(with_time, |row| {
+                row.child(number(84.).child(say("Took", "Chạy trong")))
+            });
+        let (runs, chosen) = (list.runs.clone(), list.chosen);
+        let count = shown.len();
+        let rows = move |range: Range<usize>, _: &mut Window, cx: &mut Context<Self>| {
+            let clock = Clock::now();
+            let day_of = |at: usize| clock.words(runs[shown[at]].started, locale).0;
+            range
+                .map(|at| {
+                    let run = &runs[shown[at]];
+                    let (day, time) = clock.words(run.started, locale);
+                    let (icon, tone, words) = ended(run, locale, theme);
+                    let took = took_words(run.duration, locale);
+                    let file = file_words(run, locale);
+                    let read = rows_words(run.rows_read, locale);
+                    let made = rows_words(run.rows_made, locale);
+                    let mut name = format!("{day}, {time}. {words}. {took}");
+                    let rows_of = |rows: Option<u64>, en, vi| {
+                        let rows = row_words(usize::try_from(rows?).ok()?, locale);
+                        Some(format!("{rows} {}", locale.label(Msg::Source(en, vi))))
+                    };
+                    let facts = [
+                        (!file.is_empty()).then(|| file.clone()),
+                        rows_of(run.rows_read, "read", "đọc"),
+                        rows_of(run.rows_made, "made", "tạo ra"),
+                    ];
+                    for fact in facts.into_iter().flatten() {
+                        name.push_str(". ");
+                        name.push_str(&fact);
+                    }
+                    // A day is said once, above its runs.
+                    let first = at == 0 || day_of(at - 1) != day;
+                    let on = at == chosen;
+                    div()
+                        .id(("run-list-row", at))
+                        .debug_selector(move || format!("run-list-row-{at}"))
+                        .role(Role::ListItem)
+                        .aria_label(name)
+                        .aria_selected(on)
+                        .aria_position_in_set(at + 1)
+                        .aria_size_of_set(count)
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .w_full()
+                        .h(px(ROW))
+                        .px_4()
+                        .border_b_1()
+                        .border_color(rgb(theme.border))
+                        .hover(move |row| {
+                            row.bg(rgb(if on { theme.selection } else { theme.hover }))
+                        })
+                        .when(on, |row| {
+                            row.bg(rgb(theme.selection)).aria_active_descendant()
+                        })
+                        .child(cell(84.).when(first, |cell| {
+                            cell.font_weight(FontWeight::SEMIBOLD).child(day)
+                        }))
+                        .child(cell(76.).child(time))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("run-list-ended-{at}"))
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap_2()
+                                .child(icon.glyph(tone))
+                                .child(div().min_w_0().truncate().child(words)),
+                        )
+                        .when(files, |row| row.child(cell(200.).child(file)))
+                        .when(counts, |row| {
+                            row.child(number(84.).children(read))
+                                .child(number(84.).children(made))
+                        })
+                        .when(with_time, |row| {
+                            row.child(number(84.).text_color(rgb(theme.muted)).child(took))
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                        .on_click(cx.listener(move |s, _, w, c| s.choose_run(at, w, c)))
+                })
+                .collect()
+        };
+        div()
+            .id("run-list")
+            .debug_selector(|| "run-list".into())
+            .role(Role::List)
+            .aria_label(say("Earlier runs", "Lượt chạy trước"))
+            .track_focus(&list.focus.list)
+            .focus_visible(move |list| theme.focus_ring(list))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .mx_1()
+            .rounded(px(metrics::CONTROL_RADIUS))
+            .overflow_hidden()
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, w, c| {
+                if event.keystroke.modifiers == Modifiers::default()
+                    && s.run_list_key(&event.keystroke.key, w, c)
+                {
+                    w.prevent_default();
+                    c.stop_propagation();
+                }
+            }))
+            .child(header)
+            .child(
+                uniform_list(
+                    "run-list-rows",
+                    count,
+                    cx.processor(move |_, range, w, c| rows(range, w, c)),
+                )
+                .track_scroll(&list.scroll)
+                .flex_1()
+                .min_h_0(),
+            )
+    }
+
+    /// The list goes on or off here, and here it is removed.
+    fn run_list_foot(&self, list: &RunList, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let foot = div()
+            .id("run-list-foot")
+            .debug_selector(|| "run-list-foot".into())
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(theme.border));
+        if list.clearing {
+            let question = say(
+                "Remove the runs of all workflows from this computer? This cannot be undone.",
+                "Xóa lượt chạy của mọi quy trình khỏi máy này? Không thể hoàn tác.",
+            );
+            let answer = |id: &'static str, kind, words: &'static str, focus: &FocusHandle| {
+                parts
+                    .button(id, kind, words, None)
+                    .debug_selector(move || id.into())
+                    .flex_none()
+                    .track_focus(focus)
+            };
+            let [yes, no] = &list.focus.answers;
+            return foot
+                .child(
+                    div()
+                        .id("run-list-question")
+                        .role(Role::Alert)
+                        .aria_label(question)
+                        .flex_1()
+                        .min_w(px(220.))
+                        .whitespace_normal()
+                        .child(question),
+                )
+                .child(
+                    answer(
+                        "run-list-remove",
+                        Button::Secondary,
+                        say("Remove", "Xóa"),
+                        yes,
+                    )
+                    .on_click(cx.listener(|s, _, w, c| s.clear_runs(w, c))),
+                )
+                .child(
+                    answer(
+                        "run-list-remain",
+                        Button::Secondary,
+                        say("Keep the list", "Giữ danh sách"),
+                        no,
+                    )
+                    .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(false, w, c))),
+                );
+        }
+        foot.child(
+            div()
+                .flex()
+                .flex_1()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .min_w(px(180.))
+                // Until the file is read, nobody knows whether it is on.
+                .children(list.recording.map(|on| {
+                    let words = say("Keep a list of runs", "Lưu danh sách lượt chạy");
+                    parts
+                        .check("run-list-keep", words, on)
+                        .debug_selector(|| "run-list-keep".into())
+                        .flex_none()
+                        // A click comes when the key is let go: once, however
+                        // long it was held. The same holds for the ones below.
+                        .track_focus(&list.focus.keep)
+                        .on_click(cx.listener(|s, _, _, c| s.keep_run_list(c)))
+                }))
+                .children(list.problem.map(|problem| {
+                    let words = not_yet(list.unsaved, locale).into_iter();
+                    let words = words.chain([trouble(problem, locale)]);
+                    let words = SharedString::from(words.collect::<Vec<_>>().join(" "));
+                    small(theme)(words.clone())
+                        .id("run-list-trouble")
+                        .debug_selector(|| "run-list-trouble".into())
+                        .role(Role::Status)
+                        .aria_label(words)
+                        .text_color(rgb(theme.danger))
+                })),
+        )
+        .child(
+            parts
+                .button(
+                    "run-list-clear",
+                    Button::Quiet,
+                    say("Remove the list…", "Xóa danh sách…"),
+                    None,
+                )
+                .debug_selector(|| "run-list-clear".into())
+                .flex_none()
+                .track_focus(&list.focus.clear)
+                .on_click(cx.listener(|s, _, w, c| s.ask_to_clear_runs(true, w, c))),
+        )
+    }
+
+    /// More about the run that is chosen, where the window has room for it.
+    fn run_details(
+        &self,
+        list: &RunList,
+        shown: &[usize],
+        clock: &Clock,
+        theme: Theme,
+    ) -> Stateful<Div> {
+        let locale = self.locale;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let place = shown.get(list.chosen).copied().unwrap_or_default();
+        let run = &list.runs[place];
+        // Rows are known of a run that came to its end, so ask the last such one
+        // that did all of its work.
+        let before = list.runs[place + 1..]
+            .iter()
+            .find(|run| run.end == End::Finished);
+        let (day, time) = clock.words(run.started, locale);
+        let (icon, tone, words) = ended(run, locale, theme);
+        let took = took_words(run.duration, locale);
+        // One thing for a screen reader, which reads it from the top.
+        let mut spoken = vec![format!("{day}, {time}"), format!("{words}, {took}")];
+        let line = |words: String| div().whitespace_normal().child(words);
+        let small = small(theme);
+        let block = |title: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(parts.caption(title).font_weight(FontWeight::SEMIBOLD))
+        };
+        let counts = [
+            (
+                say("Rows read", "Số hàng đọc"),
+                run.rows_read,
+                before.and_then(|run| run.rows_read),
+            ),
+            (
+                say("Rows made", "Số hàng tạo ra"),
+                run.rows_made,
+                before.and_then(|run| run.rows_made),
+            ),
+        ];
+        let counts = counts.into_iter().filter_map(|(title, now, before)| {
+            Some((title, rows_words(now, locale)?, change(now, before, locale)))
+        });
+        let counts: Vec<_> = counts.collect();
+        let files = &run.files;
+        let more = (files.more > 0).then(|| {
+            let more = locale.quantity(files.more as usize);
+            match locale {
+                Locale::En => format!("and {more} more"),
+                Locale::Vi => format!("và {more} tệp nữa"),
+            }
+        });
+        let folder = files
+            .folder
+            .then(|| say("Files in a folder", "Các tệp trong một thư mục").to_owned());
+        let names = files.names.iter().cloned().chain(more).chain(folder);
+        let names: Vec<_> = names.collect();
+        let why = where_and_why(run, locale);
+        spoken.extend(why.iter().flatten().chain(&names).cloned());
+        for (title, rows, change) in &counts {
+            spoken.push(format!("{title}: {rows}"));
+            spoken.extend(change.clone());
+        }
+        let name = spoken[0].clone();
+        div()
+            .id("run-details")
+            .debug_selector(|| "run-details".into())
+            .track_focus(&list.focus.details)
+            .focus_visible(move |area| theme.focus_ring(area))
+            .aria_keyshortcuts("PageUp PageDown Home End")
+            .track_scroll(&list.details)
+            .on_key_down({
+                let scroll = list.details.clone();
+                move |event, w, c| {
+                    if event.keystroke.modifiers == Modifiers::default()
+                        && run_results::scroll_reading(&scroll, &event.keystroke.key, w)
+                    {
+                        c.stop_propagation();
+                    }
+                }
+            })
+            .role(Role::Group)
+            .aria_label(spoken.join(". "))
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap_4()
+            .w(px(DETAILS))
+            .min_h_0()
+            .p_4()
+            .border_l_1()
+            .border_color(rgb(theme.border))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(run_rows::disc(icon, tone))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(metrics::TITLE))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            )
+                            .child(parts.caption(format!("{words}, {took}"))),
+                    ),
+            )
+            .children(why.map(|why| {
+                block(say("Where and why", "Ở đâu và vì sao")).children(why.into_iter().map(line))
+            }))
+            .when(!names.is_empty(), |view| {
+                view.child(block(say("Files", "Tệp")).children(names.into_iter().map(line)))
+            })
+            .children(counts.into_iter().map(|(title, rows, change)| {
+                let change = change.map(|change| small(change.into()));
+                block(title).child(line(rows)).children(change)
+            }))
+    }
+}
+
+#[cfg(all(test, target_os = "linux", debug_assertions))]
+#[path = "run_list_test.rs"]
+mod tests;

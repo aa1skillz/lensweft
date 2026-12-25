@@ -308,7 +308,7 @@ impl Studio {
             .justify_center()
             .aria_label(name)
             .child(logo(theme));
-        if self.in_memory.is_some() && !self.can_leave_results() {
+        if self.in_memory.is_some() && !self.can_leave_run() {
             let reason = self.locale.label(STOP_FIRST);
             return home
                 .tooltip(tip(theme, reason))
@@ -518,9 +518,14 @@ impl Studio {
         let label = cmd.label(self.locale);
         let reason = self.bar_reason(cmd);
         let text = format!("{label} {}", reason.unwrap_or(cmd.shortcut()));
-        // Save stands in the place of the state of the file, so it tells both.
-        let state =
-            (cmd == Cmd::Save).then(|| format!("{} · {}", text.trim_end(), self.document_status()));
+        // Save stands in the place of the state of the file, so it tells both,
+        // and Check says how much there is to fix.
+        let state = match cmd {
+            Cmd::Save => Some(self.document_status().to_string()),
+            Cmd::Test => self.check_words(),
+            _ => None,
+        };
+        let state = state.map(|state| format!("{} · {state}", text.trim_end()));
         let ink = if reason.is_some() {
             theme.muted
         } else {
@@ -608,8 +613,8 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let selected = !running && view == Some(own);
-            let back = running && self.can_leave_results();
+            let selected = (running || !self.results_open) && view == Some(own);
+            let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
             } else {
@@ -629,9 +634,13 @@ impl Studio {
                 .when(reason.is_none(), |tab| {
                     let go = move |this: &mut Self, w: &mut Window, c: &mut Context<Self>| {
                         if this.in_memory.is_some() {
-                            this.leave_results(w, c);
+                            this.leave_run(w, c);
                         }
-                        if this.in_memory.is_none() && this.reason(cmd).is_none() {
+                        if this.in_memory.is_some() {
+                            return;
+                        }
+                        this.leave_results(w, c);
+                        if this.reason(cmd).is_none() {
                             this.execute(cmd, w, c);
                         }
                     };
@@ -643,14 +652,20 @@ impl Studio {
                 })
         };
         let results = locale.label(Msg::Source("Results", "Kết quả"));
-        let results_hint = locale.label(if running {
-            Msg::Source("This run and its results", "Lượt chạy này và kết quả")
+        let waits = running && !self.can_leave_run();
+        let results_hint = locale.label(if waits {
+            STOP_FIRST
+        } else if self.results.is_some() {
+            Msg::Source("What the last run gave", "Kết quả của lượt chạy gần nhất")
+        } else if self.run_log.is_some() {
+            Msg::Source("Earlier runs", "Lượt chạy trước")
         } else {
             Msg::Source(
                 "Run the workflow to see its results",
                 "Chạy quy trình để xem kết quả",
             )
         });
+        let shows_results = !running && self.results_open;
         div()
             .id("designer-canvas-view-tabs")
             .debug_selector(|| "designer-canvas-view-tabs".into())
@@ -676,19 +691,22 @@ impl Studio {
                     Icon::Steps,
                     "designer-canvas-steps",
                 ))
-                .when(shell.detail > Detail::Tiny || running, |tabs| {
-                    tabs.child(
-                        shape(
-                            "designer-canvas-results",
-                            results,
-                            Icon::Runs,
-                            running,
-                            running,
-                        )
-                        .aria_description(results_hint)
-                        .tooltip(tip(theme, results_hint)),
+                .child(
+                    shape(
+                        "designer-canvas-results",
+                        results,
+                        Icon::Runs,
+                        shows_results,
+                        !waits,
                     )
-                })
+                    .aria_description(results_hint)
+                    .tooltip(tip(theme, results_hint))
+                    .key_context("ActivateChoice")
+                    .on_click(cx.listener(|this, _, w, c| this.results_tab(w, c)))
+                    .on_action(
+                        cx.listener(|this, _: &ActivateChoice, w, c| this.results_tab(w, c)),
+                    ),
+                )
             })
     }
 
@@ -712,7 +730,6 @@ impl Studio {
         let run = button_base(theme, paint)
             .debug_selector(|| "runtime-v1-run".into())
             .track_focus(&self.runtime_run_trigger)
-            .key_context("ActivateChoice")
             .h(px(shell.control()))
             .aria_label(label)
             .aria_keyshortcuts("Control+F5")
@@ -735,22 +752,22 @@ impl Studio {
         let run = self.follow_inline_press(
             run,
             |s, w, c| {
-                if w.is_window_active() && s.runtime_run_trigger.is_rendered(w) {
+                if w.is_window_active()
+                    && s.runtime_run_trigger.is_rendered(w)
+                    && !s.stop_was_just_here(c)
+                {
                     w.focus(&s.runtime_run_trigger, c);
                     s.run_in_memory(None, w, c);
                 }
             },
             cx,
         );
-        if self.bar_run_ready() {
-            return run
-                .on_click(cx.listener(|s, _, w, c| s.run_from_bar(w, c)))
-                .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.run_from_bar(w, c)));
-        }
         let Some(pin) = pin.filter(|_| self.can_open_in_memory(cx)) else {
             return run
                 .tab_stop(false)
                 .cursor_default()
+                // The keyboard stays where it is.
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .when(self.in_memory.is_some(), |run| run.opacity(0.55));
         };
         let click = pin.clone();
@@ -758,14 +775,24 @@ impl Studio {
             if w.is_window_active()
                 && click.matches(s)
                 && s.can_open_in_memory(c)
+                && !s.stop_was_just_here(c)
                 && s.runtime_run_trigger.is_rendered(w)
             {
                 w.focus(&s.runtime_run_trigger, c);
                 s.run_in_memory(Some(&click), w, c);
             }
         }))
-        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-            s.run_in_memory(Some(&pin), w, c);
+        .capture_key_down(cx.listener(move |s, e: &KeyDownEvent, w, c| {
+            let key = &e.keystroke;
+            if key.modifiers == gpui::Modifiers::default() && matches!(&*key.key, "enter" | "space")
+            {
+                w.prevent_default();
+                c.stop_propagation();
+                // A key held from the dialog that has just closed asks nothing.
+                if !e.is_held && !s.stop_was_just_here(c) {
+                    s.run_in_memory(Some(&pin), w, c);
+                }
+            }
         }))
     }
 
@@ -911,12 +938,13 @@ impl Studio {
                     theme,
                     cx,
                 )
-                .track_focus(&self.test_trigger),
+                .track_focus(&self.test_trigger)
+                .relative()
+                .children(self.check_badge(theme)),
             )
             .when(running, |tools| {
                 tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
             });
-        let chip = self.toolbar_runtime_chip(shell.wide_status, shell.control(), theme, cx);
         let stop = self.toolbar_stop_control(shell.control(), theme, cx);
         div()
             .id("studio-document-titlebar")
@@ -975,7 +1003,6 @@ impl Studio {
                                 right.child(self.bar_exit_focus(shell, theme, cx))
                             })
                             .child(tools)
-                            .children(chip.map(|(element, _, _)| element))
                             // One slot: Run, or Stop while a run is going on.
                             .when(
                                 self.document.editable().is_some() && stop.is_none(),

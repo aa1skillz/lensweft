@@ -19,6 +19,7 @@ fn unlisted_notification() -> Action {
 #[gpui::test]
 fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppContext) {
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -62,14 +63,13 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
         for _ in 0..16 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
-            if test.debug_bounds("run-results-reading").is_some() {
+            if test.debug_bounds("run-results-status").is_some() {
                 break;
             }
         }
         test.update(|w, c| {
-            let panel = studio.read(c).in_memory.as_ref().unwrap();
-            let active = panel.active.as_ref().unwrap();
-            let report = active.report.as_ref().unwrap();
+            let s = studio.read(c);
+            let report = s.last_report().unwrap();
             assert_eq!(report.rejected_node, Some(id("refused")));
             assert_eq!(
                 report.terminal,
@@ -80,45 +80,37 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
                 })
             );
             assert!(report.events.is_empty());
-            if ordinal == 2 {
-                let ax = w.debug_a11y_tree_json().unwrap();
-                for profile in [
-                    "text.trim v1",
-                    "number.add v1",
-                    "var.set v2",
-                    "data.extract_json v2",
-                    "file.read_text v1",
-                ] {
-                    assert!(ax.contains(profile), "{profile}");
-                }
-                assert!(!ax.contains("file.write_text v1"));
-            }
-            let summary = active.summary.as_ref().unwrap();
-            assert_eq!(summary.steps.len(), ordinal.min(256));
-            assert_eq!(summary.steps[0].id, id("refused"));
-            assert!(
-                w.debug_a11y_tree_json()
-                    .unwrap()
-                    .contains(&format!("{ordinal} · "))
-            );
-        });
-        test.simulate_keystrokes("tab enter");
-        test.run_until_parked();
-        test.update(|w, c| {
-            let s = studio.read(c);
-            let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
+            // The user can do something about it: take the step out.
             assert_eq!(
-                active.summary.as_ref().unwrap().revealed,
-                Some(id("refused"))
+                w.debug_a11y_tree_json().unwrap().contains(locale.label(Msg::Source(
+                    "Remove it to run the rest of the workflow.",
+                    "Hãy bỏ bước này để chạy phần còn lại của quy trình.",
+                ))),
+                ordinal == 2
             );
-            assert!(
-                s.run_summary_reveal_bounds(&id("refused"), w)
-                    .unwrap()
-                    .intersects(&s.scroll.bounds())
-            );
+            let summary = s.results_summary().unwrap();
+            let steps = summary.step_ids();
+            assert_eq!((steps.len(), steps[0]), (ordinal.min(256), &id("refused")));
+        });
+        assert!(test.debug_bounds("run-results-failed-step").is_some());
+        // The reason leads to its step. That edits nothing.
+        let show = test.debug_bounds("run-results-show-step").unwrap();
+        test.simulate_click(show.center(), Modifiers::default());
+        for _ in 0..4 {
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.refresh();
+                w.draw(c).clear(c);
+                w.simulate_next_frame(c);
+            });
+        }
+        test.update(|_, c| {
+            let s = studio.read(c);
+            let card = s.canvas_controls.borrow()["node-refused"].bounds.get();
+            assert!(card.intersects(&s.scroll.bounds()), "{locale:?} {width}");
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.workflow_bytes(), before);
-            assert_eq!(draft.selected, Some(id("before_1")));
+            assert_eq!(draft.selected, Some(id("refused")));
         });
     }
 }
@@ -127,6 +119,7 @@ fn refused_run_shows_exact_step_including_first_over_limit(app: &mut TestAppCont
 fn refused_date_option_names_the_field_to_clear(app: &mut TestAppContext) {
     use lensweft_editor::{Bindings, Date, Input, Scalar, Scope, Variable};
     app.update(|c| {
+        crate::ui::init_studio_kit(c);
         bind_keys(c);
         crate::input::bind_keys(c);
     });
@@ -193,13 +186,12 @@ fn refused_date_option_names_the_field_to_clear(app: &mut TestAppContext) {
         for _ in 0..16 {
             test.executor().advance_clock(Duration::from_millis(20));
             test.run_until_parked();
-            if test.debug_bounds("run-results-reading").is_some() {
+            if test.debug_bounds("run-results-status").is_some() {
                 break;
             }
         }
         test.update(|w, c| {
-            let panel = studio.read(c).in_memory.as_ref().unwrap();
-            let report = panel.active.as_ref().unwrap().report.as_ref().unwrap();
+            let report = studio.read(c).last_report().unwrap();
             assert_eq!(
                 report.terminal,
                 runtime_v1::Terminal::Rejected(runtime_v1::Failure::UnsupportedOption(option))

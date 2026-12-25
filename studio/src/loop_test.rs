@@ -221,7 +221,7 @@ fn run(cx: &mut VisualTestContext) {
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(20));
         draw(cx);
-        if cx.debug_bounds("run-results-reading").is_some() {
+        if cx.debug_bounds("run-results-status").is_some() {
             return;
         }
     }
@@ -288,17 +288,16 @@ fn loop_keyboard_author_save_reopen_run(app: &mut TestAppContext) {
         assert_eq!(bytes(&studio, cx), saved);
 
         run(cx);
+        // A low window shows the results in place of the steps.
+        if cx.debug_bounds("results-page").is_some() {
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+        }
         let summary = tree(cx);
         let progress = locale.label(Msg::Source("item 3 of 3", "phần tử 3/3"));
         assert!(summary.contains(progress), "{progress} missing");
         // The final value is an Output. The other items stay withheld.
         assert!(!summary.contains("a ,"));
-        assert!(
-            cx.debug_bounds(Box::leak(
-                format!("run-summary-progress-{loop_id}").into_boxed_str()
-            ))
-            .is_some()
-        );
     }
 }
 

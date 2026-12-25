@@ -1,7 +1,7 @@
 # Why was this step skipped?
 
 Feed one saved draft to the portable simulator. It uses the same literal If / Log
-preflight as Studio's F5. This is a **simulation**, not an execution grant, a
+preflight as the review of a draft in Studio. This is a **simulation**, not an execution grant, a
 native run or a way to log, read a resource or save the draft. Example from
 the repository root in a shell that supports byte-preserving redirection:
 
@@ -23,7 +23,7 @@ cargo run --locked --offline -q -p lensweft-runtime --example draft_preview -- -
 - No labels, IDs or log text are returned. The report still reveals workflow
   structure, revision and branch decisions. Treat it as private. The caller
   supplies up to 2 MiB via stdin and must close the stream. After input, both
-  simulations share a 30-second cooperative budget. F5 limits apply to the
+  simulations share a 30-second cooperative budget. The limits of the simulator apply to the
   **whole draft** (64 nodes and 8,192 UTF-8 bytes of Log text). Unsupported
   actions even in inactive branches, read-only drafts, invalid targets and
   refused edits fail without a report. No filename arguments are accepted.

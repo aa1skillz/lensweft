@@ -1,4 +1,4 @@
-//! Shared passive rows of the Run dock: heading, note, badge, disc and value line.
+//! Shared passive rows of a run: heading, note, badge, disc and value line.
 //! Consumers: Summary steps, sent inputs, outputs, event trace and attempts.
 //! Nothing here reads a run, grants inspection or owns a callback.
 use crate::style::{Icon, Theme, metrics};

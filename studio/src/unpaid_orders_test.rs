@@ -115,8 +115,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     assert_eq!(terminal(&studio, cx), runtime_v1::Terminal::Succeeded);
     assert_eq!(bytes(&studio, cx), made, "a run changes no draft");
     let results = studio.read_with(cx, |s, _| {
-        let active = s.in_memory.as_ref().unwrap().active.as_ref().unwrap();
-        let outputs = active.report.as_ref().unwrap().outputs.iter();
+        let outputs = s.last_report().unwrap().outputs.iter();
         let rows = |value: &Value| match value {
             Value::Table(table) => table.rows().len(),
             _ => panic!("only tables"),
@@ -125,8 +124,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     });
     assert_eq!(results, [4, 2], "the payments that fit, and the answer");
 
-    // The answer opens and is saved whole.
-    click(cx, "run-results-read-1");
+    // The answer is open and is saved whole.
     assert!(says(cx, "Lê, Hoàng") && !says(cx, "Phạm Dung"));
     click(cx, "run-export-save");
     assert!(cx.did_prompt_for_new_path());

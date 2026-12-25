@@ -25,7 +25,6 @@ pub(super) fn loops_around(draft: &Draft, node: &Id) -> Vec<Id> {
 #[derive(Default)]
 pub(super) struct Position {
     items: Vec<(Id, (usize, usize))>,
-    next: usize,
 }
 
 impl Position {
@@ -51,16 +50,6 @@ impl Position {
     /// Whether this loop has reported an item of its own.
     pub(super) fn has(&self, node: &Id) -> bool {
         self.items.iter().any(|(id, _)| id == node)
-    }
-
-    /// Live updates can be dropped. After a gap an older number may be wrong,
-    /// so show none until each loop reports its next item.
-    pub(super) fn observe_live(&mut self, ordinal: usize, event: &Event) {
-        if ordinal != self.next {
-            self.items.clear();
-        }
-        self.next = ordinal + 1;
-        self.observe(event);
     }
 
     /// Stop at the first unknown loop: an inner number alone would mislead.
@@ -124,7 +113,9 @@ impl Studio {
     /// Item number and total for the card of a loop or of a step inside one,
     /// live or after the run.
     pub(super) fn run_loop_progress(&self, node: &Id) -> Option<String> {
-        let panel = self.in_memory.as_ref()?;
+        let Some(panel) = &self.in_memory else {
+            return self.results_summary()?.progress(node, self.locale);
+        };
         let text = panel.loop_progress(self, node)?;
         let is_loop = loops_around(self.document.editable()?, node).last() == Some(node);
         (!is_loop || panel.loop_reported(node)).then_some(text)

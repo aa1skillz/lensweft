@@ -22,7 +22,7 @@ named in a binding. No generated matrix is consulted at runtime.
 | portable_json | The [Parse JSON adapter](PORTABLE_TEXT.md#typed-json-output) binds the expected typed object, node ID and destination from those exact saved bytes. |
 | portable_text_list | The [Split adapter](PORTABLE_TEXT.md#typed-text-list-output) binds a List of two exact, untrimmed Text values with the expected IDs. |
 | scoped_read_source | Separate [grant-based adapters](src/lib.rs) exist in source. This probe neither exercises nor approves them. |
-| simulation_plan | The F5 simulator admits this draft for planning; no live action is dispatched. |
+| simulation_plan | The draft simulator admits this draft for planning; no live action is dispatched. |
 | native_executable, production_accepted | Always unverified here. Separate acceptance evidence is necessary. |
 
 The editor probe tries literal Text, Boolean and FilePath inputs and at most

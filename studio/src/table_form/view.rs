@@ -243,7 +243,6 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(words)
         };
-        let waits = matches!(preview.state, preview::State::Working);
         let body = match (&preview.state, &preview.shown) {
             (preview::State::None(words), _) => note(words.clone()).into_any_element(),
             (preview::State::Files, _) => {
@@ -268,12 +267,15 @@ impl Studio {
                     )
                     .into_any_element()
             }
-            (_, Some(shown)) => self
-                .shown_rows(form, shown, waits, theme, cx)
+            (preview::State::Stopped(words), _) => self
+                .stopped_view(form, *words, theme, cx)
                 .into_any_element(),
-            (_, None) => {
-                note(say("Reading the rows…", "Đang đọc các hàng…").into()).into_any_element()
-            }
+            (_, Some(shown)) => self.shown_rows(form, shown, theme, cx).into_any_element(),
+            // Nothing yet, until it takes a moment.
+            (_, None) => div()
+                .flex()
+                .children(self.waiting_words(form, theme, cx))
+                .into_any_element(),
         };
         // A wrong file can be changed as long as the form is open.
         let files = preview.files.as_ref();
@@ -298,6 +300,8 @@ impl Studio {
                     .bg(rgb(theme.canvas))
             })
             .gap_3()
+            .relative()
+            .children(self.waiting_line(form, theme, cx))
             .child(body)
             .children(files.into_iter().flatten())
     }
@@ -306,7 +310,6 @@ impl Studio {
         &self,
         form: &TableForm,
         shown: &preview::Shown,
-        waits: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Div {
@@ -371,9 +374,7 @@ impl Studio {
                             .role(Role::Status)
                             .aria_label(total),
                     )
-                    .when(waits, |line| {
-                        line.child(caption(say("Working…", "Đang tính…").into()))
-                    }),
+                    .children(self.waiting_words(form, theme, cx)),
             )
             .children(notes.enumerate().map(|(at, words)| {
                 caption(words.clone())
