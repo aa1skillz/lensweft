@@ -57,6 +57,8 @@ mod camera;
 mod check;
 #[path = "commands.rs"]
 mod commands;
+#[path = "data_page.rs"]
+mod data_page;
 #[path = "date_parse_properties.rs"]
 mod date_parse_properties;
 #[path = "debugger.rs"]
@@ -76,6 +78,8 @@ mod panel_strip_label;
 mod status_clarity_test;
 #[path = "step_menu.rs"]
 mod step_menu;
+#[path = "subflow_steps.rs"]
+mod subflow_steps;
 #[path = "typed_condition_editor.rs"]
 mod typed_condition_editor;
 use crate::workbench::{Mode, Side, State};
@@ -542,6 +546,7 @@ pub struct Studio {
     test_panel: Option<draft_test::Panel>,
     log_recheck: Option<draft_test::LogRecheck>,
     check: check::Check,
+    data: data_page::DataPage,
     variables: Option<variables::Variables>,
     right_tabs: variables_tab::RightTabs,
     flow_summary_focus: FocusHandle,
@@ -974,6 +979,7 @@ impl Studio {
             test_panel: None,
             log_recheck: None,
             check: check::Check::new(cx),
+            data: Default::default(),
             variables: None,
             right_tabs: variables_tab::RightTabs::new(cx),
             flow_summary_focus: cx.focus_handle().tab_stop(true),
@@ -1432,6 +1438,7 @@ impl Studio {
         self.in_memory = None;
         self.results = None;
         self.results_open = false;
+        self.close_data();
         self.run_list = None;
         self.last_answers.clear();
         self.own_runs = Default::default();
@@ -2408,8 +2415,12 @@ impl Studio {
     ) -> Div {
         let gap = shell.layout.chrome.status;
         let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        if self.results_open {
+        if self.page_open() {
             let width = f32::from(window_frame::screen_size(window).width);
+            let page = match self.data_page_view(width, theme, cx) {
+                Some(data) => data,
+                None => self.results_page_view(width, theme, cx),
+            };
             return body
                 .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
                 .child(
@@ -2419,7 +2430,7 @@ impl Studio {
                         .min_h_0()
                         .px(px(gap as f32))
                         .pb(px(gap as f32))
-                        .child(TabPlace::Below.wrap(self.results_page_view(width, theme, cx))),
+                        .child(TabPlace::Below.wrap(page)),
                 );
         }
         let Some(results) = self.results_sheet(window) else {
@@ -3384,6 +3395,11 @@ impl Studio {
                     Self::property_value(&crate::model::retry_words(*retry, locale), theme)
                         .into_any_element(),
                 ),
+                Node::Call { .. } => (
+                    locale.label(Msg::Source("Subflow", "Quy trình con")),
+                    Self::property_value(&crate::model::call_words(draft, node, locale), theme)
+                        .into_any_element(),
+                ),
                 Node::IfV2 { condition, .. } => (
                     locale.label(match condition {
                         lensweft_editor::IfV2Condition::Rules(_) => Msg::ConditionTitle,
@@ -3845,6 +3861,10 @@ impl Studio {
             }
             Node::Try { retry, .. } => {
                 words = crate::model::retry_words(*retry, self.locale);
+                &words
+            }
+            Node::Call { .. } => {
+                words = crate::model::call_words(draft, node, self.locale);
                 &words
             }
             Node::ForEach { items, .. } => {
@@ -5274,6 +5294,7 @@ impl Studio {
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
         self.refresh_check(window, cx);
+        self.refresh_data(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
             return self.typed_json_modal(edit, window, cx).into_any_element();
@@ -5629,7 +5650,7 @@ impl Studio {
                 self.picker.as_ref().filter(|_| !self.editing_inline()),
                 |root, picker| root.child(self.below_bar(self.picker(picker, theme, window, cx))),
             );
-        if !self.results_open {
+        if !self.page_open() {
             self.canvas_controls
                 .get_mut()
                 .retain(|_, control| control.drawn);
@@ -5687,6 +5708,7 @@ fn node_icon(node: &Node) -> Icon {
         Node::If { .. } | Node::IfV2 { .. } => Icon::Branch,
         Node::ForEach { .. } => library::library_icon(&crate::catalog::LOOP),
         Node::Try { .. } => library::icons::glyph("control.try").unwrap_or(Icon::Branch),
+        Node::Call { .. } => Icon::Actions,
         Node::Action {
             action: Action::Log { .. },
             ..
@@ -5707,6 +5729,7 @@ fn node_family(node: &Node) -> crate::style::Family {
         Node::If { .. } | Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } => {
             crate::style::Family::Logic
         }
+        Node::Call { .. } => crate::style::Family::Neutral,
         Node::Action { action, .. } => library::icons::family(action.id()),
     }
 }

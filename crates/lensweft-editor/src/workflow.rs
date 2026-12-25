@@ -36,7 +36,7 @@ use lensweft_publication::{publish, Mode, PublicationError};
 use serde_json::{Number, Value};
 use tempfile::NamedTempFile;
 
-use crate::{Command, EditError, EditorSession, Id, Orientation};
+use crate::{Command, EditError, EditorSession, Id, Orientation, Subflow};
 
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
 pub use file_path_list::FilePathList;
@@ -304,6 +304,32 @@ impl WorkflowDraft {
 
     pub fn editor(&self) -> &EditorSession {
         &self.editor
+    }
+
+    /// A subflow as a workflow of its own to edit. It has no file: `as_subflow`
+    /// gives it back for `Command::SetSubflows`.
+    pub fn open_subflow(&self, id: &Id) -> Option<Self> {
+        let document = self.editor.document();
+        let subflow = document.subflow(id)?;
+        let opened = subflow.document.opened(document.callable_in(id));
+        let mut editor = EditorSession::new(opened);
+        editor.orientation = v1::orientation(&subflow.look.layout);
+        Some(Self {
+            editor,
+            metadata: Box::new(v1::Metadata::of_subflow(subflow)),
+            source: None,
+            history: Box::default(),
+            native_sort_define: Default::default(),
+        })
+    }
+
+    /// This draft as a subflow with its name, its layout and the names of its steps.
+    pub fn as_subflow(&self) -> Subflow {
+        Subflow {
+            name: self.metadata.name.clone(),
+            document: self.editor.document().clone(),
+            look: self.metadata.look(),
+        }
     }
 
     /// A copy to try an edit on: the same workflow with no file, no history

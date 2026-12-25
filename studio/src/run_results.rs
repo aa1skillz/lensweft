@@ -125,6 +125,8 @@ pub(super) struct SentInput {
     name: String,
     kind: &'static str,
     preview: crate::value_preview::Preview,
+    /// The same, as it was typed.
+    text: String,
 }
 
 impl SentInput {
@@ -140,7 +142,19 @@ impl SentInput {
             name,
             kind,
             preview: crate::value_preview::preview_text(value, TEXT_CHARACTER_LIMIT),
+            text: {
+                let mut text: String = value.chars().take(TEXT_CHARACTER_LIMIT).collect();
+                if text.len() < value.len() {
+                    text.push('…');
+                }
+                text
+            },
         }
+    }
+
+    /// What was answered, when it was this one.
+    pub(super) fn answer(&self, id: &lensweft_editor::Id) -> Option<&str> {
+        (self.id == *id).then_some(&self.text)
     }
 }
 

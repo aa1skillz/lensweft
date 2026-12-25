@@ -1,0 +1,551 @@
+//! The page Data in a real window, after runs whose tables are synthetic.
+use super::*;
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use lensweft_editor::workflow::{OpenedWorkflow, decode};
+use serde_json::json;
+use std::time::Duration;
+
+fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+/// One step fills "Footer" from the question "Note". The tables come from a
+/// report that the tests give.
+fn draft() -> Draft {
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "orders", "name": "Orders", "revision": 0,
+        "variables": [
+            {"id":"footer","name":"Footer","type":"Text","scope":"output"},
+            {"id":"note","name":"Note","type":"Text","scope":"input"},
+            {"id":"orders","name":"Orders","type":"DataTable","scope":"output"},
+            {"id":"late","name":"Late","type":"DataTable","scope":"output"}
+        ],
+        "resources": [], "subflows": [], "layout": {"positions": {}},
+        "body": [{"kind":"action","id":"trim","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" done "}}},
+            "outputs":{"text":"footer"}}]
+    });
+    match decode(&serde_json::to_vec(&wire).unwrap()).unwrap() {
+        OpenedWorkflow::Editable(flow) => Draft::new(flow),
+        OpenedWorkflow::ReadOnly(one) => panic!("{:?}", one.reason()),
+    }
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.simulate_next_frame(c);
+            w.draw(c).clear(c);
+        });
+    }
+}
+
+fn mount(app: &mut TestAppContext, extent: (f32, f32)) -> (Entity<Studio>, &mut VisualTestContext) {
+    app.update(|c| {
+        crate::ui::init_studio_kit(c);
+        bind_keys(c);
+        crate::input::bind_keys(c);
+    });
+    let (studio, cx) = app.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+    cx.simulate_resize(size(px(extent.0), px(extent.1)));
+    cx.simulate_accessibility_activation();
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(draft())), "", w, c);
+        w.activate_window();
+        w.focus(&s.focus, c);
+    });
+    settle(cx);
+    (studio, cx)
+}
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    settle(cx);
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, Default::default());
+    settle(cx);
+}
+
+fn says(cx: &mut VisualTestContext, text: &str) -> bool {
+    cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(text))
+}
+
+fn chosen(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String> {
+    studio.read_with(cx, |s, _| {
+        let page = s.data.0.as_ref()?;
+        Some(page.chosen.as_ref()?.as_str().to_owned())
+    })
+}
+
+fn table(csv: &str) -> Value {
+    Value::Table(result_export::tests::read_table(csv.as_bytes()))
+}
+
+const ORDERS: &str = "Order,Customer,Amount,Due\n\
+    A-1,An,1500,2026-12-02\n\
+    A-2,Binh ,20,2026-12-31\n\
+    A-3,An,47,next week\n";
+
+/// Run the workflow, and give these tables to it as what the run made.
+fn run(studio: &Entity<Studio>, cx: &mut VisualTestContext, outputs: Vec<(&str, Value)>) {
+    keys(cx, "ctrl-f5");
+    for _ in 0..40 {
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    results::tests::give(studio, cx, outputs);
+}
+
+#[gpui::test]
+fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "view.data");
+    assert!(cx.debug_bounds("data-page").is_some());
+    for words in [
+        "Tables",
+        "Asked when it runs",
+        "Values",
+        "Orders, Table",
+        "Note, Text",
+    ] {
+        assert!(says(cx, words), "{words}");
+    }
+    // The tables come first, and the keyboard is on the first of them.
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    assert!(says(cx, "Run the workflow to see its columns and rows."));
+    assert!(says(cx, "No step fills it."));
+    keys(cx, "down down");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("note"));
+    assert!(says(cx, "You give it when the workflow runs."));
+    keys(cx, "end");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    // To the step that fills it.
+    click(cx, "data-from-0");
+    assert!(cx.debug_bounds("data-page").is_none());
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected, Some(id("trim")));
+        assert_eq!(draft.editor().undo_depth(), 0);
+    });
+    // Escape closes it.
+    click(cx, "view.data");
+    assert!(cx.debug_bounds("data-page").is_some());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-page").is_none());
+    cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
+}
+
+#[gpui::test]
+fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    click(cx, "view.data");
+    settle(cx);
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    assert!(says(cx, "3 rows, 4 columns, from the last run"));
+    assert!(says(cx, "Order. Text, All filled in, 3 different"));
+    assert!(says(
+        cx,
+        "Customer. Text, All filled in, 2 different, 1 has an extra space"
+    ));
+    assert!(says(
+        cx,
+        "Amount. Number, All filled in, 20 to 1500, Middle value 47"
+    ));
+    click(cx, "data-column-0");
+    keys(cx, "end");
+    let column = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().column;
+    assert_eq!(studio.read_with(cx, column), Some(3));
+    assert!(cx.debug_bounds("data-column-detail").is_some());
+    // Escape closes the column first.
+    keys(cx, "escape");
+    assert_eq!(studio.read_with(cx, column), None);
+    // The cells themselves, without the detail of a column. Escape goes back
+    // to the workflow and never to nothing.
+    keys(cx, "end");
+    click(cx, "data-column-0");
+    click(cx, "data-rows");
+    assert_eq!(studio.read_with(cx, column), None);
+    let cells = studio.read_with(cx, |s, c| {
+        let page = s.data.0.as_ref().unwrap();
+        page.rows.as_ref().unwrap().cells(0, c)
+    });
+    assert_eq!(cells, ["A-1", "An", "1500", "2026-12-02"]);
+    // A change of the workflow makes the numbers old and keeps them.
+    keys(cx, "escape");
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        w.focus(&s.focus, c);
+    });
+    keys(cx, "delete");
+    click(cx, "view.data");
+    assert!(says(cx, "before your last change"));
+}
+
+/// A result that is no table, and what was answered for the run.
+#[gpui::test]
+fn a_value_is_shown_as_it_is(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("footer", Value::Text(" done".into()))]);
+    let sent = |text: &str| run_results::SentInput::capture(id("note"), "Note", "Text", text);
+    studio.update_in(cx, |s, w, c| {
+        s.results
+            .as_mut()
+            .unwrap()
+            .give_answers(vec![sent(r"C:\Data\a.csv")]);
+        s.toggle_data(w, c);
+    });
+    settle(cx);
+    click(cx, "data-item-footer");
+    assert!(cx.debug_bounds("data-value").is_some());
+    assert!(cx.debug_bounds("data-tabs").is_none());
+    assert!(says(cx, "·done"));
+    click(cx, "data-item-note");
+    let answer = |s: &Studio, _: &App| s.data_last_value(&id("note"));
+    assert_eq!(studio.read_with(cx, answer).unwrap(), r"C:\Data\a.csv");
+    studio.update(cx, |s, _| {
+        s.results.as_mut().unwrap().give_answers(vec![sent("")])
+    });
+    assert_eq!(studio.read_with(cx, answer).unwrap(), "An empty text");
+    // The run did not keep a table that it never made.
+    click(cx, "data-item-late");
+    assert!(says(cx, "The last run did not keep what was in it."));
+}
+
+/// The language changes behind the page, and what is typed stays.
+#[gpui::test]
+fn the_page_follows_the_language(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    click(cx, "view.data");
+    click(cx, "data-find");
+    cx.simulate_input("ord");
+    studio.update(cx, |s, c| {
+        s.locale = Locale::Vi;
+        c.notify();
+    });
+    settle(cx);
+    assert!(says(cx, "Tìm bảng hoặc giá trị") && !says(cx, "Find a table"));
+    cx.simulate_input("ers");
+    settle(cx);
+    let find = |s: &Studio, c: &App| {
+        let page = s.data.0.as_ref().unwrap();
+        page.find.read(c).value().to_owned()
+    };
+    assert_eq!(studio.read_with(cx, find), "orders");
+}
+
+/// Only the first columns are listed and counted, and the arrows stay in sight.
+#[gpui::test]
+fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1000., 430.));
+    let wide = |count: usize| {
+        let line = |n: usize| {
+            (0..count)
+                .map(|at| (at * n).to_string())
+                .collect::<Vec<_>>()
+        };
+        table(&format!("{}\n{}\n", line(1).join(","), line(2).join(",")))
+    };
+    run(&studio, cx, vec![("orders", wide(COLUMNS + 20))]);
+    click(cx, "view.data");
+    settle(cx);
+    assert!(says(cx, "1 row, 120 columns, from the last run"));
+    assert!(says(
+        cx,
+        "The first 100 of 120 columns. Rows has all of them."
+    ));
+    let done = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().look.done;
+    assert_eq!(studio.read_with(cx, done), COLUMNS);
+    click(cx, "data-column-0");
+    keys(cx, "end");
+    let main = cx.debug_bounds("data-main").unwrap();
+    let last = cx.debug_bounds("data-column-99").unwrap();
+    assert!(last.top() >= main.top() && last.bottom() <= main.bottom() + px(1.));
+    keys(cx, "home");
+    let first = cx.debug_bounds("data-column-0").unwrap();
+    assert!(first.top() >= main.top() && first.bottom() <= main.bottom());
+    // Another choice drops the counting of the one before.
+    let stop = |s: &Studio, _: &App| s.data.0.as_ref().unwrap().look.stop.control();
+    let before = studio.read_with(cx, stop);
+    assert!(before.check().is_ok());
+    click(cx, "data-item-footer");
+    assert!(before.check().is_err());
+}
+
+/// The first of two steps fills a table that the second one goes on with.
+#[gpui::test]
+fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let names: Vec<_> = (0..35).map(|at| format!("c{at}")).collect();
+    let path = folder.path().join("wide.csv");
+    let line = vec!["7"; 35].join(",");
+    std::fs::write(
+        &path,
+        format!("{}\n{}", names.join(","), format!("{line}\n").repeat(30)),
+    )
+    .unwrap();
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "wide", "name": "Wide", "revision": 0,
+        "variables": [
+            {"id":"wide","name":"Wide","type":"DataTable","scope":"local"},
+            {"id":"again","name":"Again","type":"DataTable","scope":"local"},
+            {"id":"line","name":"Line","type":"Text","scope":"local"}
+        ],
+        "resources": [], "subflows": [], "layout": {"positions": {}},
+        "body": [
+            {"kind":"action","id":"read","action":"csv.read","version":1,
+                "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
+                "outputs":{"table":"wide"}},
+            {"kind":"for_each","id":"rows","items":"wide","item":"line","body":[
+                {"kind":"action","id":"log","action":"system.log","version":1,
+                    "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"a"}}},
+                    "outputs":{}},
+                {"kind":"action","id":"reread","action":"csv.read","version":1,
+                    "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
+                    "outputs":{"table":"again"}}]}
+        ]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("an editable workflow")
+    };
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+        w.focus(&s.focus, c);
+    });
+    settle(cx);
+    keys(cx, "ctrl-f5");
+    // Allow the file, and then run. A press at once answers nothing.
+    for _ in 0..2 {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        keys(cx, "enter");
+    }
+    for _ in 0..200 {
+        // The runner reads the file on a thread of its own.
+        std::thread::sleep(Duration::from_millis(10));
+        if studio.read_with(cx, |s, _| s.last_report().is_some()) {
+            break;
+        }
+        cx.executor().advance_clock(Duration::from_millis(20));
+        settle(cx);
+    }
+    click(cx, "view.data");
+    assert!(says(cx, "30 rows, 35 columns, from the last run"));
+    assert!(says(
+        cx,
+        "Only the first rows and the first 20 of 35 columns of this table are kept."
+    ));
+    assert!(cx.debug_bounds("data-column-19").is_some());
+    // Thirty rounds made this table thirty times. The run kept the last one.
+    assert!(says(cx, "Again, 30 rows, last round"));
+    click(cx, "data-item-again");
+    assert!(says(
+        cx,
+        "30 rows, 35 columns, from the last run, the last round of its loop only"
+    ));
+    // It is still one round of that run when the loop is gone.
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.selected = Some(Id::new("rows").unwrap());
+        let target = draft.action_target().unwrap();
+        draft.delete_action(&target).unwrap();
+        c.notify();
+    });
+    settle(cx);
+    assert!(says(
+        cx,
+        "30 rows, 35 columns, from the last run, the last round of its loop only, before your last change"
+    ));
+}
+
+#[gpui::test]
+fn the_list_is_searched_by_name(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "view.data");
+    click(cx, "data-find");
+    cx.simulate_input("foo");
+    settle(cx);
+    assert!(cx.debug_bounds("data-item-orders").is_none());
+    click(cx, "data-item-footer");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    // The list keeps the keyboard, and the search is still on.
+    cx.update(|w, c| {
+        let page = studio.read(c).data.0.as_ref().unwrap();
+        let (_, focus) = page
+            .items
+            .iter()
+            .find(|(item, _)| *item == id("footer"))
+            .unwrap();
+        assert!(focus.is_focused(w));
+    });
+    click(cx, "data-find");
+    cx.simulate_input("zzz");
+    settle(cx);
+    assert!(says(cx, "Nothing has this name."));
+}
+
+#[gpui::test]
+fn the_page_fits_every_window_and_a_narrow_one_shows_one_part(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (640., 430.));
+    run(&studio, cx, vec![("orders", table(ORDERS))]);
+    studio.update_in(cx, |s, w, c| s.toggle_data(w, c));
+    for extent in [
+        (1440., 900.),
+        (1000., 700.),
+        (700., 430.),
+        (640., 430.),
+        (420., 480.),
+    ] {
+        cx.simulate_resize(size(px(extent.0), px(extent.1)));
+        settle(cx);
+        settle(cx);
+        let page = cx.debug_bounds("data-page").expect("the page");
+        assert!(
+            page.right() <= px(extent.0) && page.bottom() <= px(extent.1),
+            "{extent:?}"
+        );
+        for part in ["data-list", "data-main", "data-side"] {
+            let Some(part) = cx.debug_bounds(part) else {
+                continue;
+            };
+            assert!(part.right() <= page.right() + px(1.), "{extent:?}");
+            assert!(part.size.width > px(150.), "{extent:?}");
+        }
+    }
+    assert!(cx.debug_bounds("data-main").is_none(), "one at a time");
+    click(cx, "data-item-orders");
+    assert!(cx.debug_bounds("data-list").is_none());
+    assert!(cx.debug_bounds("data-column-0").is_some());
+    // "All data" has the keyboard. Held down, it goes back once, and the key
+    // that goes up opens nothing in the list.
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    for repeat in 0..4 {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: repeat > 0,
+            prefer_character_input: false,
+        });
+        settle(cx);
+    }
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(cx);
+    assert!(cx.debug_bounds("data-list").is_some());
+    click(cx, "data-item-orders");
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-list").is_some());
+    assert!(cx.debug_bounds("data-page").is_some());
+}
+
+/// Two ways to read a column that give two numbers leave it a text.
+#[test]
+fn a_column_is_read_only_as_what_it_is_for_sure() {
+    let read = |cells: &str| {
+        let csv = format!("one\n{}\n", cells.replace('|', "\n"));
+        let Value::Table(table) = table(&csv) else {
+            unreachable!()
+        };
+        facts(&table, 0, &|| false).unwrap()
+    };
+    assert_eq!(read("1|2|30").reading, Reading::Number);
+    assert_eq!(read("1.5|2.25").reading, Reading::Number);
+    assert_eq!(
+        read("\"1,234\"|\"5,678\"").reading,
+        Reading::Text,
+        "1234 or 1.234"
+    );
+    assert_eq!(read("\"1,234.5\"|\"5,678\"").reading, Reading::Number);
+    assert_eq!(read("2026-12-02|2026-12-31").reading, Reading::Date);
+    assert_eq!(
+        read("01/02/2026|03/04/2026").reading,
+        Reading::Text,
+        "which is the month?"
+    );
+    assert_eq!(read("31/12/2026|01/02/2026").reading, Reading::Date);
+    assert_eq!(read("A-1|A-2").reading, Reading::Text);
+    // One and a half, or one thousand five hundred.
+    assert_eq!(read("1.500|2.000").reading, Reading::Text);
+    assert_eq!(read("950|1.500|12.000").reading, Reading::Text);
+    assert_eq!(read("1.250.000|950").reading, Reading::Number);
+    // The first amounts are too small for a dot. The later ones count as well.
+    let small = (100..200).map(|n| n.to_string()).collect::<Vec<_>>();
+    let small = small.join("|");
+    let sorted = format!("{small}|1.500|12.000|1.250.000");
+    assert_eq!(read(&sorted).reading, Reading::Text);
+    assert_eq!(read(&format!("{small}|007")).reading, Reading::Text);
+    let one = "|1.500".repeat(8);
+    assert_eq!(read(&format!("{small}{one}|n.a.")).reading, Reading::Text);
+    assert_eq!(read(&format!("{small}|1.5|2.25")).reading, Reading::Number);
+    // Codes and telephone numbers.
+    assert_eq!(read("007|008|7").reading, Reading::Text);
+    assert_eq!(read("0912345678|0987654321").reading, Reading::Text);
+    assert_eq!(read("0|0.5|10").reading, Reading::Number);
+    let mostly = (1..=40)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join("|");
+    let found = read(&format!("{mostly}|soon"));
+    assert_eq!((found.reading, found.unfit), (Reading::Number, 1));
+    assert_eq!(found.unfit_cells, [(40, "soon".to_owned())]);
+    let nothing = facts(
+        &match table("one\n") {
+            Value::Table(table) => table,
+            _ => unreachable!(),
+        },
+        0,
+        &|| false,
+    );
+    assert_eq!(nothing.unwrap().rows, 0);
+}
+
+/// Both lanes of a Try, both ways of an If and a call count.
+#[test]
+fn the_steps_that_fill_and_use_a_value_are_found_everywhere() {
+    let trim = |id: &str, from: &str, to: &str| {
+        json!({"kind":"action","id":id,"action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"variable","id":from}},"outputs":{"text":to}})
+    };
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "uses", "name": "Uses", "revision": 0,
+        "variables": [
+            {"id":"in","name":"In","type":"Text","scope":"input"},
+            {"id":"yes","name":"Yes","type":"Boolean","scope":"input"},
+            {"id":"out","name":"Out","type":"Text","scope":"output"}
+        ],
+        "resources": [], "layout": {"positions": {}},
+        "subflows": [{"id":"sub","name":"Sub","layout":{"positions":{}},
+            "variables":[{"id":"given","name":"Given","type":"Text","scope":"input"},
+                {"id":"made","name":"Made","type":"Text","scope":"output"}],
+            "body":[trim("inside","given","made")]}],
+        "body": [
+            {"kind":"try","id":"try","version":1,"attempts":1,"wait_seconds":0,
+                "body":[trim("a","in","out")],"catch":[trim("b","in","out")]},
+            {"kind":"if","id":"if","version":2,"condition":{"kind":"variable","id":"yes"},
+                "then":[trim("c","in","out")],"else":[trim("d","in","out")]},
+            {"kind":"call","id":"call","version":1,"subflow":"sub",
+                "inputs":{"given":{"kind":"variable","id":"in"}},"outputs":{"made":"out"}}
+        ]
+    });
+    let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("an editable workflow")
+    };
+    let draft = Draft::new(flow);
+    let uses = uses(draft.document());
+    let ids = |nodes: &[&Node]| {
+        let ids = nodes.iter().map(|node| node.id().as_str().to_owned());
+        ids.collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&uses[&id("in")].readers), ["a", "b", "c", "d", "call"]);
+    assert_eq!(ids(&uses[&id("out")].writers), ["a", "b", "c", "d", "call"]);
+    assert_eq!(ids(&uses[&id("yes")].readers), ["if"]);
+}

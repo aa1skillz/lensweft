@@ -36,6 +36,8 @@ enum Context {
     RequestInputTimeoutTagged,
     RequestInputTimeoutNumber,
     Literal,
+    Subflows,
+    Subflow,
 }
 
 pub(super) enum ParseError {
@@ -109,6 +111,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
             };
             let v1_root = context == Context::Root && member_is_number("schema_version", "1");
             let loop_node = context == Context::Node && string_is("kind", "for_each");
+            let try_node = context == Context::Node && string_is("kind", "try");
             let if_node = context == Context::Node && string_is("kind", "if");
             let extract = context == Context::Node
                 && string_is("kind", "action")
@@ -159,7 +162,10 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
                 let child = match (context, key.as_str()) {
                     (Context::Literal, _) => Context::Literal,
                     (Context::Root, "body") if v1_root => Context::Body,
+                    (Context::Root, "subflows") if v1_root => Context::Subflows,
+                    (Context::Subflow, "body") => Context::Body,
                     (Context::Node, "body") if loop_node => Context::Body,
+                    (Context::Node, "body" | "catch") if try_node => Context::Body,
                     (Context::Node, "then" | "else") if if_node => Context::Body,
                     (Context::Node, "inputs") if extract => Context::ExtractInputs,
                     (Context::ExtractInputs, "value") => Context::ExtractBinding,
@@ -212,6 +218,7 @@ fn parse_value(raw: &RawValue, depth: usize, context: Context) -> Result<Value, 
             let elements: Vec<&RawValue> = serde_json::from_str(text)?;
             let element = match context {
                 Context::Body => Context::Node,
+                Context::Subflows => Context::Subflow,
                 Context::Literal => Context::Literal,
                 _ => Context::General,
             };

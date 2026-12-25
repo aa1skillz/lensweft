@@ -47,6 +47,8 @@ pub(super) struct Finding {
     /// The input that has to change, by its key.
     field: Option<&'static str>,
     what: What,
+    /// It is about a step inside the subflow that `step` calls.
+    inside: bool,
 }
 
 impl Finding {
@@ -65,6 +67,15 @@ impl Finding {
     }
 
     fn title(&self, locale: Locale) -> String {
+        let title = self.own_title(locale);
+        match locale {
+            _ if !self.inside => title,
+            Locale::En => format!("Inside the subflow: {title}"),
+            Locale::Vi => format!("Bên trong quy trình con: {title}"),
+        }
+    }
+
+    fn own_title(&self, locale: Locale) -> String {
         let say = |en, vi| locale.label(Msg::Source(en, vi)).to_owned();
         match &self.what {
             What::NothingToFind => say("The text to find is empty", "Đoạn chữ cần tìm đang trống"),
@@ -194,6 +205,7 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
                 step: Some(node.id().clone()),
                 field,
                 what,
+                inside: false,
             })
         };
         match node {
@@ -231,7 +243,7 @@ fn known(draft: &Draft, found: &mut Vec<Finding>) {
                     }
                 }
             }
-            Node::Action { .. } => {}
+            Node::Action { .. } | Node::Call { .. } => {}
             _ => {
                 if node.arms().all(|(_, nodes)| nodes.is_empty()) {
                     add(
@@ -267,6 +279,7 @@ fn not_asked(draft: &Draft, found: &mut Vec<Finding>) {
                 step: Some(node.id().clone()),
                 field: field_that_reads(node, &id),
                 what: What::CannotAsk(one.name.clone()),
+                inside: false,
             };
             if !found.contains(&finding) {
                 found.push(finding);
@@ -314,6 +327,17 @@ fn field_that_reads(node: &Node, id: &Id) -> Option<&'static str> {
     .0
 }
 
+/// A step that no run takes. One inside a subflow is told of the step that calls.
+fn refused_step(draft: &Draft, step: &Id, failure: Failure) -> Finding {
+    let call = subflow_steps::calls_of(draft, step).into_iter().next();
+    Finding {
+        inside: call.is_some(),
+        step: Some(call.unwrap_or_else(|| step.clone())),
+        field: None,
+        what: What::Refused(failure),
+    }
+}
+
 /// The runner names the step. What it means there can be said closer.
 fn refused_at(draft: &Draft, finding: &runtime_v1::Finding) -> Finding {
     let failure = finding.failure;
@@ -321,7 +345,13 @@ fn refused_at(draft: &Draft, finding: &runtime_v1::Finding) -> Finding {
         step: finding.node.clone(),
         field,
         what,
+        inside: false,
     };
+    let told = finding.node.as_ref();
+    let told = told.map(|step| refused_step(draft, step, failure));
+    if let Some(told) = told.filter(|told| told.inside) {
+        return told;
+    }
     let Some(node) = finding.node.as_ref().and_then(|id| draft.node(id)) else {
         return refused(None, What::Refused(failure));
     };
@@ -368,7 +398,19 @@ fn look(draft: &Draft, columns: &[(ColumnRef, String)]) -> Vec<Finding> {
                 WorkflowError::TooLarge => Unsavable::TooLarge,
                 _ => Unsavable::Other,
             }),
+            inside: false,
         });
+    }
+    // Studio has no window yet in which the user allows an address.
+    for node in subflow_steps::reached(draft) {
+        if let Node::Action { id, action } = node
+            && runtime_v1::needs_web(action.id(), action.version())
+        {
+            let refused = refused_step(draft, id, Failure::UnsupportedAction);
+            if !found.contains(&refused) {
+                found.push(refused);
+            }
+        }
     }
     let known = found.len();
     // Studio has no window yet in which a step can ask a person.

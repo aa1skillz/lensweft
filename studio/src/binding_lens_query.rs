@@ -52,6 +52,8 @@ pub(super) struct Lens {
     pub(super) typed_if_conditions: usize,
     /// Loops that repeat over this list, or declare it as their item.
     pub(super) loops: usize,
+    /// Steps that give this to a subflow, or get it from one.
+    pub(super) calls: usize,
     pub(super) json_declared_target: bool,
     pub(super) extract_json_declared_target: bool,
     origin_branch: Option<BranchKey>,
@@ -502,6 +504,7 @@ fn inspect_page_with_find(
     (next.total == lens.total
         && next.typed_if_conditions == lens.typed_if_conditions
         && next.loops == lens.loops
+        && next.calls == lens.calls
         && next.origin_branch == lens.origin_branch
         && page < next.pages())
     .then_some(next)
@@ -537,6 +540,7 @@ fn collect_with_find(
     let mut total = 0;
     let mut typed_if_conditions = 0;
     let mut loops = 0;
+    let mut calls = 0;
     let mut json_declared_target = false;
     let mut extract_json_declared_target = false;
     let mut ordinal = 0;
@@ -615,6 +619,18 @@ fn collect_with_find(
                 pending.push(Walk::Enter(else_body, id, BranchArm::Else));
                 pending.push(Walk::Enter(then_body, id, BranchArm::Then));
             }
+            // Its form is not one of the catalog, so it has no row to go to.
+            Node::Call {
+                inputs, outputs, ..
+            } => {
+                ordinal += 1;
+                let given = |one: &Input| matches!(one, Input::Variable(id) if *id == variable.id);
+                if (branch.is_none() || arms.last().is_some_and(|(_, _, active)| *active))
+                    && (inputs.values().any(given) || outputs.values().any(|id| *id == variable.id))
+                {
+                    calls += 1;
+                }
+            }
             Node::Action { id, action } => {
                 ordinal += 1;
                 if matches!(&origin, Origin::Field { node, .. } if node == id) {
@@ -673,6 +689,7 @@ fn collect_with_find(
         total,
         typed_if_conditions,
         loops,
+        calls,
         json_declared_target,
         extract_json_declared_target,
         origin_branch,

@@ -3137,9 +3137,25 @@ impl Studio {
                         .child(label),
                 )
             })
+            .when(current && lens.calls > 0, |dialog| {
+                let caption = self.locale.label(Msg::Source(
+                    "Steps that call a subflow with it",
+                    "Số bước gọi quy trình con có dùng biến này",
+                ));
+                let label = format!("{caption}: {}", lens.calls);
+                dialog.child(
+                    div()
+                        .id("binding-lens-calls")
+                        .debug_selector(|| "binding-lens-calls".into())
+                        .role(Role::Label)
+                        .aria_label(label.clone())
+                        .text_color(rgb(theme.muted))
+                        .child(label),
+                )
+            })
             .when(
                 current && lens.uses.is_empty() && !declared_json && !declared_extract
-                    && lens.typed_if_conditions == 0 && lens.loops == 0,
+                    && lens.typed_if_conditions == 0 && lens.loops == 0 && lens.calls == 0,
                 |dialog| {
                     let guidance = match lens.variable.scope {
                         Scope::Input => Msg::VariableLensEmptyInput,

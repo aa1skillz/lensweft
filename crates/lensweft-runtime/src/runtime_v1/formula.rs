@@ -83,6 +83,8 @@ pub fn evaluate_formula(
         data: 0,
         last: false,
         person: None,
+        web: None,
+        calls: Vec::new(),
     };
     let mut worker = Worker {
         variables: [variables; 2],

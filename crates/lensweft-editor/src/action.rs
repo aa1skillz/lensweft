@@ -1386,6 +1386,28 @@ fn validate_confirm_insert(action: &catalog::Action, bindings: &Bindings) -> Res
     Ok(())
 }
 
+pub(crate) fn is_http_get(id: &str, version: u32) -> bool {
+    (id, version) == (catalog::HTTP_REQUEST_ID, catalog::HTTP_GET_VERSION)
+}
+
+/// Only the shape. Whether the text names a server is for the run and its check.
+fn validate_http_get(bindings: &Bindings) -> Result<(), EditError> {
+    let destination = bindings.outputs.get("text").ok_or(InvalidBinding)?;
+    let sound = |(key, input): (&String, &Input)| match (key.as_str(), input) {
+        ("host", Input::Text(text)) => bounded_nonblank(text, 260),
+        ("path", Input::Text(text)) => bounded_nonblank(text, 8192),
+        ("path", Input::Variable(source)) => source != destination,
+        ("connection", Input::Text(text)) => bounded_nonblank(text, 128),
+        ("timeout", Input::Integer(seconds)) => *seconds > 0,
+        _ => false,
+    };
+    let required = ["host", "path"].map(|key| bindings.inputs.contains_key(key));
+    if required != [true; 2] || bindings.outputs.len() != 1 || !bindings.inputs.iter().all(sound) {
+        return Err(InvalidBinding);
+    }
+    Ok(())
+}
+
 pub(crate) fn is_rename_insert_profile(id: &str, version: u32) -> bool {
     (id, version)
         == (
@@ -2014,6 +2036,15 @@ impl Action {
         }
         if let Some(profile) = FileCollectionInsert::for_action(id, version) {
             validate_file_collection_insert(profile, action, &bindings)?;
+            return Ok(Self::Catalog(Box::new(CatalogAction {
+                id,
+                version,
+                bindings,
+                sort_columns: None,
+            })));
+        }
+        if is_http_get(id, version) {
+            validate_http_get(&bindings)?;
             return Ok(Self::Catalog(Box::new(CatalogAction {
                 id,
                 version,

@@ -47,6 +47,8 @@ impl Example {
                             actions.push(entry);
                         }
                     }
+                    // The examples have no subflow.
+                    Node::Call { .. } => {}
                     Node::ForEach { body, .. } => collect(body, actions),
                     Node::Try {
                         body, catch_body, ..

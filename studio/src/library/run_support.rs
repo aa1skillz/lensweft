@@ -13,9 +13,12 @@ pub(in crate::studio) enum RunSupport {
     ValueRefused,
 }
 
-/// Studio cannot show a question of a run yet, so it does not run such steps.
+/// Studio cannot show a question of a run yet, and has no window in which the
+/// user allows an address, so it does not run such steps.
 pub(in crate::studio) fn runs_action(id: &str, version: u32) -> bool {
-    runtime_v1::is_supported(id, version) && !runtime_v1::needs_person(id, version)
+    runtime_v1::is_supported(id, version)
+        && !runtime_v1::needs_person(id, version)
+        && !runtime_v1::needs_web(id, version)
 }
 
 impl RunSupport {
@@ -40,7 +43,8 @@ impl RunSupport {
             Node::Action { action, .. } => runs_action(action.id(), action.version()),
             Node::If { .. } | Node::IfV2 { .. } => runtime_v1::is_supported_control("control.if"),
             Node::ForEach { .. } => runtime_v1::is_supported_control(crate::catalog::LOOP_ID),
-            Node::Try { .. } => true,
+            // Its steps are judged one by one, where the run is checked.
+            Node::Try { .. } | Node::Call { .. } => true,
         })
     }
 

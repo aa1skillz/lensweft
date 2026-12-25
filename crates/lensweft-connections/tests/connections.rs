@@ -244,3 +244,47 @@ fn the_store_of_windows_keeps_changes_and_removes() {
     let own = Cleaned(own);
     keeps_changes_and_removes(&WindowsStore, &own.0);
 }
+
+#[test]
+fn a_secret_that_comes_back_is_hidden() {
+    let hide = |method: Method, key: &str, answer: &str| {
+        let hidden = connection("api.example.com", method).hide(&secret(key), answer.into());
+        String::from_utf8(hidden).unwrap()
+    };
+    let bearer = || Method::Bearer;
+    let key = "k/9\"x\\7Z";
+    for (answer, expected) in [
+        ("", ""),
+        ("[1,2]", "[1,2]"),
+        ("k/9\"x\\7Z", "***"),
+        ("ak/9\"x\\7Zk/9\"x\\7Zb", "a******b"),
+        (r#"{"got":"Bearer k/9\"x\\7Z"}"#, r#"{"got":"Bearer ***"}"#),
+        (r#"{"got":"k\/9\"x\\7Z","n":1}"#, r#"{"got":"***","n":1}"#),
+        (r#"\u006b/9\u0022x\u005C7Z!"#, "***!"),
+        ("k/9\"x\\7", "k/9\"x\\7"),
+    ] {
+        assert_eq!(hide(bearer(), key, answer), expected, "{answer}");
+    }
+    // As Go and Python write them.
+    let basic = || Method::Basic { user: "a".into() };
+    let answer = r#"["a\u0026b\u003cé1","a&b<\u00e91\ud83d\ude00"]"#;
+    assert_eq!(
+        hide(basic(), "a&b<é1", answer),
+        r#"["***","***\ud83d\ude00"]"#
+    );
+    assert_eq!(
+        hide(basic(), "a&b<é1😀", answer),
+        r#"["a\u0026b\u003cé1","***"]"#
+    );
+    // "anna:secret1" and "secret1:"
+    let basic = Method::Basic {
+        user: "anna".into(),
+    };
+    let answer = "Basic YW5uYTpzZWNyZXQx or secret1 for anna";
+    assert_eq!(hide(basic, "secret1", answer), "Basic *** or *** for anna");
+    let answer = "c2VjcmV0MTo=";
+    assert_eq!(hide(Method::BasicKey, "secret1", answer), "***");
+    // A very short one would be found in words.
+    assert_eq!(hide(bearer(), "order", "orders"), "orders");
+    assert_eq!(MIN_HIDDEN_BYTES, 6);
+}

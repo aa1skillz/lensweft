@@ -3721,6 +3721,14 @@ name = "lensweft-catalog"
 version = "0.1.0"
 
 [[package]]
+name = "lensweft-connections"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
 name = "lensweft-editor"
 version = "0.1.0"
 dependencies = [
@@ -3771,8 +3779,10 @@ dependencies = [
  "cfb",
  "encoding_rs",
  "lensweft-catalog",
+ "lensweft-connections",
  "lensweft-editor",
  "lensweft-wait",
+ "lensweft-web",
  "quick-xml 0.42.0",
  "regex",
  "rustix",
@@ -3812,6 +3822,15 @@ dependencies = [
 [[package]]
 name = "lensweft-wait"
 version = "0.1.0"
+
+[[package]]
+name = "lensweft-web"
+version = "0.1.0"
+dependencies = [
+ "lensweft-connections",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
 
 [[package]]
 name = "libc"

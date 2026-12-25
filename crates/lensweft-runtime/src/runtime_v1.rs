@@ -29,6 +29,7 @@ mod registry;
 mod table;
 mod text_compare;
 mod text_transform;
+mod web;
 use crate::{
     csv::{DataTable, Row},
     limits::{Excess, Quantity, MAX_RUN_DATA},
@@ -41,23 +42,28 @@ use lensweft_editor::{
         typed_table::{CellCompare, RuleValue},
         JsonValue, OpenedWorkflow, MAX_WORKFLOW_BYTES,
     },
-    Action, Branch, Date, Id, IfV2Condition, Node, Retry, Scalar, Scope, Variable,
+    Action, Branch, Date, Id, IfV2Condition, Input, Node, Retry, Scalar, Scope, Subflow, Variable,
     WorkflowDocument,
 };
 use lensweft_wait::{Deadline, StopSignal, WaitControl, WaitError};
+use reads::InCall;
 pub use reads::{
     chosen_workbook_sheets, file_needs, table_header, table_path, Access, FileClaim, FileHost,
-    FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, RunKey, TableHeader,
+    FileInfo, FileNeed, FileRead, NeededPath, NoFiles, ReadCheck, ReadPlace, RunKey, TableHeader,
 };
-pub use registry::{is_supported, is_supported_control, needs_host, needs_person};
+pub use registry::{is_supported, is_supported_control, needs_host, needs_person, needs_web};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 use structured::{MemoryStructured, StructuredOutput};
 pub use table::{
     column_summary, view_order, ColumnSummary, Columns, ViewOrder, ViewOrderError, SUMMARY_BARS,
     SUMMARY_EXAMPLES,
+};
+pub use web::{
+    web_needs, WebClaim, WebHost, WebNeed, WebProblem, WebRead, WebRefusal, DEFAULT_WEB_SECONDS,
+    MAX_ANSWER_BYTES, MAX_WEB_SECONDS,
 };
 
 const MAX_NODES: usize = 256;
@@ -173,6 +179,9 @@ pub struct Host<'a> {
     /// Shows the questions of a run. A run that has one and has nobody to ask is
     /// refused before any step, and so is every preview.
     pub person: Option<&'a dyn Person>,
+    /// The servers that the user confirmed for this very run. A run that asks one
+    /// is refused before any step without it, and so is every preview.
+    pub web: Option<&'a dyn WebHost>,
 }
 
 impl Default for Host<'_> {
@@ -182,6 +191,7 @@ impl Default for Host<'_> {
             files: &NoFiles,
             today: None,
             person: None,
+            web: None,
         }
     }
 }
@@ -233,6 +243,8 @@ pub enum Failure {
     NoPerson,
     /// This file could not be read. `ReadError::Denied` means nobody granted it.
     File(ReadError),
+    /// A step could not read from a server.
+    Web(WebProblem),
     /// A Join found a key twice: version 1 on any side, version 2 in the right
     /// table where a row of the left one needs it.
     DuplicateKey,
@@ -287,6 +299,7 @@ impl Failure {
                 error,
                 ReadError::Denied | ReadError::OutsideFolder | ReadError::Wait(_)
             ),
+            Self::Web(problem) => problem.can_be_caught(),
             Self::InvalidBinding
             | Self::Limit
             | Self::OverLimit(_)
@@ -564,6 +577,9 @@ struct Budget<'a> {
     /// A failure after this ends the run, also inside a Try.
     last: bool,
     person: Option<&'a dyn Person>,
+    web: Option<&'a dyn WebHost>,
+    /// The calls around the step that runs, from the outside.
+    calls: Vec<Id>,
 }
 
 impl Budget<'_> {
@@ -657,10 +673,29 @@ enum Step<'a> {
         /// Every variable that a step in the body gives a value.
         made: HashSet<&'a Id>,
     },
+    /// The steps of a subflow stand in the plan once for each call.
+    Call {
+        id: &'a Id,
+        inputs: &'a BTreeMap<Id, Input>,
+        outputs: &'a BTreeMap<Id, Id>,
+        /// All variables of the subflow. No value outlives the call.
+        own: Vec<&'a Variable>,
+        body: Vec<Step<'a>>,
+    },
+}
+
+fn called<'a>(subflows: &'a [Subflow], id: &Id) -> Option<&'a Subflow> {
+    subflows.iter().find(|subflow| subflow.document.id() == id)
 }
 
 /// The first step that must not run again only because a later one failed.
-fn unrepeatable(nodes: &[Node]) -> Option<&Id> {
+/// `seen` has the subflows without one: each is looked at once, however often it
+/// is called.
+fn unrepeatable<'a>(
+    subflows: &'a [Subflow],
+    nodes: &'a [Node],
+    seen: &mut HashSet<&'a Id>,
+) -> Option<&'a Id> {
     nodes.iter().find_map(|node| match node {
         Node::Action { id, action } => {
             let entry = lensweft_catalog::resolve(action.id(), Some(action.version()));
@@ -677,7 +712,13 @@ fn unrepeatable(nodes: &[Node]) -> Option<&Id> {
                 );
             (!again).then_some(id)
         }
-        node => node.arms().find_map(|(_, nodes)| unrepeatable(nodes)),
+        Node::Call { subflow, .. } => {
+            let subflow = called(subflows, subflow).filter(|_| seen.insert(subflow))?;
+            unrepeatable(subflows, subflow.document.body(), seen)
+        }
+        node => node
+            .arms()
+            .find_map(|(_, nodes)| unrepeatable(subflows, nodes, seen)),
     })
 }
 
@@ -689,6 +730,14 @@ fn made<'a>(steps: &[Step<'a>], into: &mut HashSet<&'a Id>) {
                 into.extend(operation.outputs().into_iter().map(|(id, _)| id));
             }
             Step::ForEach { body, .. } => made(body, into),
+            // Also what a call inside had left when it failed.
+            Step::Call {
+                outputs, own, body, ..
+            } => {
+                into.extend(outputs.values());
+                into.extend(own.iter().map(|variable| &variable.id));
+                made(body, into);
+            }
             Step::If {
                 then_steps: one,
                 else_steps: other,
@@ -706,6 +755,15 @@ fn made<'a>(steps: &[Step<'a>], into: &mut HashSet<&'a Id>) {
     }
 }
 
+/// Of the workflow and its subflows. An ID is unique in all of them, and what is
+/// known at a step keeps apart what each part may read.
+fn all_variables(document: &WorkflowDocument) -> HashMap<&Id, &Variable> {
+    let subflows = document.subflows().iter();
+    let inside = subflows.flat_map(|subflow| subflow.document.variables());
+    let all = document.variables().iter().chain(inside);
+    all.map(|variable| (&variable.id, variable)).collect()
+}
+
 /// The field whose saved value makes every run refuse this step, whatever its
 /// inputs, files and columns are.
 pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'static str> {
@@ -720,6 +778,9 @@ pub fn refused_option(document: &WorkflowDocument, action: &Action) -> Option<&'
 }
 
 struct Planner<'a, 'b> {
+    subflows: &'a [Subflow],
+    /// How many calls are around the step.
+    calls: usize,
     variables: HashMap<&'a Id, &'a Variable>,
     host_refs: HashSet<Id>,
     count: usize,
@@ -766,7 +827,8 @@ impl<'a> Planner<'a, '_> {
         if variable.ty != kind {
             return Err(Failure::InvalidBinding);
         }
-        if variable.scope == Scope::Input {
+        // A subflow gets each of its inputs from the call, whatever its type.
+        if variable.scope == Scope::Input && self.calls == 0 {
             if matches!(
                 kind,
                 Scalar::Json | Scalar::List | Scalar::DataTable | Scalar::Record
@@ -883,6 +945,56 @@ impl<'a> Planner<'a, '_> {
                         body,
                     });
                 }
+                Node::Call {
+                    id,
+                    subflow,
+                    inputs,
+                    outputs,
+                } => {
+                    for input in inputs.values() {
+                        let Input::Variable(source) = input else {
+                            continue;
+                        };
+                        let source = *self.variables.get(source).ok_or(Failure::InvalidBinding)?;
+                        // A host confirms a path that it can show before the run.
+                        if matches!(source.ty, Scalar::FilePath | Scalar::FolderPath)
+                            && source.scope != Scope::Input
+                        {
+                            self.pass(Err(Failure::InvalidBinding), Some(&source.id))?;
+                        }
+                        self.source(&source.id, source.ty, known)?;
+                    }
+                    let called = called(self.subflows, subflow);
+                    let called = &called.ok_or(Failure::InvalidBinding)?.document;
+                    let wanted = called.variables().iter();
+                    let wanted = wanted.filter(|variable| variable.scope == Scope::Input);
+                    // Nothing of the caller is known inside.
+                    let mut inside = HashSet::new();
+                    for input in wanted {
+                        if !inputs.contains_key(&input.id) {
+                            self.pass(Err(Failure::MissingValue), Some(&input.id))?;
+                        }
+                        inside.insert(input.id.clone());
+                    }
+                    self.calls += 1;
+                    let body = self.body(called.body(), &mut inside, depth + 1)?;
+                    self.calls -= 1;
+                    for (output, destination) in outputs {
+                        if inside.contains(output) {
+                            known.insert(destination.clone());
+                        } else {
+                            known.remove(destination);
+                        }
+                    }
+                    self.last_node = Some(id);
+                    plan.push(Step::Call {
+                        id,
+                        inputs,
+                        outputs,
+                        own: called.variables().iter().collect(),
+                        body,
+                    });
+                }
                 Node::Try {
                     id,
                     retry,
@@ -890,7 +1002,7 @@ impl<'a> Planner<'a, '_> {
                     catch_body,
                 } => {
                     if retry.attempts() > 1 {
-                        if let Some(step) = unrepeatable(body) {
+                        if let Some(step) = unrepeatable(self.subflows, body, &mut HashSet::new()) {
                             self.last_node = Some(step);
                             self.pass(Err(Failure::NotRepeatable), None)?;
                         }
@@ -924,7 +1036,10 @@ impl<'a> Planner<'a, '_> {
                     let condition = match node {
                         Node::If { condition, .. } => IfV2Condition::Literal(*condition),
                         Node::IfV2 { condition, .. } => condition.clone(),
-                        Node::Action { .. } | Node::ForEach { .. } | Node::Try { .. } => {
+                        Node::Action { .. }
+                        | Node::ForEach { .. }
+                        | Node::Try { .. }
+                        | Node::Call { .. } => {
                             unreachable!()
                         }
                     };
@@ -1333,6 +1448,49 @@ fn execute(
                 budget.check()?;
                 trace.completed(id);
             }
+            Step::Call {
+                id,
+                inputs,
+                outputs,
+                own,
+                body,
+            } => {
+                trace.emit(id, Phase::Started);
+                let mut given = HashMap::with_capacity(inputs.len());
+                for (input, from) in *inputs {
+                    let value = given_value(from, host, values)?;
+                    budget
+                        .charge(value.host_bytes().unwrap_or_default())
+                        .inspect_err(|_| trace.failed_step = Some((*id).clone()))?;
+                    given.insert(input.clone(), value);
+                }
+                for variable in own {
+                    values.remove(&variable.id);
+                }
+                // Steps look for an answer of the user in the one place and for
+                // a table in the other.
+                values.extend(given.iter().map(|(id, value)| (id.clone(), value.copy())));
+                budget.calls.push((*id).clone());
+                let calls = budget.calls.clone();
+                let files = InCall {
+                    host: files,
+                    calls: &calls,
+                };
+                let result = execute(body, &given, &files, values, trace, budget, iteration);
+                budget.calls.pop();
+                result?;
+                budget.check()?;
+                for (output, destination) in *outputs {
+                    match values.remove(output) {
+                        Some(value) => values.insert(destination.clone(), value),
+                        None => values.remove(destination),
+                    };
+                }
+                for variable in own {
+                    values.remove(&variable.id);
+                }
+                trace.completed(id);
+            }
             Step::Try {
                 id,
                 retry,
@@ -1392,6 +1550,29 @@ fn execute(
     Ok(())
 }
 
+/// What a call puts in one input of its subflow.
+fn given_value(
+    from: &Input,
+    host: &HashMap<Id, Value>,
+    values: &HashMap<Id, Value>,
+) -> Result<Value, Failure> {
+    Ok(match from {
+        Input::Text(text) => Value::Text(text.clone()),
+        Input::FilePath(path) => Value::FilePath(path.clone()),
+        Input::FolderPath(path) => Value::FolderPath(path.clone()),
+        Input::Boolean(value) => Value::Boolean(*value),
+        Input::Integer(value) => Value::Integer(*value),
+        Input::Date(value) => Value::Date(*value),
+        Input::Variable(id) => {
+            let value = values.get(id).or_else(|| host.get(id));
+            value.ok_or(Failure::MissingValue)?.copy()
+        }
+        Input::Duration(_) | Input::Json(_) | Input::PdfPageList(_) | Input::FilePathList(_) => {
+            return Err(Failure::InvalidBinding);
+        }
+    })
+}
+
 /// Time between two attempts, in which a run can be stopped at once.
 fn pause(length: Duration, budget: &mut Budget<'_>) -> Result<(), Failure> {
     if length.is_zero() {
@@ -1418,6 +1599,7 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
             },
             // The body of a Try can fail before it comes to a wait.
             Step::Action { .. } | Step::ForEach { .. } | Step::Try { .. } => total,
+            Step::Call { body, .. } => fixed_waits(body, total)?,
             Step::If {
                 condition,
                 then_steps,
@@ -1443,20 +1625,23 @@ fn fixed_waits<'a>(steps: &[Step<'a>], before: Duration) -> Result<Duration, &'a
 }
 
 /// The first read step, in either branch of an If, that the host does not
-/// grant for this run. Nothing has run and no file has been opened yet.
-fn ungranted<'a>(
-    steps: &'a [Step<'a>],
+/// grant for this run, and the path that it asked for. Nothing has run and no
+/// file has been opened yet.
+fn ungranted(
+    steps: &[Step<'_>],
     run: &RunKey,
-    inputs: &'a HashMap<Id, Value>,
+    inputs: &HashMap<Id, Value>,
     files: &dyn FileHost,
-) -> Result<Option<FileClaim<'a>>, Failure> {
+    calls: &mut Vec<Id>,
+) -> Result<Option<(Id, Option<String>)>, Failure> {
     for step in steps {
         let bodies: [&[Step<'_>]; 2] = match step {
             Step::Action { id, operation } => {
                 if let Some(read) = operation.read() {
-                    let claim = read.claim(id, inputs)?;
+                    let claim = read.claim(calls, id, inputs)?;
                     if !files.grants(run, claim) {
-                        return Ok(Some(claim));
+                        let path = claim.path.map(str::to_owned);
+                        return Ok(Some(((*id).clone(), path)));
                     }
                 }
                 [&[], &[]]
@@ -1472,14 +1657,76 @@ fn ungranted<'a>(
                 catch_steps: else_steps,
                 ..
             } => [then_steps, else_steps],
+            Step::Call {
+                id,
+                inputs: given,
+                body,
+                ..
+            } => {
+                // Only what is known before the run: the paths are.
+                let given = given.iter().filter_map(|(input, from)| {
+                    let value = given_value(from, inputs, &HashMap::new()).ok()?;
+                    Some((input.clone(), value))
+                });
+                let given = given.collect();
+                calls.push((*id).clone());
+                let refused = ungranted(body, run, &given, files, calls)?;
+                calls.pop();
+                if refused.is_some() {
+                    return Ok(refused);
+                }
+                [&[], &[]]
+            }
         };
         for body in bodies {
-            if let Some(refused) = ungranted(body, run, inputs, files)? {
+            if let Some(refused) = ungranted(body, run, inputs, files, calls)? {
                 return Ok(Some(refused));
             }
         }
     }
     Ok(None)
+}
+
+/// The first step that would ask a server, in either branch of an If, without the
+/// consent for this run. Nothing has run and nothing was sent yet.
+fn unconfirmed(
+    steps: &[Step<'_>],
+    run: &RunKey,
+    web: Option<&dyn WebHost>,
+    calls: &mut Vec<Id>,
+) -> Result<(), (Id, WebRefusal)> {
+    for step in steps {
+        match step {
+            Step::Action {
+                id,
+                operation: Operation::Web(step),
+            } => web
+                .ok_or(WebRefusal::NotConfirmed)
+                .and_then(|web| web.grants(run, step.claim(calls, id)))
+                .map_err(|refusal| ((*id).clone(), refusal))?,
+            Step::Action { .. } => {}
+            Step::ForEach { body, .. } => unconfirmed(body, run, web, calls)?,
+            Step::If {
+                then_steps: one,
+                else_steps: other,
+                ..
+            }
+            | Step::Try {
+                body: one,
+                catch_steps: other,
+                ..
+            } => {
+                unconfirmed(one, run, web, calls)?;
+                unconfirmed(other, run, web, calls)?;
+            }
+            Step::Call { id, body, .. } => {
+                calls.push((*id).clone());
+                unconfirmed(body, run, web, calls)?;
+                calls.pop();
+            }
+        }
+    }
+    Ok(())
 }
 
 fn decode_pinned(
@@ -1518,7 +1765,7 @@ fn preflight<'a>(
     budget: &mut Budget<'_>,
     rejected_node: &mut Option<Id>,
 ) -> Result<Vec<Step<'a>>, Failure> {
-    let variables: HashMap<_, _> = document.variables().iter().map(|v| (&v.id, v)).collect();
+    let variables = all_variables(document);
     let mut known = HashSet::with_capacity(inputs.len().min(MAX_NODES));
     if inputs.len() > MAX_NODES {
         return Err(Failure::Limit);
@@ -1541,6 +1788,8 @@ fn preflight<'a>(
         known.insert(id.clone());
     }
     let mut planner = Planner {
+        subflows: document.subflows(),
+        calls: 0,
         variables,
         host_refs: HashSet::new(),
         count: 0,
@@ -1600,12 +1849,16 @@ pub fn check(document: &WorkflowDocument, columns: &Columns, asks: bool) -> Vec<
         data: 0,
         last: false,
         person: None,
+        web: None,
+        calls: Vec::new(),
     };
     let inputs = document.variables().iter();
     let inputs = inputs.filter(|variable| variable.scope == Scope::Input);
     let mut known = inputs.map(|variable| variable.id.clone()).collect();
     let mut planner = Planner {
-        variables: document.variables().iter().map(|v| (&v.id, v)).collect(),
+        subflows: document.subflows(),
+        calls: 0,
+        variables: all_variables(document),
         host_refs: HashSet::new(),
         count: 0,
         last_node: None,
@@ -1827,6 +2080,7 @@ fn last_outputs<'a>(plan: &[Step<'a>], until: &Id) -> Vec<&'a Id> {
         Some(Step::Action { id, operation }) if *id == until => {
             operation.outputs().into_iter().map(|(id, _)| id).collect()
         }
+        Some(Step::Call { id, outputs, .. }) if *id == until => outputs.values().collect(),
         Some(Step::ForEach { id, body, .. }) if *id != until => last_outputs(body, until),
         Some(
             Step::If {
@@ -1875,6 +2129,21 @@ fn unread_tables<'a>(plan: &'a [Step<'a>]) -> HashSet<&'a Id> {
                     used.insert(items);
                     walk(body, true, made, used);
                 }
+                // What the steps of a subflow make is gone after the call.
+                Step::Call {
+                    inputs,
+                    outputs,
+                    own,
+                    ..
+                } => {
+                    let set = if looped { &mut *used } else { &mut *made };
+                    let tables = own.iter().filter(|one| one.ty == Scalar::DataTable);
+                    set.extend(tables.filter_map(|table| outputs.get(&table.id)));
+                    used.extend(inputs.values().filter_map(|input| match input {
+                        Input::Variable(id) => Some(id),
+                        _ => None,
+                    }));
+                }
                 Step::If {
                     then_steps,
                     else_steps,
@@ -1908,10 +2177,12 @@ fn run_inner(
         Extent::UpTo(until, _) => (true, Some(*until)),
         Extent::Preview { step, .. } => (false, Some(*step)),
     };
-    // A preview runs while the user works on a form. It asks nothing.
+    // A preview runs while the user works on a form. It asks nobody and sends
+    // nothing.
     let host = match extent {
         Extent::Preview { .. } => Host {
             person: None,
+            web: None,
             ..host
         },
         _ => host,
@@ -1951,6 +2222,8 @@ fn run_inner(
             data: 0,
             last: false,
             person: host.person,
+            web: host.web,
+            calls: Vec::new(),
         };
         let draft = decode_pinned(&request, &budget)?;
         let whole = draft.editor().document();
@@ -1981,10 +2254,15 @@ fn run_inner(
             revision_hash: request.revision_hash,
             generation: request.generation,
         };
-        if let Some(claim) = ungranted(&plan, &run, request.inputs, host.files)? {
-            report.rejected_node = Some(claim.node.clone());
-            report.refused_file = claim.path.map(str::to_owned);
+        let refused = ungranted(&plan, &run, request.inputs, host.files, &mut Vec::new())?;
+        if let Some((node, path)) = refused {
+            report.rejected_node = Some(node);
+            report.refused_file = path;
             return Err(Failure::File(ReadError::Denied));
+        }
+        if let Err((node, refusal)) = unconfirmed(&plan, &run, host.web, &mut Vec::new()) {
+            report.rejected_node = Some(node);
+            return Err(WebProblem::Refused(refusal).into());
         }
         let shown = until.map_or_else(Vec::new, |until| last_outputs(&plan, until));
         // A run up to a step shows that step, and not what is unread only because
@@ -2186,8 +2464,12 @@ mod tests {
             data: 0,
             last: false,
             person: None,
+            web: None,
+            calls: Vec::new(),
         };
         let mut planner = Planner {
+            subflows: &[],
+            calls: 0,
             variables: vars.iter().map(|v| (&v.id, v)).collect(),
             host_refs: HashSet::new(),
             count: 0,
@@ -2250,6 +2532,8 @@ mod tests {
         );
 
         let mut planner = Planner {
+            subflows: &[],
+            calls: 0,
             variables: vars.iter().map(|v| (&v.id, v)).collect(),
             host_refs: HashSet::new(),
             count: 0,
@@ -2309,8 +2593,12 @@ mod tests {
             data: 0,
             last: false,
             person: None,
+            web: None,
+            calls: Vec::new(),
         };
         let mut planner = Planner {
+            subflows: &[],
+            calls: 0,
             variables: [(&flag.id, &flag)].into(),
             host_refs: HashSet::new(),
             count: 0,

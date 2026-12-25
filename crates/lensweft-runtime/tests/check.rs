@@ -152,3 +152,36 @@ fn a_workflow_with_too_many_steps_is_told_as_a_whole() {
     assert_eq!(found.last(), Some(&(None, Failure::Limit, None)));
     assert_eq!(found[0], at("n0", Failure::UnsupportedAction));
 }
+
+#[test]
+fn a_call_is_looked_at_with_the_steps_of_its_subflow() {
+    let subflow = json!({"id":"inner","name":"Inner","layout":{"positions":{}},
+        "variables":[{"id":"file","name":"file","type":"FilePath","scope":"input"},
+            {"id":"rows","name":"rows","type":"DataTable","scope":"output"}],
+        "body":[read_from("read", "csv.read", from("file"), "rows"), notify("told")]});
+    let call = |node: &str, inputs: Json| {
+        json!({"id":node,"kind":"call","version":1,"subflow":"inner",
+            "inputs":inputs,"outputs":{"rows":"orders"}})
+    };
+    let body = vec![
+        call("one", json!({"file":from("path")})),
+        call("two", json!({})),
+    ];
+    let mut wire: Json = serde_json::from_slice(&wire(&VARIABLES, body)).unwrap();
+    wire["subflows"] = json!([subflow]);
+    let wire = serde_json::to_vec(&wire).unwrap();
+    let Ok(OpenedWorkflow::Editable(draft)) = decode_for_run(&wire) else {
+        panic!("the test workflow must open")
+    };
+    let findings = check(draft.editor().document(), &[], false).into_iter();
+    let findings = findings.map(|one| (one.node, one.failure, one.variable));
+    let id = |name: &str| Some(lensweft_editor::Id::new(name).unwrap());
+    // What is wrong in the subflow is told once, however often it is called.
+    assert_eq!(
+        findings.collect::<Vec<_>>(),
+        [
+            (id("told"), Failure::UnsupportedAction, None),
+            (id("two"), Failure::MissingValue, id("file")),
+        ]
+    );
+}

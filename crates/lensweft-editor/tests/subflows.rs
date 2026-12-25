@@ -1,0 +1,601 @@
+//! A subflow is saved in the workflow that calls it, and opened only when every
+//! call fits what goes in and comes out.
+use lensweft_editor::{
+    workflow::{OpenedWorkflow, WorkflowDraft},
+    Branch, BranchStep, Command, EditError, Id, IfV2Target, Input, InsertionSlot, Node, Scalar,
+    Scope, Subflow, Variable,
+};
+use serde_json::{json, Value};
+
+fn id(text: &str) -> Id {
+    Id::new(text).unwrap()
+}
+
+fn var(id: &str, ty: &str, scope: &str) -> Value {
+    json!({"id": id, "name": id, "type": ty, "scope": scope})
+}
+
+fn text(value: &str) -> Value {
+    json!({"kind": "literal", "value": {"type": "Text", "value": value}})
+}
+
+fn from(id: &str) -> Value {
+    json!({"kind": "variable", "id": id})
+}
+
+fn trim(node: &str, source: Value, to: &str) -> Value {
+    json!({"id": node, "kind": "action", "action": "text.trim", "version": 1,
+        "inputs": {"text": source}, "outputs": {"text": to}})
+}
+
+fn call(node: &str, subflow: &str, inputs: Value, outputs: Value) -> Value {
+    json!({"id": node, "kind": "call", "version": 1, "subflow": subflow,
+        "inputs": inputs, "outputs": outputs})
+}
+
+/// Gives back its text without the spaces around it.
+fn tidy() -> Value {
+    json!({"id": "tidy", "name": "Tidy a name", "layout": {"positions": {}},
+        "variables": [var("tidy-in", "Text", "input"), var("tidy-out", "Text", "output")],
+        "body": [trim("tidy-trim", from("tidy-in"), "tidy-out")]})
+}
+
+fn flow(subflows: Value, variables: Value, body: Value) -> Value {
+    json!({"schema_version": 1, "workflow_id": "flow", "name": "Flow", "revision": 1,
+        "layout": {"positions": {}}, "resources": [], "subflows": subflows,
+        "variables": variables, "body": body})
+}
+
+fn good() -> Value {
+    flow(
+        json!([tidy()]),
+        json!([var("name", "Text", "local"), var("again", "Text", "local")]),
+        json!([
+            call(
+                "call",
+                "tidy",
+                json!({"tidy-in": text(" An ")}),
+                json!({"tidy-out": "name"})
+            ),
+            trim("after", from("name"), "again"),
+        ]),
+    )
+}
+
+fn open(document: &Value) -> Option<WorkflowDraft> {
+    let bytes = serde_json::to_vec(document).unwrap();
+    match lensweft_editor::workflow::decode(&bytes) {
+        Ok(OpenedWorkflow::Editable(draft)) => Some(draft),
+        _ => None,
+    }
+}
+
+#[test]
+fn it_is_saved_as_it_was_opened() {
+    let mut document = good();
+    document["subflows"][0]["layout"] =
+        json!({"positions": {"tidy-trim": {"x": 1, "y": 2}}, "orientation": "horizontal"});
+    document["subflows"][0]["body"][0]["label"] = json!("Take the spaces away");
+    document["body"][0]["label"] = json!("Tidy it");
+    let draft = open(&document).unwrap();
+    let saved: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    assert_eq!(saved, document);
+
+    let flow = draft.editor().document();
+    let subflow = flow.subflow(&id("tidy")).unwrap();
+    assert_eq!(subflow.name, "Tidy a name");
+    assert_eq!(subflow.document.body().len(), 1);
+    let [signature] = flow.callable() else {
+        panic!("one subflow")
+    };
+    assert_eq!(signature.inputs()[0].id, id("tidy-in"));
+    let outputs: Vec<_> = signature.outputs().map(|one| one.ty).collect();
+    assert_eq!(outputs, [Scalar::Text]);
+    assert!(matches!(&flow.body()[0], Node::Call { subflow, .. } if subflow == &id("tidy")));
+    assert!(flow.body()[0].arms().next().is_none());
+}
+
+#[test]
+fn every_kind_of_value_goes_in() {
+    let kinds = [
+        ("Text", json!("a")),
+        ("Boolean", json!(true)),
+        ("Integer", json!(-7)),
+        ("Date", json!("2026-12-25")),
+        ("FilePath", json!("C:\\orders.csv")),
+        ("FolderPath", json!("C:\\orders")),
+    ];
+    for (kind, value) in &kinds {
+        let mut subflow = tidy();
+        subflow["variables"] = json!([var("in", kind, "input")]);
+        subflow["body"] = json!([]);
+        let given = json!({"kind": "literal", "value": {"type": kind, "value": value}});
+        let body = json!([call("call", "tidy", json!({"in": given}), json!({}))]);
+        let document = flow(json!([subflow]), json!([]), body);
+        let draft = open(&document).unwrap_or_else(|| panic!("{kind}"));
+        let saved: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+        assert_eq!(saved, document);
+        for (other, value) in kinds.iter().filter(|(other, _)| other != kind) {
+            let mut document = document.clone();
+            document["body"][0]["inputs"]["in"]["value"] = json!({"type": other, "value": value});
+            assert!(open(&document).is_none(), "{other} for {kind}");
+        }
+    }
+}
+
+#[test]
+fn a_call_that_does_not_fit_is_not_opened_for_editing() {
+    let broken = |change: &dyn Fn(&mut Value)| {
+        let mut document = good();
+        change(&mut document);
+        open(&document).is_none()
+    };
+    assert!(!broken(&|_| ()));
+    assert!(broken(&|d| d["body"][0]["subflow"] = json!("other")));
+    assert!(broken(&|d| d["body"][0]["version"] = json!(2)));
+    // What has no value yet is a gap for the form to show, not a broken file.
+    assert!(!broken(&|d| d["body"][0]["inputs"] = json!({})));
+    assert!(broken(&|d| d["body"][0]["inputs"]["more"] = text("a")));
+    assert!(broken(
+        &|d| d["body"][0]["outputs"] = json!({"tidy-in": "name"})
+    ));
+    assert!(broken(&|d| d["variables"][0]["type"] = json!("Date")));
+    assert!(broken(&|d| d["variables"][0]["scope"] = json!("input")));
+    // Neither side sees the variables of the other.
+    assert!(broken(
+        &|d| d["body"][1]["inputs"]["text"] = from("tidy-out")
+    ));
+    assert!(broken(
+        &|d| d["subflows"][0]["body"][0]["inputs"]["text"] = from("name")
+    ));
+    // IDs are unique in the whole file.
+    assert!(broken(
+        &|d| d["subflows"][0]["body"][0]["id"] = json!("after")
+    ));
+    assert!(broken(&|d| d["subflows"][0]["id"] = json!("flow")));
+    assert!(broken(&|d| {
+        let subflow = d["subflows"][0].clone();
+        d["subflows"].as_array_mut().unwrap().push(subflow);
+    }));
+    assert!(broken(&|d| {
+        d["subflows"][0]["variables"][0]["id"] = json!("again");
+        d["subflows"][0]["body"][0]["inputs"]["text"] = from("again");
+        d["body"][0]["inputs"] = json!({"again": text("a")});
+    }));
+}
+
+#[test]
+fn a_value_that_not_every_way_makes_cannot_be_read_after_the_call() {
+    let choice = |other: Value| {
+        let mut document = good();
+        document["subflows"][0]["body"] = json!([{"id": "if", "kind": "if", "version": 2,
+            "condition": {"kind": "literal", "value": {"type": "Boolean", "value": true}},
+            "then": [trim("one", from("tidy-in"), "tidy-out")], "else": other}]);
+        document
+    };
+    assert!(open(&choice(json!([]))).is_none());
+    let both = choice(json!([trim("two", text("b"), "tidy-out")]));
+    assert!(open(&both).is_some());
+    // Without a step that reads it there is nothing to refuse.
+    let mut unread = choice(json!([]));
+    unread["body"].as_array_mut().unwrap().pop();
+    assert!(open(&unread).is_some());
+
+    // And a value has to be there before it goes in.
+    let mut early = good();
+    early["body"][0]["inputs"]["tidy-in"] = from("again");
+    assert!(open(&early).is_none());
+}
+
+#[test]
+fn a_boolean_that_comes_out_can_decide_an_if() {
+    let ask = json!({"id": "ask", "name": "Is it there?", "layout": {"positions": {}},
+        "variables": [var("path", "FilePath", "input"), var("there", "Boolean", "output")],
+        "body": [{"id": "exists", "kind": "action", "action": "file.exists", "version": 1,
+            "inputs": {"path": from("path")}, "outputs": {"exists": "there"}}]});
+    let path = json!({"kind": "literal", "value": {"type": "FilePath", "value": "C:\\a.csv"}});
+    let decide = json!({"id": "if", "kind": "if", "version": 2,
+        "condition": from("found"), "then": [], "else": []});
+    let ways = [json!({"there": "found"}), json!({})];
+    let [bound, unbound] = ways.map(|outputs| {
+        let called = call("call", "ask", json!({"path": path}), outputs);
+        let variables = json!([var("found", "Boolean", "local")]);
+        open(&flow(json!([ask]), variables, json!([called, decide])))
+    });
+    assert!(unbound.is_none());
+    let draft = bound.unwrap();
+    let slot = InsertionSlot {
+        workflow: id("flow"),
+        revision: 1,
+        scope: vec![],
+        left: Some(id("if")),
+        right: None,
+    };
+    let sources = draft.editor().if_v2_sources(IfV2Target::Insert(&slot));
+    assert!(sources.unwrap().contains(&&id("found")));
+}
+
+#[test]
+fn a_subflow_calls_only_one_that_stands_before_it() {
+    let shout = |inner: &str| {
+        json!({"id": "shout", "name": "Shout", "layout": {"positions": {}},
+            "variables": [var("shout-out", "Text", "output")],
+            "body": [call("inner", inner, json!({"tidy-in": text("a")}),
+                json!({"tidy-out": "shout-out"}))]})
+    };
+    let document = |subflows: Value| {
+        let body = json!([call(
+            "call",
+            "shout",
+            json!({}),
+            json!({"shout-out": "name"})
+        )]);
+        flow(subflows, json!([var("name", "Text", "local")]), body)
+    };
+    let nested = document(json!([tidy(), shout("tidy")]));
+    let draft = open(&nested).unwrap();
+    let saved: Value = serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap();
+    assert_eq!(saved, nested);
+    // The other order, itself, and the workflow around it.
+    assert!(open(&document(json!([shout("tidy"), tidy()]))).is_none());
+    for inner in ["shout", "flow"] {
+        assert!(open(&document(json!([tidy(), shout(inner)]))).is_none());
+    }
+}
+
+#[test]
+fn a_workflow_has_a_most_of_subflows() {
+    let many = |count: usize| {
+        let subflows = (0..count).map(|at| {
+            json!({"id": format!("sub-{at}"), "name": "Sub", "layout": {"positions": {}},
+                "variables": [], "body": []})
+        });
+        open(&flow(subflows.collect(), json!([]), json!([])))
+    };
+    assert!(many(lensweft_editor::MAX_SUBFLOWS).is_some());
+    assert!(many(lensweft_editor::MAX_SUBFLOWS + 1).is_none());
+}
+
+/// The gap after the step `left`, or the first one.
+fn after(draft: &WorkflowDraft, left: Option<&str>) -> InsertionSlot {
+    let document = draft.editor().document();
+    let body = document.body();
+    let at = left.map_or(0, |left| {
+        1 + body.iter().position(|one| one.id() == &id(left)).unwrap()
+    });
+    InsertionSlot {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        scope: vec![],
+        left: left.map(id),
+        right: body.get(at).map(|node| node.id().clone()),
+    }
+}
+
+fn saved(draft: &WorkflowDraft) -> Value {
+    serde_json::from_slice(&draft.to_bytes().unwrap()).unwrap()
+}
+
+/// The same workflow, without the number that goes up with each edit.
+fn content(draft: &WorkflowDraft) -> Value {
+    let mut saved = saved(draft);
+    saved.as_object_mut().unwrap().remove("revision");
+    saved
+}
+
+fn set(draft: &mut WorkflowDraft, subflows: Vec<Subflow>) -> Result<(), EditError> {
+    let document = draft.editor().document();
+    let (workflow, revision) = (document.id().clone(), document.revision());
+    draft.dispatch(Command::SetSubflows {
+        workflow,
+        revision,
+        subflows,
+    })
+}
+
+#[test]
+fn a_call_is_added_changed_moved_and_taken_away() {
+    let mut document = good();
+    document["body"].as_array_mut().unwrap().remove(1);
+    let mut draft = open(&document).unwrap();
+    let before = content(&draft);
+    let insert = |draft: &WorkflowDraft, node: &str, outputs| Command::InsertCall {
+        slot: after(draft, Some("call")),
+        node_id: id(node),
+        subflow: id("tidy"),
+        inputs: [].into(),
+        outputs,
+    };
+    // An ID that a step of the subflow has already.
+    let taken = insert(&draft, "tidy-trim", [].into());
+    assert_eq!(
+        draft.dispatch(taken),
+        Err(EditError::DuplicateNode(id("tidy-trim")))
+    );
+    let wrong = insert(&draft, "second", [(id("tidy-in"), id("again"))].into());
+    assert!(draft.dispatch(wrong).is_err());
+    assert_eq!(content(&draft), before);
+
+    let command = insert(&draft, "second", [(id("tidy-out"), id("again"))].into());
+    draft.dispatch(command).unwrap();
+    // Without its value it is saved and opened again.
+    let gap = saved(&draft);
+    assert_eq!(gap["body"][1]["inputs"], json!({}));
+    assert_eq!(saved(&open(&gap).unwrap()), gap);
+
+    let set_call = |draft: &WorkflowDraft, node: &str, source: &str| Command::SetCall {
+        workflow: id("flow"),
+        revision: draft.editor().document().revision(),
+        node_id: id(node),
+        inputs: [(id("tidy-in"), Input::Variable(id(source)))].into(),
+        outputs: [(id("tidy-out"), id("again"))].into(),
+    };
+    // Its own result is not there before it has run.
+    let early = set_call(&draft, "second", "again");
+    assert!(draft.dispatch(early).is_err());
+    assert_eq!(saved(&draft), gap);
+    let command = set_call(&draft, "second", "name");
+    draft.dispatch(command).unwrap();
+    let filled = content(&draft);
+    assert_eq!(filled["body"][1]["inputs"]["tidy-in"], from("name"));
+    // The step that makes the value cannot go away or behind it.
+    let mut slot = after(&draft, Some("second"));
+    slot.right = None;
+    let node_id = id("call");
+    let move_away = Command::MoveAction { slot, node_id };
+    assert!(draft.dispatch(move_away).is_err());
+    let delete = |draft: &WorkflowDraft, node: &str| Command::DeleteAction {
+        workflow: id("flow"),
+        revision: draft.editor().document().revision(),
+        scope: vec![],
+        node_id: id(node),
+    };
+    let command = delete(&draft, "call");
+    assert!(draft.dispatch(command).is_err());
+    let command = delete(&draft, "second");
+    draft.dispatch(command).unwrap();
+    assert_eq!(content(&draft), before);
+
+    // Each edit is one step back, and one step forward again.
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), filled);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft)["body"], gap["body"]);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+    draft.redo().unwrap();
+    draft.redo().unwrap();
+    assert_eq!(content(&draft), filled);
+}
+
+#[test]
+fn a_try_with_a_call_is_copied() {
+    let mut document = good();
+    let body = document["body"].take();
+    document["body"] = json!([{"id": "try", "kind": "try", "version": 1, "attempts": 1,
+        "wait_seconds": 0, "body": body, "catch": []}]);
+    let mut draft = open(&document).unwrap();
+    let copy = |draft: &WorkflowDraft, call: &str| {
+        let copies = [("try", "try-2"), ("call", call), ("after", "after-2")];
+        Command::DuplicateTry {
+            slot: after(draft, Some("try")),
+            node_id: id("try"),
+            nodes: copies.map(|(from, to)| (id(from), id(to))).into(),
+            items: vec![],
+        }
+    };
+    // A step of the subflow has this ID: the file could not be opened again.
+    let taken = copy(&draft, "tidy-trim");
+    assert_eq!(
+        draft.dispatch(taken),
+        Err(EditError::DuplicateNode(id("tidy-trim")))
+    );
+    let command = copy(&draft, "call-2");
+    draft.dispatch(command).unwrap();
+    let copy = &saved(&draft)["body"][1]["body"];
+    assert_eq!(copy[0]["id"], "call-2");
+    assert_eq!(copy[0]["inputs"], document["body"][0]["body"][0]["inputs"]);
+    let slot = InsertionSlot {
+        scope: vec![BranchStep {
+            parent: id("try"),
+            branch: Branch::Catch,
+        }],
+        right: None,
+        ..after(&draft, None)
+    };
+    let command = Command::InsertCall {
+        slot,
+        node_id: id("late"),
+        subflow: id("tidy"),
+        inputs: [].into(),
+        outputs: [].into(),
+    };
+    draft.dispatch(command).unwrap();
+    assert_eq!(saved(&draft)["body"][0]["catch"][0]["id"], "late");
+}
+
+#[test]
+fn a_subflow_is_changed_in_its_own_draft() {
+    let mut document = good();
+    document["subflows"][0]["layout"]["orientation"] = json!("horizontal");
+    document["subflows"][0]["body"][0]["label"] = json!("Take the spaces away");
+    let mut draft = open(&document).unwrap();
+    let before = content(&draft);
+    let inner = draft.open_subflow(&id("tidy")).unwrap();
+    assert!(draft.open_subflow(&id("other")).is_none());
+    assert_eq!(inner.name(), "Tidy a name");
+    assert_eq!(
+        inner.node_label(&id("tidy-trim")),
+        Some("Take the spaces away")
+    );
+    assert!(inner.path().is_none());
+
+    // The same again is no edit.
+    let revision = draft.editor().document().revision();
+    set(&mut draft, vec![inner.as_subflow()]).unwrap();
+    assert_eq!(draft.editor().document().revision(), revision);
+
+    let mut inner = inner;
+    let command = Command::DeclareWorkflowOutput {
+        workflow: id("tidy"),
+        revision: inner.editor().document().revision(),
+        variable: Variable {
+            id: id("length"),
+            name: "Length".into(),
+            ty: Scalar::Integer,
+            scope: Scope::Output,
+        },
+    };
+    inner.dispatch(command).unwrap();
+    set(&mut draft, vec![inner.as_subflow()]).unwrap();
+    let signature = &draft.editor().document().callable()[0];
+    assert_eq!(signature.outputs().count(), 2);
+    let changed = saved(&draft);
+    assert_eq!(changed["body"], document["body"]);
+    assert_eq!(
+        changed["subflows"][0]["layout"]["orientation"],
+        "horizontal"
+    );
+    assert_eq!(saved(&open(&changed).unwrap()), changed);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+    draft.redo().unwrap();
+    assert_eq!(content(&draft)["subflows"], changed["subflows"]);
+}
+
+#[test]
+fn a_call_loses_what_its_subflow_no_longer_has() {
+    let mut document = good();
+    document["body"].as_array_mut().unwrap().remove(1);
+    let mut draft = open(&document).unwrap();
+    let before = content(&draft);
+    let other = json!({"id": "tidy", "name": "Tidy", "layout": {"positions": {}},
+        "variables": [var("day", "Date", "input")], "body": []});
+    let source = open(&flow(json!([other]), json!([]), json!([]))).unwrap();
+    let other = source.editor().document().subflows().to_vec();
+    set(&mut draft, other.clone()).unwrap();
+    let now = saved(&draft);
+    assert_eq!(now["body"][0]["inputs"], json!({}));
+    assert_eq!(now["body"][0]["outputs"], json!({}));
+    assert_eq!(saved(&open(&now).unwrap()), now);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+
+    // Not when a later step reads the result.
+    let mut draft = open(&good()).unwrap();
+    assert!(set(&mut draft, other).is_err());
+    assert_eq!(saved(&draft), good());
+}
+
+#[test]
+fn a_subflow_in_use_stays_and_none_comes_back_to_itself() {
+    let mut draft = open(&good()).unwrap();
+    let call = id("call");
+    assert_eq!(
+        set(&mut draft, vec![]),
+        Err(EditError::SubflowInUse { call })
+    );
+    assert_eq!(saved(&draft), good());
+
+    // Two new ones, where the first calls the second: they are put in order.
+    let new = |name: &str| Subflow::new(id(name), name.to_uppercase()).unwrap();
+    let tidy = draft.open_subflow(&id("tidy")).unwrap().as_subflow();
+    set(&mut draft, vec![new("one"), new("two"), tidy]).unwrap();
+    let calling = |draft: &WorkflowDraft, from: &str, to: &str| {
+        let mut inner = draft.open_subflow(&id(from)).unwrap();
+        let command = Command::InsertCall {
+            slot: after(&inner, None),
+            node_id: id(&format!("{from}-{to}")),
+            subflow: id(to),
+            inputs: [].into(),
+            outputs: [].into(),
+        };
+        inner.dispatch(command).map(|()| inner.as_subflow())
+    };
+    let changed = |draft: &WorkflowDraft, new: Subflow| {
+        let mut all = draft.editor().document().subflows().to_vec();
+        let place = |one: &Subflow| one.document.id() == new.document.id();
+        let place = all.iter().position(place).unwrap();
+        all[place] = new;
+        all
+    };
+    let one = calling(&draft, "one", "two").unwrap();
+    let all = changed(&draft, one);
+    let two = calling(&draft, "two", "one").unwrap();
+    set(&mut draft, all.clone()).unwrap();
+    let order = |draft: &WorkflowDraft| -> Vec<_> {
+        let subflows = draft.editor().document().subflows().iter();
+        subflows.map(|one| one.document.id().clone()).collect()
+    };
+    assert_eq!(order(&draft), ["two", "one", "tidy"].map(id));
+    assert_eq!(saved(&open(&saved(&draft)).unwrap()), saved(&draft));
+
+    // Now "two" is not offered "one", and an old draft of it is refused.
+    assert!(calling(&draft, "two", "one").is_err());
+    assert!(calling(&draft, "two", "two").is_err());
+    let all = changed(&draft, two);
+    assert_eq!(set(&mut draft, all), Err(EditError::SubflowCycle));
+    // An ID is taken in the whole file.
+    let mut all = draft.editor().document().subflows().to_vec();
+    all.push(new("tidy"));
+    assert!(set(&mut draft, all).is_err());
+    assert!(draft.editor().document().uses_id(&id("tidy-trim")));
+    assert!(!draft.editor().document().uses_id(&id("free")));
+}
+
+#[test]
+fn a_call_does_not_write_the_item_of_a_loop() {
+    let mut document = good();
+    document["variables"] = json!([
+        var("names", "List", "local"),
+        var("name", "Text", "local"),
+        var("item", "Text", "local")
+    ]);
+    let split = json!({"id": "split", "kind": "action", "action": "text.split", "version": 1,
+        "inputs": {"text": text("a,b"), "delimiter": text(",")}, "outputs": {"parts": "names"}});
+    let each = json!({"id": "each", "kind": "for_each", "items": "names",
+        "item": "item", "body": []});
+    let last = |to: &str| {
+        let inputs = json!({"tidy-in": text("a")});
+        call("call", "tidy", inputs, json!({"tidy-out": to}))
+    };
+    document["body"] = json!([split, each, last("name")]);
+    let mut draft = open(&document).unwrap();
+    let command = Command::SetCall {
+        workflow: id("flow"),
+        revision: 1,
+        node_id: id("call"),
+        inputs: [].into(),
+        outputs: [(id("tidy-out"), id("item"))].into(),
+    };
+    assert!(draft.dispatch(command).is_err());
+    assert_eq!(saved(&draft), document);
+    document["body"][2] = last("item");
+    assert!(open(&document).is_none());
+}
+
+#[test]
+fn a_number_in_a_subflow_that_cannot_be_kept_is_not_opened_for_editing() {
+    let extract = |number: &str| {
+        let step = json!({"id": "extract", "kind": "action", "action": "data.extract_json",
+            "version": 1, "inputs": {
+                "value": {"kind": "literal", "value": {"type": "JSON", "value": "NUMBER"}},
+                "path": text("/a")}, "outputs": {"value": "found"}});
+        let subflow = |body: Value| {
+            json!({"id": "tidy", "name": "Tidy", "layout": {"positions": {}},
+                "variables": [var("found", "JSON", "local")], "body": body})
+        };
+        let tried = json!({"id": "try", "kind": "try", "version": 1, "attempts": 1,
+            "wait_seconds": 0, "body": [], "catch": [step.clone()]});
+        [json!([step]), json!([tried])].map(|body| {
+            let document = flow(json!([subflow(body)]), json!([]), json!([]));
+            let wire = document.to_string().replace("\"NUMBER\"", number);
+            matches!(
+                lensweft_editor::workflow::decode(wire.as_bytes()),
+                Ok(OpenedWorkflow::Editable(_))
+            )
+        })
+    };
+    assert_eq!(extract("{\"a\":1000}"), [true, true]);
+    assert_eq!(extract("{\"a\":1E3}"), [false, false]);
+}

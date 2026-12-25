@@ -255,7 +255,7 @@ impl Summary {
                             _ => State::Failed,
                         }
                     } else if facts.started
-                        && matches!(node, Node::Action { .. })
+                        && matches!(node, Node::Action { .. } | Node::Call { .. })
                         && self.failed_action == Some(node.id())
                     {
                         State::Failed

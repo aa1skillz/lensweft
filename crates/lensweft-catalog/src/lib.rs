@@ -329,6 +329,46 @@ static DATE_TODAY: LazyLock<Entry> = LazyLock::new(|| Entry {
     ..*lookup(DATE_NOW_ID).expect("date.now v1 catalog row")
 });
 
+pub const HTTP_REQUEST_ID: &str = "http.request";
+/// Only reads (GET). The server and the connection are written in the step, so
+/// that no data of a run can choose where it is sent.
+pub const HTTP_GET_VERSION: u32 = 2;
+static HTTP_GET_FIELDS: [Field; 5] = [
+    typed_field("host", Role::Input, FieldType::Text),
+    typed_field("path", Role::Input, FieldType::Text),
+    // The ID of a connection. Its secret is never in a workflow.
+    Field {
+        required: false,
+        ..typed_field("connection", Role::Input, FieldType::Text)
+    },
+    // Whole seconds.
+    Field {
+        required: false,
+        ..typed_field("timeout", Role::Input, FieldType::Integer)
+    },
+    typed_field("text", Role::Output, FieldType::Text),
+];
+static HTTP_GET: LazyLock<Entry> = LazyLock::new(|| Entry {
+    title: Titles {
+        en: "Read from a web service",
+        vi: "Đọc từ dịch vụ web",
+    },
+    aliases: &[
+        "http.request",
+        "Read from a web service",
+        "Đọc từ dịch vụ web",
+        "HTTP GET",
+        "API",
+    ],
+    kind: Kind::Action(Action {
+        version: HTTP_GET_VERSION,
+        effect: Effect::Read,
+        capabilities: &["network.request"],
+        fields: &HTTP_GET_FIELDS,
+    }),
+    ..*lookup(HTTP_REQUEST_ID).expect("http.request v1 catalog row")
+});
+
 pub const SYSTEM_CONFIRM_ID: &str = "system.confirm";
 /// Authoring profile only, not permission to prompt or execute.
 pub const SYSTEM_CONFIRM_AUTHORING_VERSION: u32 = 2;
@@ -765,6 +805,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == SYSTEM_WAIT_ID && version == Some(SYSTEM_WAIT_MILLISECONDS_VERSION) {
         return Ok(&SYSTEM_WAIT_MILLISECONDS_ENTRY);
+    }
+    if id == HTTP_REQUEST_ID && version == Some(HTTP_GET_VERSION) {
+        return Ok(&HTTP_GET);
     }
     if id == SYSTEM_CONFIRM_ID && version == Some(SYSTEM_CONFIRM_AUTHORING_VERSION) {
         return Ok(&SYSTEM_CONFIRM_V2);

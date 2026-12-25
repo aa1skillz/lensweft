@@ -7,7 +7,7 @@ use lensweft_runtime::{
     ReadError, SelectedFile,
     file_grants::FileGrants,
     folder::SelectedFolder,
-    runtime_v1::{Access, NeededPath, RunKey, file_needs},
+    runtime_v1::{Access, NeededPath, ReadPlace, RunKey, file_needs},
 };
 use lensweft_wait::StopSignal;
 use std::{collections::HashSet, sync::Arc};
@@ -108,26 +108,26 @@ impl Selection {
     fn grant(
         &self,
         grants: &mut FileGrants,
-        node: Id,
+        place: ReadPlace,
         access: Access,
         requested: Option<String>,
     ) -> Result<(), ReadError> {
         match (access, requested) {
             (_, None) => {
                 let folder = self.folder.as_ref().ok_or(ReadError::Denied)?;
-                grants.grant_inside(node, folder.share());
+                grants.grant_inside(place, folder.share());
             }
             (Access::Names, Some(requested)) => {
                 let folder = self.folder.as_ref().ok_or(ReadError::Denied)?;
-                grants.grant_listing(node, requested, folder.share());
+                grants.grant_listing(place, requested, folder.share());
             }
             (Access::Presence, Some(requested)) => {
                 let (folder, name) = self.parent.as_ref().ok_or(ReadError::Denied)?;
-                grants.grant_presence(node, requested, folder.share(), name.clone());
+                grants.grant_presence(place, requested, folder.share(), name.clone());
             }
             (Access::Content { .. } | Access::Facts, Some(requested)) => {
                 let file = self.file.as_ref().ok_or(ReadError::Denied)?;
-                grants.grant(node, requested, file.share()?);
+                grants.grant(place, requested, file.share()?);
             }
         }
         Ok(())
@@ -136,7 +136,7 @@ impl Selection {
 
 /// One step that asks for the path of its row.
 struct Reading {
-    node: Id,
+    place: ReadPlace,
     title: String,
     access: Access,
 }
@@ -223,41 +223,55 @@ impl Files {
         let names = file_form::name_counts(document.variables());
         let mut rows: Vec<Row> = Vec::new();
         for need in file_needs(document) {
-            let title = draft
-                .node(&need.node)
-                .map(|node| draft.localized_title(node, locale))
-                // The step of a form is not in the workflow yet.
-                .or_else(|| {
-                    let entry = |version| crate::catalog::registered_entry(need.action, version);
-                    let newest = (1..=3).rev().find_map(entry);
-                    newest.map(|entry| locale.label(entry.title))
-                })
-                .unwrap_or(need.action)
-                .to_owned();
+            let title = |node: &Id| {
+                draft
+                    .node(node)
+                    .map(|node| draft.localized_title(node, locale))
+            };
+            // The step of a form is not in the workflow yet, and that of a
+            // subflow has its name only there.
+            let own = title(&need.node).filter(|_| need.calls.is_empty());
+            let own = own.or_else(|| {
+                let entry = |version| crate::catalog::registered_entry(need.action, version);
+                let newest = (1..=3).rev().find_map(entry);
+                newest.map(|entry| locale.label(entry.title))
+            });
+            let own = own.unwrap_or(need.action);
+            // The user knows the call, not the steps inside.
+            let title = match need.calls.first().and_then(title) {
+                Some(call) => format!("{call} › {own}"),
+                None => own.to_owned(),
+            };
             let computed = matches!(need.path, NeededPath::Computed(_));
             let folder = computed || need.access == Access::Names;
             let reading = Reading {
-                node: need.node,
+                place: ReadPlace {
+                    calls: need.calls,
+                    node: need.node,
+                },
                 title,
                 access: need.access,
             };
-            if let Some(row) = rows
-                .iter_mut()
-                .find(|row| row.path == need.path && row.want.folder == folder)
-            {
+            // What two calls work out has one name, and need not be one folder.
+            let alike = |row: &&mut Row| {
+                row.path == need.path
+                    && row.want.folder == folder
+                    && (!computed || row.steps[0].place.calls == reading.place.calls)
+            };
+            if let Some(row) = rows.iter_mut().find(alike) {
                 row.want.add(need.access, computed);
                 row.steps.push(reading);
                 continue;
             }
             let variable = |id: &Id| {
-                document
-                    .variables()
-                    .iter()
-                    .find(|variable| &variable.id == id)
-                    .map_or_else(
-                        || id.as_str().to_owned(),
-                        |variable| file_form::variable_label(variable, &names),
-                    )
+                let own = document.variables().iter().find(|one| &one.id == id);
+                let inside = document.subflows().iter();
+                let mut inside = inside.flat_map(|one| one.document.variables());
+                match (own, inside.find(|one| &one.id == id)) {
+                    (Some(own), _) => file_form::variable_label(own, &names),
+                    (None, Some(inside)) => inside.name.clone(),
+                    (None, None) => id.as_str().to_owned(),
+                }
             };
             let caption = match &need.path {
                 NeededPath::Literal(path) => run_results::readable(path),
@@ -428,7 +442,7 @@ impl Files {
             let granted = row.steps.iter().try_for_each(|step| {
                 chosen.grant(
                     &mut grants,
-                    step.node.clone(),
+                    step.place.clone(),
                     step.access,
                     requested.clone(),
                 )

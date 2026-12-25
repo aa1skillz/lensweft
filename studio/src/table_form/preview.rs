@@ -235,6 +235,7 @@ impl Job {
                 files: grants,
                 today: crate::today::today(),
                 person: None,
+                web: None,
             };
             let run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
             match run.report.terminal {

@@ -1,6 +1,7 @@
 //! Exact typed If authoring facts. This is not an executor or a provider grant.
 
 use super::prior_text::{slot_cursor, Cursor, Sequence};
+use super::subflow::{publish_call, Walk};
 use super::{
     all_nodes, Action, Branch, EditError, EditorSession, Id, Input, InsertionSlot, Node, Scalar,
     Scope, Variable, WorkflowDocument,
@@ -199,6 +200,13 @@ fn publish_outputs<'a>(
     Ok(())
 }
 
+/// The Booleans that have a value after every way through the document.
+pub(super) fn facts_at_end(document: &WorkflowDocument) -> Result<HashSet<&Id>, EditError> {
+    let mut available = HashSet::new();
+    facts_after(document, document.body(), &mut available, 0)?;
+    Ok(available)
+}
+
 /// The facts left after `body`, without checking its conditions. Every node is
 /// visited once, so checking nested loops stays bounded by the control depth.
 fn facts_after<'a>(
@@ -217,6 +225,11 @@ fn facts_after<'a>(
         } = node
         {
             publish_outputs(document, action, available)?;
+        } else if let Node::Call {
+            subflow, outputs, ..
+        } = node
+        {
+            publish_call(document, subflow, outputs, available, Walk::Conditions);
         } else if let Node::ForEach { body, .. } = node {
             let mut inside = available.clone();
             facts_after(document, body, &mut inside, depth + 1)?;
@@ -258,6 +271,12 @@ fn validate_sequence<'a>(
         } = node
         {
             publish_outputs(document, action, available)?;
+        }
+        if let Node::Call {
+            subflow, outputs, ..
+        } = node
+        {
+            publish_call(document, subflow, outputs, available, Walk::Conditions);
         }
         if let Node::IfV2 {
             id,

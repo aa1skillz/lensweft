@@ -174,6 +174,10 @@ impl Plan {
                     problems.push(report(Problem::Unsupported(id.clone(), "control.try")));
                     continue;
                 }
+                Node::Call { .. } => {
+                    problems.push(report(Problem::Unsupported(id.clone(), "control.call")));
+                    continue;
+                }
                 Node::IfV2 { .. } => {
                     problems.push(report(Problem::Unsupported(id.clone(), "control.if")));
                     continue;

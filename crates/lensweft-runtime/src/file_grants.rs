@@ -1,7 +1,9 @@
 //! The files and folders a user confirmed for one run. Each belongs to one
-//! step and to the exact file or folder that was open when the user chose it.
+//! step, called in one way, and to the exact file or folder that was open when the user chose it.
 use crate::folder::SelectedFolder;
-use crate::runtime_v1::{Access, FileClaim, FileHost, FileInfo, FileRead, ReadCheck, RunKey};
+use crate::runtime_v1::{
+    Access, FileClaim, FileHost, FileInfo, FileRead, ReadCheck, ReadPlace, RunKey,
+};
 use crate::{
     limits::{Excess, Quantity},
     PinnedFile, ReadError, SelectedFile,
@@ -38,7 +40,7 @@ struct FileGrant {
 /// Lives as long as the run that it was made for.
 pub struct FileGrants {
     run: RunKey,
-    files: RefCell<HashMap<Id, FileGrant>>,
+    files: RefCell<HashMap<ReadPlace, FileGrant>>,
 }
 
 impl FileGrants {
@@ -51,34 +53,43 @@ impl FileGrants {
 
     /// The user's own decision for one step: the file may be the requested one
     /// or another they picked instead. Never call this from workflow data.
-    pub fn grant(&mut self, node: Id, requested: String, file: SelectedFile) {
-        self.insert(node, Some(requested), Held::File(State::Selected(file)));
+    pub fn grant(&mut self, place: impl Into<ReadPlace>, requested: String, file: SelectedFile) {
+        self.insert(
+            place.into(),
+            Some(requested),
+            Held::File(State::Selected(file)),
+        );
     }
 
     /// Let one step ask whether `folder` has a file called `name`.
     pub fn grant_presence(
         &mut self,
-        node: Id,
+        place: impl Into<ReadPlace>,
         requested: String,
         folder: SelectedFolder,
         name: String,
     ) {
-        self.insert(node, Some(requested), Held::Name(folder, name));
+        self.insert(place.into(), Some(requested), Held::Name(folder, name));
     }
 
     /// Let one step list the files directly in `folder`.
-    pub fn grant_listing(&mut self, node: Id, requested: String, folder: SelectedFolder) {
-        self.insert(node, Some(requested), Held::Listing(folder));
+    pub fn grant_listing(
+        &mut self,
+        place: impl Into<ReadPlace>,
+        requested: String,
+        folder: SelectedFolder,
+    ) {
+        self.insert(place.into(), Some(requested), Held::Listing(folder));
     }
 
     /// Let one step that computes its paths read files inside `folder`.
-    pub fn grant_inside(&mut self, node: Id, folder: SelectedFolder) {
-        self.insert(node, None, Held::Inside(folder, HashMap::new()));
+    pub fn grant_inside(&mut self, place: impl Into<ReadPlace>, folder: SelectedFolder) {
+        self.insert(place.into(), None, Held::Inside(folder, HashMap::new()));
     }
 
-    fn insert(&mut self, node: Id, requested: Option<String>, held: Held) {
+    fn insert(&mut self, place: ReadPlace, requested: Option<String>, held: Held) {
         let grant = FileGrant { requested, held };
-        self.files.get_mut().insert(node, grant);
+        self.files.get_mut().insert(place, grant);
     }
 
     fn with<T>(
@@ -88,7 +99,7 @@ impl FileGrants {
     ) -> Result<T, ReadError> {
         let mut files = self.files.borrow_mut();
         let grant = files
-            .get_mut(read.node)
+            .get_mut(&place(read.calls, read.node))
             .filter(|grant| grant.requested.as_deref().is_none_or(|p| p == read.path))
             .ok_or(ReadError::Denied)?;
         act(&mut grant.held)
@@ -123,6 +134,13 @@ impl FileGrants {
     }
 }
 
+fn place(calls: &[Id], node: &Id) -> ReadPlace {
+    ReadPlace {
+        calls: calls.to_vec(),
+        node: node.clone(),
+    }
+}
+
 fn over(size: usize, limit: usize) -> Result<(), Excess> {
     Quantity::FileBytes.within(size as u64, limit)
 }
@@ -138,19 +156,23 @@ fn info(file: &SelectedFile, check: &ReadCheck<'_>) -> Result<FileInfo, ReadErro
 impl FileHost for FileGrants {
     fn grants(&self, run: &RunKey, claim: FileClaim<'_>) -> bool {
         run == &self.run
-            && self.files.borrow().get(claim.node).is_some_and(|grant| {
-                grant.requested.as_deref() == claim.path
-                    && matches!(
-                        (claim.access, &grant.held),
-                        (Access::Content { .. } | Access::Facts, Held::File(_))
-                            | (Access::Presence, Held::Name(..))
-                            | (Access::Names, Held::Listing(_))
-                            | (
-                                Access::Content { .. } | Access::Facts | Access::Presence,
-                                Held::Inside(..)
-                            )
-                    )
-            })
+            && self
+                .files
+                .borrow()
+                .get(&place(claim.calls, claim.node))
+                .is_some_and(|grant| {
+                    grant.requested.as_deref() == claim.path
+                        && matches!(
+                            (claim.access, &grant.held),
+                            (Access::Content { .. } | Access::Facts, Held::File(_))
+                                | (Access::Presence, Held::Name(..))
+                                | (Access::Names, Held::Listing(_))
+                                | (
+                                    Access::Content { .. } | Access::Facts | Access::Presence,
+                                    Held::Inside(..)
+                                )
+                        )
+                })
     }
 
     fn content(

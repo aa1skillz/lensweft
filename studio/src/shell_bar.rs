@@ -613,7 +613,7 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let selected = (running || !self.results_open) && view == Some(own);
+            let selected = (running || !self.page_open()) && view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
@@ -919,16 +919,17 @@ impl Studio {
             .when(
                 detail > Detail::Tiny && self.document.editable().is_some(),
                 |tools| {
-                    tools.child(self.bar_command(
-                        (
-                            Cmd::Variables,
-                            Icon::Table,
-                            full.then(|| locale.label(DATA)),
-                        ),
-                        shell,
-                        theme,
-                        cx,
-                    ))
+                    tools.child(
+                        self.bar_command(
+                            (Cmd::Data, Icon::Table, full.then(|| locale.label(DATA))),
+                            shell,
+                            theme,
+                            cx,
+                        )
+                        .when(self.data_open(), |data| {
+                            data.bg(rgb(theme.selection)).aria_expanded(true)
+                        }),
+                    )
                 },
             )
             .child(
@@ -1014,7 +1015,7 @@ impl Studio {
     }
 }
 
-pub(super) const DATA: Msg = Msg::Source("Data", "Dữ liệu");
+pub(super) const DATA: Msg = super::data_page::TITLE;
 pub(super) const CHECK: Msg = Msg::Source("Check", "Kiểm tra");
 pub(super) const SAVE: Msg = Msg::Source("Save", "Lưu");
 pub(super) const WORKFLOW_MENU: Msg = Msg::Source("Workflow menu", "Trình đơn quy trình");
