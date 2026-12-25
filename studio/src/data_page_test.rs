@@ -680,3 +680,6 @@ fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
     click(cx, "lower-close");
     assert!(cx.debug_bounds("flowchart-data-pill").is_none());
 }
+
+#[path = "data_saved_test.rs"]
+mod saved_values;

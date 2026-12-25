@@ -594,7 +594,8 @@ impl Studio {
                     .overflow_y_scroll()
                     .track_scroll(&panel.setup_scroll)
                     .children(values)
-                    .children(files),
+                    .children(files)
+                    .children(self.not_asked(panel, theme)),
             )
             .when(panel.inputs.is_empty() && panel.files.is_empty(), |body| {
                 body.child(div().px_6().pb_4().child(note(
@@ -606,6 +607,44 @@ impl Studio {
                 )))
             })
             .into_any_element()
+    }
+
+    /// What the run takes from the workflow without a question.
+    fn not_asked(&self, panel: &Panel, theme: Theme) -> Option<Stateful<Div>> {
+        const LISTED: usize = 6;
+        if panel.saved.is_empty() || panel.inputs.is_empty() && panel.files.is_empty() {
+            return None;
+        }
+        let locale = self.locale;
+        let names = panel.saved.iter().take(LISTED).map(|(_, name)| &**name);
+        let mut names = names.collect::<Vec<_>>().join(", ");
+        if let Some(more) = panel
+            .saved
+            .len()
+            .checked_sub(LISTED)
+            .filter(|more| *more > 0)
+        {
+            names += &match locale {
+                Locale::En => format!(" and {} more", locale.quantity(more)),
+                Locale::Vi => format!(" và {} mục nữa", locale.quantity(more)),
+            };
+        }
+        let words = match locale {
+            Locale::En => format!("Saved in the workflow, not asked: {names}"),
+            Locale::Vi => format!("Đã lưu trong quy trình, không hỏi: {names}"),
+        };
+        Some(
+            Parts::new(theme, Density::Comfortable)
+                .note(words.clone())
+                .id("run-not-asked")
+                .debug_selector(|| "run-not-asked".into())
+                .role(Role::Label)
+                .aria_label(words)
+                .flex_none()
+                .py_3()
+                .border_t_1()
+                .border_color(rgb(theme.border)),
+        )
     }
 
     fn value_question(

@@ -727,6 +727,9 @@ impl Studio {
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
+        if self.saved_value_holds(window, cx) {
+            return;
+        }
         self.close_data();
         self.sheet.results = true;
         self.workbench.drawer = None;

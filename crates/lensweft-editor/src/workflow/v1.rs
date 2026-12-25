@@ -11,7 +11,8 @@ use crate::{
     all_nodes,
     subflow::Look,
     Action, Bindings, Callees, Date, EditorSession, HistoryStateId, Id, IfV2Condition, Input, Node,
-    Orientation, Retry, RowCell, Scalar, Scope, Signature, Subflow, Variable, WorkflowDocument,
+    Orientation, Retry, RowCell, SavedValue, Scalar, Scope, Signature, Subflow, Variable,
+    WorkflowDocument,
 };
 
 use super::blocks::BlockEdit;
@@ -320,9 +321,16 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
         return Err(ProjectionError::Unsupported("resources"));
     }
 
+    let mut saved = Vec::new();
     let variables = variables
         .iter()
-        .map(project_variable)
+        .map(|wire| {
+            let variable = project_variable(wire, true)?;
+            if let Some(value) = wire.get("default") {
+                saved.push((variable.id.clone(), project_saved_value(value)?));
+            }
+            Ok(variable)
+        })
         .collect::<Projection<Vec<_>>>()?;
     let mut metadata = Metadata::new(name.to_owned());
     let mut called = Vec::new();
@@ -342,6 +350,7 @@ pub(super) fn project(value: &Value, table_forms: bool) -> Projection<(EditorSes
         callees,
         table_forms,
     )
+    .and_then(|document| document.with_saved_values(saved))
     .map_err(refused)?;
     let orientation = validate_layout(layout, document.body())?;
     metadata.layout = layout.clone();
@@ -366,7 +375,7 @@ fn project_subflow(value: &Value, known: &[Signature], table_forms: bool) -> Pro
     let variables = array(required(wire, "variables")?)?;
     let variables = variables
         .iter()
-        .map(project_variable)
+        .map(|wire| project_variable(wire, false))
         .collect::<Projection<Vec<_>>>()?;
     let body = array(required(wire, "body")?)?;
     let mut nodes = HashMap::new();
@@ -726,10 +735,36 @@ fn project_node(
     }
 }
 
-fn project_variable(value: &Value) -> Projection<Variable> {
+/// The value of a workflow input. Saving writes it in this one form, so any
+/// other spelling stays read-only.
+fn project_saved_value(value: &Value) -> Projection<SavedValue> {
+    let saved = || {
+        let typed = value.as_object().filter(|typed| typed.len() == 2)?;
+        let value = typed.get("value")?;
+        match typed.get("type")?.as_str()? {
+            "Text" => value.as_str().map(|text| SavedValue::Text(text.into())),
+            "Boolean" => value.as_bool().map(SavedValue::Boolean),
+            "Date" => Date::from_wire(value.as_str()?).map(SavedValue::Date),
+            "Integer" => exact_i64(value.as_number()?).map(SavedValue::Integer),
+            _ => None,
+        }
+    };
+    saved().ok_or(ProjectionError::Unsupported(
+        "variables, resources or subflows",
+    ))
+}
+
+fn exact_i64(number: &serde_json::Number) -> Option<i64> {
+    let amount = number.as_i64()?;
+    (amount.to_string() == number.as_str()).then_some(amount)
+}
+
+/// Only an input of the workflow itself can have a saved value.
+fn project_variable(value: &Value, can_be_saved: bool) -> Projection<Variable> {
     let var = object(value)?;
     let unsupported = ProjectionError::Unsupported("variables, resources or subflows");
-    only(var, &["id", "name", "type", "scope"])
+    let known = ["id", "name", "type", "scope", "default"];
+    only(var, &known[..if can_be_saved { 5 } else { 4 }])
         .map_err(|_| ProjectionError::Unsupported("variables, resources or subflows"))?;
     let ty = match text(required(var, "type")?)? {
         "Text" => Scalar::Text,
@@ -796,11 +831,7 @@ fn project_action_input(
                 "Integer" if allow_integer => literal(value, "Integer")
                     .ok()
                     .and_then(Value::as_number)
-                    .and_then(|number| {
-                        number
-                            .as_i64()
-                            .filter(|amount| amount.to_string() == number.as_str())
-                    })
+                    .and_then(exact_i64)
                     .map(Input::Integer)
                     .ok_or(ProjectionError::Unsupported("Integer literal")),
                 "Duration" if wait_duration_version == Some(1) => {
@@ -1045,7 +1076,17 @@ fn encode_variables(document: &WorkflowDocument) -> Vec<Value> {
             Scope::Output => "output",
             Scope::Local => "local",
         };
-        json!({"id": var.id.as_str(), "name": var.name, "type": ty, "scope": scope})
+        let mut wire = json!({"id": var.id.as_str(), "name": var.name, "type": ty, "scope": scope});
+        if let Some(saved) = document.saved_value(&var.id) {
+            let value = match saved {
+                SavedValue::Text(text) => json!(text),
+                SavedValue::Integer(amount) => json!(amount),
+                SavedValue::Boolean(yes) => json!(yes),
+                SavedValue::Date(date) => json!(date.to_string()),
+            };
+            wire["default"] = json!({"type": ty, "value": value});
+        }
+        wire
     };
     document.variables().iter().map(encode).collect()
 }

@@ -205,6 +205,7 @@ impl Studio {
             let main = pane(1, "data-main")
                 .flex_1()
                 .child(self.data_title(page, variable, narrow, theme, cx))
+                .children(self.saved_value_view(page, variable, theme, cx))
                 .child(self.data_body(page, variable, theme, cx))
                 .when(!side, |main| main.children(around.map(|part| part.pb_4())));
             // Shown once: beside the table, or below it.
@@ -340,12 +341,15 @@ impl Studio {
         }
         let mut before = None;
         for (at, variable) in all.into_iter().enumerate() {
-            let part = part(variable);
+            let part = part(draft.document(), variable);
             if before != Some(part) {
                 before = Some(part);
                 let words = match part {
                     Part::Tables => say(locale, "Tables", "Bảng"),
                     Part::Asked => say(locale, "Asked when it runs", "Hỏi khi chạy"),
+                    Part::Config => {
+                        say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn")
+                    }
                     Part::Variables => say(locale, "Variables", "Biến"),
                 };
                 list = list.child(heading(words, theme).px_2().pt_3());
@@ -372,6 +376,15 @@ impl Studio {
         }
     }
 
+    fn data_saved(&self, variable: &Variable) -> Option<String> {
+        let value = self
+            .document
+            .editable()?
+            .document()
+            .saved_value(&variable.id)?;
+        Some(saved::shown(value, self.locale))
+    }
+
     fn data_rows(&self, id: &Id) -> Option<usize> {
         let (report, at) = self.kept_table(id)?;
         if let Some((_, Value::Table(table))) = at.and_then(|at| report.outputs.get(at)) {
@@ -396,6 +409,17 @@ impl Studio {
         let hidden = page.chosen.as_ref().is_none_or(|id| !order.contains(id));
         let stop = on || (hidden && at == 0);
         let caption = self.data_caption(variable);
+        let shown = self.data_saved(variable);
+        // The value is there to be seen. Read out is only that there is one.
+        let read = match shown {
+            Some(_) => format!(
+                "{}, {caption}, {}",
+                variable.name,
+                say(self.locale, "saved in the workflow", "lưu trong quy trình")
+            ),
+            None => format!("{}, {caption}", variable.name),
+        };
+        let shown = shown.unwrap_or(caption);
         let (icon, family) = type_tile(variable.ty);
         let selector: SharedString = format!("data-item-{}", id.as_str()).into();
         let focus = page.items.iter().find(|(item, _)| *item == id);
@@ -404,7 +428,7 @@ impl Studio {
         let item = button_base(theme, selector.clone())
             .debug_selector(move || selector.to_string())
             .role(Role::ListItem)
-            .aria_label(format!("{}, {caption}", variable.name))
+            .aria_label(read)
             .aria_selected(on)
             .when_some(focus, |item, focus| item.track_focus(&focus))
             .hover(move |row| row.bg(rgb(if on { theme.selection } else { theme.hover })))
@@ -427,9 +451,11 @@ impl Studio {
             .child(
                 div()
                     .flex_none()
+                    .max_w(relative(0.5))
+                    .truncate()
                     .text_size(px(metrics::CAPTION))
                     .text_color(rgb(theme.muted))
-                    .child(caption),
+                    .child(shown),
             )
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {
                 if event.keystroke.modifiers != Modifiers::default() {
@@ -635,8 +661,13 @@ impl Studio {
             return format!("{}, {columns}{from}", results::row_words(rows, locale));
         }
         let kind = type_words(variable.ty, locale);
-        match part(variable) {
-            Part::Asked => {
+        let draft = self.document.editable();
+        match draft.map(|draft| super::part(draft.document(), variable)) {
+            Some(Part::Config) => {
+                let saved = say(locale, "saved in the workflow", "lưu trong quy trình");
+                format!("{kind}, {saved}")
+            }
+            Some(Part::Asked) => {
                 let asked = say(locale, "asked when it runs", "được hỏi khi chạy");
                 format!("{kind}, {asked}")
             }
@@ -739,6 +770,10 @@ impl Studio {
                     )
                     .child(plain("data-value", value).pt_1())
                     .into_any_element(),
+                // Its field above says what comes of it.
+                None if { page.saved.as_ref() }.is_some_and(|one| one.is_of(&variable.id)) => {
+                    div().into_any_element()
+                }
                 None => {
                     let words = match variable.ty {
                         _ if self.last_run().is_some() => say(
@@ -993,7 +1028,8 @@ impl Studio {
             around = around.child(heading(words, theme).pt_3());
             let steps = steps.map(Vec::as_slice).unwrap_or_default();
             if steps.is_empty() {
-                let none = match (at, part(variable)) {
+                let none = match (at, part(draft.document(), variable)) {
+                    (0, Part::Config) => say(locale, "The value saved here.", "Giá trị lưu ở đây."),
                     (0, Part::Asked) => say(
                         locale,
                         "You give it when the workflow runs.",
@@ -1250,7 +1286,7 @@ fn column_heads(locale: Locale, theme: Theme) -> Div {
         )
 }
 
-fn heading(words: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
+pub(super) fn heading(words: impl Into<SharedString>, theme: Theme) -> Stateful<Div> {
     let words = words.into();
     div()
         .id(words.clone())

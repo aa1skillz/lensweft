@@ -1227,6 +1227,7 @@ impl Studio {
         }
         // A refused value stays pending, so the question below still asks.
         self.leave_inline(window, cx);
+        let refused = !self.keep_saved_value(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
             matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
                 || picker.predicate.is_some()
@@ -1239,7 +1240,7 @@ impl Studio {
         if self.picker.is_some() && !pending_input {
             self.close_picker(window, cx);
         }
-        let pending_input = pending_input || self.typed_json_edit.is_some();
+        let pending_input = pending_input || refused || self.typed_json_edit.is_some();
         if self.property.is_none()
             && self.variables.is_none()
             && !pending_input

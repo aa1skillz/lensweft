@@ -171,8 +171,8 @@ pub(super) fn render_sent_inputs(
     );
     let boundary = label(
         locale,
-        "What you entered for this run. These are not results.",
-        "Giá trị bạn nhập cho lượt chạy này. Đây không phải kết quả.",
+        "What this run was given. These are not results.",
+        "Những gì lượt chạy này được đưa vào. Đây không phải kết quả.",
     );
     let mut group = div()
         .id("run-results-sent-inputs")

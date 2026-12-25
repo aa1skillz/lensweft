@@ -57,7 +57,11 @@ impl Studio {
         let steps = steps(draft);
         let files = in_memory_run::files::Files::of(draft, document, locale, cx);
         let asks = { document.variables().iter() }
-            .filter(|one| one.scope == Scope::Input && !files.covers(&one.id))
+            .filter(|one| {
+                one.scope == Scope::Input
+                    && !files.covers(&one.id)
+                    && document.saved_value(&one.id).is_none()
+            })
             .map(|one| one.name.clone());
         let nothing = |names: Vec<String>| match names.is_empty() {
             true => say("Nothing", "Không có").to_owned(),

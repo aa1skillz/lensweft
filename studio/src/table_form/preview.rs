@@ -201,7 +201,8 @@ struct Job {
     /// The tables that the step gives.
     outputs: Vec<Id>,
     pub(super) selection: u64,
-    inputs: HashMap<Id, Value>,
+    /// For each of the settings only what it uses: a run takes nothing else.
+    inputs: Vec<HashMap<Id, Value>>,
     columns: Vec<(ColumnRef, String)>,
     /// The name of the column of each rule and how it is read.
     rules: Vec<(String, CellCompare)>,
@@ -253,14 +254,15 @@ impl Job {
         };
         let deadline = Deadline::after(self.longest).expect("valid fixed duration");
         let control = self.stop.control();
-        for (wire, grants) in self.wires.iter().zip(&self.grants) {
+        let given = self.grants.iter().zip(&self.inputs);
+        for (wire, (grants, inputs)) in self.wires.iter().zip(given) {
             let request = Request {
                 workflow: &wire.bytes,
                 workflow_id: &self.workflow,
                 revision: wire.revision,
                 revision_hash: Sha256::digest(&wire.bytes).into(),
                 generation: 1,
-                inputs: &self.inputs,
+                inputs,
                 control: &control,
                 deadline,
             };
@@ -1006,18 +1008,22 @@ impl Studio {
             files.keep_paths();
         }
         let asked = in_memory_run::referenced(cut.body());
+        let saved = |id: &Id| draft.document().saved_value(id);
         let mut variables = cut.variables().iter();
         let asks = variables.any(|variable| {
             variable.scope == Scope::Input
                 && asked.contains(&variable.id)
                 && !files.covers(&variable.id)
+                && saved(&variable.id).is_none()
         });
         // A rule can ask for a value that only a run has. Then the rows that come
         // in are all there is to see.
         let form = self.table_form().expect("checked above");
         let later = |id: &Id| {
             let mut inputs = draft.document().variables().iter();
-            inputs.any(|one| one.id == *id && one.scope == Scope::Input) && !files.covers(id)
+            inputs.any(|one| one.id == *id && one.scope == Scope::Input)
+                && !files.covers(id)
+                && saved(id).is_none()
         };
         let asked_later = form
             .filter()
@@ -1028,6 +1034,19 @@ impl Studio {
         };
         if asked_later {
             wires.truncate(1);
+        }
+        // The first settings can lack the rule that uses such a value.
+        let mut inputs: Vec<HashMap<_, _>> = Vec::with_capacity(wires.len());
+        for wire in &wires {
+            let cut = match decode_for_run(&wire.bytes) {
+                Ok(OpenedWorkflow::Editable(staged)) => staged.editor().document().up_to(&step),
+                _ => None,
+            };
+            let used = cut.map(|cut| in_memory_run::referenced(cut.body()));
+            let used = used.iter().flatten();
+            let known =
+                used.filter_map(|id| Some((id.clone(), data_page::saved::for_a_run(saved(id)?))));
+            inputs.push(known.collect());
         }
         let columns = self.run_columns();
         let known = self.given_columns.chosen_files().clone();
@@ -1070,9 +1089,8 @@ impl Studio {
             cx.notify();
             return;
         }
-        let mut inputs = HashMap::new();
         let mut grants = Vec::with_capacity(wires.len());
-        for wire in &wires {
+        for (wire, inputs) in wires.iter().zip(&mut inputs) {
             let lent = chosen.lend(RunKey {
                 workflow_id: workflow.clone(),
                 revision: wire.revision,

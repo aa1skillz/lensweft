@@ -952,6 +952,14 @@ impl Studio {
         if self.finish_step_name(command != Undo, window, cx) && command == Undo {
             return;
         }
+        // A value of the workflow that cannot be is still there to repair.
+        let held = match command {
+            Undo => self.undo_in_saved_value(window, cx),
+            _ => self.saved_value_holds(window, cx),
+        };
+        if held {
+            return;
+        }
         // Undo in an open field must not reach past it into the document.
         if self.editing_inline() && (command == Undo || !self.leave_inline(window, cx)) {
             return;

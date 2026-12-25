@@ -8,7 +8,7 @@ use gpui::{Subscription, Task};
 use lensweft_editor::workflow::typed_table::{
     CellCompare, DATE_PATTERNS, DatePattern, ExactNumber, NumberFormat, Separator,
 };
-use lensweft_editor::{Input, Scalar, Scope, Variable};
+use lensweft_editor::{Input, Scalar, Scope, Variable, WorkflowDocument};
 use lensweft_runtime::csv::DataTable;
 use lensweft_runtime::run_control::RunIdentity;
 use lensweft_runtime::runtime_v1::{RunReport, SUMMARY_BARS, Terminal, Value, column_summary};
@@ -20,6 +20,8 @@ use std::sync::Arc;
 mod lit;
 #[path = "data_name.rs"]
 mod name;
+#[path = "data_saved.rs"]
+pub(super) mod saved;
 #[path = "data_page_view.rs"]
 mod view;
 
@@ -310,6 +312,8 @@ struct Page {
     scroll: [ScrollHandle; 3],
     /// The name that is being written here.
     naming: Option<name::Naming>,
+    /// What the file keeps for the chosen one, when it is something to give.
+    saved: Option<saved::SavedField>,
     /// The steps of the chosen one stand out, because a person chose it.
     lit: bool,
 }
@@ -317,16 +321,19 @@ struct Page {
 #[derive(Default)]
 pub(super) struct DataPage(Option<Box<Page>>);
 
-/// The three parts of the list.
+/// The parts of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
     Tables,
     Asked,
+    /// Given like the ones above, by the file.
+    Config,
     Variables,
 }
 
-fn part(variable: &Variable) -> Part {
+fn part(document: &WorkflowDocument, variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
+        (Scope::Input, _) if document.saved_value(&variable.id).is_some() => Part::Config,
         (Scope::Input, _) => Part::Asked,
         (_, Scalar::DataTable) => Part::Tables,
         _ => Part::Variables,
@@ -336,7 +343,7 @@ fn part(variable: &Variable) -> Part {
 /// The variables in the order of the list.
 fn listed(draft: &Draft) -> Vec<&Variable> {
     let mut all: Vec<_> = draft.document().variables().iter().collect();
-    all.sort_by_key(|variable| part(variable));
+    all.sort_by_key(|variable| part(draft.document(), variable));
     all
 }
 
@@ -464,6 +471,7 @@ impl Studio {
             rename: stop(),
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
             naming: None,
+            saved: None,
             lit: false,
         }));
         self.fill_data(window, cx);
@@ -584,6 +592,7 @@ impl Studio {
         if let Some(page) = &mut self.data.0 {
             (page.rows, page.look, page.columns, page.column) = (rows, look, columns, None);
         }
+        self.open_saved_field(window, cx);
     }
 
     fn data_takes_keys(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -614,7 +623,8 @@ impl Studio {
         let there = found(draft, &page.find, cx);
         if let Some(at) = there.iter().position(|one| one.id == *id) {
             // The names of the parts stand between them.
-            let mut parts: Vec<_> = there[..=at].iter().map(|one| part(one)).collect();
+            let part = |one: &&Variable| part(draft.document(), one);
+            let mut parts: Vec<_> = there[..=at].iter().map(part).collect();
             parts.dedup();
             page.scroll[0].scroll_to_item(at + parts.len());
         }
@@ -667,6 +677,10 @@ impl Studio {
     }
 
     fn show_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let other = |page: &&mut Box<Page>| page.chosen.as_ref() != Some(id);
+        if self.data.0.as_mut().filter(other).is_some() && self.saved_value_holds(window, cx) {
+            return;
+        }
         let Some(page) = &mut self.data.0 else { return };
         if page.chosen.as_ref() != Some(id) {
             page.chosen = Some(id.clone());

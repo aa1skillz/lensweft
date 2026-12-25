@@ -60,6 +60,9 @@ impl Studio {
     }
 
     pub(super) fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saved_value_holds(window, cx) {
+            return;
+        }
         if self.close_data() | std::mem::take(&mut self.sheet.results) {
             self.sheet.full = false;
             window.focus(&self.focus, cx);

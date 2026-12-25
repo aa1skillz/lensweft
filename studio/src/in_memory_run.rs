@@ -35,45 +35,49 @@ pub(super) use questions::pressed;
 #[path = "in_memory_run_entry.rs"]
 mod entry;
 
-impl RunInput {
-    fn kind(&self) -> &'static str {
-        match self.ty {
-            Scalar::Text => "Text",
-            Scalar::Boolean => "Boolean",
-            Scalar::Integer => "Integer",
-            Scalar::Date => "Date",
-            _ => unreachable!("unsupported declaration"),
-        }
-    }
+pub(super) const TEXT_TOO_LONG: Msg =
+    Msg::Source("This text is too long.", "Đoạn chữ này quá dài.");
 
+impl RunInput {
     fn parse(&self, c: &App) -> Result<Value, Msg> {
-        let raw = self.field.read(c).value();
-        match self.ty {
-            Scalar::Text if raw.len() <= lensweft_runtime::portable_text::MAX_TEXT_BYTES => {
-                Ok(Value::Text(raw.into()))
-            }
-            Scalar::Text => Err(Msg::Source(
-                "This text is too long.",
-                "Đoạn chữ này quá dài.",
-            )),
-            Scalar::Boolean => raw
-                .parse()
-                .map(Value::Boolean)
-                .map_err(|_| Msg::Source("Choose Yes or No.", "Chọn Có hoặc Không.")),
-            Scalar::Integer => raw.parse().map(Value::Integer).map_err(|_| {
-                Msg::Source(
-                    "Enter a whole number, like 25.",
-                    "Nhập số nguyên, ví dụ 25.",
-                )
-            }),
-            Scalar::Date => lensweft_editor::Date::from_wire(raw)
-                .map(Value::Date)
-                .ok_or(Msg::Source(
-                    "Enter a valid date in YYYY-MM-DD.",
-                    "Nhập ngày hợp lệ theo dạng YYYY-MM-DD.",
-                )),
-            _ => Err(Msg::BindingUnavailable),
+        answered(self.ty, self.field.read(c).value())
+    }
+}
+
+fn kind_name(ty: Scalar) -> &'static str {
+    match ty {
+        Scalar::Text => "Text",
+        Scalar::Boolean => "Boolean",
+        Scalar::Integer => "Integer",
+        Scalar::Date => "Date",
+        _ => unreachable!("unsupported declaration"),
+    }
+}
+
+/// The value that these letters stand for, or what is wrong with them.
+pub(super) fn answered(ty: Scalar, raw: &str) -> Result<Value, Msg> {
+    match ty {
+        Scalar::Text if raw.len() <= lensweft_runtime::portable_text::MAX_TEXT_BYTES => {
+            Ok(Value::Text(raw.into()))
         }
+        Scalar::Text => Err(TEXT_TOO_LONG),
+        Scalar::Boolean => raw
+            .parse()
+            .map(Value::Boolean)
+            .map_err(|_| Msg::Source("Choose Yes or No.", "Chọn Có hoặc Không.")),
+        Scalar::Integer => raw.parse().map(Value::Integer).map_err(|_| {
+            Msg::Source(
+                "Enter a whole number, like 25.",
+                "Nhập số nguyên, ví dụ 25.",
+            )
+        }),
+        Scalar::Date => lensweft_editor::Date::from_wire(raw)
+            .map(Value::Date)
+            .ok_or(Msg::Source(
+                "Enter a valid date in YYYY-MM-DD.",
+                "Nhập ngày hợp lệ theo dạng YYYY-MM-DD.",
+            )),
+        _ => Err(Msg::BindingUnavailable),
     }
 }
 
@@ -86,6 +90,8 @@ pub(super) struct Panel {
     close: FocusHandle,
     calendar: Option<questions::Calendar>,
     inputs: Vec<RunInput>,
+    /// Not asked: the workflow has a value for each of these.
+    saved: Vec<(Id, String)>,
     files: files::Files,
     validate_inputs: bool,
     unsupported_inputs: bool,
@@ -644,11 +650,17 @@ impl Studio {
             });
         let theme = self.theme();
         let names = file_form::name_counts(draft.document().variables());
+        let is_saved =
+            |var: &&lensweft_editor::Variable| draft.document().saved_value(&var.id).is_some();
+        let saved = referenced.iter().copied().filter(is_saved);
+        let saved = saved.map(|var| (var.id.clone(), file_form::variable_label(var, &names)));
+        let saved: Vec<_> = saved.collect();
         let inputs: Vec<_> = if unsupported_inputs {
             Vec::new()
         } else {
             referenced
                 .into_iter()
+                .filter(|var| !is_saved(var))
                 .map(|var| {
                     let label = self.locale.label(match var.ty {
                         Scalar::Boolean => {
@@ -716,6 +728,7 @@ impl Studio {
             close: c.focus_handle().tab_stop(true),
             calendar: None,
             inputs,
+            saved,
             files,
             validate_inputs: false,
             unsupported_inputs,
@@ -776,11 +789,12 @@ impl Studio {
         }
         // A name that is still being written is part of what runs. Kept after
         // the start it would be an edit, and an edit ends the run.
-        let named = self.finish_step_name(true, w, c);
-        if self.step_name.is_some() {
+        self.finish_step_name(true, w, c);
+        if self.step_name.is_some() || self.saved_value_holds(w, c) {
             return;
         }
-        self.open_in_memory(view_pin.filter(|_| !named), w, c);
+        let same = view_pin.filter(|pin| pin.matches(self));
+        self.open_in_memory(same, w, c);
         if self.in_memory.as_ref().is_some_and(|panel| {
             panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
         }) {
@@ -896,7 +910,7 @@ impl Studio {
             sent_inputs.push(run_results::SentInput::capture(
                 input.id.clone(),
                 &input.name,
-                input.kind(),
+                kind_name(input.ty),
                 input.field.read(c).value(),
             ));
             inputs.insert(input.id.clone(), value);
@@ -913,6 +927,22 @@ impl Studio {
             self.in_memory = Some(panel);
             return;
         };
+        for (id, name) in &panel.saved {
+            // The pin says that this is still the workflow the setup is for.
+            let value = draft
+                .document()
+                .saved_value(id)
+                .expect("matching draft pin");
+            let typed = data_page::saved::typed(value);
+            let kind = kind_name(value.ty());
+            sent_inputs.push(run_results::SentInput::capture(
+                id.clone(),
+                name,
+                kind,
+                &typed,
+            ));
+            inputs.insert(id.clone(), data_page::saved::for_a_run(value));
+        }
         let hash: [u8; 32] = Sha256::digest(&wire).into();
         let workflow = draft.document().id().clone();
         let revision = draft.document().revision();
