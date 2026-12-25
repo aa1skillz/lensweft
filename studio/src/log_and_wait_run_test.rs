@@ -176,7 +176,7 @@ mod log_and_wait {
                 Locale::Vi => "NO_INVOICE: Ask the supplier",
             };
             assert!(tree.contains(ended) && tree.contains(reason));
-            click_on(cx, "results-open");
+            click_on(cx, "lower-enlarge");
             loop_draw(cx);
             assert!(log.flush(Duration::from_secs(10)));
             click_on(cx, "results-tab-earlier");
@@ -245,6 +245,6 @@ mod log_and_wait {
         cx.simulate_keystrokes("shift-tab");
         loop_draw(cx);
         assert!(cx.update(|w, _| list.is_focused(w)));
-        studio.read_with(cx, |s, _| assert!(s.results_open));
+        studio.read_with(cx, |s, _| assert!(s.results_full()));
     }
 }

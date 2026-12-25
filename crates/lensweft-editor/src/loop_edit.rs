@@ -180,22 +180,25 @@ impl EditorSession {
         node_id: &Id,
         name: String,
     ) -> Result<(), EditError> {
-        let next = self.next_revision();
         let Node::ForEach { item, .. } = node_mut(&mut self.document.body, node_id)? else {
             return Err(EditError::InvalidBinding);
         };
         let item = item.clone();
+        self.rename_variable(&item, name)
+    }
+
+    pub(super) fn rename_variable(&mut self, id: &Id, name: String) -> Result<(), EditError> {
         let index = *self
             .document
             .variables
             .by_id
-            .get(&item)
+            .get(id)
             .ok_or(EditError::InvalidScope)?;
         if self.document.variables.ordered[index].name == name {
             return Ok(());
         }
-        self.validate_variable_name(&name, Some(&item))?;
-        let revision = next?;
+        self.validate_variable_name(&name, Some(id))?;
+        let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
         let previous = std::mem::replace(&mut self.document.variables.ordered[index].name, name);
         self.record_edit(revision, state, UndoEntry::VariableName { index, previous });

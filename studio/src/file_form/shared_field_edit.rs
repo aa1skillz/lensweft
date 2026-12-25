@@ -148,11 +148,19 @@ impl Studio {
             Locale::En => format!("{count} steps selected"),
             Locale::Vi => format!("Đã chọn {count} bước"),
         };
-        let mut panel = div()
+        let panel = div()
             .flex()
             .flex_col()
             .gap_2()
             .p_3()
+            .children(self.block_section(draft, theme, cx));
+        // A block has its own words. Its steps rarely share a field.
+        let shares =
+            (2..=MAX_SHARED_FIELD_EDITS).contains(&count) && shared_entry(&nodes).is_some();
+        if draft.chosen_block().is_some() && !shares {
+            return panel;
+        }
+        let mut panel = panel
             .child(
                 div()
                     .id("shared-heading")

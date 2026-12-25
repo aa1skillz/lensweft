@@ -30,6 +30,7 @@ impl Draft {
             self.additional_steps.clear();
             self.selected = Some(id.clone());
         }
+        self.choose_folded_whole();
     }
 }
 

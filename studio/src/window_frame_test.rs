@@ -120,7 +120,7 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
             ] {
                 assert!(cx.debug_bounds(id).is_some(), "{at}: {id}");
             }
-            // Words go first, then Undo with Redo, then Data. Nothing returns
+            // Words go first, then Undo with Redo. Nothing returns
             // in a narrower window.
             let undo = cx.debug_bounds(Cmd::Undo.id()).is_some();
             assert_eq!(
@@ -128,7 +128,6 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
                 cx.debug_bounds(Cmd::RedoIfEdit.id()).is_some(),
                 "{at}"
             );
-            assert!(!undo || cx.debug_bounds(Cmd::Data.id()).is_some(), "{at}");
             assert!(row.len() >= shown, "{at}");
             shown = row.len();
         }

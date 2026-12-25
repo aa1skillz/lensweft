@@ -109,6 +109,8 @@ pub struct Draft {
     /// Steps that put away the ones inside them, in Steps only. Like the
     /// selection it is never part of the saved file or of Undo.
     pub(crate) folded: HashSet<Id>,
+    /// The blocks that show as one card.
+    pub(crate) folded_blocks: HashSet<Id>,
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
     pub(crate) debugger_draft: Rc<()>,
     pub(crate) debugger_marks: (Option<u64>, HashSet<Id>),
@@ -262,6 +264,9 @@ impl Draft {
     }
 
     pub(crate) fn new(workflow: WorkflowDraft) -> Self {
+        // A file opens with its blocks folded: its outline comes first.
+        let folded_blocks = workflow.blocks().into_iter().map(|block| block.id);
+        let folded_blocks = folded_blocks.collect();
         Self {
             saved: Some(SavedPoint::capture(workflow.editor())),
             workflow,
@@ -270,6 +275,7 @@ impl Draft {
             selected: None,
             additional_steps: HashSet::new(),
             folded: HashSet::new(),
+            folded_blocks,
             debugger_draft: Rc::new(()),
             debugger_marks: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
@@ -952,6 +958,22 @@ impl Draft {
         })
     }
 
+    /// A new variable that a step fills, or one that each run asks for.
+    pub(super) fn declare(
+        &mut self,
+        workflow: Id,
+        revision: u64,
+        name: &str,
+        ty: Scalar,
+        asked: bool,
+    ) -> Result<(), DraftEditError> {
+        if asked {
+            return self.add_workflow_input_with_diagnostic(workflow, revision, name, ty);
+        }
+        self.add_local_variable(workflow, revision, name, ty)
+            .map_err(DraftEditError::Edit)
+    }
+
     // Nodes, declarations and the workflow reserve the same authored ID
     // namespace. This chooses a prospective ID; only Editor dispatch can
     // validate the current target and publish an edit.
@@ -993,17 +1015,6 @@ impl Draft {
             revision: self.document().revision(),
             node_id: self.selected_node()?.id().clone(),
         })
-    }
-
-    pub fn add_workflow_input(
-        &mut self,
-        workflow: Id,
-        revision: u64,
-        name: &str,
-        ty: Scalar,
-    ) -> Result<(), EditError> {
-        self.add_workflow_input_with_diagnostic(workflow, revision, name, ty)
-            .map_err(Into::into)
     }
 
     pub(super) fn add_workflow_input_with_diagnostic(
@@ -2631,8 +2642,10 @@ impl Draft {
 
     pub fn target_after_selection(&self) -> Target {
         let root = self.root();
-        self.selected
-            .as_ref()
+        // After a folded block, not after its first step inside it.
+        let block = { self.selected.as_ref() }.and_then(|id| self.folded_block_of(id));
+        let last = block.as_ref().and_then(|block| block.steps.last());
+        last.or(self.selected.as_ref())
             .and_then(|selected| {
                 self.root()
                     .locate(selected)
@@ -2950,11 +2963,11 @@ mod tests {
         let saved = draft.workflow.to_bytes().unwrap();
         assert!(draft.insert_action(&target, action).is_err());
         assert_eq!(
-            draft.add_workflow_input(id("log_7"), 8, "Retired input", Scalar::Text),
-            Err(EditError::StaleRevision {
+            draft.declare(id("log_7"), 8, "Retired input", Scalar::Text, true),
+            Err(DraftEditError::Edit(EditError::StaleRevision {
                 expected: 8,
                 actual: 10
-            })
+            }))
         );
         assert_eq!(draft.workflow.to_bytes().unwrap(), saved);
         assert_eq!(draft.editor().undo_depth(), 3);

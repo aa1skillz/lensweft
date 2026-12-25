@@ -113,7 +113,8 @@ mod review7 {
                 assert_eq!(report.log.entries.len(), 1);
             });
             // The log is all that this run gave, so it is what opens.
-            assert!(cx.debug_bounds("results-page").is_some());
+            let place = ["results-page", "results-sheet"].map(|id| cx.debug_bounds(id));
+            assert!(place.iter().any(Option::is_some));
             assert!(cx.debug_bounds("run-log-entry-1").is_some());
             assert!(tree(cx).contains("L1 synthetic message"));
         }
@@ -254,15 +255,17 @@ mod review7 {
             // The keys of the flowchart do nothing on the text of a result.
             keys(cx, "delete");
             if !low {
-                let close = cx.debug_bounds("results-close").unwrap();
-                assert!(area.contains(&close.center()) && close.right() <= area.right());
+                let close = cx.debug_bounds("lower-close").unwrap();
+                assert!(close.bottom() <= area.top() && close.right() <= area.right());
                 cx.simulate_click(close.center(), Modifiers::default());
                 settle(cx);
                 assert!(cx.debug_bounds(shown).is_none());
-                let tab = cx.debug_bounds("designer-canvas-results").unwrap();
+                let tab = cx.debug_bounds("lower-results").unwrap();
                 cx.simulate_click(tab.center(), Modifiers::default());
                 settle(cx);
-                assert!(cx.debug_bounds("results-page").is_some());
+                assert!(cx.debug_bounds("results-sheet").is_some());
+                studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+                settle(cx);
             }
             keys(cx, "escape");
             assert!(cx.debug_bounds("results-page").is_none());

@@ -528,6 +528,13 @@ pub enum Command {
         node_id: Id,
         name: String,
     },
+    /// Rename a declared variable. Its ID and everything bound to it stay.
+    RenameVariable {
+        workflow: Id,
+        revision: u64,
+        variable: Id,
+        name: String,
+    },
     /// Move earlier or later within slot.scope. Both anchors refer to the
     /// sequence before removal. Either gap touching the source is a no-op.
     MoveAction {
@@ -596,6 +603,16 @@ pub enum Command {
         node_id: Id,
         label: Option<String>,
     },
+    /// Put steps that stand directly after each other together under a name, or
+    /// change the block with this ID. Without steps the block is taken apart and
+    /// its steps stay. No step and no run reads it.
+    SetBlock {
+        workflow: Id,
+        revision: u64,
+        block: Option<Id>,
+        name: String,
+        steps: Vec<Id>,
+    },
     Undo,
     SetOrientation(Orientation),
 }
@@ -653,10 +670,12 @@ impl Command {
             | Self::DeleteTry { revision, .. }
             | Self::DeleteSteps { revision, .. }
             | Self::RenameStep { revision, .. }
+            | Self::SetBlock { revision, .. }
             | Self::SetTryRetry { revision, .. }
             | Self::SetCall { revision, .. }
             | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
+            | Self::RenameVariable { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
             Self::WriteStep { revision, slot, .. } => {
                 *revision = current;
@@ -1108,7 +1127,9 @@ impl EditorSession {
         let check_wire = match &command {
             Command::EditFields { .. }
             | Command::DuplicateIfV2 { .. }
-            | Command::RenameStep { .. } => true,
+            | Command::RenameStep { .. }
+            | Command::RenameVariable { .. }
+            | Command::SetBlock { .. } => true,
             command if command.is_of_steps() => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
@@ -1710,6 +1731,15 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.rename_for_each_item(&node_id, name)
             }
+            Command::RenameVariable {
+                workflow,
+                revision,
+                variable,
+                name,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.rename_variable(&variable, name)
+            }
             Command::MoveAction { slot, node_id } => {
                 self.move_in_sequence(slot, node_id, action_index)
             }
@@ -1737,6 +1767,12 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.rename_step(&node_id)
+            }
+            Command::SetBlock {
+                workflow, revision, ..
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.mark_edit()
             }
             Command::InsertSteps {
                 slot,

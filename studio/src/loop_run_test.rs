@@ -266,7 +266,7 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
             assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
         });
         // The steps of the run say it too, with the list that the loop reads.
-        studio.update_in(test, |s, w, c| s.open_results(w, c));
+        studio.update_in(test, |s, w, c| s.open_results_over(w, c));
         loop_draw(test);
         click_on(test, "results-tab-steps");
         loop_draw(test);

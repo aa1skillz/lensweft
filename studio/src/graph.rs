@@ -1,8 +1,13 @@
 use crate::catalog::Msg;
 use lensweft_editor::{Branch, Node, Orientation};
 
+#[path = "graph/folds.rs"]
+mod folds;
 #[path = "graph/rows.rs"]
 mod rows;
+
+pub use folds::{Folds, Frame, Under};
+use std::rc::Rc;
 
 use crate::model::{CATCH_ARM, Sequence, TRY_ARM, Target};
 
@@ -25,6 +30,9 @@ pub struct Graph<'a> {
     /// Every branch and loop body, an outer one before those inside it.
     pub arms: Vec<Arm<'a>>,
     arm: Option<usize>,
+    /// The grounds under the steps, an outer one before those in it.
+    pub frames: Vec<Frame<'a>>,
+    pub folds: Rc<Folds>,
 }
 
 /// A branch or a loop body. What lies in it names it by its place in
@@ -63,6 +71,10 @@ pub enum Kind<'a> {
     Start,
     End,
     Node(&'a Node, Msg),
+    /// A folded block: its steps, and its place in [`Folds::blocks`].
+    Block(&'a [Node], usize),
+    /// The name of an open block.
+    Name(usize),
     Slot(Target),
     Branch(Msg),
     Join,
@@ -133,10 +145,14 @@ impl<'a> Graph<'a> {
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {
-        Self::layout(root, orientation, Widths::Cached(Vec::new()))
+        Self::folded(root, orientation, Rc::default())
     }
 
-    fn empty(orientation: Orientation) -> Self {
+    pub fn folded(root: Sequence<'a>, orientation: Orientation, folds: Rc<Folds>) -> Self {
+        Self::layout(root, orientation, Widths::Cached(Vec::new()), folds)
+    }
+
+    fn empty(orientation: Orientation, folds: Rc<Folds>) -> Self {
         Self {
             orientation,
             size: (0., 0.),
@@ -148,6 +164,8 @@ impl<'a> Graph<'a> {
             source: None,
             arms: Vec::new(),
             arm: None,
+            frames: Vec::new(),
+            folds,
         }
     }
 
@@ -162,8 +180,13 @@ impl<'a> Graph<'a> {
         at
     }
 
-    fn layout(root: Sequence<'a>, orientation: Orientation, mut widths: Widths) -> Self {
-        let mut graph = Self::empty(orientation);
+    fn layout(
+        root: Sequence<'a>,
+        orientation: Orientation,
+        mut widths: Widths,
+        folds: Rc<Folds>,
+    ) -> Self {
+        let mut graph = Self::empty(orientation, folds);
         let cross_size = match &mut widths {
             Widths::Cached(pairs) => graph.measure(root.nodes, pairs),
             #[cfg(test)]
@@ -197,9 +220,32 @@ impl<'a> Graph<'a> {
         widths: &mut Widths,
     ) -> f32 {
         let (node_length, node_width) = self.node_size();
-        for (index, node) in sequence.nodes.iter().enumerate() {
+        let mut open: Option<folds::Open> = None;
+        let mut next = 0;
+        while let Some(node) = sequence.nodes.get(next) {
+            let index = next;
+            next += 1;
+            if let Some(block) = open.take_if(|block| block.until == index) {
+                p = self.close_block(block, p, c).0;
+            }
             p = self.gap(sequence.target(index), p, c);
             self.arrow(p, c);
+            match self.folds.starts(node) {
+                Some((block, length, true)) => {
+                    next = index + length;
+                    let steps = &sequence.nodes[index..next];
+                    self.push(p, c, node_length, node_width, Kind::Block(steps, block));
+                    p += node_length;
+                    self.source = steps.last();
+                    continue;
+                }
+                Some((block, length, false)) => {
+                    let (block, card) = self.open_block(block, index + length, p, c);
+                    open = Some(block);
+                    p = card;
+                }
+                None => {}
+            }
             self.push(
                 p,
                 c,
@@ -209,7 +255,7 @@ impl<'a> Graph<'a> {
             );
             p += node_length;
             self.source = Some(node);
-            if let Some((id, first, second)) = fork(node) {
+            if let Some((id, first, second)) = self.lanes(node) {
                 let then_seq = sequence.branch(id, first.branch, first.nodes);
                 let else_seq = sequence.branch(id, second.branch, second.nodes);
                 let (then_width, else_width) = match widths {
@@ -221,6 +267,7 @@ impl<'a> Graph<'a> {
                 let else_c = c + (then_width + Self::PAD) / 2.;
                 let fork = p + 32.;
                 self.line(p, c, fork, c);
+                let ground = self.mark();
                 let outer = self.arm;
                 let then_arm = self.enter(sequence.branch(id, first.branch, first.nodes));
                 self.line(fork, then_c, fork, c);
@@ -243,8 +290,9 @@ impl<'a> Graph<'a> {
                 self.arm = outer;
                 self.source = Some(node);
                 self.push(join - 4., c, 8., 8., Kind::Join);
+                self.frame(ground, Under::Inside(node));
                 p = join;
-            } else if let Node::ForEach { id, body, .. } = node {
+            } else if let Some((id, body)) = self.body(node) {
                 let body_seq = sequence.branch(id, Branch::Body, body);
                 let body_width = match widths {
                     Widths::Cached(pairs) => pairs.pop().expect("one width pair per loop").0,
@@ -255,6 +303,7 @@ impl<'a> Graph<'a> {
                 let card = p - node_length / 2.;
                 let start = p + self.loop_lead();
                 self.line(p, c, start, c);
+                let ground = self.mark();
                 let outer = self.arm;
                 self.enter(sequence.branch(id, Branch::Body, body));
                 self.branch_label(start, c, LOOP_CAPTION);
@@ -273,8 +322,12 @@ impl<'a> Graph<'a> {
                 });
                 self.arm = outer;
                 self.push(turn - 4., c, 8., 8., Kind::Join);
+                self.frame(ground, Under::Inside(node));
                 p = turn;
             }
+        }
+        if let Some(block) = open {
+            p = self.close_block(block, p, c).0;
         }
         self.gap(sequence.target(sequence.nodes.len()), p, c)
     }
@@ -303,21 +356,48 @@ impl<'a> Graph<'a> {
         end
     }
 
+    /// The steps that are laid out in a sequence, each with the room that the
+    /// frame of its block takes beside it.
+    fn shown<'n>(&self, nodes: &'n [Node]) -> Vec<(&'n Node, bool, f32)> {
+        let mut shown = Vec::with_capacity(nodes.len());
+        let (mut next, mut until) = (0, 0);
+        while let Some(node) = nodes.get(next) {
+            let starts = self.folds.starts(node);
+            if let Some((_, length, folded)) = starts {
+                until = next + length;
+                if folded {
+                    shown.push((node, true, 0.));
+                    next = until;
+                    continue;
+                }
+            }
+            let room = if next < until { 2. * Self::ROOM } else { 0. };
+            shown.push((node, self.folds.holds(node), room));
+            next += 1;
+        }
+        shown
+    }
+
     // Reverse the layout traversal so each fork can pop its pair before
     // visiting Then and Else. Measuring nodes needs no cloned slot scopes.
     fn measure(&self, nodes: &[Node], widths: &mut Vec<(f32, f32)>) -> f32 {
         let mut width = self.node_size().1;
-        for node in nodes.iter().rev() {
-            if let Some((_, first, second)) = fork(node) {
+        for (node, closed, room) in self.shown(nodes).into_iter().rev() {
+            let own = if closed {
+                self.node_size().1
+            } else if let Some((_, first, second)) = fork(node) {
                 let right = self.measure(second.nodes, widths);
                 let left = self.measure(first.nodes, widths);
                 widths.push((left, right));
-                width = width.max(left + right + Self::PAD);
+                left + right + Self::PAD + 2. * Self::ROOM
             } else if let Node::ForEach { body, .. } = node {
                 let inner = self.measure(body, widths);
                 widths.push((inner, 0.));
-                width = width.max(inner + 2. * Self::PAD);
-            }
+                inner + 2. * Self::PAD
+            } else {
+                self.node_size().1
+            };
+            width = width.max(own + room);
         }
         width
     }
@@ -325,16 +405,21 @@ impl<'a> Graph<'a> {
     #[cfg(test)]
     fn lane_width(&self, sequence: &Sequence<'_>) -> f32 {
         let mut width = self.node_size().1;
-        for node in sequence.nodes {
-            if let Some((id, first, second)) = fork(node) {
-                let both = self.lane_width(&sequence.branch(id, first.branch, first.nodes))
+        for (node, closed, room) in self.shown(sequence.nodes) {
+            let own = if closed {
+                self.node_size().1
+            } else if let Some((id, first, second)) = fork(node) {
+                self.lane_width(&sequence.branch(id, first.branch, first.nodes))
                     + self.lane_width(&sequence.branch(id, second.branch, second.nodes))
-                    + Self::PAD;
-                width = width.max(both);
+                    + Self::PAD
+                    + 2. * Self::ROOM
             } else if let Node::ForEach { id, body, .. } = node {
                 let inner = self.lane_width(&sequence.branch(id, Branch::Body, body));
-                width = width.max(inner + 2. * Self::PAD);
-            }
+                inner + 2. * Self::PAD
+            } else {
+                self.node_size().1
+            };
+            width = width.max(own + room);
         }
         width
     }
@@ -523,8 +608,8 @@ mod tests {
         for (name, graph) in [
             ("down", Graph::new(draft.root(), Orientation::Vertical)),
             ("line", Graph::new(draft.root(), Orientation::Horizontal)),
-            ("rows", Graph::rows(draft.root(), 2000.)),
-            ("many rows", Graph::rows(draft.root(), 700.)),
+            ("rows", Graph::rows(draft.root(), 2000., Rc::default())),
+            ("many rows", Graph::rows(draft.root(), 700., Rc::default())),
         ] {
             // The way from the outermost branch to the one that is named.
             let path = |arm: Option<usize>| {

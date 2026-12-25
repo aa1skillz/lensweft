@@ -66,7 +66,7 @@ impl Menu {
 }
 
 /// The longest menu has a stop for the keyboard at every entry.
-pub(super) const MENU_ROOM: usize = 16;
+pub(super) const MENU_ROOM: usize = 18;
 
 /// How the steps lie, drawn small.
 fn shape_picture(cmd: Cmd, active: bool, theme: Theme) -> gpui::Div {
@@ -302,7 +302,8 @@ impl Studio {
                 }) else {
                     return;
                 };
-                draft.move_action(&target, slot)
+                let slot = draft.past_folded(slot.clone(), cmd == Cmd::Later);
+                draft.move_action(&target, &slot)
             }
             Cmd::Delete => draft.delete_action(&target),
             Cmd::Duplicate => draft.duplicate_action(&target),
@@ -454,7 +455,15 @@ impl Studio {
         if on_group || matches!(cmd, Cmd::CopySteps | Cmd::CutSteps | Cmd::PasteSteps) {
             return self.group_reason(cmd);
         }
-        if matches!(cmd, Cmd::EditStep | Cmd::RenameStep) && !self.can_edit_step() {
+        if matches!(cmd, Cmd::MakeBlock | Cmd::TakeApart) {
+            return self.block_reason(cmd);
+        }
+        let edits = match cmd {
+            Cmd::EditStep => self.can_edit_step(),
+            Cmd::RenameStep => self.can_rename(),
+            _ => true,
+        };
+        if !edits {
             return Some(self.locale.label(Msg::Source(
                 "This step has nothing to edit.",
                 "Bước này không có gì để sửa.",
@@ -1200,12 +1209,7 @@ mod tests {
             assert!(groups.windows(2).all(|g| g[0].right() < g[1].left()));
             // With room to spare the views sit in the middle of the window.
             assert!((groups[1].center().x - toolbar.center().x).abs() <= px(2.));
-            for (cmd, index) in [
-                (Cmd::Save, 0),
-                (Cmd::Undo, 0),
-                (Cmd::Data, 1),
-                (Cmd::Test, 2),
-            ] {
+            for (cmd, index) in [(Cmd::Save, 0), (Cmd::Undo, 0), (Cmd::Test, 2)] {
                 assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
             }
             // R4's actual primary is the admitted in-memory Run entry;
@@ -1264,7 +1268,7 @@ mod tests {
             }
             test.simulate_resize(size(px(352.), px(320.)));
             test.run_until_parked();
-            for gone in [Cmd::Save.id(), Cmd::Undo.id(), Cmd::Data.id()] {
+            for gone in [Cmd::Save.id(), Cmd::Undo.id()] {
                 assert!(test.debug_bounds(gone).is_none(), "{gone}");
             }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
@@ -1590,9 +1594,8 @@ mod tests {
                         })
                         .expect("R3 active canvas has one named native tab list");
                     let children = list["children"].as_array().unwrap();
-                    // Results is one of the views at every size; Data waits
-                    // for room.
-                    assert_eq!(children.len(), if width < 430. { 3 } else { 4 });
+                    // Data and Results have their own tabs below.
+                    assert_eq!(children.len(), 2);
                     for cmd in [Cmd::Flowchart, Cmd::Steps] {
                         let tab = children
                             .iter()

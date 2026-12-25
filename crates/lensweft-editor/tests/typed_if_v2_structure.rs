@@ -145,7 +145,11 @@ fn delete_typed_if_retires_all_exact_subtree_metadata_and_one_undo_restores_it()
         })
         .unwrap();
     assert_eq!(draft.node_label(&id("target")), None);
-    assert_eq!(draft.layout(), &expected["layout"]);
+    // "three" holds the steps on both sides of the new one, side by side since
+    // the deletion. A step put between them belongs to it, as any new step does.
+    let mut between = expected["layout"].clone();
+    between["groups"][2]["members"] = json!(["head", "target", "tail"]);
+    assert_eq!(draft.layout(), &between);
     draft.dispatch(Command::Undo).unwrap();
     assert_eq!(draft.editor().history_state(), deletion);
     draft.dispatch(Command::Undo).unwrap();

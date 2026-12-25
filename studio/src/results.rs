@@ -105,13 +105,9 @@ pub(super) struct Results {
     /// The open table does not fit in the clipboard.
     too_large_to_copy: bool,
     peek: Option<Peek>,
-    /// The sheet over the flowchart is open.
-    sheet: bool,
     /// Another run began after this one.
     pub(super) older: bool,
     previous: Option<Previous>,
-    /// The Results tab was opened since this run ended.
-    pub(super) seen: bool,
     focus: ResultsFocus,
     /// The list, what is chosen in it, and the steps.
     scroll: [ScrollHandle; 3],
@@ -120,8 +116,6 @@ pub(super) struct Results {
 struct ResultsFocus {
     pages: [FocusHandle; 3],
     reading: FocusHandle,
-    open: FocusHandle,
-    close: FocusHandle,
     show: FocusHandle,
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
@@ -250,15 +244,11 @@ impl Results {
             text: String::new(),
             too_large_to_copy: false,
             peek: None,
-            sheet: false,
             older: false,
             previous,
-            seen: false,
             focus: ResultsFocus {
                 pages: std::array::from_fn(|_| stop()),
                 reading: stop(),
-                open: stop(),
-                close: stop(),
                 show: stop(),
                 caught,
                 save: stop(),
@@ -340,16 +330,21 @@ impl Results {
 
     /// Where the keyboard starts: at the chosen item, or at what the sheet
     /// shows where it has no list.
-    fn first_focus(&self, sheet: bool, cx: &App) -> FocusHandle {
+    fn first_focus(&self, sheet: &results_sheet::Sheet, cx: &App) -> FocusHandle {
+        let full = sheet.full || sheet.low;
         match self.item.and_then(|item| self.item_focus(item)) {
-            Some(item) if !sheet || self.items.len() > 1 => item.clone(),
+            Some(item) if full || self.items.len() > 1 => item.clone(),
             Some(_) => match &self.rows {
                 Some(rows) => rows.focus_handle(cx),
                 None => self.focus.reading.clone(),
             },
-            None if sheet => self.focus.open.clone(),
-            None => self.focus.pages[0].clone(),
+            None => sheet.tabs[1].clone(),
         }
+    }
+
+    /// Another page than the output of the run is open.
+    pub(super) fn shows_pages(&self) -> bool {
+        self.page != Page::Results
     }
 
     /// The chosen item is in sight in a list that is longer than its room.
@@ -554,21 +549,15 @@ impl Studio {
         results.open_rows(self.locale, window, cx);
         results.show_item();
         // A low window has no room for both, so the results get all of it.
-        if !self.results_open && !Self::sheet_fits(window) {
-            self.results_open = true;
+        self.sheet.low = !Self::sheet_fits(window);
+        self.close_data();
+        self.sheet.results = true;
+        if !self.lower_is_full() {
+            results.page = Page::Results;
         }
-        results.sheet = !self.results_open;
-        results.seen = self.results_open;
-        // A panel over the flowchart would hide the sheet.
+        // A drawer over the flowchart would hide them.
         self.workbench.drawer = None;
-        // What went wrong is never behind a folded sheet.
-        let problem = |(item, _): &(Item, FocusHandle)| *item == Item::Problem;
-        self.sheet.folded &= !results.items.iter().any(problem) && !results.is_empty();
-        let focus = if results.sheet && self.sheet.folded {
-            self.sheet.fold.clone()
-        } else {
-            results.first_focus(results.sheet, cx)
-        };
+        let focus = results.first_focus(&self.sheet, cx);
         window.focus(&focus, cx);
         self.results = Some(results);
         cx.notify();
@@ -580,7 +569,7 @@ impl Studio {
         self.results
             .take_if(|results| !Rc::ptr_eq(&results.pin.session, session));
         if self.document.editable().is_none() {
-            self.results_open = false;
+            self.sheet.results = false;
         }
     }
 
@@ -589,8 +578,9 @@ impl Studio {
         if self.focus_open_data(window, cx) {
             return true;
         }
-        let results = self.results.as_ref().filter(|_| self.results_open);
-        let focus = results.map(|results| results.first_focus(false, cx));
+        let has_keys = self.sheet.results && self.results_have_keys(window, cx);
+        let results = self.results.as_ref().filter(|_| has_keys);
+        let focus = results.map(|results| results.first_focus(&self.sheet, cx));
         if let Some(focus) = &focus {
             window.focus(focus, cx);
         }
@@ -654,11 +644,15 @@ impl Studio {
     /// The open results go along with the step that is chosen in the workflow.
     pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        if self.results_sheet(window).is_some()
+        if !self.sheet.follow {
+            return;
+        }
+        if self.results_sheet().is_some()
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
         }
+        self.data_follows(step, window, cx);
     }
 
     /// The rows of a step, under the workflow where both have room.
@@ -685,20 +679,12 @@ impl Studio {
 
     fn open_rows_item(&mut self, item: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        let fits = Self::sheet_fits(window);
         let (Some(results), Some(item)) = (&mut self.results, item) else {
             return;
         };
         results.show(item, locale, window, cx);
-        self.sheet.folded = false;
-        if fits {
-            results.sheet = true;
-            self.workbench.drawer = None;
-        } else {
-            results.page = Page::Results;
-            self.open_results(window, cx);
-        }
-        cx.notify();
+        results.page = Page::Results;
+        self.open_results(window, cx);
     }
 
     /// What the user answered for this input before the last run.
@@ -718,10 +704,10 @@ impl Studio {
         Some(&self.current_results()?.summary)
     }
 
-    pub(super) fn results_sheet(&self, window: &Window) -> Option<&Results> {
-        let results = self.results.as_ref()?;
-        let hidden = self.results_open || self.workbench.drawer.is_some();
-        (results.sheet && !hidden && Self::sheet_fits(window)).then_some(results)
+    /// The results of a run, with the workflow above them.
+    pub(super) fn results_sheet(&self) -> Option<&Results> {
+        let open = self.lower_split() == Some(lower_panel::Tab::Results);
+        self.results.as_ref().filter(|_| open)
     }
 
     /// A press meant for Stop, or the second half of a double click on it, can
@@ -737,85 +723,25 @@ impl Studio {
         ended.max(self.run_left)
     }
 
-    /// The tab on the bar. Run setup makes room for it, a run does not.
-    pub(super) fn results_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_run(window, cx);
-        self.open_results(window, cx);
-    }
-
     pub(super) fn open_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.results_open || self.document.editable().is_none() || self.blocked(cx) {
+        if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
         self.close_data();
-        self.results_open = true;
-        if let Some(results) = &mut self.results {
-            results.sheet = false;
-            results.seen = true;
+        self.sheet.results = true;
+        self.workbench.drawer = None;
+        if let Some(results) = &self.results {
             results.show_item();
             let focus = match results.page {
-                Page::Results => results.first_focus(false, cx),
+                Page::Results => results.first_focus(&self.sheet, cx),
                 page => results.focus.pages[page as usize].clone(),
             };
             window.focus(&focus, cx);
+        } else {
+            window.focus(&self.sheet.tabs[1], cx);
         }
         self.open_run_list(window, cx);
         cx.notify();
-    }
-
-    pub(super) fn leave_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_data() | std::mem::take(&mut self.results_open) {
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
-    }
-
-    fn close_results_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(results) = &mut self.results
-            && std::mem::take(&mut results.sheet)
-        {
-            window.focus(&self.focus, cx);
-            cx.notify();
-        }
-    }
-
-    /// Escape goes up one level. False when there is nothing to close here.
-    pub(super) fn dismiss_results(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.dismiss_clearing(window, cx) || self.dismiss_data(window, cx) {
-            return true;
-        }
-        if self.results_open {
-            self.leave_results(window, cx);
-            return true;
-        }
-        let inside = self.results_have_keys(window, cx);
-        if inside {
-            self.close_results_sheet(window, cx);
-        }
-        inside
-    }
-
-    /// The keyboard is in the view Results or in the sheet, so the keys that
-    /// change the chosen step have nothing to do.
-    pub(super) fn results_have_keys(&self, window: &Window, cx: &App) -> bool {
-        if self.page_open() {
-            return true;
-        }
-        let Some(results) = self.results_sheet(window) else {
-            return false;
-        };
-        let focus = &results.focus;
-        let own = [&focus.reading, &focus.open, &focus.close];
-        let own = own
-            .into_iter()
-            .chain([&focus.show, &focus.save, &focus.copy])
-            .chain([&self.sheet.fold, &self.sheet.edge])
-            .chain(&focus.separators)
-            .chain(&focus.caught)
-            .chain(results.items.iter().map(|(_, focus)| focus));
-        let rows = results.rows.as_ref().map(|rows| rows.focus_handle(cx));
-        own.chain(&rows)
-            .any(|focus| focus.contains_focused(window, cx))
     }
 
     fn choose_results_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -894,8 +820,7 @@ impl Studio {
             draft.additional_steps.clear();
             draft.selected = Some(step.clone());
         }
-        self.results_open = false;
-        self.close_data();
+        self.uncover_workflow();
         window.focus(&self.focus, cx);
         cx.notify();
         // The step has to be drawn before it can be scrolled to.

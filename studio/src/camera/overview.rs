@@ -1301,6 +1301,9 @@ impl Studio {
                 Kind::Node(node, _) if node.id() == selected => {
                     Some((selected, item.origin, item.size))
                 }
+                Kind::Block([first, ..], _) if first.id() == selected => {
+                    Some((selected, item.origin, item.size))
+                }
                 _ => None,
             })
         });
@@ -1539,7 +1542,7 @@ impl Studio {
         let marker_count = graph
             .items
             .iter()
-            .filter(|item| matches!(item.kind, Kind::Node(..)))
+            .filter(|item| matches!(item.kind, Kind::Node(..) | Kind::Block(..)))
             .count();
         let stride = marker_count.div_ceil(MAX_MARKERS).max(1);
         let place = move |at: (f32, f32), size: (f32, f32), least: f32| {
@@ -1565,12 +1568,15 @@ impl Studio {
             .items
             .iter()
             .filter_map(|item| match item.kind {
-                Kind::Node(node, _) => Some((item, node)),
+                Kind::Node(node, _) => Some((item, Some(node))),
+                Kind::Block(..) => Some((item, None)),
                 _ => None,
             })
             .step_by(stride)
             .map(|(item, node)| {
-                let ink = theme.wire(crate::studio::node_family(node));
+                let ink = node.map_or(theme.accent, |node| {
+                    theme.wire(crate::studio::node_family(node))
+                });
                 let ink = faded(ink, shade(item.arm));
                 (place(item.origin, item.size, 2.), ink, 2.)
             });

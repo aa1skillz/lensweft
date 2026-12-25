@@ -379,7 +379,7 @@ fn another_step_brings_its_properties_and_delete_changes_nothing(app: &mut TestA
     cx.simulate_click(two, Modifiers::default());
     settle(cx);
     studio.read_with(cx, |s, _| assert!(!s.check_open()));
-    assert!(cx.debug_bounds("right-tab-properties").is_some());
+    assert!(cx.debug_bounds("properties-title").is_some());
 }
 
 #[gpui::test]

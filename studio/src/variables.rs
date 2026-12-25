@@ -71,6 +71,11 @@ fn declaration_heading(name: &str, ty: Scalar, theme: Theme) -> impl IntoElement
         .child(run_rows::badge(theme, type_label(ty), theme.muted))
 }
 
+pub(super) const TOO_LARGE: Msg = Msg::Source(
+    "This edit would exceed the workflow size limit. Remove some content and try again.",
+    "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
+);
+
 enum NameRefusal {
     Required,
     Rejected(String),
@@ -545,51 +550,6 @@ impl Studio {
         cx.notify();
     }
 
-    /// Open the manager at one declared input or local.
-    pub(super) fn open_variables_at(
-        &mut self,
-        id: &Id,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((scope, index)) = self.document.editable().and_then(|draft| {
-            let rows = draft.document().variables();
-            let scope = rows.iter().find(|row| row.id == *id)?.scope;
-            let index = rows
-                .iter()
-                .filter(|row| row.scope == scope)
-                .position(|row| row.id == *id)?;
-            SCOPES.contains(&scope).then_some((scope, index))
-        }) else {
-            return;
-        };
-        if self.variables.is_some() {
-            return;
-        }
-        self.open_variables(window, cx);
-        if let Some(form) = &mut self.variables {
-            form.scope = scope;
-            form.selected = index;
-            form.scroll.scroll_to_item(index);
-            window.focus(&form.list, cx);
-            cx.notify();
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn variables_selection(&self) -> Option<(Scope, String)> {
-        let form = self.variables.as_ref()?;
-        let row = self
-            .document
-            .editable()?
-            .document()
-            .variables()
-            .iter()
-            .filter(|row| row.scope == form.scope)
-            .nth(form.selected)?;
-        Some((form.scope, row.id.as_str().to_owned()))
-    }
-
     pub(super) fn open_format_record_review(
         &mut self,
         caller: FocusHandle,
@@ -894,22 +854,13 @@ impl Studio {
             .editable_mut()
             .ok_or(DraftEditError::Edit(EditError::WrongWorkflow))
             .and_then(|draft| {
-                if workflow_input && matches!(form.ty, Scalar::Record | Scalar::DataTable) {
-                    draft.add_workflow_input_with_diagnostic(
-                        form.workflow.clone(),
-                        form.revision,
-                        name,
-                        form.ty,
-                    )
-                } else if workflow_input {
-                    draft
-                        .add_workflow_input(form.workflow.clone(), form.revision, name, form.ty)
-                        .map_err(DraftEditError::Edit)
-                } else {
-                    draft
-                        .add_local_variable(form.workflow.clone(), form.revision, name, form.ty)
-                        .map_err(DraftEditError::Edit)
-                }
+                draft.declare(
+                    form.workflow.clone(),
+                    form.revision,
+                    name,
+                    form.ty,
+                    workflow_input,
+                )
             });
         let rejected_name = matches!(
             &result,
@@ -933,10 +884,7 @@ impl Studio {
                 self.close_variables(window, cx);
                 return;
             }
-            Err(DraftEditError::WireTooLarge) => Msg::Source(
-                "This edit would exceed the workflow size limit. Remove some content and try again.",
-                "Thao tác này sẽ vượt giới hạn dung lượng của quy trình. Hãy bớt nội dung rồi thử lại.",
-            ),
+            Err(DraftEditError::WireTooLarge) => TOO_LARGE,
             Err(DraftEditError::Edit(EditError::InvalidVariableName)) if name.trim().is_empty() => {
                 Msg::VariableNameRequired
             }
