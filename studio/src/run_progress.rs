@@ -306,14 +306,12 @@ impl Studio {
         let gap = shell.layout.chrome.status;
         let room = self.progress_room(&shell, window);
         let page = self.run_on_page();
-        let sheet = self.results_sheet(window).filter(|_| !page);
-        let sheet = sheet.map(|results| self.sheet_height(results, window));
+        let sheet = self.results_sheet().filter(|_| !page);
+        let sheet = sheet.map(|_| self.lower_height(window));
         let room = room.filter(|_| !page);
         let below = match room {
             // It takes the place of the results, and nothing moves.
-            Some(Room::Below(_) | Room::Line) if sheet.is_some() && !self.sheet.folded => {
-                sheet.unwrap_or_default()
-            }
+            Some(Room::Below(_) | Room::Line) if sheet.is_some() => sheet.unwrap_or_default(),
             Some(Room::Below(height)) => height,
             Some(Room::Line) => LINE,
             _ => 0.,

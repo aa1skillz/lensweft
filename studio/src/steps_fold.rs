@@ -3,7 +3,7 @@
 //! know nothing of it, and a step that gets selected is always shown.
 use super::*;
 use palette::Command as Cmd;
-use std::{borrow::Cow, collections::HashSet};
+use std::collections::HashSet;
 
 const BUTTON: f32 = 24.;
 
@@ -44,12 +44,17 @@ impl Draft {
 
     /// Left puts the steps of this one away, Right brings them back. Pressed
     /// once more they go out to the step around it and in to its first step.
-    pub(super) fn folds(&self, id: &Id, key: &str) -> Option<bool> {
-        if self.view != View::Steps || !self.holder(id) {
-            return None;
-        }
-        match (key, self.folded.contains(id)) {
-            ("left", false) => Some(true),
+    pub(super) fn fold_key(&self, id: &Id, key: &str) -> Option<bool> {
+        let folded = match self.chosen_block() {
+            Some(block) if block.steps.first() == Some(id) => {
+                self.folded_blocks.contains(&block.id)
+            }
+            _ if self.holder(id) => self.folded.contains(id),
+            _ => return None,
+        };
+        match (key, folded) {
+            // The canvas is no outline: there Left only goes to the step around.
+            ("left", false) if self.view == View::Steps => Some(true),
             ("right", true) => Some(false),
             _ => None,
         }
@@ -72,30 +77,36 @@ impl Draft {
 
     /// The commands that would change something for the selected step now.
     pub(super) fn fold_commands(&self) -> impl Iterator<Item = Cmd> + use<> {
-        let steps = self.view == View::Steps;
-        let selected = self.selected.as_ref().filter(|id| self.holder(id));
-        let folded = selected.is_some_and(|id| self.folded.contains(id));
+        let target = self.fold_target();
+        let folded = matches!(target, Some((_, true)));
         [
-            (Cmd::Fold, selected.is_some() && !folded),
+            (Cmd::Fold, target.is_some() && !folded),
             (Cmd::Unfold, folded),
             (
                 Cmd::FoldOthers,
                 self.others_folded()
                     .is_some_and(|others| !others.is_subset(&self.folded)),
             ),
-            (Cmd::UnfoldAll, !self.folded.is_empty()),
+            (
+                Cmd::UnfoldAll,
+                !(self.folded.is_empty() && self.folded_blocks.is_empty()),
+            ),
         ]
         .into_iter()
-        .filter_map(move |(command, useful)| (steps && useful).then_some(command))
+        .filter_map(move |(command, useful)| useful.then_some(command))
     }
 
-    /// The folded step around this one that keeps its row away.
+    /// The card that shows in place of this step: a folded step around it, or
+    /// the first step of a folded block.
     pub(super) fn put_away_by(&self, id: &Id) -> Option<Id> {
-        if self.view != View::Steps {
-            return None;
-        }
-        let around = self.around(id);
-        around.into_iter().find(|step| self.folded.contains(step))
+        let mut path = self.around(id);
+        path.push(id.clone());
+        path.into_iter().find_map(|step| {
+            let card = { self.folded_block_of(&step) }
+                .and_then(|block| block.steps.into_iter().next())
+                .unwrap_or_else(|| step.clone());
+            (card != *id && (card != step || self.folded.contains(&step))).then_some(card)
+        })
     }
 
     /// Folded steps show nothing that is selected, so the selection moves out.
@@ -110,6 +121,7 @@ impl Draft {
             .cloned()
             .collect();
         self.additional_steps = shown;
+        self.choose_folded_whole();
     }
 }
 
@@ -117,31 +129,51 @@ impl Studio {
     /// A step can be selected from anywhere: a problem, a result, Undo, the
     /// search. Settled before each draw, so that its row is there to be seen.
     pub(super) fn settle_folds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let place = self.picker.as_ref().map(|picker| {
-            let scope = picker.target.slot.scope.iter();
-            scope.map(|step| step.parent.clone()).collect::<Vec<_>>()
-        });
+        let place = self
+            .picker
+            .as_ref()
+            .map(|picker| picker.target.slot.clone());
         let Some(draft) = self
             .document
             .editable_mut()
-            .filter(|draft| !draft.folded.is_empty())
+            .filter(|draft| !(draft.folded.is_empty() && draft.folded_blocks.is_empty()))
         else {
             return;
         };
         let mut folded = std::mem::take(&mut draft.folded);
         folded.retain(|id| draft.holder(id));
-        let selected = draft.selected.as_ref().map(|id| draft.around(id));
-        let shown = |folded: &mut HashSet<Id>, around: Option<Vec<Id>>| {
-            let before = folded.len();
-            for id in around.into_iter().flatten() {
-                folded.remove(&id);
-            }
-            folded.len() != before
-        };
-        let unfolded = shown(&mut folded, selected);
-        shown(&mut folded, place);
+        let blocks = draft.step_blocks();
+        let mut open: Vec<Id> = Vec::new();
+        let mut unfolded = false;
+        if let Some(selected) = &draft.selected {
+            let around = draft.around(selected);
+            unfolded = around.iter().any(|id| folded.contains(id));
+            // A block that is chosen as a whole can stay folded.
+            let own = Some(selected).filter(|id| {
+                let mut own = blocks.iter().filter(|block| block.steps.contains(id));
+                !own.any(|block| block.steps.iter().all(|step| draft.step_selected(step)))
+            });
+            open.extend(around.into_iter().chain(own.cloned()));
+        }
+        let mut within = open.clone();
+        if let Some(slot) = place {
+            open.extend(slot.scope.iter().map(|step| step.parent.clone()));
+            within.extend(slot.scope.into_iter().map(|step| step.parent));
+            let both = slot.left.zip(slot.right).filter(|(left, right)| {
+                let mut both = blocks.iter().filter(|block| block.steps.contains(left));
+                both.any(|block| block.steps.contains(right))
+            });
+            within.extend(both.map(|(left, _)| left));
+        }
+        let own = draft.selected.clone();
+        folded.retain(|id| Some(id) == own.as_ref() || !open.contains(id));
         draft.folded = folded;
-        if unfolded && draft.view == View::Steps {
+        for block in blocks {
+            if block.steps.iter().any(|step| within.contains(step)) {
+                unfolded |= draft.folded_blocks.remove(&block.id);
+            }
+        }
+        if unfolded {
             // The row gets its place in this draw. The keyboard was on the list
             // as a whole while the row was away.
             cx.on_next_frame(window, |studio, window, cx| {
@@ -197,6 +229,23 @@ impl Studio {
         cx.notify();
     }
 
+    /// Left and Right on a card: the block that it stands for, or its own steps.
+    pub(super) fn fold_card(
+        &mut self,
+        id: &Id,
+        fold: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let block = { self.document.editable() }
+            .and_then(Draft::chosen_block)
+            .filter(|block| block.steps.first() == Some(id));
+        match block {
+            Some(block) => self.fold(&step_blocks::Fold::Block(block.id), fold, window, cx),
+            None => self.fold_step(id, fold, window, cx),
+        }
+    }
+
     pub(super) fn fold_command(
         &mut self,
         command: Cmd,
@@ -211,8 +260,8 @@ impl Studio {
         }
         match command {
             Cmd::Fold | Cmd::Unfold => {
-                if let Some(id) = draft.selected.clone() {
-                    self.fold_step(&id, command == Cmd::Fold, window, cx);
+                if let Some((what, _)) = draft.fold_target() {
+                    self.fold(&what, command == Cmd::Fold, window, cx);
                 }
                 return;
             }
@@ -220,7 +269,10 @@ impl Studio {
                 draft.folded = draft.others_folded().unwrap_or_default();
                 draft.select_only_shown();
             }
-            _ => draft.folded.clear(),
+            _ => {
+                draft.folded.clear();
+                draft.folded_blocks.clear();
+            }
         }
         self.focus_selection(window, cx);
         // The rows above it came or went.
@@ -232,22 +284,27 @@ impl Studio {
         cx.notify();
     }
 
-    /// While a run shows, every step does: it can stop at any of them.
-    pub(super) fn shown_folds<'a>(&self, draft: &'a Draft) -> Cow<'a, HashSet<Id>> {
-        if self.in_memory.is_some() {
-            Cow::Owned(HashSet::new())
+    /// While a run shows, every step does in Steps: it can stop at any of them.
+    /// In the flowchart a folded card has one mark for all that is in it.
+    pub(super) fn shown_folds(&self, draft: &Draft) -> crate::graph::Folds {
+        if self.folds_open(draft) {
+            crate::graph::Folds::default()
         } else {
-            Cow::Borrowed(&draft.folded)
+            draft.folds()
         }
     }
 
+    fn folds_open(&self, draft: &Draft) -> bool {
+        self.in_memory.is_some() && draft.view == View::Steps
+    }
+
     pub(super) fn puts_away(&self, draft: &Draft, id: &Id) -> bool {
-        self.in_memory.is_none() && draft.folded.contains(id)
+        !self.folds_open(draft) && draft.folded.contains(id)
     }
 
     /// The words that stand for the steps that are away.
     pub(super) fn folded_words(&self, draft: &Draft, node: &Node) -> Option<String> {
-        if draft.view != View::Steps || !self.puts_away(draft, node.id()) {
+        if !self.puts_away(draft, node.id()) {
             return None;
         }
         Some(match (self.locale, steps_inside(node)) {
@@ -272,9 +329,9 @@ impl Studio {
         let folded = self.puts_away(draft, &id);
         let selected = draft.step_selected(&id);
         let words = self.locale.label(if folded {
-            Msg::Source("Unfold", "Mở ra")
+            step_blocks::UNFOLD
         } else {
-            Msg::Source("Fold", "Gập lại")
+            step_blocks::FOLD
         });
         let label = format!("{words}: {}", draft.localized_title(node, self.locale));
         let key = if folded { "Right" } else { "Left" };

@@ -381,9 +381,7 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editing_inline()
-            && (!self.show_panel(Panel::Properties, window) || self.variables_tab_open())
-        {
+        if self.editing_inline() && !self.show_panel(Panel::Properties, window) {
             self.continue_inline_in_dialog(window, cx);
         }
     }

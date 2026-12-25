@@ -172,6 +172,8 @@ mod json_literal_inspection_test;
 mod lab_run;
 #[path = "live_presentation.rs"]
 pub(crate) mod live_presentation;
+#[path = "lower_panel.rs"]
+mod lower_panel;
 #[path = "onboarding.rs"]
 mod onboarding;
 #[path = "operations.rs"]
@@ -206,6 +208,8 @@ mod result_export;
 mod results;
 #[path = "results_sheet.rs"]
 mod results_sheet;
+#[path = "right_side.rs"]
+mod right_side;
 #[path = "run_list.rs"]
 mod run_list;
 #[path = "run_presentation.rs"]
@@ -218,6 +222,8 @@ mod run_rows;
 mod settings;
 #[path = "shell_bar.rs"]
 mod shell_bar;
+#[path = "step_blocks.rs"]
+mod step_blocks;
 #[path = "steps_branch_heading.rs"]
 mod steps_branch_heading;
 #[path = "steps_context_menu.rs"]
@@ -238,8 +244,6 @@ mod typed_json_binding;
 mod typed_json_editor;
 #[path = "variables.rs"]
 mod variables;
-#[path = "variables_tab.rs"]
-mod variables_tab;
 #[path = "window_frame.rs"]
 pub(crate) mod window_frame;
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -282,6 +286,9 @@ actions!(
         CutSteps,
         PasteSteps,
         SelectAllSteps,
+        MakeBlock,
+        TakeApart,
+        ToggleFold,
         ToggleActions,
         ReturnBranchCaller,
         ToggleProperties,
@@ -370,6 +377,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-x", CutSteps, step_edits),
         KeyBinding::new("ctrl-v", PasteSteps, step_edits),
         KeyBinding::new("ctrl-a", SelectAllSteps, step_edits),
+        KeyBinding::new("ctrl-g", MakeBlock, step_edits),
+        KeyBinding::new("ctrl-shift-g", TakeApart, step_edits),
+        KeyBinding::new("ctrl-.", ToggleFold, step_edits),
         KeyBinding::new("enter", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("space", OpenSettings, Some("SettingsTrigger")),
         KeyBinding::new("enter", ChooseSetting, Some("Appearance")),
@@ -582,7 +592,7 @@ pub struct Studio {
     check: check::Check,
     data: data_page::DataPage,
     variables: Option<variables::Variables>,
-    right_tabs: variables_tab::RightTabs,
+    check_list: Option<right_side::Instead>,
     flow_summary_focus: FocusHandle,
     binding_lens: Option<binding_lens::Panel>,
     binding_scroll: binding_lens::Anchors,
@@ -596,7 +606,6 @@ pub struct Studio {
     /// The last run that ended, until the next one starts.
     results: Option<results::Results>,
     /// The view Results shows in place of the flowchart or the steps.
-    results_open: bool,
     in_memory_generation: u64,
     run_list: Option<run_list::RunList>,
     /// What the user answered before the last run, by the id of the question.
@@ -1031,7 +1040,7 @@ impl Studio {
             check: check::Check::new(cx),
             data: Default::default(),
             variables: None,
-            right_tabs: variables_tab::RightTabs::new(cx),
+            check_list: None,
             flow_summary_focus: cx.focus_handle().tab_stop(true),
             binding_lens: None,
             binding_scroll,
@@ -1043,7 +1052,6 @@ impl Studio {
             runtime_run_trigger: cx.focus_handle().tab_stop(true),
             in_memory: None,
             results: None,
-            results_open: false,
             in_memory_generation: 0,
             run_list: None,
             last_answers: HashMap::new(),
@@ -1496,7 +1504,7 @@ impl Studio {
         self.step_name = None;
         self.in_memory = None;
         self.results = None;
-        self.results_open = false;
+        self.sheet.results = false;
         self.close_data();
         self.run_list = None;
         self.last_answers.clear();
@@ -2484,8 +2492,8 @@ impl Studio {
         }
     }
 
-    /// The flowchart or the steps with the panels, the sheet with the results of
-    /// a run over their lower part, or the view Results over the whole width.
+    /// The flowchart or the steps with the panels, and Data or Results under them
+    /// or over all of it.
     fn workbench_body(
         &self,
         mut shell: Shell,
@@ -2495,12 +2503,8 @@ impl Studio {
     ) -> Div {
         let gap = shell.layout.chrome.status;
         let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        if self.page_open() {
+        if let Some(tab) = self.lower_tab().filter(|_| self.page_open()) {
             let width = f32::from(window_frame::screen_size(window).width);
-            let page = match self.data_page_view(width, theme, cx) {
-                Some(data) => data,
-                None => self.results_page_view(width, theme, cx),
-            };
             return body
                 .children(self.disk_conflict_bar(shell.font / metrics::BODY, theme, cx))
                 .child(
@@ -2510,25 +2514,33 @@ impl Studio {
                         .min_h_0()
                         .px(px(gap as f32))
                         .pb(px(gap as f32))
-                        .child(TabPlace::Below.wrap(page)),
+                        .child(TabPlace::Below.wrap(self.lower_view(tab, width, theme, cx))),
                 );
         }
-        let Some(results) = self.results_sheet(window) else {
-            return body.child(self.editor_body_above(&shell, theme, 0., cx));
-        };
-        let height = self.sheet_height(results, window);
-        shell.layout.canvas.h = (shell.layout.canvas.h - height as i32 - gap).max(0);
         let (left, width) = (shell.layout.canvas.x, shell.layout.canvas.w);
+        let below = div()
+            .absolute()
+            .bottom(px(gap as f32))
+            .left(px(left as f32));
+        let Some(tab) = self.lower_split() else {
+            let corner = self.lower_corner(theme, cx);
+            // Beside the buttons of the canvas, or above them in a narrow one.
+            let flow = { self.document.editable() }.is_some_and(|d| d.view == View::Flowchart);
+            let above = flow && width < lower_panel::BESIDE_BUTTONS;
+            let lift = if above { shell.canvas_bar() } else { 0. } + 8.;
+            return body
+                .child(self.editor_body_above(&shell, theme, 0., cx))
+                .children(corner.map(|names| below.ml_2().mb(px(lift)).child(names)));
+        };
+        let height = self.lower_height(window);
+        shell.layout.canvas.h = (shell.layout.canvas.h - height as i32 - gap).max(0);
         body.child(self.editor_body_above(&shell, theme, height + gap as f32, cx))
             .child(
-                div()
-                    .absolute()
-                    .bottom(px(gap as f32))
-                    .left(px(left as f32))
+                below
                     .w(px(width as f32))
                     .h(px(height))
-                    .child(TabPlace::Below.wrap(self.results_sheet_view(results, theme, cx)))
-                    .children(self.sheet_edge(results, height, window, cx)),
+                    .child(TabPlace::Below.wrap(self.lower_view(tab, width as f32, theme, cx)))
+                    .children(self.sheet_edge(height, window, cx)),
             )
     }
 
@@ -3213,22 +3225,6 @@ impl Studio {
         if self.check_open() {
             return self.check_panel(draft, theme, cx);
         }
-        if self.variables_tab_open() {
-            return div()
-                // Canvas keys such as Delete never reach the hidden step.
-                .key_context("VariablesTab")
-                .flex()
-                .flex_col()
-                .size_full()
-                .flex_none()
-                .child(self.panel_header(
-                    Panel::Properties,
-                    self.right_panel_tabs(theme, cx),
-                    theme,
-                    cx,
-                ))
-                .child(self.variables_tab(draft, theme, cx));
-        }
         if !draft.additional_steps.is_empty() {
             let content = self.shared_properties(draft, theme, cx);
             return div()
@@ -3236,12 +3232,7 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.panel_header(
-                    Panel::Properties,
-                    self.right_panel_tabs(theme, cx),
-                    theme,
-                    cx,
-                ))
+                .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
                 .child(self.properties_body(draft, content, theme, cx));
         }
         let content = if let Some(Node::Action {
@@ -3502,12 +3493,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(
-                Panel::Properties,
-                self.right_panel_tabs(theme, cx),
-                theme,
-                cx,
-            ))
+            .child(self.panel_header(Panel::Properties, self.properties_title(), theme, cx))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),
@@ -3851,27 +3837,27 @@ impl Studio {
         let view = draft.view;
         let element = self.reorder_source(element, node, &title, theme, cx);
         let context_id = id.clone();
-        let mark = self
-            .running_mark(&id)
-            .map(|mark| flowchart_card::RunMark {
-                kind: "node",
-                label: mark.label(self.locale),
-                glyph: mark.glyph(theme),
-                ended: false,
-            })
-            .or_else(|| {
-                let mark = self.run_terminal_mark(&id)?;
-                Some(flowchart_card::RunMark {
-                    kind: "terminal",
+        let folded = self.folded_words(draft, node).is_some();
+        let inside = folded.then(|| self.inside_mark(std::slice::from_ref(node)));
+        let mark = inside.flatten().or_else(|| {
+            self.running_mark(&id)
+                .map(|mark| flowchart_card::RunMark {
+                    kind: "node",
                     label: mark.label(self.locale),
                     glyph: mark.glyph(theme),
-                    ended: mark.ended(),
+                    ended: false,
                 })
-            })
-            .or_else(|| {
-                let folded = row.is_some() && self.folded_words(draft, node).is_some();
-                self.check_mark(node, folded)
-            });
+                .or_else(|| {
+                    let mark = self.run_terminal_mark(&id)?;
+                    Some(flowchart_card::RunMark {
+                        kind: "terminal",
+                        label: mark.label(self.locale),
+                        glyph: mark.glyph(theme),
+                        ended: mark.ended(),
+                    })
+                })
+                .or_else(|| self.check_mark(node, folded))
+        });
         let said = aloud.as_deref().unwrap_or(detail);
         let mut accessible_label = if let Some((row, _)) = row {
             let step = self.locale.format(Pattern::StepPosition { row });
@@ -3890,7 +3876,7 @@ impl Studio {
             accessible_label.push_str(". ");
             accessible_label.push_str(output);
         }
-        let folded_words = row.and_then(|_| self.folded_words(draft, node));
+        let folded_words = self.folded_words(draft, node);
         if let Some(words) = &folded_words {
             accessible_label.push_str(". ");
             accessible_label.push_str(words);
@@ -3991,7 +3977,7 @@ impl Studio {
                 "Ctrl+Up or Ctrl+Down moves to the previous or next step in this sequence.",
                 "Ctrl+Mũi tên lên hoặc xuống chuyển đến bước trước hoặc tiếp theo trong cùng nhánh.",
             )))
-            .when(row.is_some() && steps_fold::holds_steps(node), |step| {
+            .when(steps_fold::holds_steps(node), |step| {
                 step.aria_expanded(!self.puts_away(draft, node.id()))
             })
             .aria_keyshortcuts(if view==View::Steps {"Control+ArrowUp Control+ArrowDown Control+Space Shift+ArrowUp Shift+ArrowDown"}else{"Control+ArrowUp Control+ArrowDown"})
@@ -4198,6 +4184,8 @@ impl Studio {
             draft,
             graph.items.iter().filter_map(|item| match item.kind {
                 Kind::Node(node, _) => Some(node),
+                // Its line goes on from the last step.
+                Kind::Block(steps, _) => steps.last(),
                 _ => None,
             }),
         );
@@ -4245,6 +4233,40 @@ impl Studio {
                 (corners, ink(arrow.source, arrow.arm))
             })
             .collect();
+        let folds = graph.folds.clone();
+        let frames = graph.frames.iter().map(|frame| {
+            let passed = is_passed(frame.arm);
+            self.frame_under(draft, frame, &folds, (z, passed), theme)
+        });
+        let frames: Vec<_> = frames.collect();
+        // The fold buttons stand over the cards, on the edge where the line leaves.
+        let tags: Vec<_> = graph
+            .items
+            .iter()
+            .filter(|_| flowchart_paint::show_detail(z))
+            .filter_map(|item| {
+                use step_blocks::Fold;
+                let (what, count) = match item.kind {
+                    Kind::Node(node, _) if steps_fold::holds_steps(node) => {
+                        let folded = folds.holds(node);
+                        let inside = folded.then(|| steps_fold::steps_inside(node));
+                        (Fold::Step(node.id().clone()), (folded, inside))
+                    }
+                    Kind::Block(_, at) => {
+                        let id = folds.blocks[at].0.id.clone();
+                        (Fold::Block(id), (true, None))
+                    }
+                    _ => return None,
+                };
+                let ((x, y), (w, h)) = (item.origin, item.size);
+                let edge = match orientation {
+                    Orientation::Vertical => (x + w / 2., y + h),
+                    Orientation::Horizontal => (x + w, y + h / 2.),
+                };
+                let edge = (edge.0 * z, edge.1 * z);
+                Some(self.fold_tag(what, count, edge, theme, cx))
+            })
+            .collect();
         let connectors = Self::flowchart_paths(
             graph
                 .segments
@@ -4274,6 +4296,7 @@ impl Studio {
             })
             .collect();
         let mut authored_ordinal = 0;
+        let lit = self.lit_data(draft).filter(|_| self.in_memory.is_none());
         let items = graph.items.into_iter().map(|item| {
             let (x, y) = item.origin;
             let (w, h) = item.size;
@@ -4291,7 +4314,44 @@ impl Studio {
                 _ => {}
             }
             let is_end = matches!(item.kind, Kind::End);
+            // What the steps do with the one chosen in Data; none leaves them pale.
+            let does = lit.as_ref().and_then(|lit| {
+                let (steps, folded) = match item.kind {
+                    Kind::Node(node, _) => (std::slice::from_ref(node), folds.holds(node)),
+                    Kind::Block(steps, _) => (steps, true),
+                    _ => return None,
+                };
+                Some((lit.family(), lit.words(steps, folded, self.locale)))
+            });
             let content = match item.kind {
+                Kind::Block(steps, at) => {
+                    let ordinal = authored_ordinal + 1;
+                    authored_ordinal += step_blocks::all_steps(steps);
+                    let shown = step_blocks::Shown {
+                        block: &folds.blocks[at].0,
+                        steps,
+                        folded: true,
+                        ordinal,
+                    };
+                    let passed = is_passed(item.arm);
+                    let face = step_blocks::BlockFace::Card { zoom: z, passed };
+                    self.block_face(draft, shown, face, theme, cx)
+                }
+                Kind::Name(at) => {
+                    let block = &folds.blocks[at].0;
+                    let place = block.steps.first().and_then(|id| draft.root().locate(id));
+                    let Some((sequence, first)) = place else {
+                        return gpui::Empty.into_any_element();
+                    };
+                    let shown = step_blocks::Shown {
+                        block,
+                        steps: &sequence.nodes[first..first + block.steps.len()],
+                        folded: false,
+                        ordinal: authored_ordinal + 1,
+                    };
+                    let face = step_blocks::BlockFace::Name { zoom: z };
+                    self.block_face(draft, shown, face, theme, cx)
+                }
                 Kind::Start | Kind::End => {
                     let start = matches!(item.kind, Kind::Start);
                     let label =
@@ -4301,13 +4361,17 @@ impl Studio {
                 }
                 Kind::Node(node, scope) => {
                     authored_ordinal += 1;
+                    let ordinal = authored_ordinal;
+                    if folds.holds(node) {
+                        authored_ordinal += steps_fold::steps_inside(node);
+                    }
                     self.node_button(
                         draft,
                         node,
                         self.locale.label(scope),
                         NodePresentation::Flow {
                             scale: z,
-                            ordinal: authored_ordinal,
+                            ordinal,
                             passed: is_passed(item.arm),
                         },
                         theme,
@@ -4369,15 +4433,18 @@ impl Studio {
                 .when(is_end, |terminal| {
                     terminal.debug_selector(|| "flowchart-end".into())
                 })
+                .when(matches!(does, Some((_, None))), |step| step.opacity(0.4))
                 .child(content)
+                .children(does.and_then(|(family, words)| {
+                    flowchart_card::data_pill(words?, family, z, theme)
+                }))
+                .into_any_element()
         });
         Self::flowchart_frame(
             graph.size,
             z,
-            connectors,
-            tables
-                .into_iter()
-                .chain(items.map(IntoElement::into_any_element)),
+            (frames, connectors),
+            tables.into_iter().chain(items).chain(tags),
         )
     }
 
@@ -4479,7 +4546,7 @@ impl Studio {
     fn flowchart_frame(
         extent: (f32, f32),
         scale: f32,
-        connectors: AnyElement,
+        (frames, connectors): (Vec<AnyElement>, AnyElement),
         items: impl IntoIterator<Item = AnyElement>,
     ) -> Div {
         let (w, h) = (px(extent.0 * scale), px(extent.1 * scale));
@@ -4491,6 +4558,7 @@ impl Studio {
                 .my_auto()
                 .w(w)
                 .h(h)
+                .children(frames)
                 .child(connectors)
                 .children(items),
         )
@@ -4510,11 +4578,13 @@ impl Studio {
             draft,
             projected.iter().filter_map(|row| match row {
                 Row::Node { node, .. } => Some(*node),
+                Row::Block { steps, .. } => steps.last(),
                 _ => None,
             }),
         );
         let last = projected.iter().rev().find_map(|row| match row {
             Row::Node { ordinal, .. } => Some(*ordinal),
+            Row::Block { ordinal, steps, .. } => Some(ordinal + step_blocks::all_steps(steps) - 1),
             _ => None,
         });
         let digits = last.unwrap_or_default().to_string().len();
@@ -4588,6 +4658,42 @@ impl Studio {
                             rails.into_any_element(),
                             level.child().start(),
                             content.into_any_element(),
+                        )
+                    }
+                    Row::Block {
+                        block,
+                        folded,
+                        steps,
+                        level,
+                        ordinal,
+                        rails,
+                        ..
+                    } => {
+                        let depth = level.depth();
+                        let quiet = passed[depth];
+                        passed.truncate(depth + 1);
+                        passed.push(quiet);
+                        let selected = draft.chooses(&block);
+                        let node = steps.last().expect("a block has steps");
+                        let rails = steps_place::rails(
+                            level,
+                            rails,
+                            Beside::Step { node, selected },
+                            (quiet, false),
+                            &flows,
+                            theme,
+                        );
+                        let shown = step_blocks::Shown {
+                            block: &block,
+                            steps,
+                            folded,
+                            ordinal,
+                        };
+                        let face = step_blocks::BlockFace::Row;
+                        (
+                            rails.into_any_element(),
+                            level.start(),
+                            self.block_face(draft, shown, face, theme, cx),
                         )
                     }
                     Row::Node {
@@ -4742,7 +4848,8 @@ impl Studio {
                     Some(
                         div()
                             .px(px(steps_indent::Indent::SIDE_INSET))
-                            .py_3()
+                            .pt_3()
+                            .pb(px(self.under_steps()))
                             .flex()
                             .flex_col()
                             .w_full()
@@ -4795,14 +4902,18 @@ impl Studio {
                     .child(div().flex_none().h(px(12.)))
                     .children(rows)
                     .child(
-                        div().relative().flex_none().h(px(12.)).child(
-                            // GPUI records direct child bounds before prepainting
-                            // its children. This sentinel certifies their exact
-                            // current row projection, including same-count edits.
-                            canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
-                                .absolute()
-                                .size(px(0.)),
-                        ),
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h(px(self.under_steps()))
+                            .child(
+                                // GPUI records direct child bounds before prepainting
+                                // its children. This sentinel certifies their exact
+                                // current row projection, including same-count edits.
+                                canvas(move |_, _, _| receipt.set(true), |_, (), _, _| {})
+                                    .absolute()
+                                    .size(px(0.)),
+                            ),
                     )
             });
         let scroll = if draft.view == View::Flowchart {
@@ -5336,13 +5447,14 @@ impl Studio {
             self.recheck_height.set(0.);
             return self.home_view(home, window, cx);
         }
-        self.reconcile_right_tabs(window);
+        self.reconcile_right_side(window);
         self.reconcile_inline(window, cx);
         self.reconcile_library_family_menu(window);
         self.reconcile_properties_scope(window, cx);
         self.reconcile_step_details(window, cx);
         self.prune_log_recheck();
         self.refresh_check(window, cx);
+        self.sheet.low = !Self::sheet_fits(window);
         self.refresh_data(window, cx);
         self.prune_authored_use_return();
         if let Some(edit) = &self.typed_json_edit {
@@ -5522,6 +5634,19 @@ impl Studio {
                     this.steps_shortcut(Cmd::PasteSteps, w, c)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &MakeBlock, w, c| this.action_shortcut(Cmd::MakeBlock, w, c)),
+            )
+            .on_action(
+                cx.listener(|this, _: &TakeApart, w, c| this.action_shortcut(Cmd::TakeApart, w, c)),
+            )
+            .on_action(cx.listener(|this, _: &ToggleFold, w, c| {
+                let folded = { this.document.editable() }.and_then(Draft::fold_target);
+                if let Some((_, folded)) = folded {
+                    let cmd = if folded { Cmd::Unfold } else { Cmd::Fold };
+                    this.action_shortcut(cmd, w, c);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SelectAllSteps, w, c| {
                 this.steps_shortcut(Cmd::SelectAll, w, c)
             }))

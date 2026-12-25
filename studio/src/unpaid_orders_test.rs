@@ -145,7 +145,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
 
     // Back at the flowchart, a step shows the rows it gave in this run.
     studio.update(cx, |s, c| {
-        s.results_open = false;
+        s.uncover_workflow();
         let draft = s.document.editable_mut().unwrap();
         let first = draft.document().body()[0].id().clone();
         draft.selected = Some(first);

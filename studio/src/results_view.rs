@@ -204,8 +204,8 @@ impl Results {
 }
 
 impl Studio {
-    /// The outcome of the run, in the sheet and at the top of the view.
-    fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
+    /// The outcome of the run, beside the tabs.
+    pub(in crate::studio) fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
         let locale = self.locale;
         let status = results.status();
         if self.run_goes_on() {
@@ -304,126 +304,34 @@ impl Studio {
             )
     }
 
-    /// Over the lower part of the flowchart, after a run from there.
-    pub(in crate::studio) fn results_sheet_view(
+    /// What is under the tab Results. `pages`: their names have room, so another
+    /// one than the output can be open.
+    pub(in crate::studio) fn results_body(
         &self,
-        results: &Results,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Stateful<Div> {
-        let locale = self.locale;
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let parts = Parts::new(theme, Density::Compact);
-        let title = say("Results of the run", "Kết quả lượt chạy");
-        let open = say("Open Results", "Mở Kết quả");
-        let close = say("Close", "Đóng");
-        // One result needs no list. The flowchart is there to look at the rest.
-        let list = results.items.len() > 1;
-        div()
-            .id("results-sheet")
-            .debug_selector(|| "results-sheet".into())
-            .role(Role::Group)
-            .aria_label(title)
-            .occlude()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
-            .bg(rgb(theme.workspace))
-            .rounded(px(metrics::CARD_RADIUS))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_2()
-                    .h(px(results_sheet::HEAD))
-                    .pl_4()
-                    .pr_2()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(self.run_outcome(results, theme))
-                    .child(
-                        parts
-                            .button("results-open", Button::Secondary, open, None)
-                            .debug_selector(|| "results-open".into())
-                            .flex_none()
-                            .key_context("ActivateChoice")
-                            .track_focus(&results.focus.open)
-                            .on_action(
-                                cx.listener(|s, _: &ActivateChoice, w, c| s.open_results(w, c)),
-                            )
-                            .on_click(cx.listener(|s, _, w, c| s.open_results(w, c))),
-                    )
-                    .when(!results.is_empty(), |head| {
-                        let (words, icon) = if self.sheet.folded {
-                            (say("Show the results", "Hiện kết quả"), Icon::Collapsed)
-                        } else {
-                            (say("Fold the results", "Thu gọn kết quả"), Icon::Expanded)
-                        };
-                        head.child(
-                            parts
-                                .button("results-fold", Button::Icon, words, Some(icon))
-                                .debug_selector(|| "results-fold".into())
-                                .flex_none()
-                                .key_context("ActivateChoice")
-                                .aria_expanded(!self.sheet.folded)
-                                .track_focus(&self.sheet.fold)
-                                .tooltip(commands::tip(theme, words))
-                                .on_action(
-                                    cx.listener(|s, _: &ActivateChoice, w, c| s.toggle_sheet(w, c)),
-                                )
-                                .on_click(cx.listener(|s, _, w, c| s.toggle_sheet(w, c))),
-                        )
-                    })
-                    .child(
-                        parts
-                            .button("results-close", Button::Icon, close, Some(Icon::Close))
-                            .debug_selector(|| "results-close".into())
-                            .flex_none()
-                            .key_context("ActivateChoice")
-                            .track_focus(&results.focus.close)
-                            .tooltip(commands::tip(theme, close))
-                            .on_action(cx.listener(|s, _: &ActivateChoice, w, c| {
-                                s.close_results_sheet(w, c)
-                            }))
-                            .on_click(cx.listener(|s, _, w, c| s.close_results_sheet(w, c))),
-                    ),
-            )
-            // Folded, nothing of the rest is left for Tab or a screen reader.
-            .when(!self.sheet.folded || results.is_empty(), |sheet| {
-                sheet.child(
-                    self.results_and_viewer(results, list, LIST_NARROW, theme, cx)
-                        .when(self.run_goes_on(), |body| body.opacity(DIMMED)),
-                )
-            })
-    }
-
-    /// The view Results, over the whole width.
-    pub(in crate::studio) fn results_page_view(
-        &self,
+        pages: bool,
         width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let wide = width >= WIDE;
+        let full = self.lower_is_full();
+        let id = if full {
+            "results-page"
+        } else {
+            "results-sheet"
+        };
         let page = div()
-            .id("results-page")
-            .debug_selector(|| "results-page".into())
-            .role(Role::Main)
-            .aria_label(say("Results", "Kết quả"))
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Group)
+            .aria_label(say("Results of the run", "Kết quả lượt chạy"))
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .overflow_hidden()
-            .bg(rgb(theme.workspace))
-            .rounded(px(metrics::CARD_RADIUS));
+            .overflow_hidden();
         let Some(results) = &self.results else {
             if self.has_run_list() {
                 return page.child(self.run_list_view(width, theme, cx));
@@ -441,30 +349,17 @@ impl Studio {
                     .child(words),
             );
         };
-        let list = if wide { LIST } else { LIST_NARROW };
+        let wide = width >= WIDE;
+        let list = if wide && full { LIST } else { LIST_NARROW };
         let body = match results.page {
-            Page::Results => self
-                .results_and_viewer(results, true, list, theme, cx)
+            Page::Steps if pages => self.run_steps(results, wide, theme, cx).into_any_element(),
+            Page::Earlier if pages => self.run_list_view(width, theme, cx),
+            // One result needs no list. The flowchart is there to look at the rest.
+            _ => self
+                .results_and_viewer(results, full || results.items.len() > 1, list, theme, cx)
                 .into_any_element(),
-            Page::Steps => self.run_steps(results, wide, theme, cx).into_any_element(),
-            Page::Earlier => self.run_list_view(width, theme, cx),
         };
         page.child(
-            div()
-                .flex()
-                .flex_none()
-                .flex_wrap()
-                .items_center()
-                .gap_x_3()
-                .gap_y_2()
-                .px_4()
-                .py(px(10.))
-                .border_b_1()
-                .border_color(rgb(theme.border))
-                .child(self.run_outcome(results, theme).min_w(px(230.)))
-                .child(self.results_pages(results, theme, cx)),
-        )
-        .child(
             div()
                 .flex()
                 .flex_col()
@@ -476,7 +371,12 @@ impl Studio {
         )
     }
 
-    fn results_pages(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    pub(in crate::studio) fn results_pages(
+        &self,
+        results: &Results,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let locale = self.locale;
         let parts = Parts::new(theme, Density::Compact);
         let pages =
@@ -780,7 +680,7 @@ impl Studio {
         let locale = self.locale;
         // Without a list, the name of the only result stands here.
         let selector = match item {
-            Item::Output(at) if results.sheet && results.items.len() == 1 => {
+            Item::Output(at) if !self.lower_is_full() && results.items.len() == 1 => {
                 format!(
                     "run-results-output-{}",
                     results.report.outputs[at].0.as_str()

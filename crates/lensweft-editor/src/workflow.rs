@@ -4,6 +4,7 @@
 //! Workflows outside the editor's supported subset expose their original bytes
 //! and a reason for read-only mode. Decode never activates workflow contents.
 
+mod blocks;
 pub mod column_identity;
 pub mod deduplicate_binding;
 mod duration;
@@ -38,6 +39,7 @@ use tempfile::NamedTempFile;
 
 use crate::{Command, EditError, EditorSession, Id, Orientation, Subflow};
 
+pub use blocks::StepBlock;
 pub use duration::{ConfirmTimeoutMillis, DurationLiteral, RequestInputTimeoutMillis};
 pub use file_path_list::FilePathList;
 pub use if_duplicate::DuplicateIfV2Error;
@@ -492,6 +494,14 @@ impl WorkflowDraft {
             }
             _ => None,
         };
+        let blocks = blocks::BlockEdit::of(&command, self.layout(), self.editor.document().body())
+            .map_err(DraftEditError::Edit)?;
+        if blocks
+            .as_ref()
+            .is_some_and(blocks::BlockEdit::changes_nothing)
+        {
+            return Ok(());
+        }
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
         let metadata = projected_metadata
             .as_ref()
@@ -511,6 +521,12 @@ impl WorkflowDraft {
         let mut wire_too_large = false;
         self.editor
             .dispatch_with_authoring_wire(command, true, binding_detail, |candidate| {
+                let regrouped = blocks.as_ref().map(|edit| {
+                    let mut metadata = metadata.without_nodes(&[]);
+                    edit.apply(&mut metadata, candidate.document().body());
+                    metadata
+                });
+                let metadata = regrouped.as_ref().unwrap_or(metadata);
                 let checked = if capacity_only {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
@@ -545,12 +561,17 @@ impl WorkflowDraft {
             self.metadata
                 .remove_nodes(self.editor.history_state(), &ids);
         } else if let Some(state) = undo {
+            self.metadata.undo_regroup(state);
             self.metadata.restore_node(state);
             self.metadata.undo_rename(state);
         }
         let after = self.editor.history_state();
         if let Some((id, label)) = &renamed {
             self.metadata.rename(after, id, label.as_deref());
+        }
+        if let Some(edit) = blocks.as_ref().filter(|_| after != before) {
+            self.metadata
+                .regroup(after, edit, self.editor.document().body());
         }
         if let Some(projected) = copied_metadata.take() {
             self.metadata.adopt_node_fields(projected);
@@ -599,7 +620,17 @@ impl WorkflowDraft {
     ) -> Result<crate::CopiedSteps, EditError> {
         let ids = self.editor.steps_with_children(scope, nodes)?;
         let labels = self.metadata.labels_of(ids.iter());
-        self.editor.copy_steps(scope, nodes, labels)
+        let mut steps = self.editor.copy_steps(scope, nodes, labels)?;
+        let taken: std::collections::HashSet<_> = ids.iter().collect();
+        steps.blocks = self.blocks();
+        let whole = |block: &StepBlock| block.steps.iter().all(|id| taken.contains(id));
+        steps.blocks.retain(whole);
+        Ok(steps)
+    }
+
+    /// The steps that the user put together under a name, one after the other.
+    pub fn blocks(&self) -> Vec<StepBlock> {
+        blocks::blocks(self.layout(), self.editor.document().body())
     }
 
     pub fn can_redo(&self) -> bool {

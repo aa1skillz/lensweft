@@ -17,7 +17,7 @@ pub(super) const NOTICE_ROOM: f32 = NOTICE_INSET + 48.;
 /// Glyph, gap, both insets and borders around a caption.
 const CAPTION_ROOM: f32 = metrics::GLYPH + 6. + 18. + 2.;
 const ICON: f32 = 34.;
-const STOP_FIRST: Msg = Msg::Source(
+pub(super) const STOP_FIRST: Msg = Msg::Source(
     "Stop the run before editing",
     "Dừng lượt chạy trước khi sửa",
 );
@@ -30,9 +30,6 @@ const NAME_MIN: f32 = 88.;
 const NAME_LEAST: f32 = 44.;
 const ARROW: f32 = 14.;
 const WORDS_MAX: f32 = 200.;
-/// How the last run ended, a little apart from the name of its tab.
-const RESULTS_MARK: f32 = 7.;
-const RESULTS_GAP: f32 = 8.;
 
 /// How much of the bar is spelled out. Every step keeps the same commands or
 /// leaves them one key or one menu away.
@@ -71,8 +68,6 @@ pub(super) struct Captions {
     pub trouble: Option<(f32, bool)>,
     /// The way out of Focus, while it shows.
     pub exit: Option<f32>,
-    /// The Results tab says how the last run ended.
-    pub mark: bool,
 }
 
 impl BarWidths {
@@ -82,12 +77,7 @@ impl BarWidths {
         let around = 2. * EDGE + 10. * GAP + 2. * 12. + end;
         let name = HOME + GAP + NAME_FRAME;
         let history = 2. * ICON;
-        let mark = if text.mark {
-            RESULTS_MARK + RESULTS_GAP
-        } else {
-            0.
-        };
-        let views = text.views + 4. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 8. + 4. + mark;
+        let views = text.views + 2. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 2. + 4.;
         let exit = text.exit.map_or(0., |label| label + CAPTION_ROOM + GAP);
         let exit_icon = if exit > 0. { ICON + GAP } else { 0. };
         // Search, then Run or Stop.
@@ -100,8 +90,8 @@ impl BarWidths {
         };
         let named =
             around + name + NAME_MIN + state(save_slot(text.save)) + history + views + right;
-        // Four views, then Check.
-        let icons = 4. * ICON + 12. + ICON;
+        // Two views, then Check.
+        let icons = 2. * ICON + 8. + ICON;
         let slim = around + name + NAME_LEAST + state(ICON) + icons + right + exit_icon;
         let tools = text.check + CAPTION_ROOM + exit;
         let left = name + NAME_MIN + state(save_slot(text.save)) + history + 5. * GAP;
@@ -568,7 +558,7 @@ impl Studio {
         }
     }
 
-    /// Flowchart, Steps, Data and Results: the ways to look at one workflow.
+    /// Flowchart and Steps: the two ways to look at one workflow.
     /// What acts on it stands at the right.
     fn bar_views(&self, shell: &Shell, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
@@ -609,17 +599,14 @@ impl Studio {
                     })
                     .when(!enabled, |d| d.tab_stop(false).cursor_default())
             };
-        let design = |cmd: Cmd, own: Option<View>, icon, id| {
+        let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
             let page = if running {
                 self.run_on_page()
             } else {
                 self.page_open()
             };
-            let selected = match own {
-                Some(_) => !page && view == own,
-                None => !running && self.data_open(),
-            };
+            let selected = !page && view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
@@ -629,17 +616,10 @@ impl Studio {
             let hint = reason.unwrap_or(cmd.shortcut());
             let mut text = format!("{name} {hint}").trim_end().to_owned();
             if reason.is_none() && !running {
-                if own.is_some() {
-                    text.push_str(locale.label(Msg::StepNavigation));
-                } else {
-                    text = format!("{text} · {}", locale.label(DATA_HINT));
-                }
+                text.push_str(locale.label(Msg::StepNavigation));
             }
             shape(id, name, icon, selected, reason.is_none())
-                .map(|tab| match own {
-                    Some(_) => tab.tooltip(tip(theme, &text)),
-                    None => tab.tooltip(rail::status_tip(theme, &text)),
-                })
+                .tooltip(tip(theme, &text))
                 .when(cmd == Cmd::Steps, |tab| {
                     tab.track_focus(&self.steps_focus)
                         .aria_keyshortcuts("Alt+3")
@@ -649,8 +629,7 @@ impl Studio {
                         if this.in_memory.is_some() {
                             this.leave_run(w, c);
                         }
-                        // Data stays where it was read when it is pressed again.
-                        if this.in_memory.is_some() || (own.is_none() && this.data_open()) {
+                        if this.in_memory.is_some() {
                             return;
                         }
                         this.leave_results(w, c);
@@ -665,36 +644,6 @@ impl Studio {
                         )
                 })
         };
-        let results = locale.label(Msg::Source("Results", "Kết quả"));
-        let waits = running && !self.can_leave_run();
-        let new_results = !running && { self.results.as_ref() }.is_some_and(|last| !last.seen);
-        let mark = if running { None } else { self.results.as_ref() };
-        let mark = mark.map(|last| (last.status().tone(theme), last.heading(locale)));
-        let results_hint = locale.label(if waits {
-            STOP_FIRST
-        } else if new_results {
-            Msg::Source(
-                "New results of the last run",
-                "Kết quả mới của lượt chạy gần nhất",
-            )
-        } else if self.results.is_some() {
-            Msg::Source("What the last run gave", "Kết quả của lượt chạy gần nhất")
-        } else if self.run_log.is_some() {
-            Msg::Source("Earlier runs", "Lượt chạy trước")
-        } else {
-            Msg::Source(
-                "Run the workflow to see its results",
-                "Chạy quy trình để xem kết quả",
-            )
-        });
-        let results_tip = mark.as_ref().map_or_else(
-            || results_hint.to_owned(),
-            |(_, words)| {
-                let last = locale.label(Msg::Source("Last run", "Lượt chạy gần nhất"));
-                format!("{last}: {words}")
-            },
-        );
-        let shows_results = self.results_open && (!running || self.run_on_page());
         div()
             .id("designer-canvas-view-tabs")
             .debug_selector(|| "designer-canvas-view-tabs".into())
@@ -710,56 +659,16 @@ impl Studio {
             .when(self.document.editable().is_some(), |tabs| {
                 tabs.child(design(
                     Cmd::Flowchart,
-                    Some(View::Flowchart),
+                    View::Flowchart,
                     Icon::Canvas,
                     "designer-canvas-flowchart",
                 ))
                 .child(design(
                     Cmd::Steps,
-                    Some(View::Steps),
+                    View::Steps,
                     Icon::Steps,
                     "designer-canvas-steps",
                 ))
-                .when(shell.detail > Detail::Tiny, |tabs| {
-                    tabs.child(design(Cmd::Data, None, Icon::Table, Cmd::Data.id()))
-                })
-                .child(
-                    shape(
-                        "designer-canvas-results",
-                        results,
-                        Icon::Runs,
-                        shows_results,
-                        !waits,
-                    )
-                    .aria_description(results_hint)
-                    .relative()
-                    .when_some(mark, |tab, (tone, words)| {
-                        tab.child(
-                            div()
-                                .id("results-mark")
-                                .debug_selector(|| "results-mark".into())
-                                .role(Role::Label)
-                                .aria_label(words)
-                                .flex_none()
-                                .size(px(RESULTS_MARK))
-                                .rounded_full()
-                                .bg(rgb(tone))
-                                .map(|mark| {
-                                    if named {
-                                        mark.ml(px(RESULTS_GAP))
-                                    } else {
-                                        mark.absolute().top(px(3.)).right(px(3.))
-                                    }
-                                }),
-                        )
-                    })
-                    .tooltip(tip(theme, &results_tip))
-                    .key_context("ActivateChoice")
-                    .on_click(cx.listener(|this, _, w, c| this.results_tab(w, c)))
-                    .on_action(
-                        cx.listener(|this, _: &ActivateChoice, w, c| this.results_tab(w, c)),
-                    ),
-                )
             })
     }
 
@@ -1054,8 +963,7 @@ impl Studio {
     }
 }
 
-pub(super) const DATA: Msg = super::data_page::TITLE;
-const DATA_HINT: Msg = Msg::Source(
+pub(super) const DATA_HINT: Msg = Msg::Source(
     "Every table and value of this workflow, where it comes from and which steps use it. Results shows what the last run gave.",
     "Mọi bảng và giá trị của quy trình, đến từ đâu và bước nào dùng. Kết quả cho xem lượt chạy gần nhất.",
 );

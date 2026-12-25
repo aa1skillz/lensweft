@@ -53,11 +53,11 @@ const ASIDE: f32 = 20.;
 
 impl<'a> Graph<'a> {
     /// `width` is the canvas at 100 %. Zooming keeps every step in its row.
-    pub fn rows(root: Sequence<'a>, width: f32) -> Self {
+    pub fn rows(root: Sequence<'a>, width: f32, folds: Rc<Folds>) -> Self {
         if root.nodes.is_empty() {
             return Self::new(root, Orientation::Horizontal);
         }
-        let mut graph = Self::empty(Orientation::Horizontal);
+        let mut graph = Self::empty(Orientation::Horizontal, folds);
         let mut lengths = Lengths::new();
         graph.natural(root.nodes, &mut lengths);
         let (long, high) = graph.terminal_size();
@@ -125,30 +125,63 @@ impl<'a> Graph<'a> {
             reach: from.unwrap_or(left),
             leave: Leave::Card,
         };
-        for (index, node) in steps.nodes.iter().enumerate() {
+        let mut open: Option<folds::Open> = None;
+        let mut next = 0;
+        while let Some(node) = steps.nodes.get(next) {
+            let index = next;
+            next += 1;
+            if let Some(block) = open.take_if(|block| block.until == index) {
+                self.end_block(block, &mut at);
+            }
             if index > 0 || from.is_some() {
                 let first = index == 0;
                 let long = lengths.get(&std::ptr::from_ref(node)).copied();
                 let long = long.unwrap_or(CARD);
                 if !first && at.p + Self::GAP + long > right {
+                    // A frame does not go around the corner: it goes on below.
+                    if let Some(block) = &mut open {
+                        self.pause_block(*block, &mut at);
+                    }
                     self.turn(&mut at, left, steps.target(index));
+                    if let Some(block) = &mut open {
+                        (block.mark, block.first) = (self.mark(), false);
+                    }
                 } else {
                     at.p = self.gap(steps.target(index), at.p, at.c);
                     self.arrow(at.p, at.c);
                 }
+            }
+            match self.folds.starts(node) {
+                Some((block, length, true)) => {
+                    next = index + length;
+                    let steps = &steps.nodes[index..next];
+                    self.push(at.p, at.c, CARD, 2. * HALF, Kind::Block(steps, block));
+                    at.p += CARD;
+                    at.leave = Leave::Card;
+                    at.reach = at.reach.max(at.p);
+                    self.source = steps.last();
+                    continue;
+                }
+                Some((block, length, false)) => {
+                    let (block, card) = self.open_block(block, index + length, at.p, at.c);
+                    open = Some(block);
+                    at.p = card;
+                }
+                None => {}
             }
             let card = at.p;
             self.push(card, at.c, CARD, 2. * HALF, Kind::Node(node, steps.name()));
             at.p += CARD;
             at.leave = Leave::Card;
             self.source = Some(node);
-            if let Some((id, first, second)) = fork(node) {
+            if let Some((id, first, second)) = self.lanes(node) {
                 let lanes = [
                     steps.branch(id, first.branch, first.nodes),
                     steps.branch(id, second.branch, second.nodes),
                 ];
                 let fork = at.p + FORK;
                 self.line(at.p, at.c, fork, at.c);
+                let ground = self.mark();
                 let outer = self.arm;
                 let one_arm = self.enter(steps.branch(id, first.branch, first.nodes));
                 self.branch_label(fork, at.c, first.label);
@@ -179,17 +212,19 @@ impl<'a> Graph<'a> {
                 self.source = Some(node);
                 self.arm = outer;
                 self.push(join - 4., one.c, 8., 8., Kind::Join);
+                let under = self.frame(ground, Under::Inside(node));
                 at = End {
                     p: join,
                     c: one.c,
-                    bottom: at.bottom.max(two.bottom),
+                    bottom: at.bottom.max(under),
                     reach: at.reach.max(join),
                     leave,
                 };
-            } else if let Node::ForEach { id, body, .. } = node {
+            } else if let Some((id, body)) = self.body(node) {
                 let body = steps.branch(id, Branch::Body, body);
                 let start = at.p + self.loop_lead();
                 self.line(at.p, at.c, start, at.c);
+                let ground = self.mark();
                 let outer = self.arm;
                 self.enter(steps.branch(id, Branch::Body, body.nodes));
                 self.branch_label(start, at.c, LOOP_CAPTION);
@@ -211,17 +246,35 @@ impl<'a> Graph<'a> {
                 });
                 self.arm = outer;
                 self.push(turn - 4., inner.c, 8., 8., Kind::Join);
+                let under = self.frame(ground, Under::Inside(node));
                 at = End {
                     p: turn,
                     c: inner.c,
-                    bottom: at.bottom.max(back),
+                    bottom: at.bottom.max(under),
                     reach: at.reach.max(turn),
                     leave: Leave::Loop,
                 };
             }
             at.reach = at.reach.max(at.p);
         }
+        if let Some(block) = open {
+            self.end_block(block, &mut at);
+        }
         at
+    }
+
+    fn end_block(&mut self, block: folds::Open, at: &mut End<'a>) {
+        let (end, bottom) = self.close_block(block, at.p, at.c);
+        (at.p, at.bottom) = (end, at.bottom.max(bottom));
+        at.reach = at.reach.max(end);
+        at.leave = Leave::Loop;
+    }
+
+    /// The part of a block on this row, whose last card goes on below.
+    fn pause_block(&mut self, open: folds::Open, at: &mut End<'a>) {
+        let (block, first) = (open.block, open.first);
+        let bottom = self.frame(open.mark, Under::Block { block, first });
+        at.bottom = at.bottom.max(bottom);
     }
 
     /// The steps of a branch or a loop, with the place after the last one.
@@ -326,9 +379,15 @@ impl<'a> Graph<'a> {
     /// How long each step is with everything in it on one row.
     fn natural(&self, nodes: &[Node], lengths: &mut Lengths) -> f32 {
         let mut whole = Self::GAP;
-        for node in nodes {
+        for (node, closed, room) in self.shown(nodes) {
+            let name = self.folds.starts(node).filter(|(_, _, folded)| !folded);
+            let name = name.map_or(0., |_| Self::name_length());
             let long = CARD
-                + if let Some((_, first, second)) = fork(node) {
+                + name
+                + room / 2.
+                + if closed {
+                    0.
+                } else if let Some((_, first, second)) = fork(node) {
                     let first = self.natural(first.nodes, lengths);
                     FORK + first.max(self.natural(second.nodes, lengths)) + TAIL
                 } else if let Node::ForEach { body, .. } = node {
@@ -446,21 +505,21 @@ mod tests {
         for (name, body) in cases {
             let draft = draft(body);
             for width in [640., 1000., 1500.] {
-                let rows = Graph::rows(draft.root(), width);
+                let rows = Graph::rows(draft.root(), width, Rc::default());
                 let line = Graph::new(draft.root(), Orientation::Horizontal);
                 assert_eq!(order(&rows), order(&line), "{name} {width}");
                 assert_clear(name, &rows);
             }
         }
         let sample = Draft::sample();
-        assert_clear("sample", &Graph::rows(sample.root(), 1200.));
+        assert_clear("sample", &Graph::rows(sample.root(), 1200., Rc::default()));
     }
 
     #[test]
     fn a_line_to_the_next_row_takes_the_short_way() {
         // One card in a row: straight down, with no line beside the cards.
         let draft = draft(logs("s", 6));
-        let rows = Graph::rows(draft.root(), 300.);
+        let rows = Graph::rows(draft.root(), 300., Rc::default());
         let middle = Graph::PAD + CARD / 2.;
         let cards = rows
             .items
@@ -471,7 +530,7 @@ mod tests {
             assert_eq!((line.from.0, line.to.0), (middle, middle));
         }
         // More of them: never past the last card of a row.
-        let rows = Graph::rows(draft.root(), 800.);
+        let rows = Graph::rows(draft.root(), 800., Rc::default());
         let edge = |x: f32, card: &Item| x.max(card.origin.0 + card.size.0);
         let edge = rows.items.iter().fold(0., edge);
         assert!((rows.segments.iter()).all(|line| line.from.0.max(line.to.0) <= edge));
@@ -481,7 +540,7 @@ mod tests {
     fn plain_steps_never_go_past_the_canvas() {
         let draft = draft(logs("s", 30));
         for width in [640., 1000., 1500.] {
-            let rows = Graph::rows(draft.root(), width);
+            let rows = Graph::rows(draft.root(), width, Rc::default());
             assert!(rows.size.0 <= width, "{} in {width}", rows.size.0);
             let line = Graph::new(draft.root(), Orientation::Horizontal);
             assert!(rows.size.1 > line.size.1);

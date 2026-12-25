@@ -118,7 +118,7 @@ impl Draft {
         } else {
             first.checked_sub(1)?
         };
-        Some(sequence.target(at).slot)
+        Some(self.past_folded(sequence.target(at).slot, later))
     }
 
     pub(super) fn move_chosen(&mut self, slot: &InsertionSlot) -> Result<(), DraftEditError> {
@@ -194,6 +194,8 @@ impl Draft {
             nodes: ids.clone(),
             locals,
         };
+        let blocks = self.step_blocks().into_iter().map(|block| block.id);
+        let blocks = blocks.collect();
         self.edit_steps(command).map_err(|error| match error {
             // The step that was copied has a name to tell, the copy has none.
             DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
@@ -203,6 +205,9 @@ impl Draft {
             }
             error => error,
         })?;
+        // The copy of a block comes in as one card.
+        self.folded_blocks
+            .extend(step_blocks::new_blocks(&blocks, self));
         // Those at the top of the group, not the ones inside them.
         let first = &ids[0].1;
         let (sequence, at) = self.root().locate(first).expect("the copies are there");

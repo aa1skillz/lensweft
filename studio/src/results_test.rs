@@ -177,7 +177,7 @@ fn the_last_table_is_open_and_the_keyboard_walks_the_list(app: &mut TestAppConte
 fn a_large_table_draws_only_what_is_in_sight(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(100_000, 3))]);
-    click(cx, "results-open");
+    click(cx, "lower-enlarge");
     let started = Instant::now();
     for _ in 0..10 {
         settle(cx);
@@ -204,7 +204,7 @@ fn a_run_without_a_result_says_so_and_results_wait_for_a_run(app: &mut TestAppCo
     assert!(cx.debug_bounds("results-nothing").is_some());
     // The keyboard is on something that is there.
     cx.update(|w, c| {
-        let open = &studio.read(c).results.as_ref().unwrap().focus.open;
+        let open = &studio.read(c).sheet.tabs[1];
         assert!(open.is_focused(w));
     });
     studio.update(cx, |s, c| {
@@ -212,18 +212,19 @@ fn a_run_without_a_result_says_so_and_results_wait_for_a_run(app: &mut TestAppCo
         c.notify();
     });
     settle(cx);
-    click(cx, "designer-canvas-results");
+    click(cx, "lower-results");
     assert!(cx.debug_bounds("results-none").is_some());
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(cx.debug_bounds("results-page").is_none());
+    assert!(cx.debug_bounds("lower-panel").is_none());
 }
 
 /// The view Results keeps the commands of the workflow that make sense there.
 #[gpui::test]
 fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
-    click(cx, "designer-canvas-results");
+    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    settle(cx);
     studio.update_in(cx, |s, w, c| {
         s.document.editable_mut().unwrap().selected = Some(id("trim"));
         s.execute(palette::Command::Duplicate, w, c);
@@ -231,15 +232,16 @@ fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext
     settle(cx);
     let steps = |s: &Studio| s.document.editable().unwrap().document().body().len();
     studio.read_with(cx, |s, _| {
-        assert!(!s.results_open, "the flowchart shows what the command did");
+        assert!(!s.page_open(), "the flowchart shows what the command did");
         assert_eq!(steps(s), 2);
     });
-    click(cx, "designer-canvas-results");
+    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    settle(cx);
     assert!(cx.debug_bounds("run-results-old").is_some());
     cx.simulate_keystrokes("ctrl-z");
     settle(cx);
     studio.read_with(cx, |s, _| {
-        assert!(s.results_open);
+        assert!(s.results_full());
         assert_eq!(steps(s), 1);
     });
     // The keys that change steps have nothing to work on here.
@@ -256,7 +258,7 @@ fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext
     }
     studio.read_with(cx, |s, _| {
         assert_eq!(s.in_memory_generation, before + 1);
-        assert!(s.results_open && s.last_report().is_some());
+        assert!(s.results_full() && s.last_report().is_some());
     });
     assert!(cx.debug_bounds("run-results-old").is_none());
 }
@@ -269,7 +271,7 @@ fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut T
     give(&studio, cx, vec![("first", table(3, 2))]);
     for page in [false, true] {
         if page {
-            studio.update_in(cx, |s, w, c| s.open_results(w, c));
+            studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
             settle(cx);
         }
         let place = if page {
@@ -445,7 +447,7 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
         give(&studio, cx, vec![("first", table(3, 2))]);
         let handle = studio.read_with(cx, |s, _| match control {
             0 => s.sheet.edge.clone(),
-            1 => s.sheet.fold.clone(),
+            1 => s.sheet.enlarge.clone(),
             _ => s.results.as_ref().unwrap().focus.separators[1].clone(),
         });
         cx.update(|w, c| w.focus(&handle, c));
@@ -465,18 +467,59 @@ fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppCo
     }
 }
 
+/// Data and Results take turns under the workflow, which stays in sight until
+/// the user gives the panel all the room.
 #[gpui::test]
-fn a_folded_sheet_leaves_no_control_behind(app: &mut TestAppContext) {
+fn data_and_results_share_one_panel_under_the_workflow(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
     give(&studio, cx, vec![("first", table(3, 2))]);
-    let save = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.save.clone());
-    cx.update(|w, _| assert!(save.is_rendered(w)));
-    for folded in [true, false] {
-        studio.update_in(cx, |s, w, c| s.toggle_sheet(w, c));
+    let step = |cx: &mut VisualTestContext| cx.debug_bounds("flowchart-title-trim").is_some();
+    assert!(cx.debug_bounds("results-sheet").is_some() && step(cx));
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-page").is_some() && step(cx));
+    assert!(cx.debug_bounds("results-sheet").is_none());
+    // Larger over the workflow, and the other tab keeps that size.
+    click(cx, "lower-enlarge");
+    assert!(cx.debug_bounds("data-page").is_some() && !step(cx));
+    click(cx, "lower-results");
+    assert!(cx.debug_bounds("results-page").is_some() && !step(cx));
+    // Escape goes back under the workflow, then closes.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_some() && step(cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("lower-panel").is_none());
+    cx.update(|w, c| assert!(studio.read(c).focus.is_focused(w)));
+    // On the closed names a key does nothing to the chosen step.
+    let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
+    let before = studio.read_with(cx, bytes);
+    studio.update_in(cx, |s, w, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        w.focus(&s.sheet.tabs[0].clone(), c);
+    });
+    settle(cx);
+    for key in ["delete", "ctrl-x"] {
+        cx.simulate_keystrokes(key);
         settle(cx);
-        assert!(cx.debug_bounds("results-sheet").is_some());
-        cx.update(|w, _| assert!(save.is_rendered(w) != folded));
+        assert!(studio.read_with(cx, bytes) == before, "{key}");
     }
+    // Both names stay in the corner.
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-page").is_some() && step(cx));
+    click(cx, "lower-close");
+    assert!(cx.debug_bounds("lower-panel").is_none());
+    // Keys on the flowchart are for the flowchart while the panel is open.
+    click(cx, "lower-results");
+    cx.update(|w, c| {
+        let focus = studio.read(c).focus.clone();
+        w.focus(&focus, c);
+    });
+    settle(cx);
+    studio.update_in(cx, |s, w, c| assert!(!s.results_have_keys(w, c)));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(cx.debug_bounds("results-sheet").is_some());
 }
 
 #[gpui::test]
@@ -559,7 +602,7 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
             outputs: vec![(id("first"), table(3, 2))],
         };
         s.replace_report(report, w, c);
-        s.open_results(w, c);
+        s.open_results_over(w, c);
     });
     settle(cx);
     assert!(cx.debug_bounds("results-nothing").is_some());
@@ -575,7 +618,8 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     // Turning the flowchart changes no step, so the results are not old.
     cx.simulate_keystrokes("escape alt-2");
     settle(cx);
-    click(cx, "designer-canvas-results");
+    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    settle(cx);
     assert!(cx.debug_bounds("run-results-status").is_some());
     assert!(cx.debug_bounds("run-results-old").is_none());
     cx.simulate_keystrokes("escape alt-1");
@@ -587,7 +631,8 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     });
     let texts = ["first", "second"].map(|name| (name, Value::Text(name.into())));
     give(&studio, cx, texts.into());
-    click(cx, "designer-canvas-results");
+    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    settle(cx);
     cx.simulate_keystrokes("ctrl-z");
     settle(cx);
     assert_eq!(item(&studio, cx), Some(Item::Output(1)));
@@ -602,7 +647,7 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert!(s.picker.is_some(), "the place to look for an action");
-        assert!(!s.results_open);
+        assert!(!s.results_full());
     });
     cx.simulate_keystrokes("escape");
     settle(cx);
@@ -612,9 +657,10 @@ fn commands_from_the_view_lead_to_what_they_change(app: &mut TestAppContext) {
 #[gpui::test]
 fn a_check_from_the_results_goes_back_to_the_workflow(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (1440., 900.));
-    click(cx, "designer-canvas-results");
+    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
+    settle(cx);
     cx.simulate_keystrokes("f5");
     settle(cx);
-    studio.read_with(cx, |s, _| assert!(s.check_open() && !s.results_open));
+    studio.read_with(cx, |s, _| assert!(s.check_open() && !s.results_full()));
     assert!(cx.debug_bounds("results-page").is_none());
 }

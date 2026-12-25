@@ -25,11 +25,12 @@ fn authored_inputs_feed_text_and_file_actions_but_never_become_destinations(
             ("Source file", Scalar::FilePath),
         ] {
             draft
-                .add_workflow_input(
+                .declare(
                     draft.document().id().clone(),
                     draft.document().revision(),
                     name,
                     ty,
+                    true,
                 )
                 .unwrap();
         }

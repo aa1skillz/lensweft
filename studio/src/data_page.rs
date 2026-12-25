@@ -16,6 +16,10 @@ use lensweft_wait::StopSignal;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[path = "data_lit.rs"]
+mod lit;
+#[path = "data_name.rs"]
+mod name;
 #[path = "data_page_view.rs"]
 mod view;
 
@@ -299,9 +303,15 @@ struct Page {
     detail: bool,
     new: FocusHandle,
     back: FocusHandle,
+    /// Closes the chosen column.
     close: FocusHandle,
     tabs: [FocusHandle; 2],
+    rename: FocusHandle,
     scroll: [ScrollHandle; 3],
+    /// The name that is being written here.
+    naming: Option<name::Naming>,
+    /// The steps of the chosen one stand out, because a person chose it.
+    lit: bool,
 }
 
 #[derive(Default)]
@@ -339,10 +349,7 @@ fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<&'a Va
 }
 
 fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
-    let label = locale.label(Msg::Source(
-        "Find a table or a variable",
-        "Tìm bảng hoặc biến",
-    ));
+    let label = locale.label(Msg::Source("Find data", "Tìm dữ liệu"));
     let field = cx.new(|cx| {
         TextInput::single_line(theme, "", label, cx)
             .with_value(text)
@@ -415,28 +422,24 @@ impl Studio {
         self.data.0.is_some()
     }
 
-    /// Results or Data lies over the workflow.
-    pub(super) fn page_open(&self) -> bool {
-        self.results_open || self.data_open()
-    }
-
     pub(super) fn close_data(&mut self) -> bool {
         self.data.0.take().is_some()
     }
 
-    /// Data on the bar opens the page and closes it again.
+    /// Opens Data and closes it again.
     pub(super) fn toggle_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.data_open() {
-            self.leave_results(window, cx);
+        if self.data_open() && self.workbench.drawer.is_none() {
+            self.close_lower(window, cx);
             return;
         }
         if self.document.editable().is_none() || self.blocked(cx) {
             return;
         }
-        self.leave_results(window, cx);
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
+        self.sheet.results = false;
+        self.workbench.drawer = None;
         let (find, watch) = search(self.theme(), self.locale, "", cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
@@ -452,13 +455,16 @@ impl Studio {
             look: Look::none(Vec::new()),
             columns: Vec::new(),
             column: None,
-            narrow: Self::data_is_narrow(window),
+            narrow: self.data_is_narrow(window, cx),
             detail: false,
             new: stop(),
             back: stop(),
             close: stop(),
             tabs: std::array::from_fn(|_| stop()),
+            rename: stop(),
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
+            naming: None,
+            lit: false,
         }));
         self.fill_data(window, cx);
         self.data_takes_keys(window, cx);
@@ -495,7 +501,7 @@ impl Studio {
             }
             self.fill_data(window, cx);
         }
-        let narrow = Self::data_is_narrow(window);
+        let narrow = self.data_is_narrow(window, cx);
         if let Some(page) = self.data.0.as_mut().filter(|page| page.narrow != narrow) {
             let keys = page.back.is_focused(window)
                 || page.items.iter().any(|(_, focus)| focus.is_focused(window));
@@ -614,20 +620,53 @@ impl Studio {
         }
     }
 
-    fn data_is_narrow(window: &Window) -> bool {
-        window_frame::screen_size(window).width < px(NARROW)
+    fn data_is_narrow(&self, window: &Window, cx: &App) -> bool {
+        let width = if self.lower_is_full() {
+            window_frame::screen_size(window).width.into()
+        } else {
+            let shell = self.measure_shell(window, cx.text_scale_factor());
+            shell.layout.canvas.w as f32
+        };
+        width < NARROW
+    }
+
+    /// The step gives this one, or works with it.
+    pub(super) fn data_follows(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(page), Some(draft)) = (&self.data.0, self.document.editable()) else {
+            return;
+        };
+        let uses = uses(draft.document());
+        let of = |node: &&Node| node.id() == step;
+        let listed = || page.items.iter().map(|(id, _)| id);
+        let gives = listed().find(|id| uses.get(id).is_some_and(|u| u.writers.iter().any(of)));
+        let reads = || listed().find(|id| uses.get(id).is_some_and(|u| u.readers.iter().any(of)));
+        let Some(id) = gives.or_else(reads).cloned() else {
+            return;
+        };
+        if let Some(page) = &mut self.data.0 {
+            page.lit = false;
+        }
+        self.show_data(&id, window, cx);
     }
 
     /// Undo and the like keep the keyboard on this page.
     pub(super) fn focus_open_data(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.data_open() {
+        let here = self.data_open() && self.results_have_keys(window, cx);
+        if here {
             self.data_takes_keys(window, cx);
         }
-        self.data_open()
+        here
     }
 
     pub(super) fn choose_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_data_item(id, window, cx);
+        if let Some(page) = &mut self.data.0 {
+            page.lit = true;
+        }
+        self.show_data(id, window, cx);
+    }
+
+    fn show_data(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &mut self.data.0 else { return };
         if page.chosen.as_ref() != Some(id) {
             page.chosen = Some(id.clone());
@@ -679,7 +718,7 @@ impl Studio {
         }
     }
 
-    /// Escape goes back one level at a time. False when the page is not open.
+    /// Escape goes back one level inside Data. False when it has none left.
     pub(super) fn dismiss_data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(page) = &self.data.0 else {
             return false;
@@ -687,12 +726,14 @@ impl Studio {
         if page.find.read(cx).is_composing() {
             return true;
         }
-        if page.detail && page.back.is_rendered(window) {
+        if page.naming.is_some() {
+            self.leave_data_name(window, cx);
+        } else if page.detail && page.back.is_rendered(window) {
             self.show_detail(false, window, cx);
         } else if page.column.is_some() {
             self.choose_column(None, window, cx);
         } else {
-            self.leave_results(window, cx);
+            return false;
         }
         true
     }

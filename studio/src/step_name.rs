@@ -3,11 +3,18 @@ use super::*;
 use crate::catalog::Msg;
 use palette::Command as Cmd;
 
-const LONGEST: usize = 120;
+pub(super) const LONGEST: usize = 120;
+const BLOCK_NAME: Msg = Msg::Source("Name of the block", "Tên của khối");
 const NAME: Msg = Msg::Source("Name of the step", "Tên của bước");
 
+#[derive(Clone, PartialEq, Eq)]
+enum Named {
+    Step(Id),
+    Block(Id),
+}
+
 pub(super) struct StepName {
-    step: Id,
+    named: Named,
     input: Entity<TextInput>,
     _leave: gpui::Subscription,
 }
@@ -20,19 +27,25 @@ impl Draft {
 
 impl Studio {
     pub(super) fn start_step_name(&mut self, w: &mut Window, c: &mut Context<Self>) {
-        if self.blocked(c) || self.property.is_some() || !self.can_edit_step() {
+        if self.blocked(c) || self.property.is_some() || !self.can_rename() {
             return;
         }
         self.finish_step_name(true, w, c);
         let theme = self.theme();
-        let Some((step, name)) = self.document.editable().and_then(|draft| {
+        let Some((named, name)) = self.document.editable().and_then(|draft| {
+            if let Some(block) = draft.chosen_block() {
+                return Some((Named::Block(block.id), block.name));
+            }
             let node = draft.selected_node()?;
             let name = draft.localized_title(node, self.locale).to_owned();
-            Some((node.id().clone(), name))
+            Some((Named::Step(node.id().clone()), name))
         }) else {
             return;
         };
-        let label = self.locale.label(NAME);
+        let label = self.locale.label(match named {
+            Named::Step(_) => NAME,
+            Named::Block(_) => BLOCK_NAME,
+        });
         let input = c.new(|c| TextInput::new(theme, label, label, c).with_offered_value(&name));
         let focus = input.focus_handle(c);
         let leave = c.on_focus_out(&focus, w, |s, _, w, c| {
@@ -40,7 +53,7 @@ impl Studio {
         });
         w.focus(&focus, c);
         self.step_name = Some(StepName {
-            step,
+            named,
             input,
             _leave: leave,
         });
@@ -58,12 +71,24 @@ impl Studio {
         if { self.step_name.as_ref() }.is_some_and(|name| name.input.read(c).is_composing()) {
             return true;
         }
-        let Some(StepName { step, input, .. }) = self.step_name.take() else {
+        let Some(StepName { named, input, .. }) = self.step_name.take() else {
             return false;
         };
         c.notify();
         let own = input.focus_handle(c).is_focused(w);
         let name: String = input.read(c).value().trim().chars().take(LONGEST).collect();
+        let step = match named {
+            Named::Step(step) => step,
+            Named::Block(block) => {
+                if keep && !name.is_empty() {
+                    self.name_one_block(&block, name);
+                }
+                if own {
+                    self.focus_selection(w, c);
+                }
+                return true;
+            }
+        };
         let plain = |draft: &Draft| {
             let node = draft.root().locate(&step).map(|(seq, at)| &seq.nodes[at]);
             node.map(|node| draft.localized_title(node, self.locale).to_owned())
@@ -98,8 +123,36 @@ impl Studio {
         true
     }
 
+    fn name_one_block(&mut self, id: &Id, name: String) {
+        let Some(draft) = self.document.editable_mut() else {
+            return;
+        };
+        let mut blocks = draft.step_blocks().into_iter();
+        if self.in_memory.is_some() || !blocks.any(|one| one.id == *id && one.name != name) {
+            return;
+        }
+        match draft.rename_block(id, name) {
+            Ok(()) => self.set_notice(
+                Msg::Source(
+                    "Block renamed · Ctrl+Z to undo",
+                    "Đã đổi tên khối · Ctrl+Z để hoàn tác",
+                ),
+                false,
+            ),
+            Err(error) => self.report_step_edit_refusal(error),
+        }
+    }
+
     pub(super) fn step_name_input(&self, step: &Id, c: &Context<Self>) -> Option<AnyElement> {
-        let name = self.step_name.as_ref().filter(|name| name.step == *step)?;
+        self.name_input(&Named::Step(step.clone()), c)
+    }
+
+    pub(super) fn block_name_input(&self, block: &Id, c: &Context<Self>) -> Option<AnyElement> {
+        self.name_input(&Named::Block(block.clone()), c)
+    }
+
+    fn name_input(&self, named: &Named, c: &Context<Self>) -> Option<AnyElement> {
+        let name = { self.step_name.as_ref() }.filter(|name| name.named == *named)?;
         Some(
             div()
                 .id("step-name")

@@ -1861,12 +1861,21 @@ impl Studio {
         let controls = self.canvas_controls.borrow();
         let mut union: Option<Bounds<Pixels>> = None;
         for item in graph.items {
-            let Kind::Node(node, _) = item.kind else {
-                continue;
+            // One card can stand for the steps that are folded into it.
+            let (node, away) = match item.kind {
+                Kind::Node(node, _) if graph.folds.holds(node) => {
+                    (node, std::slice::from_ref(node))
+                }
+                Kind::Node(node, _) => (node, [].as_slice()),
+                Kind::Block(steps @ [first, ..], _) => (first, steps),
+                _ => continue,
             };
             if !remaining.remove(&node.id()) {
                 continue;
             }
+            let mut inside = HashSet::new();
+            block_members(away, &mut inside);
+            remaining.retain(|id| !inside.contains(id));
             let control = controls.get(&format!("node-{}", node.id().as_str()))?;
             if !control.drawn
                 || control.node.as_ref() != Some(node.id())
@@ -3652,10 +3661,10 @@ mod selection_fit_tests {
         }
         let first = |at| walk.iter().position(|a| *a == at).unwrap();
         let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
-        // The walk starts at the percentage: plus, the first place to add a
-        // step, the steps with their places, Properties, the
+        // The walk starts at the percentage: plus, Data, Results, the first
+        // place to add a step, the steps with their places, Properties, the
         // bar, Actions with its switch, Overview, Layout, the three layouts and minus.
-        assert_eq!(first(At::Step), 3, "{walk:?}");
+        assert_eq!(first(At::Step), 5, "{walk:?}");
         assert!(last(At::Step) + 3 < first(At::Action), "{walk:?}");
         assert!(walk.len() - last(At::Action) <= 10, "{walk:?}");
     }

@@ -1248,7 +1248,7 @@ impl Studio {
         let frame = Self::flowchart_frame(
             (layout.size.w as f32, layout.size.h as f32),
             z,
-            paths,
+            (Vec::new(), paths),
             items.chain(labels).map(IntoElement::into_any_element),
         );
         div()

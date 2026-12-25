@@ -107,7 +107,7 @@ fn run(studio: &Entity<Studio>, cx: &mut VisualTestContext, outputs: Vec<(&str, 
 #[gpui::test]
 fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
-    click(cx, "view.data");
+    click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
     for words in [
         "Tables",
@@ -129,14 +129,14 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
     // To the step that fills it.
     click(cx, "data-from-0");
-    assert!(cx.debug_bounds("data-page").is_none());
+    assert!(cx.debug_bounds("data-page").is_some());
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();
         assert_eq!(draft.selected, Some(id("trim")));
         assert_eq!(draft.editor().undo_depth(), 0);
     });
     // Escape closes it.
-    click(cx, "view.data");
+    click(cx, "lower-data");
     assert!(cx.debug_bounds("data-page").is_some());
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-page").is_none());
@@ -147,7 +147,7 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
 fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     run(&studio, cx, vec![("orders", table(ORDERS))]);
-    click(cx, "view.data");
+    click(cx, "lower-data");
     settle(cx);
     assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
     assert!(says(cx, "3 rows, 4 columns, from the last run"));
@@ -189,7 +189,7 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
         w.focus(&s.focus, c);
     });
     keys(cx, "delete");
-    click(cx, "view.data");
+    click(cx, "lower-data");
     assert!(says(cx, "before your last change"));
 }
 
@@ -228,7 +228,7 @@ fn a_value_is_shown_as_it_is(app: &mut TestAppContext) {
 fn the_page_follows_the_language(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
     run(&studio, cx, vec![("orders", table(ORDERS))]);
-    click(cx, "view.data");
+    click(cx, "lower-data");
     click(cx, "data-find");
     cx.simulate_input("ord");
     studio.update(cx, |s, c| {
@@ -236,7 +236,7 @@ fn the_page_follows_the_language(app: &mut TestAppContext) {
         c.notify();
     });
     settle(cx);
-    assert!(says(cx, "Tìm bảng hoặc biến") && !says(cx, "Find a table"));
+    assert!(says(cx, "Tìm dữ liệu") && !says(cx, "Find data"));
     cx.simulate_input("ers");
     settle(cx);
     let find = |s: &Studio, c: &App| {
@@ -259,7 +259,7 @@ fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
         table(&format!("{}\n{}\n", line(1).join(","), line(2).join(",")))
     };
     run(&studio, cx, vec![("orders", wide(COLUMNS + 20))]);
-    click(cx, "view.data");
+    click(cx, "lower-data");
     settle(cx);
     assert!(says(cx, "1 row, 120 columns, from the last run"));
     click(cx, "data-columns");
@@ -343,7 +343,7 @@ fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_millis(20));
         settle(cx);
     }
-    click(cx, "view.data");
+    click(cx, "lower-data");
     assert!(says(cx, "30 rows, 35 columns, from the last run"));
     assert!(says(cx, "First 20 of 35 columns"));
     // All its rows are there, so nothing is said about them.
@@ -376,7 +376,7 @@ fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
 #[gpui::test]
 fn the_list_is_searched_by_name(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.));
-    click(cx, "view.data");
+    click(cx, "lower-data");
     click(cx, "data-find");
     cx.simulate_input("foo");
     settle(cx);
@@ -553,4 +553,130 @@ fn the_steps_that_fill_and_use_a_value_are_found_everywhere() {
     assert_eq!(ids(&uses[&id("in")].readers), ["a", "b", "c", "d", "call"]);
     assert_eq!(ids(&uses[&id("out")].writers), ["a", "b", "c", "d", "call"]);
     assert_eq!(ids(&uses[&id("yes")].readers), ["if"]);
+}
+
+fn named(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let all = draft.document().variables().iter();
+        all.map(|one| format!("{} {:?} {:?}", one.name, one.ty, one.scope))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn a_new_value_is_named_in_a_line_of_the_list(app: &mut TestAppContext) {
+    for extent in [(1920., 1080.), (1024., 700.), (640., 480.)] {
+        let (studio, cx) = mount(app, extent);
+        click(cx, "lower-data");
+        if cx.debug_bounds("data-new").is_none() {
+            click(cx, "data-back");
+        }
+        let before = named(&studio, cx);
+        click(cx, "data-new");
+        assert!(cx.debug_bounds("data-new-line").is_some(), "{extent:?}");
+        // Escape takes the line away and nothing else.
+        keys(cx, "escape");
+        assert!(
+            cx.debug_bounds("data-new-line").is_none()
+                && studio.read_with(cx, |s, _| s.data_open())
+        );
+        click(cx, "data-new");
+        // No name, and one that is there: it is said, and the line stays.
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("data-name-wrong").is_some());
+        cx.simulate_input("orders");
+        settle(cx);
+        assert!(cx.debug_bounds("data-name-wrong").is_none());
+        keys(cx, "enter");
+        assert!(cx.debug_bounds("data-name-wrong").is_some());
+        assert_eq!(named(&studio, cx), before);
+        cx.simulate_input(" to pay");
+        settle(cx);
+        click(cx, "data-kind-3");
+        click(cx, "data-name-asks");
+        click(cx, "data-name-keep");
+        assert!(cx.debug_bounds("data-new-line").is_none());
+        assert_eq!(
+            named(&studio, cx).last().unwrap(),
+            "orders to pay Date Input"
+        );
+        let new = chosen(&studio, cx).unwrap();
+        let name = studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let mut all = draft.document().variables().iter();
+            all.find(|one| one.id.as_str() == new).unwrap().name.clone()
+        });
+        assert_eq!(name, "orders to pay");
+        keys(cx, "ctrl-z");
+        assert_eq!(named(&studio, cx), before);
+    }
+}
+
+#[gpui::test]
+fn a_list_is_never_asked_for(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-new");
+    cx.simulate_input("Names");
+    settle(cx);
+    click(cx, "data-name-asks");
+    click(cx, "data-kind-5");
+    click(cx, "data-name-asks");
+    click(cx, "data-name-keep");
+    assert_eq!(named(&studio, cx).last().unwrap(), "Names List Local");
+}
+
+#[gpui::test]
+fn another_name_is_written_in_the_title_and_f2_starts_it(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    click(cx, "data-item-note");
+    click(cx, "data-rename");
+    cx.simulate_input("Remark");
+    settle(cx);
+    keys(cx, "enter");
+    assert_eq!(named(&studio, cx)[1], "Remark Text Input");
+    // The keyboard is back in the list, where F2 does the same.
+    keys(cx, "f2");
+    cx.simulate_input("Orders");
+    settle(cx);
+    keys(cx, "enter");
+    assert!(cx.debug_bounds("data-name-wrong").is_some());
+    keys(cx, "escape");
+    assert!(cx.debug_bounds("data-name").is_none());
+    assert_eq!(named(&studio, cx)[1], "Remark Text Input");
+    // Delete in the field is about its letters, never about a step.
+    keys(cx, "f2 delete");
+    studio.read_with(cx, |s, _| {
+        assert_eq!(s.document.editable().unwrap().document().body().len(), 1);
+    });
+    // Leaving the field keeps a name that can be, as with a step.
+    cx.simulate_input("Memo");
+    settle(cx);
+    click(cx, "data-item-late");
+    assert_eq!(named(&studio, cx)[1], "Memo Text Input");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("late"));
+}
+
+#[gpui::test]
+fn choosing_by_hand_lights_the_steps_that_give_it(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    click(cx, "lower-data");
+    assert!(cx.debug_bounds("flowchart-data-pill").is_none());
+    click(cx, "data-item-footer");
+    let pill = cx.debug_bounds("flowchart-data-pill").unwrap();
+    let card = studio.read_with(cx, |s, _| {
+        s.canvas_controls.borrow()["node-trim"].bounds.get()
+    });
+    assert!(pill.top() < card.top() && pill.right() <= card.right());
+    // Nothing gives this one, so the flowchart stays as it is.
+    click(cx, "data-item-note");
+    assert!(cx.debug_bounds("flowchart-data-pill").is_none());
+    studio.read_with(cx, |s, _| {
+        assert!(s.lit_data(s.document.editable().unwrap()).is_none());
+    });
+    click(cx, "data-item-footer");
+    click(cx, "lower-close");
+    assert!(cx.debug_bounds("flowchart-data-pill").is_none());
 }

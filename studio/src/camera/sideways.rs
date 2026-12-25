@@ -18,9 +18,10 @@ impl Studio {
 
     /// The flowchart as it is painted.
     pub(in super::super) fn flow_graph<'a>(&self, draft: &'a Draft) -> Graph<'a> {
+        let folds = Rc::new(draft.folds());
         match self.navigation.rows.get() {
-            Some(width) => Graph::rows(draft.root(), width),
-            None => Graph::new(draft.root(), draft.editor().orientation()),
+            Some(width) => Graph::rows(draft.root(), width, folds),
+            None => Graph::folded(draft.root(), draft.editor().orientation(), folds),
         }
     }
 

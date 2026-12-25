@@ -6271,7 +6271,7 @@ mod search_tests {
             });
         }
         // A Variables tab left on this step yields to the field it covers.
-        studio.update(cx, |s, _| s.leave_variables_tab_on(&parent));
+        studio.update(cx, |s, _| s.leave_check_on(&parent));
         cx.simulate_event(KeyUpEvent { keystroke: enter });
         for _ in 0..2 {
             cx.update(|w, c| {

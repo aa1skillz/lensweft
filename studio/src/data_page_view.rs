@@ -14,11 +14,11 @@ pub(super) const COLUMN: f32 = 52.;
 /// How wide the bar of a column stands, with its heading above it.
 const FILLED: f32 = 130.;
 
-fn say(locale: Locale, en: &'static str, vi: &'static str) -> &'static str {
+pub(super) fn say(locale: Locale, en: &'static str, vi: &'static str) -> &'static str {
     locale.label(Msg::Source(en, vi))
 }
 
-fn type_words(ty: Scalar, locale: Locale) -> &'static str {
+pub(super) fn type_words(ty: Scalar, locale: Locale) -> &'static str {
     match ty {
         Scalar::DataTable => say(locale, "Table", "Bảng"),
         Scalar::Text => say(locale, "Text", "Văn bản"),
@@ -33,7 +33,7 @@ fn type_words(ty: Scalar, locale: Locale) -> &'static str {
     }
 }
 
-fn type_tile(ty: Scalar) -> (Icon, Family) {
+pub(super) fn type_tile(ty: Scalar) -> (Icon, Family) {
     match ty {
         Scalar::DataTable => (Icon::Table, Family::Table),
         Scalar::FilePath | Scalar::FolderPath => (Icon::File, Family::File),
@@ -196,6 +196,7 @@ impl Studio {
                     list.border_r_1().border_color(rgb(theme.border))
                 })
                 .child(self.data_head(page, theme, cx))
+                .children(self.data_new_line(page, theme, cx))
                 .child(self.data_list(page, draft, pane(0, "data-list"), theme, cx))
         });
         let one = shown.filter(|_| !narrow || page.detail).map(|variable| {
@@ -229,7 +230,7 @@ impl Studio {
             div()
                 .id("data-page")
                 .debug_selector(|| "data-page".into())
-                .role(Role::Main)
+                .role(Role::Group)
                 .aria_label(locale.label(TITLE))
                 // The keys of a step never act from this page.
                 .key_context("VariablesTab")
@@ -260,36 +261,20 @@ impl Studio {
             .aria_label(say(locale, "New table or variable", "Thêm bảng hoặc biến"))
             .flex_none()
             .track_focus(&page.new);
-        let new = in_memory_run::pressed(new, cx, |s, w, c| s.open_variables(w, c));
+        let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
         div()
             .flex()
-            .flex_col()
+            .items_center()
             .flex_none()
             .gap_2()
-            .px_4()
+            .px_3()
             .pt_3()
             .pb_2()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("data-heading")
-                            .role(Role::Heading)
-                            .aria_level(1)
-                            .aria_label(locale.label(TITLE))
-                            .flex_1()
-                            .text_size(px(metrics::TITLE))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(locale.label(TITLE)),
-                    )
-                    .child(new),
-            )
-            .child(
-                div()
                     .relative()
+                    .flex_1()
+                    .min_w_0()
                     .debug_selector(|| "data-find".into())
                     .child(page.find.clone())
                     .child(
@@ -303,6 +288,7 @@ impl Studio {
                             .child(Icon::Search.glyph(theme.muted)),
                     ),
             )
+            .child(new)
     }
 
     fn data_list(
@@ -454,6 +440,11 @@ impl Studio {
                     "down" => Some(at + 1),
                     "home" => Some(0),
                     "end" => order.len().checked_sub(1),
+                    "f2" => {
+                        s.start_data_name(order.get(at).cloned(), w, c);
+                        c.stop_propagation();
+                        return;
+                    }
                     _ => return,
                 };
                 if let Some(next) = next.and_then(|next| order.get(next)) {
@@ -500,6 +491,38 @@ impl Studio {
                 .track_focus(&page.tabs[usize::from(cells)]);
             in_memory_run::pressed(tab, cx, move |s, w, c| s.show_cells(cells, w, c))
         };
+        let comes = (!narrow)
+            .then(|| self.data_comes(variable, theme, cx))
+            .flatten();
+        let writes = self.data_rename(page, &variable.id, theme, cx);
+        let name = writes.unwrap_or_else(|| {
+            let id = variable.id.clone();
+            let words = say(locale, "Rename", "Đổi tên");
+            let rename = parts
+                .button("data-rename", Button::Icon, words, Some(Icon::Edit))
+                .debug_selector(|| "data-rename".into())
+                .flex_none()
+                .track_focus(&page.rename);
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .id("data-title")
+                        .role(Role::Heading)
+                        .aria_level(2)
+                        .aria_label(variable.name.clone())
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(metrics::TITLE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(variable.name.clone()),
+                )
+                .child(in_memory_run::pressed(rename, cx, move |s, w, c| {
+                    s.start_data_name(Some(id.clone()), w, c);
+                }))
+        });
         div()
             .flex()
             .flex_none()
@@ -516,33 +539,20 @@ impl Studio {
                     .flex_wrap()
                     .items_center()
                     .gap_3()
+                    .children(comes)
                     .child(parts.tile(icon, family))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(150.))
-                            .child(
-                                div()
-                                    .id("data-title")
-                                    .role(Role::Heading)
-                                    .aria_level(2)
-                                    .aria_label(variable.name.clone())
-                                    .truncate()
-                                    .text_size(px(metrics::TITLE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(variable.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .id("data-words")
-                                    .debug_selector(|| "data-words".into())
-                                    .role(Role::Label)
-                                    .aria_label(words.clone())
-                                    .whitespace_normal()
-                                    .text_size(px(metrics::CAPTION))
-                                    .text_color(rgb(theme.muted))
-                                    .child(words),
-                            ),
+                        div().flex_1().min_w(px(150.)).child(name).child(
+                            div()
+                                .id("data-words")
+                                .debug_selector(|| "data-words".into())
+                                .role(Role::Label)
+                                .aria_label(words.clone())
+                                .whitespace_normal()
+                                .text_size(px(metrics::CAPTION))
+                                .text_color(rgb(theme.muted))
+                                .child(words),
+                        ),
                     )
                     .when(table, |head| {
                         head.child(
@@ -554,6 +564,58 @@ impl Studio {
                         )
                     }),
             )
+    }
+
+    /// "Orders 1,284 → Keep overdue →" before the name of a table that one step
+    /// makes out of another one.
+    fn data_comes(&self, variable: &Variable, theme: Theme, cx: &Context<Self>) -> Option<Div> {
+        let locale = self.locale;
+        let draft = self.document.editable()?;
+        let all = uses(draft.document());
+        let [step] = all.get(&variable.id)?.writers[..] else {
+            return None;
+        };
+        let mut tables = draft.document().variables().iter().filter(|one| {
+            one.ty == Scalar::DataTable
+                && one.id != variable.id
+                && (all.get(&one.id))
+                    .is_some_and(|uses| uses.readers.iter().any(|node| node.id() == step.id()))
+        });
+        let from = tables.next().filter(|_| variable.ty == Scalar::DataTable)?;
+        let link = |id: &'static str, says: String, words: String| {
+            button_base(theme, id)
+                .debug_selector(move || id.into())
+                .aria_label(says)
+                .px_2()
+                .max_w(px(170.))
+                .rounded(px(metrics::CHIP_RADIUS))
+                .bg(rgb(theme.hover))
+                .text_size(px(metrics::CAPTION))
+                .child(div().min_w_0().truncate().child(words))
+        };
+        let table = match self.data_rows(&from.id) {
+            Some(rows) => format!("{} {}", from.name, locale.quantity(rows)),
+            None => from.name.clone(),
+        };
+        let title = draft.localized_title(step, locale).to_owned();
+        let (from, step) = (from.id.clone(), step.id().clone());
+        let arrow = || Icon::Right.glyph(theme.muted).flex_none();
+        let show = |words: &str| format!("{}: {words}", say(locale, "Show", "Hiện"));
+        let table = link("data-comes-table", show(&table), table)
+            .on_click(cx.listener(move |s, _, w, c| s.choose_data(&from, w, c)));
+        let step = link("data-comes-step", show(&title), title)
+            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&step, w, c)));
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .child(table)
+                .child(arrow())
+                .child(step)
+                .child(arrow()),
+        )
     }
 
     /// "1,284 rows, 5 columns, from the last run".
@@ -972,16 +1034,8 @@ impl Studio {
             Locale::En => format!("Step {number}"),
             Locale::Vi => format!("Bước {number}"),
         };
-        // The same picture as in Actions, and the general one for the rest.
-        let tile = match node {
-            Node::Action { action, .. } => {
-                match crate::catalog::registered_entry(action.id(), action.version()) {
-                    Some(entry) => library::action_tile(entry, false, theme),
-                    None => library::step_tile(action.id(), theme),
-                }
-            }
-            _ => library::step_tile("", theme),
-        };
+        // The same picture as on the flowchart.
+        let tile = Parts::new(theme, Density::Compact).tile(node_icon(node), node_family(node));
         let go = say(locale, "Show the step", "Hiện bước này");
         let step = node.id().clone();
         button_base(theme, (part, at))

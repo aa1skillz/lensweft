@@ -97,7 +97,6 @@ impl Studio {
 
     pub(super) fn focus_properties_entry(&self, window: &mut Window, cx: &mut Context<Self>) {
         let first = match self.document.editable().and_then(Draft::selected_node) {
-            _ if self.variables_tab_open() => self.variables_tab_focus(),
             _ if self.check_open() => self.check_focus(),
             Some(Node::Action {
                 action: Action::Log { .. },
@@ -846,10 +845,7 @@ impl Studio {
             status: crate::workbench::m::GUTTER,
         };
         let strong = |text| shape_with_weight(text, font, FontWeight::SEMIBOLD).0;
-        let views = strong(Flowchart.label(self.locale))
-            + strong(Steps.label(self.locale))
-            + strong(self.locale.label(shell_bar::DATA))
-            + strong(self.locale.label(Msg::Source("Results", "Kết quả")));
+        let views = strong(Flowchart.label(self.locale)) + strong(Steps.label(self.locale));
         let save = shape(self.locale.label(shell_bar::SAVE), font).0 + metrics::GLYPH + 8.;
         let bar_end = self.bar_end(window);
         let captions = shell_bar::Captions {
@@ -868,7 +864,6 @@ impl Studio {
                 )
                 .0
             }),
-            mark: self.results.is_some() && self.in_memory.is_none(),
         };
         let widths = shell_bar::BarWidths::measure(captions, bar_end);
         // Beside an open form the canvas has all the room that is left, so the

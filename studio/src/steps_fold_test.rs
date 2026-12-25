@@ -151,13 +151,17 @@ fn a_folded_step_keeps_the_numbers_and_the_line_of_the_steps_below() {
     use steps_projection::{Carries, Row, rows};
     let mut draft = draft(nested());
     let numbers = |draft: &Draft| -> Vec<_> {
-        rows(draft.root(), &draft.folded, steps_indent::Indent::root(900))
-            .iter()
-            .filter_map(|row| match row {
-                Row::Node { node, ordinal, .. } => Some((node.id().as_str().to_owned(), *ordinal)),
-                _ => None,
-            })
-            .collect()
+        rows(
+            draft.root(),
+            &draft.folds(),
+            steps_indent::Indent::root(900),
+        )
+        .iter()
+        .filter_map(|row| match row {
+            Row::Node { node, ordinal, .. } => Some((node.id().as_str().to_owned(), *ordinal)),
+            _ => None,
+        })
+        .collect()
     };
     let before = numbers(&draft);
     draft.folded = [id("outer"), id("other")].into();
@@ -168,7 +172,11 @@ fn a_folded_step_keeps_the_numbers_and_the_line_of_the_steps_below() {
             .map(|(name, number)| (name.to_owned(), number))
     );
     assert!(after.iter().all(|row| before.contains(row)));
-    let rows = rows(draft.root(), &draft.folded, steps_indent::Indent::root(900));
+    let rows = rows(
+        draft.root(),
+        &draft.folds(),
+        steps_indent::Indent::root(900),
+    );
     assert!(!rows.iter().any(|row| matches!(row, Row::Heading { .. })));
     for row in &rows {
         match row {
@@ -180,6 +188,7 @@ fn a_folded_step_keeps_the_numbers_and_the_line_of_the_steps_below() {
                     assert!(matches!(rails.below, Some(Carries::Branch)));
                 }
             }
+            Row::Block { .. } => panic!("no block here"),
             Row::Heading { .. } => {}
         }
     }
@@ -326,12 +335,14 @@ fn the_menu_and_the_search_offer_only_the_folds_that_do_something(cx: &mut TestA
     run(cx, Cmd::UnfoldAll);
     assert_eq!(shown(&studio, cx), names(ALL));
 
-    // The canvas has every step, and no folding.
+    // The canvas folds the same steps.
     run(cx, Cmd::Fold);
     assert!(!shown(&studio, cx).contains("b"));
     press(cx, "alt-1");
+    assert!(!shown(&studio, cx).contains("b"));
+    assert!(!offers(cx).is_empty());
+    run(cx, Cmd::UnfoldAll);
     assert_eq!(shown(&studio, cx), names(ALL));
-    assert!(offers(cx).is_empty());
     press(cx, "home down down down down");
     assert_eq!(selected(&studio, cx), "b");
     press(cx, "alt-3");

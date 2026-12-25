@@ -356,7 +356,7 @@ impl Studio {
     }
 
     fn run_list_visible(&self) -> bool {
-        self.results_open && self.results_page() == Page::Earlier
+        self.sheet.results && self.results_page() == Page::Earlier
     }
 
     fn workflow_name(&self) -> String {
@@ -541,7 +541,9 @@ impl Studio {
     pub(super) fn open_run_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.run_list_visible() {
             self.visit_run_list(cx);
-            if let Some(list) = self.run_list.as_ref().filter(|_| self.results.is_none()) {
+            // Without a file of runs there is no list to give the keyboard to.
+            let alone = self.results.is_none() && self.run_log.is_some();
+            if let Some(list) = self.run_list.as_ref().filter(|_| alone) {
                 window.focus(&list.focus.list, cx);
             }
         }

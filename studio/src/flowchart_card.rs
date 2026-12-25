@@ -4,6 +4,7 @@
 //! with its word on hover. Only the step where a run ended badly has a frame,
 //! and that one lies inside the card, so the selection stays readable.
 use super::*;
+use crate::style::Family;
 
 const RING: f32 = 2.;
 /// How far the soft edge of the selection reaches.
@@ -188,6 +189,30 @@ pub(super) fn always(value: bool) -> Msg {
     } else {
         Msg::Source("Always no", "Luôn sai")
     }
+}
+
+/// What a step does with the table or value chosen in Data, on the edge of its
+/// card. The list beside the table says the same to a screen reader.
+pub(super) fn data_pill(words: String, family: Family, zoom: f32, theme: Theme) -> Option<Div> {
+    let tone = theme.tone(family);
+    flowchart_paint::show_detail(zoom).then(|| {
+        div()
+            .absolute()
+            .debug_selector(|| "flowchart-data-pill".into())
+            .left(px(10. * zoom))
+            .top(px(-9.))
+            .max_w(gpui::relative(0.85))
+            .h(px(18.))
+            .px(px(7.))
+            .rounded_full()
+            .bg(rgb(tone.ink))
+            .text_color(rgb(theme.workspace))
+            .text_size(px(metrics::CAPTION))
+            .line_height(px(18.))
+            .font_weight(FontWeight::MEDIUM)
+            .truncate()
+            .child(words)
+    })
 }
 
 #[cfg(all(test, target_os = "linux", debug_assertions))]

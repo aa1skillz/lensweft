@@ -541,7 +541,7 @@ impl Studio {
     pub(super) fn run_on_page(&self) -> bool {
         let leaves = |active: &Active| active.disconnected || active.requested_stop;
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
-        self.results_open && self.results.is_some() && !active.is_some_and(leaves)
+        self.results_full() && self.results.is_some() && !active.is_some_and(leaves)
     }
 
     /// What the last run gave keeps its place while the next one is prepared
@@ -554,7 +554,7 @@ impl Studio {
         theme: Theme,
         c: &Context<Self>,
     ) -> Div {
-        if self.run_on_page() || self.results_sheet(window).is_some() {
+        if self.run_on_page() || self.results_sheet().is_some() {
             return self.workbench_body(shell.clone(), window, theme, c);
         }
         let body = div().relative().flex().flex_col().flex_1().min_h_0();
@@ -613,7 +613,10 @@ impl Studio {
             return;
         }
         // The run shows on the workflow, and its results come after it.
-        self.close_data();
+        // The run is seen in the flowchart, or in Results that lies over it.
+        if self.data_open() {
+            self.uncover_workflow();
+        }
         let Some(pin) = DraftPin::current(self) else {
             return;
         };
@@ -804,7 +807,7 @@ impl Studio {
                 });
             }
             // What was in the view Results went when the run began.
-            if self.results_open && self.results.is_none() {
+            if self.sheet.results && self.results.is_none() {
                 self.visit_run_list(c);
             }
             c.notify();
@@ -1760,7 +1763,7 @@ mod tests {
                     assert!(card.intersects(&s.scroll.bounds()));
                 });
             }
-            let open = test.debug_bounds("results-open").unwrap();
+            let open = test.debug_bounds("lower-enlarge").unwrap();
             test.simulate_click(open.center(), Modifiers::default());
             draw(test);
             let steps = test.debug_bounds("results-tab-steps").unwrap();
@@ -2282,7 +2285,7 @@ mod tests {
                 let low = height < 640.;
                 assert_eq!(test.debug_bounds("results-sheet").is_none(), low);
                 if low {
-                    let tab = test.debug_bounds("designer-canvas-results").unwrap();
+                    let tab = test.debug_bounds("lower-results").unwrap();
                     assert!(tab.right() <= px(width));
                     test.simulate_click(tab.center(), Modifiers::default());
                     draw(test);
@@ -2306,9 +2309,11 @@ mod tests {
             test.simulate_resize(size(px(1280.), px(720.)));
             draw(test);
             // The steps of the run, and the same step in the workflow.
-            let open = test.debug_bounds("designer-canvas-results").unwrap();
-            test.simulate_click(open.center(), Modifiers::default());
-            draw(test);
+            for open in ["lower-results", "lower-enlarge"] {
+                let open = test.debug_bounds(open).unwrap();
+                test.simulate_click(open.center(), Modifiers::default());
+                draw(test);
+            }
             let steps = test.debug_bounds("results-tab-steps").unwrap();
             test.simulate_click(steps.center(), Modifiers::default());
             draw(test);
@@ -2322,12 +2327,12 @@ mod tests {
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.selected, Some(id("replace_order")));
                 assert_eq!(d.workflow_bytes(), before.0);
-                assert!(!s.results_open);
+                assert!(!s.results_full());
             });
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // Run setup does not show what the run before gave.
+            // What the run before gave keeps its place under the workflow.
             open_run_setup(&studio, test);
             draw(test);
             // The run that was stopped above is the first.
@@ -2335,7 +2340,7 @@ mod tests {
             assert_eq!(studio.read_with(test, |s, _| s.in_memory_generation), last);
             assert!(
                 test.debug_bounds("run-results-output-normalized_label")
-                    .is_none()
+                    .is_some()
             );
             studio.update_in(test, |s, w, c| {
                 s.invoke_in_memory_run(&old_launch, w, c);
@@ -2346,7 +2351,7 @@ mod tests {
             let submit = test.debug_bounds("runtime-v1-submit").unwrap().center();
             test.simulate_click(submit, Modifiers::default());
             finish_run(test);
-            let open = test.debug_bounds("results-open").unwrap();
+            let open = test.debug_bounds("lower-enlarge").unwrap();
             test.simulate_click(open.center(), Modifiers::default());
             draw(test);
             let earlier = test.debug_bounds("results-tab-earlier").unwrap();

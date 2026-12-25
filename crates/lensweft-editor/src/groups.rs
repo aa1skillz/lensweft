@@ -1,8 +1,8 @@
 //! Several steps at once, also from different branches: remove, move and put
 //! copies of them somewhere. Each is one edit with one Undo, or none at all.
 use super::{
-    all_nodes, body_at, loop_edit, Action, EditError, EditorSession, Id, InsertionSlot, Node,
-    Scalar, Scope, UndoEntry, Variable, WorkflowDocument,
+    all_nodes, body_at, loop_edit, workflow::StepBlock, Action, EditError, EditorSession, Id,
+    InsertionSlot, Node, Scalar, Scope, UndoEntry, Variable, WorkflowDocument,
 };
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -22,6 +22,8 @@ pub struct CopiedSteps {
     /// What the steps declare or write, as it was.
     variables: Vec<Variable>,
     pub(crate) labels: Labels,
+    /// The blocks that were taken as a whole.
+    pub(crate) blocks: Vec<StepBlock>,
 }
 
 impl CopiedSteps {
@@ -201,6 +203,7 @@ impl EditorSession {
             variables: variables.collect(),
             nodes,
             labels,
+            blocks: Vec::new(),
         })
     }
 
@@ -333,6 +336,11 @@ impl EditorSession {
         if !all_nodes(&self.document.body).any(|one| one.id() == node) {
             return Err(EditError::InvalidScope);
         }
+        self.mark_edit()
+    }
+
+    /// An edit of what the draft keeps beside the document.
+    pub(super) fn mark_edit(&mut self) -> Result<(), EditError> {
         self.record_document(self.document.clone())
     }
 

@@ -3,8 +3,8 @@
 //! contract is ready; each row has a canonical identity independent of index.
 use super::{Branch, Node, Sequence, Target, steps_fold, steps_indent::Indent};
 use crate::catalog::Msg;
-use lensweft_editor::Id;
-use std::collections::HashSet;
+use crate::graph::Folds;
+use lensweft_editor::workflow::StepBlock;
 
 pub(super) enum Row<'a> {
     Slot {
@@ -27,6 +27,16 @@ pub(super) enum Row<'a> {
     Heading {
         sequence: Sequence<'a>,
         level: Indent,
+        rails: Rails<'a>,
+    },
+    /// The name of a block. Its steps follow, unless it is folded.
+    Block {
+        block: StepBlock,
+        folded: bool,
+        steps: &'a [Node],
+        parent: Option<lensweft_editor::Id>,
+        level: Indent,
+        ordinal: usize,
         rails: Rails<'a>,
     },
 }
@@ -54,7 +64,9 @@ pub(super) struct Rails<'a> {
 impl Row<'_> {
     pub(super) fn level(&self) -> Indent {
         match self {
-            Self::Slot { level, .. } | Self::Node { level, .. } => *level,
+            Self::Slot { level, .. } | Self::Node { level, .. } | Self::Block { level, .. } => {
+                *level
+            }
             Self::Heading { level, .. } => level.child(),
         }
     }
@@ -63,6 +75,7 @@ impl Row<'_> {
         match self {
             Self::Slot { target, .. } => format!("steps-row-{}", target.key()),
             Self::Node { node, .. } => format!("steps-row-node-{}", node.id().as_str()),
+            Self::Block { block, .. } => format!("steps-row-block-{}", block.id.as_str()),
             Self::Heading { sequence, .. } => {
                 let step = sequence
                     .scope
@@ -82,10 +95,10 @@ impl Row<'_> {
 }
 
 /// The steps inside a folded one keep their numbers, only their rows are away.
-pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) -> Vec<Row<'a>> {
+pub(super) fn rows<'a>(root: Sequence<'a>, folds: &Folds, level: Indent) -> Vec<Row<'a>> {
     fn collect<'a>(
         sequence: Sequence<'a>,
-        folded: &HashSet<Id>,
+        folds: &Folds,
         level: Indent,
         passing: &[Indent],
         ordinal: &mut usize,
@@ -96,11 +109,26 @@ pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) 
             above,
             below,
         };
-        let open = |node: &Node| steps_fold::holds_steps(node) && !folded.contains(node.id());
+        let open = |node: &Node| steps_fold::holds_steps(node) && !folds.holds(node);
         // Inside a branch the rail keeps the colour of the branch.
         let within = !sequence.scope.is_empty();
         let mut incoming = within.then_some(Carries::Branch);
-        for (gap, node) in sequence.nodes.iter().enumerate() {
+        let outer = (level, passing);
+        let (mut level, mut inner) = (level, passing.to_vec());
+        let mut until = usize::MAX;
+        let mut next = 0;
+        while let Some(node) = sequence.nodes.get(next) {
+            let gap = next;
+            next += 1;
+            if gap == until {
+                // The line goes on beside the block that ended.
+                (level, inner, until) = (outer.0, outer.1.to_vec(), usize::MAX);
+            }
+            let rails = |above, below| Rails {
+                passing: inner.clone(),
+                above,
+                below,
+            };
             out.push(Row::Slot {
                 target: sequence.target(gap),
                 level,
@@ -108,6 +136,38 @@ pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) 
                 below_branch: gap > 0 && open(&sequence.nodes[gap - 1]),
                 rails: rails(incoming, incoming),
             });
+            if let Some((at, length, folded)) = folds.starts(node) {
+                let steps = &sequence.nodes[gap..gap + length];
+                let followed = gap + length < sequence.nodes.len();
+                let leaves = if within {
+                    Carries::Branch
+                } else {
+                    Carries::From(&steps[length - 1])
+                };
+                out.push(Row::Block {
+                    block: folds.blocks[at].0.clone(),
+                    folded,
+                    steps,
+                    parent: sequence.scope.last().map(|step| step.parent.clone()),
+                    level,
+                    ordinal: *ordinal + 1,
+                    rails: rails(incoming, (followed || !folded).then_some(leaves)),
+                });
+                if folded {
+                    *ordinal += super::step_blocks::all_steps(steps);
+                    incoming = Some(leaves);
+                    next = gap + length;
+                    continue;
+                }
+                inner.extend(followed.then_some(level));
+                level = level.child();
+                until = gap + length;
+            }
+            let rails = |above, below| Rails {
+                passing: inner.clone(),
+                above,
+                below,
+            };
             *ordinal += 1;
             let number = *ordinal;
             let arms: Vec<_> = if open(node) {
@@ -150,11 +210,11 @@ pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) 
                         on.then_some(Carries::Nothing),
                     ),
                 });
-                let mut passing = passing.to_vec();
+                let mut passing = inner.clone();
                 passing.extend(on.then_some(level));
                 collect(
                     sequence.branch(node.id(), arm, nodes),
-                    folded,
+                    folds,
                     level.child(),
                     &passing,
                     ordinal,
@@ -164,7 +224,7 @@ pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) 
         }
         out.push(Row::Slot {
             target: sequence.target(sequence.nodes.len()),
-            level,
+            level: outer.0,
             last: true,
             below_branch: false,
             // An empty branch leads to the place for its first step.
@@ -172,12 +232,12 @@ pub(super) fn rows<'a>(root: Sequence<'a>, folded: &HashSet<Id>, level: Indent) 
         });
     }
     let mut out = Vec::new();
-    collect(root, folded, level, &[], &mut 0, &mut out);
+    collect(root, folds, level, &[], &mut 0, &mut out);
     out
 }
 
 /// The two real sentinel children retain the original 12-DIP top and
-/// bottom Steps padding. Each projected row is a direct measured scroll child.
+/// bottom Steps padding, more while the closed panel stands there. Each projected row is a direct measured scroll child.
 pub(super) struct ScrollRows {
     draft: super::DraftPin,
     indices: std::collections::HashMap<lensweft_editor::Id, NodeIndex>,
@@ -198,21 +258,29 @@ impl ScrollRows {
         let indices = rows
             .iter()
             .enumerate()
-            .filter_map(|(index, row)| match row {
-                Row::Node { node, parent, .. } => {
-                    let id = node.id().clone();
-                    let authored = ordered.len();
-                    ordered.push(id.clone());
-                    Some((
-                        id,
-                        NodeIndex {
-                            measured: index + 1,
-                            authored,
-                            parent: parent.clone(),
-                        },
-                    ))
-                }
-                _ => None,
+            .filter_map(|(index, row)| {
+                let (node, parent): (&Node, _) = match row {
+                    Row::Node { node, parent, .. } => (node, parent),
+                    // Its first step stands for a folded block.
+                    Row::Block {
+                        steps,
+                        folded: true,
+                        parent,
+                        ..
+                    } => (steps.first()?, parent),
+                    _ => return None,
+                };
+                let id = node.id().clone();
+                let authored = ordered.len();
+                ordered.push(id.clone());
+                Some((
+                    id,
+                    NodeIndex {
+                        measured: index + 1,
+                        authored,
+                        parent: parent.clone(),
+                    },
+                ))
             })
             .collect();
         Self {
@@ -378,7 +446,7 @@ mod tests {
             test.update(|w, c| w.draw(c).clear(c));
             let before = studio.read_with(test, |s, _| {
                 let d = s.document.editable().unwrap();
-                let projected = rows(d.root(), &HashSet::new(), Indent::root(528));
+                let projected = rows(d.root(), &Folds::default(), Indent::root(528));
                 let keys: HashSet<_> = projected.iter().map(Row::key).collect();
                 assert_eq!(keys.len(), projected.len());
                 let authored: Vec<_> = projected

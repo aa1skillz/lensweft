@@ -99,6 +99,8 @@ pub(super) enum Command {
     ReturnCameraPose,
     EnterThen,
     EnterElse,
+    MakeBlock,
+    TakeApart,
     Fold,
     Unfold,
     FoldOthers,
@@ -306,6 +308,18 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "return camera before local fit original pan zoom về vị trí thu phóng trước",
     ),
     (Steps, "view.steps", Msg::Steps, "alt+3"),
+    (
+        MakeBlock,
+        "edit.make-block",
+        Msg::Source("Put together in a block", "Gom thành khối"),
+        "group block collapse name nhóm gộp khối gọn",
+    ),
+    (
+        TakeApart,
+        "edit.take-apart",
+        Msg::Source("Take the block apart", "Tháo khối"),
+        "ungroup dissolve block bỏ nhóm tách khối",
+    ),
     (
         Fold,
         "view.fold",
@@ -549,8 +563,9 @@ impl Command {
             Vertical => "Alt+1",
             Horizontal => "Alt+2",
             OneLine => "Alt+4",
-            Fold => "Left",
-            Unfold => "Right",
+            Fold | Unfold => "Ctrl+.",
+            MakeBlock => "Ctrl+G",
+            TakeApart => "Ctrl+Shift+G",
             Fit => "F",
             ActualSize => "Ctrl+0",
             ReturnBranchCaller => "Alt+Right",
@@ -771,7 +786,9 @@ impl Studio {
                     command.available_for(palette.action.as_ref())
                 }
                 CopySteps | CutSteps | PasteSteps => self.group_reason(*command).is_none(),
-                EditStep | RenameStep => self.can_edit_step(),
+                EditStep => self.can_edit_step(),
+                RenameStep => self.can_rename(),
+                MakeBlock | TakeApart => self.block_reason(*command).is_none(),
                 ShowData => self.step_with_data().is_some(),
                 SelectAll => draft.is_some_and(|d| !d.root().nodes.is_empty()),
                 Fold | Unfold | FoldOthers | UnfoldAll => {
@@ -1040,6 +1057,7 @@ impl Studio {
                 self.choose(|choices| choices.numbers = !choices.numbers);
                 cx.notify();
             }
+            MakeBlock | TakeApart => self.block_command(command, window, cx),
             Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
             AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),

@@ -77,7 +77,7 @@ fn look(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
 }
 
 fn open(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
-    studio.update_in(cx, |s, w, c| s.open_results(w, c));
+    studio.update_in(cx, |s, w, c| s.open_results_over(w, c));
     look(studio, cx);
 }
 
@@ -443,7 +443,10 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         if !details {
             inside(cx, "run-list-why");
         }
-        press(cx, "run-list-row-0");
+        // In the smallest window the reason takes the room of a row.
+        cx.simulate_keystrokes("up");
+        settle(cx);
+        inside(cx, "run-list-row-0");
         // Only what is in sight is drawn.
         assert!(cx.debug_bounds("run-list-row-59").is_none());
         press(cx, "run-list-clear");

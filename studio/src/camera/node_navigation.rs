@@ -1,37 +1,38 @@
 //! Navigate in Steps order or reorder an action inside its own sequence.
 use super::*;
+use crate::graph::Folds;
 use gpui::Modifiers;
 use lensweft_editor::Id;
-use std::collections::HashSet;
 
 type Step<'a> = (&'a Id, Option<&'a Id>);
 
-fn collect<'a>(
-    nodes: &'a [Node],
-    folded: &HashSet<Id>,
-    parent: Option<&'a Id>,
-    out: &mut Vec<Step<'a>>,
-) {
-    for node in nodes {
+fn collect<'a>(nodes: &'a [Node], folds: &Folds, parent: Option<&'a Id>, out: &mut Vec<Step<'a>>) {
+    let mut next = 0;
+    while let Some(node) = nodes.get(next) {
+        next += 1;
         out.push((node.id(), parent));
-        if folded.contains(node.id()) {
+        if let Some((_, length, true)) = folds.starts(node) {
+            next += length - 1;
+            continue;
+        }
+        if folds.holds(node) {
             continue;
         }
         // This is the editor's structural order, not an execution trace.
         for (_, nodes) in node.arms() {
-            collect(nodes, folded, Some(node.id()), out);
+            collect(nodes, folds, Some(node.id()), out);
         }
     }
 }
 
 fn destination<'a>(
     nodes: &'a [Node],
-    folded: &HashSet<Id>,
+    folds: &Folds,
     anchor: Option<&Id>,
     key: &str,
 ) -> Option<&'a Id> {
     let mut steps = Vec::new();
-    collect(nodes, folded, None, &mut steps);
+    collect(nodes, folds, None, &mut steps);
     match (key, anchor) {
         ("home", _) | ("down", None) => Some(steps.first()?.0),
         ("end", _) | ("up", None) => Some(steps.last()?.0),
@@ -159,12 +160,12 @@ impl Studio {
         };
         if modifiers == Modifiers::default()
             && let Some(id) = anchor.cloned()
-            && let Some(fold) = draft.folds(&id, key)
+            && let Some(fold) = draft.fold_key(&id, key)
         {
             drop(controls);
             // A key held down moves along. It does not fold its way out.
             if !e.is_held {
-                self.fold_step(&id, fold, window, cx);
+                self.fold_card(&id, fold, window, cx);
             }
             return true;
         }
@@ -220,12 +221,7 @@ impl Studio {
                     )
                 })
                 .unwrap_or_else(|| {
-                    let all = HashSet::new();
-                    let folded = match draft.view {
-                        View::Steps => &draft.folded,
-                        View::Flowchart => &all,
-                    };
-                    destination(draft.document().body(), folded, anchor, key).cloned()
+                    destination(draft.document().body(), &draft.folds(), anchor, key).cloned()
                 })
         };
         let Some(id) = id else {
@@ -259,6 +255,8 @@ impl Studio {
             })
             .flatten();
         draft.selected = Some(id.clone());
+        draft.additional_steps.clear();
+        draft.choose_folded_whole();
         drop(controls);
         if let Some(child) = return_child {
             self.remember_branch_caller(child, id.clone());
@@ -315,7 +313,7 @@ mod tests {
             leaf("after"),
         ];
         let go = |s: &str, key: &str| {
-            destination(&nodes, &HashSet::new(), Some(&id(s)), key).map(Id::as_str)
+            destination(&nodes, &Folds::default(), Some(&id(s)), key).map(Id::as_str)
         };
         assert_eq!(go("outer", "right"), Some("inner"));
         assert_eq!(go("inner", "right"), Some("deep"));
@@ -329,13 +327,13 @@ mod tests {
         assert_eq!(go("after", "down"), None);
         assert_eq!(go("outer", "up"), None);
         assert_eq!(go("gone", "down"), None);
-        assert_eq!(destination(&[], &HashSet::new(), None, "end"), None);
+        assert_eq!(destination(&[], &Folds::default(), None, "end"), None);
         assert_eq!(
-            destination(&nodes, &HashSet::new(), None, "down"),
+            destination(&nodes, &Folds::default(), None, "down"),
             Some(&id("outer"))
         );
         assert_eq!(
-            destination(&nodes, &HashSet::new(), None, "up"),
+            destination(&nodes, &Folds::default(), None, "up"),
             Some(&id("after"))
         );
     }

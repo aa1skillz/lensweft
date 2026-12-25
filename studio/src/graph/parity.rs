@@ -48,7 +48,7 @@ fn cases(mut check: impl FnMut(&str, &Draft)) {
 }
 
 fn baseline(draft: &Draft, orientation: Orientation) -> Graph<'_> {
-    Graph::layout(draft.root(), orientation, Widths::Recursive)
+    Graph::layout(draft.root(), orientation, Widths::Recursive, Rc::default())
 }
 
 #[test]

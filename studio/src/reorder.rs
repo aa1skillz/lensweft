@@ -134,6 +134,14 @@ impl Studio {
             })
     }
 
+    /// A press on a block chose its steps. The drag goes on with them.
+    pub(super) fn reorder_takes_selection(&mut self) {
+        let selected = { self.document.editable() }.and_then(|draft| draft.selected.clone());
+        if let Some(press) = &mut self.reorder {
+            press.selection = selected;
+        }
+    }
+
     pub(super) fn steps_reorder_edge(
         &self,
         viewport: Bounds<Pixels>,

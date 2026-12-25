@@ -14,6 +14,12 @@ impl Studio {
         })
     }
 
+    /// A step, or a block, which has a name of its own.
+    pub(super) fn can_rename(&self) -> bool {
+        let block = { self.document.editable() }.and_then(Draft::chosen_block);
+        block.is_some() || self.can_edit_step()
+    }
+
     /// The same form that added the step, or its fields in Properties.
     pub(super) fn edit_step(&mut self, w: &mut Window, c: &mut Context<Self>) {
         if self.blocked(c) || !self.can_edit_step() {
@@ -115,8 +121,13 @@ impl Studio {
             Cmd::Delete,
             Cmd::Undo,
         ];
+        let blocks = [Cmd::MakeBlock, Cmd::TakeApart];
+        let blocks = blocks
+            .into_iter()
+            .filter(|cmd| self.block_reason(*cmd).is_none());
+        let block = { self.document.editable() }.is_some_and(|d| d.chosen_block().is_some());
         let folds = folds.into_iter().flatten();
-        let folds = folds.filter(|_| !self.has_step_group());
-        own.into_iter().chain(folds).collect()
+        let folds = folds.filter(|_| block || !self.has_step_group());
+        own.into_iter().chain(blocks).chain(folds).collect()
     }
 }

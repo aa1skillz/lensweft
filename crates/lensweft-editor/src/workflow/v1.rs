@@ -14,6 +14,7 @@ use crate::{
     Orientation, Retry, RowCell, Scalar, Scope, Signature, Subflow, Variable, WorkflowDocument,
 };
 
+use super::blocks::BlockEdit;
 use super::{WorkflowError, MAX_JSON_DEPTH, MAX_WORKFLOW_BYTES, SCHEMA_VERSION};
 
 type Object = Map<String, Value>;
@@ -32,6 +33,8 @@ pub(super) struct Metadata {
     deleted: Vec<DeletedMetadata>,
     /// The label that a step had before each rename, for its Undo.
     renamed: Vec<(HistoryStateId, Id, Option<Value>)>,
+    /// The groups before each edit that changed them, for its Undo.
+    regrouped: Vec<(HistoryStateId, Option<Value>)>,
 }
 
 // Match deletion to the editor's Undo by identity
@@ -65,6 +68,7 @@ impl Metadata {
             nodes: HashMap::new(),
             deleted: Vec::new(),
             renamed: Vec::new(),
+            regrouped: Vec::new(),
         }
     }
 
@@ -77,6 +81,7 @@ impl Metadata {
             nodes: self.nodes.clone(),
             deleted: Vec::new(),
             renamed: Vec::new(),
+            regrouped: Vec::new(),
         };
         projected.take_nodes(ids);
         projected
@@ -145,6 +150,29 @@ impl Metadata {
         if self.renamed.last().map(|entry| entry.0) == Some(state) {
             let (_, id, old) = self.renamed.pop().expect("matched rename");
             self.set_label(&id, old);
+        }
+    }
+
+    /// Gives back the groups that were there.
+    pub(super) fn set_groups(&mut self, groups: Option<Value>) -> Option<Value> {
+        let layout = self.layout.as_object_mut().expect("validated layout");
+        match groups {
+            Some(groups) => layout.insert("groups".into(), groups),
+            None => layout.remove("groups"),
+        }
+    }
+
+    pub(super) fn regroup(&mut self, state: HistoryStateId, edit: &BlockEdit, body: &[Node]) {
+        if let Some(before) = edit.apply(self, body) {
+            self.regrouped.push((state, before));
+        }
+    }
+
+    /// Before the steps come back: they name their groups by place.
+    pub(super) fn undo_regroup(&mut self, state: HistoryStateId) {
+        if self.regrouped.last().map(|entry| entry.0) == Some(state) {
+            let (_, groups) = self.regrouped.pop().expect("matched groups");
+            self.set_groups(groups);
         }
     }
 

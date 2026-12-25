@@ -1,13 +1,13 @@
-//! How high the results stand under the workflow: as high as their rows need,
-//! or as high as the user made them.
+//! How high Data and Results stand under the workflow: as high as their rows
+//! need, or as high as the user made them.
 use super::*;
 
-/// The line with the outcome of the run, which stays when the rest is folded.
+/// The line with the tabs.
 pub(super) const HEAD: f32 = 52.;
 const VIEWER_BAR: f32 = 48.;
 const LEAST: f32 = 168.;
-/// What the workflow above keeps.
-const ABOVE: f32 = 220.;
+/// What the workflow above keeps, and what it keeps in a low window.
+const ABOVE: [f32; 2] = [220., 160.];
 const STEP: f32 = 24.;
 
 #[derive(Clone, Copy)]
@@ -18,19 +18,38 @@ struct Drag {
 }
 
 pub(super) struct Sheet {
-    pub(super) folded: bool,
+    /// The tab Results is open. Data knows by itself.
+    pub(super) results: bool,
+    /// The user gave it the room of the workflow too.
+    pub(super) full: bool,
+    /// The window is too low for both.
+    pub(super) low: bool,
+    /// It goes along with the step that is chosen.
+    pub(super) follow: bool,
     drag: Option<Drag>,
+    pub(super) panel: FocusHandle,
     pub(super) edge: FocusHandle,
-    pub(super) fold: FocusHandle,
+    pub(super) tabs: [FocusHandle; 2],
+    pub(super) chip: FocusHandle,
+    pub(super) enlarge: FocusHandle,
+    pub(super) close: FocusHandle,
 }
 
 impl Sheet {
     pub(super) fn new(cx: &App) -> Self {
+        let stop = || cx.focus_handle().tab_stop(true);
         Self {
-            folded: false,
+            results: false,
+            full: false,
+            low: false,
+            follow: true,
             drag: None,
-            edge: cx.focus_handle().tab_stop(true),
-            fold: cx.focus_handle().tab_stop(true),
+            panel: cx.focus_handle(),
+            edge: stop(),
+            tabs: std::array::from_fn(|_| stop()),
+            chip: stop(),
+            enlarge: stop(),
+            close: stop(),
         }
     }
 }
@@ -46,41 +65,44 @@ fn natural(rows: usize, items: usize, screen: f32) -> f32 {
 }
 
 fn most(screen: f32) -> f32 {
-    (screen - ABOVE).min(screen * 0.72).max(LEAST).floor()
+    let above = ABOVE[usize::from(screen < 800.)];
+    (screen - above).min(screen * 0.72).max(LEAST).floor()
 }
 
 impl Studio {
-    pub(super) fn sheet_height(&self, results: &results::Results, window: &Window) -> f32 {
-        let screen = f32::from(window_frame::screen_size(window).height);
-        if results.is_empty() {
-            // One line of words needs no room of a table.
-            108.
-        } else if self.sheet.folded {
-            HEAD
-        } else if let Some(chosen) = self.choices.sheet {
-            f32::from(chosen).clamp(LEAST, most(screen))
-        } else {
-            let (rows, items) = results.extent();
-            natural(rows, items, screen)
-        }
+    /// Results has one line of words to show.
+    fn lower_is_line(&self) -> bool {
+        self.lower_tab() == Some(lower_panel::Tab::Results)
+            && match &self.results {
+                Some(results) => results.is_empty() && !results.shows_pages(),
+                None => !self.has_run_list(),
+            }
     }
 
-    pub(super) fn toggle_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sheet.folded = !self.sheet.folded;
-        self.sheet.drag = None;
-        window.focus(&self.sheet.fold, cx);
-        cx.notify();
+    pub(super) fn lower_height(&self, window: &Window) -> f32 {
+        let screen = f32::from(window_frame::screen_size(window).height);
+        let results = self.results.as_ref().filter(|_| !self.data_open());
+        if self.lower_is_line() {
+            // It needs no room of a table.
+            108.
+        } else if let Some(chosen) = self.choices.sheet {
+            f32::from(chosen).clamp(LEAST, most(screen))
+        } else if let Some(results) = results.filter(|results| !results.shows_pages()) {
+            let (rows, items) = results.extent();
+            natural(rows, items, screen)
+        } else {
+            (screen * 0.42).clamp(260., 440.).floor()
+        }
     }
 
     /// The upper edge of the results, to drag it or to move it with the keys.
     pub(super) fn sheet_edge(
         &self,
-        results: &results::Results,
         height: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
-        if self.sheet.folded || results.is_empty() {
+        if self.lower_is_line() {
             return None;
         }
         const HIT: f32 = 9.;
@@ -121,7 +143,10 @@ impl Studio {
             .cursor_row_resize()
             .track_focus(&self.sheet.edge)
             .role(Role::Splitter)
-            .aria_label(say("Height of the results", "Chiều cao phần kết quả"))
+            .aria_label(say(
+                "Height of Data and Results",
+                "Chiều cao phần Dữ liệu và Kết quả",
+            ))
             .aria_description(say(
                 "Up and Down change it. Home goes back to the height of the rows.",
                 "Phím Lên và Xuống để đổi. Home để về chiều cao theo số hàng.",
@@ -226,6 +251,6 @@ mod tests {
         assert_eq!(natural(10_000, 2, 1000.), 420.);
         assert_eq!(natural(2, 40, 700.), 294.);
         assert_eq!(most(1040.), 748.);
-        assert_eq!(most(640.), 420.);
+        assert_eq!(most(640.), 460.);
     }
 }
