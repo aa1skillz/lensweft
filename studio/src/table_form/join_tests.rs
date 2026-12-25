@@ -314,7 +314,11 @@ fn a_filter_goes_from_the_joined_rows_to_those_with_no_match(app: &mut TestAppCo
     choose(&studio, cx, Open::Source(0), start);
     assert_eq!(rules(cx), [(true, None), (true, None)]);
     assert_eq!(presses::apply(&studio, cx), None);
-    assert_eq!(body(&studio, cx)[3]["inputs"]["table"]["id"], "result");
+    let first = body(&studio, cx);
+    assert_eq!(
+        first[3]["inputs"]["table"]["id"],
+        first[2]["outputs"]["table"]
+    );
 
     // The saved step reads the other table after one edit.
     click(cx, "saved-table-edit");
