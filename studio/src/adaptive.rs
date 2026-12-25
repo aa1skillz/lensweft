@@ -89,6 +89,7 @@ impl Studio {
             Some(Node::Action { action, .. })
                 if self.offers_table_edit(action)
                     || self.offers_text_edit(action)
+                    || table_form::holds_script(action)
                     || table_form::holds_read(action) =>
             {
                 &self.edit_all_focus
@@ -931,6 +932,10 @@ mod tests {
             ("data.parse_json", 1),
             ("data.lookup", 1),
             ("data.map_columns", 1),
+            (
+                lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+                lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
+            ),
             (crate::catalog::LOOP_ID, 1),
             ("list.reverse", 1),
             ("list.slice", 1),
@@ -1198,6 +1203,13 @@ mod tests {
         check(cx, "data.lookup", "library-data.lookup");
         cx.simulate_keystrokes("up");
         check(cx, "data.map_columns", "library-data.map_columns");
+        cx.simulate_keystrokes("up");
+        check_versioned(
+            cx,
+            lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+            lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
+            "library-script.javascript",
+        );
         for (id, selector) in [
             (crate::catalog::LOOP_ID, "library-control.for_each"),
             ("list.reverse", "library-list.reverse"),

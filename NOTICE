@@ -5,3 +5,6 @@ Licensed under the Apache License, Version 2.0. See LICENSE.
 
 This product includes GPUI from Zed Industries, Inc., licensed under the
 Apache License, Version 2.0. See studio/GPUI-LICENSE-APACHE.
+
+This product includes QuickJS-NG and the rquickjs bindings, both licensed under
+the MIT License.

@@ -393,7 +393,7 @@ pub(super) fn structured(value: &Value) -> Option<String> {
 }
 
 /// A path, a name or a text, with every invisible sign spelled out.
-pub(super) fn readable(text: &str) -> String {
+pub(crate) fn readable(text: &str) -> String {
     spelled(text, false)
 }
 
@@ -599,6 +599,11 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
     let text = match failure {
         Failure::File(error) => return Some(file_message(error, locale)),
         Failure::OverLimit(excess) => return Some(excess_message(excess, locale)),
+        Failure::NoScripts => label(
+            locale,
+            "This computer did not let Studio start its JavaScript part. Restart Studio, then run again.",
+            "Máy này không cho Studio khởi động phần chạy JavaScript. Hãy mở lại Studio rồi chạy lại.",
+        ),
         Failure::UnknownColumn => label(
             locale,
             "This step was saved without the names of its columns. Define the columns of its table, then choose them in the step again.",
@@ -728,6 +733,7 @@ mod tests {
                     refused_file: None,
                     refused_column: None,
                     refused_variable: None,
+                    script_problem: None,
                     events: vec![],
                     log: Default::default(),
                     business_reason: None,

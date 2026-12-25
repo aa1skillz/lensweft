@@ -184,12 +184,20 @@ fn publish_outputs<'a>(
     action: &'a super::CatalogAction,
     available: &mut HashSet<&'a Id>,
 ) -> Result<(), EditError> {
-    let approved = approved_boolean_destination(document, action);
+    let approved: Vec<_> = if (action.id, action.version) == crate::script::SCRIPT_STEP {
+        // Same as the formula: admission proved the types.
+        let outputs = action.bindings().outputs.values();
+        let yes_no = |id: &&Id| declared(document, id).is_some_and(|it| it.ty == Scalar::Boolean);
+        outputs.filter(yes_no).collect()
+    } else {
+        let one = approved_boolean_destination(document, action);
+        one.into_iter().collect()
+    };
     for id in action.bindings().outputs.values() {
         // Any unrelated write revokes earlier evidence for that ID.
         available.remove(id);
     }
-    if let Some(id) = approved {
+    for id in approved {
         if !declared(document, id).is_some_and(|variable| {
             variable.ty == Scalar::Boolean && matches!(variable.scope, Scope::Local | Scope::Output)
         }) {

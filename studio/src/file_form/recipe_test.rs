@@ -153,7 +153,7 @@ fn every_offered_recipe_goes_from_the_picker_into_the_workflow(cx: &mut TestAppC
     // A text put together has a form of its own, with its own tests.
     offered.retain(|one| {
         let entry = crate::catalog::registered_entry(one.id, one.version);
-        entry.is_some_and(|entry| !entry.composes_text())
+        entry.is_some_and(|entry| !entry.has_own_form())
     });
     assert!(offered.len() > 5);
     let both = [true, false];

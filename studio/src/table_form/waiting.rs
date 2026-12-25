@@ -89,6 +89,9 @@ impl Studio {
                 preview.halt();
                 cx.notify();
             }
+            preview::State::Stopped(_) if current && preview.script => {
+                self.try_script(window, cx);
+            }
             preview::State::Stopped(_) if current => {
                 self.refresh_preview(cx);
                 self.preview_begins(true, cx);
@@ -209,13 +212,18 @@ impl Studio {
                     .text_color(rgb(theme.muted))
                     .child(words),
             )
-            .child(self.preview_button(
-                form,
-                say("Show the rows", "Xem các hàng"),
-                Icon::Table,
-                theme,
-                cx,
-            ))
+            .child(match form.preview.script {
+                true => {
+                    self.preview_button(form, say("Try again", "Thử lại"), Icon::Runs, theme, cx)
+                }
+                false => self.preview_button(
+                    form,
+                    say("Show the rows", "Xem các hàng"),
+                    Icon::Table,
+                    theme,
+                    cx,
+                ),
+            })
     }
 }
 

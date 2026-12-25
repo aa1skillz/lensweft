@@ -345,7 +345,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 92]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 93]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -490,6 +490,11 @@ static ENTRIES: std::sync::LazyLock<[Entry; 92]> = std::sync::LazyLock::new(|| {
         form_entry("list.slice", Group::Data, true),
         form_entry("list.reverse", Group::Data, true),
         LOOP,
+        pure::version(
+            lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
+            lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
+            Group::Data,
+        ),
         form_entry("data.map_columns", Group::Data, true),
         form_entry("data.lookup", Group::Data, true),
         form_entry("data.parse_json", Group::Data, true),
@@ -1762,7 +1767,7 @@ pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
     registered_entry(action.id(), action.version())
         .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
         // Its Properties open a form of its own.
-        .filter(|entry| !entry.composes_text())
+        .filter(|entry| !entry.has_own_form())
 }
 
 impl Entry {
@@ -2223,6 +2228,9 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
+        if self.runs_script() {
+            return true;
+        }
         if self.typed_pure_form() {
             return self.fields().all(|f| pure::label(f).is_some());
         }
@@ -2855,6 +2863,7 @@ mod tests {
             "list.slice",
             "list.reverse",
             LOOP_ID,
+            lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
@@ -2886,6 +2895,9 @@ mod tests {
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
+                lensweft_catalog::SCRIPT_JAVASCRIPT_ID => {
+                    lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION
+                }
                 _ => 1,
             };
             assert_eq!((canonical.id, action.version), (entry.id, approved_version));
@@ -3060,6 +3072,7 @@ mod tests {
                         Output("text"),
                     ]
                 }
+                lensweft_catalog::SCRIPT_JAVASCRIPT_ID => &[Input("script"), Output("results")],
                 FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
@@ -3095,6 +3108,7 @@ mod tests {
                 matches!(
                     entry.id,
                     "system.log"
+                        | lensweft_catalog::SCRIPT_JAVASCRIPT_ID
                         | "text.case"
                         | "text.length"
                         | "text.compare"

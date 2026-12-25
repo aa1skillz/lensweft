@@ -23,6 +23,7 @@ use super::{
     JsonLiteral,
 };
 use crate::formula::{formula_step, FORMULA_STEP};
+use crate::script::{script_step, SCRIPT_STEP};
 use crate::{
     Action, Bindings, CatalogAction, Date, EditError, Id, Input, Scalar, Scope, Variable,
     WorkflowDocument,
@@ -1028,6 +1029,11 @@ impl CatalogAction {
             let variables = step.iter().flat_map(|(formula, _)| formula.variables());
             return variables.map(|(id, ty)| (id.clone(), ty)).collect();
         }
+        if (self.id, self.version) == SCRIPT_STEP {
+            let inputs = script_step(&self.bindings).map_or_else(Vec::new, |script| script.inputs);
+            let variables = inputs.into_iter();
+            return variables.map(|given| (given.variable, given.ty)).collect();
+        }
         let Some(config) = saved_typed_table(self) else {
             return Vec::new();
         };
@@ -1063,6 +1069,19 @@ impl CatalogAction {
             let setting = formula.setting().map_err(|_| EditError::InvalidBinding)?;
             let inputs = &mut self.bindings.inputs;
             inputs.insert("formula".to_owned(), Input::Json(setting));
+            return Ok(());
+        }
+        if (self.id, self.version) == SCRIPT_STEP {
+            let script = script_step(&self.bindings);
+            let mut script = script.ok_or(EditError::InvalidBinding)?;
+            for given in &mut script.inputs {
+                if let Some(copy) = copies.get(&given.variable) {
+                    given.variable = (*copy).clone();
+                }
+            }
+            let setting = script.setting().map_err(|_| EditError::InvalidBinding)?;
+            let inputs = &mut self.bindings.inputs;
+            inputs.insert("script".to_owned(), Input::Json(setting));
             return Ok(());
         }
         let maps = self.id == DATA_MAP_COLUMNS_ID;

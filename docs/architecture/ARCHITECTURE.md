@@ -35,6 +35,7 @@ graph TD
   wait[lensweft-wait]
   connections[lensweft-connections]
   web[lensweft-web]
+  script[lensweft-script]
   runtime[lensweft-runtime]
   recon[lensweft-reconciliation]
   studio[studio / lensweft-studio]
@@ -45,6 +46,7 @@ graph TD
   runtime --> catalog
   runtime --> editor
   runtime --> wait
+  runtime --> script
   recon --> runtime
   web --> connections
   studio --> catalog
@@ -53,6 +55,7 @@ graph TD
   studio --> journal
   studio --> runtime
   studio --> wait
+  studio --> script
   studio --> recon
 ```
 
@@ -68,6 +71,7 @@ Edges are `[dependencies]` in each `Cargo.toml`. `lensweft-reconciliation` also 
 | `lensweft-wait` | Read-only polling of one target and one condition against an action deadline. | Dispatch; a satisfied wait is observation only. |
 | `lensweft-connections` | Which host a password or key may be sent to and in which header; its storage in the Windows Credential Manager. Nothing uses it yet. | Network access, the list of connections, consent for a run. |
 | `lensweft-web` | One GET request to one https address through WinHTTP, bounded in size and time. Runtime V1 has a step for it (`http.request` version 2), which asks through `Host::web`; Studio gives no such host yet, so every run with that step is refused. | Consent for the host, other methods, following redirects. |
+| `lensweft-script` | One JavaScript function in a process of its own: this same program, started again, with QuickJS-NG inside. Values and tables in, values and tables out, with limits for time, memory and data; a stop ends the process. The script gets no files, network, modules or environment. Runtime V1 has a step for it (`script.javascript` version 2), which runs through `Host::script`. | A sandbox against a flaw in the engine itself; rights for files or network. |
 | [`lensweft-runtime`](../../crates/lensweft-runtime/README.md) | Bounded portable Text/Date/business adapters, draft simulation, scoped CSV reads, run control, terminal history, Text run session. | Opening files from workflow strings (only a trusted host supplies grants). |
 | [`lensweft-reconciliation`](../../crates/lensweft-reconciliation/README.md) | Pure business projections over complete bounded CSV snapshots. | Paths, grants, dispatch, publication. |
 

@@ -21,6 +21,7 @@ lensweft-catalog = { path = "../crates/lensweft-catalog" }
 lensweft-flow-layout = { path = "../crates/lensweft-flow-layout" }
 lensweft-reconciliation = { path = "../crates/lensweft-reconciliation" }
 lensweft-runtime = { path = "../crates/lensweft-runtime" }
+lensweft-script = { path = "../crates/lensweft-script" }
 lensweft-wait = { path = "../crates/lensweft-wait" }
 sha2 = "=0.10.9"
 lensweft-journal = { path = "../crates/lensweft-journal" }
@@ -38,6 +39,7 @@ gpui_platform = { version = "=0.3.0", default-features = false, features = ["x11
 serde_json = "1"
 
 [dev-dependencies]
+ctor = "=1.0.14"
 gpui = { version = "=0.3.0", default-features = false, features = ["test-support"] }
 zip = { version = "=9.10.0", default-features = false, features = ["deflate"] }
 

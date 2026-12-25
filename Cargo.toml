@@ -11,6 +11,7 @@ members = [
     "crates/lensweft-connections",
     "crates/lensweft-web",
     "crates/lensweft-runtime",
+    "crates/lensweft-script",
     "crates/lensweft-reconciliation",
     "test-lab/log-trace",
 ]

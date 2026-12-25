@@ -24,6 +24,7 @@ impl Review10<'_> {
                 refused_file: None,
                 refused_column: None,
                 refused_variable: None,
+                script_problem: None,
                 log: Default::default(),
                 business_reason: None,
                 caught: Vec::new(),

@@ -425,6 +425,13 @@ mod tests {
         let mut covered = Vec::new();
         for entry in Filter::default().results("") {
             let expected = entry.fields().collect::<Vec<_>>();
+            // Its fields are the user's own, so it has a form of its own.
+            if entry.runs_script() {
+                for mode in [FormMode::Insert, FormMode::All] {
+                    assert!(form_fields(entry, mode).is_none());
+                }
+                continue;
+            }
             if entry.uses_binding_form() {
                 covered.push((entry.id, entry.version));
                 assert!(!expected.is_empty());

@@ -8,6 +8,15 @@ impl Entry {
         (self.id, self.version) == (FORMAT_ID, version)
     }
 
+    /// Code of the user. It has a form of its own.
+    pub(crate) fn runs_script(&self) -> bool {
+        (self.id, self.version) == lensweft_editor::script::SCRIPT_STEP
+    }
+
+    pub(crate) fn has_own_form(&self) -> bool {
+        self.composes_text() || self.runs_script()
+    }
+
     pub(crate) fn typed_pure_form(&self) -> bool {
         let (id, v) = (self.id, self.version);
         self.binding_form

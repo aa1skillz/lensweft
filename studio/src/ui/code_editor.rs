@@ -224,6 +224,51 @@ impl CodeDraft {
         self.focus(window, cx);
     }
 
+    /// The text as it stands, finished or not.
+    pub(crate) fn text(&self, cx: &App) -> String {
+        match &self.0 {
+            Buffer::Code(_, state) => state.read(cx).text().to_string(),
+            Buffer::Expression(state) => state.read(cx).value().to_string(),
+        }
+    }
+
+    /// Other text in place of all that is there, as pasted.
+    #[cfg(test)]
+    pub(crate) fn write(&self, text: &str, window: &mut Window, cx: &mut App) {
+        use gpui::EntityInputHandler as _;
+        let Buffer::Code(_, state) = &self.0 else {
+            return;
+        };
+        state.update(cx, |editor, cx| {
+            let all = 0..editor.text().len();
+            editor.set_selected_range(all, cx);
+            editor.replace_text_in_range(None, text, window, cx);
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn caret(&self, cx: &App) -> usize {
+        match &self.0 {
+            Buffer::Code(_, state) => state.read(cx).cursor(),
+            Buffer::Expression(state) => state.read(cx).cursor(),
+        }
+    }
+
+    /// Put the caret at the start of a line, counted from one.
+    pub(crate) fn go_to_line(&self, line: u32, cx: &mut App) {
+        if self.composing(cx) {
+            return;
+        }
+        if let Buffer::Code(_, state) = &self.0 {
+            state.update(cx, |editor, cx| {
+                let last = editor.text().lines_len().saturating_sub(1);
+                let row = (line.saturating_sub(1) as usize).min(last);
+                let offset = editor.text().line_start_offset(row);
+                editor.set_selected_range(offset..offset, cx);
+            });
+        }
+    }
+
     pub fn composing(&self, cx: &App) -> bool {
         match &self.0 {
             Buffer::Code(_, state) => state.read(cx).is_composing(),

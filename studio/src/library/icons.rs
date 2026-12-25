@@ -13,6 +13,7 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "number.compare" | "text.compare" => Icon::Equal,
         "text.sanitize_filename" => Icon::RenameFile,
         "control.if" => Icon::Branch,
+        "script.javascript" => Icon::Code,
         _ if id.starts_with("number.") => Icon::Calculator,
         _ if id.starts_with("list.") => Icon::List,
         _ if id.starts_with("boolean.") => Icon::Toggle,

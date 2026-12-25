@@ -2,6 +2,7 @@
 use crate::catalog::Msg;
 #[path = "../src/catalog.rs"]
 pub mod catalog;
+#[allow(dead_code)]
 mod code_editor {
     include!("../src/ui/code_editor.rs");
     #[cfg(test)]

@@ -37,6 +37,12 @@ impl Studio {
                 self.reopen_compose_form(&pin, &id, card, w, c);
                 return;
             }
+            if table_form::holds_script(action)
+                && let Some(pin) = DraftPin::current(self)
+            {
+                self.reopen_script_form(&pin, &id, card, w, c);
+                return;
+            }
             if table_form::holds_read(action)
                 && let Some(pin) = DraftPin::current(self)
             {

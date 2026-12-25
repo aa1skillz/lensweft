@@ -9,8 +9,9 @@ use lensweft_editor::workflow::{
     WorkflowError,
 };
 use lensweft_editor::{
-    Action, Binding, Branch, BranchStep, Command, EditError, EditorSession, HistoryStateId, Id,
-    InsertionSlot, Node, Orientation, Scalar, Scope, Variable, WorkflowDocument,
+    Action, Binding, Bindings, Branch, BranchStep, Command, EditError, EditorSession,
+    HistoryStateId, Id, InsertionSlot, Node, Orientation, Scalar, Scope, Variable,
+    WorkflowDocument,
 };
 
 #[cfg(test)]
@@ -433,7 +434,7 @@ impl Draft {
         } = node
         {
             let own = crate::catalog::registered_entry(action.id(), action.version())
-                .filter(|entry| entry.composes_text());
+                .filter(|entry| entry.has_own_form());
             if let Some(entry) = own.or_else(|| crate::catalog::binding_entry(action)) {
                 return entry.title;
             }
@@ -512,6 +513,31 @@ impl Draft {
                 }
                 DraftEditError::Edit(_) => locale.label(Msg::FormStale),
             })
+    }
+
+    /// Write a Run JavaScript step with the variables that it makes: a new one at
+    /// the slot, or the saved one.
+    pub(super) fn write_script(
+        &mut self,
+        slot: Option<&InsertionSlot>,
+        step: Option<Id>,
+        bindings: Bindings,
+        variables: Vec<Variable>,
+    ) -> Result<(), DraftEditError> {
+        let revision = self.document().revision();
+        let node_id = step.unwrap_or_else(|| self.fresh_authored_id("read", revision));
+        self.workflow
+            .dispatch_with_diagnostic(Command::WriteScript {
+                workflow: self.document().id().clone(),
+                revision,
+                slot: slot.cloned(),
+                node_id: node_id.clone(),
+                bindings,
+                variables,
+            })?;
+        self.additional_steps.clear();
+        self.selected = Some(node_id);
+        Ok(())
     }
 
     pub(super) fn insert_wait_v2(

@@ -45,6 +45,8 @@ mod preview;
 mod read;
 #[path = "table_form/rules.rs"]
 mod rules;
+#[path = "table_form/script.rs"]
+mod script;
 #[path = "table_form/shape.rs"]
 mod shape;
 #[path = "table_form/sort.rs"]
@@ -68,6 +70,8 @@ use read::Read;
 pub(super) use read::holds_read;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
+use script::Script;
+pub(super) use script::holds_script;
 use shape::Shape;
 use sort::Sort;
 use view::REMOVE;
@@ -116,6 +120,8 @@ enum Spot {
     /// The columns to add.
     Columns,
     Result(usize),
+    /// The code beside the settings.
+    Code,
 }
 
 /// What keeps Apply from working.
@@ -133,6 +139,7 @@ enum Kind {
     Join(Box<Join>),
     Read(Box<Read>),
     Compose(Box<Compose>),
+    Script(Box<Script>),
 }
 
 /// What the form was opened for. Apply does nothing once it is another.
@@ -191,6 +198,8 @@ enum Config {
     /// The inputs of the step.
     Read(Vec<(String, lensweft_editor::Input)>),
     Text(lensweft_editor::recipe::Pieces),
+    /// The step keeps its settings its own way.
+    Script,
 }
 
 /// A checked edit that is not made yet.
@@ -211,6 +220,7 @@ impl Kind {
             Self::Join(_) => "data.join",
             Self::Read(_) => read::ID,
             Self::Compose(_) => compose::ID,
+            Self::Script(_) => script::ID,
         }
     }
 
@@ -223,6 +233,7 @@ impl Kind {
             Self::Join(_) => join::NAME,
             Self::Read(_) => read::NAME,
             Self::Compose(_) => compose::NAME,
+            Self::Script(_) => script::NAME,
         }
     }
 
@@ -235,6 +246,8 @@ impl Kind {
             Self::Join(_) => &join::GIVES,
             Self::Read(_) => &read::GIVES,
             Self::Compose(_) => &compose::GIVES,
+            // Its results are part of its settings.
+            Self::Script(_) => &[],
         }
     }
 
@@ -256,6 +269,7 @@ impl Kind {
             Self::Join(join) => join.blocks(),
             Self::Read(read) => read.blocks(cx),
             Self::Compose(compose) => compose.blocks(cx),
+            Self::Script(script) => script.blocks(cx),
         }
     }
 
@@ -266,6 +280,7 @@ impl Kind {
             Self::Shape(shape) => shape.is_composing(cx),
             Self::Read(read) => read.path.input.read(cx).is_composing(),
             Self::Compose(compose) => compose.is_composing(cx),
+            Self::Script(script) => script.is_composing(cx),
             Self::Sort(_) | Self::Join(_) => false,
         }
     }
@@ -280,6 +295,7 @@ impl Kind {
             Self::Join(join) => join.config(locale).map(Config::Join),
             Self::Read(read) => read.config(locale, cx).map(Config::Read),
             Self::Compose(compose) => compose.config(locale, cx).map(Config::Text),
+            Self::Script(script) => script.config(locale, cx).map(|_| Config::Script),
         }
     }
 
@@ -293,6 +309,7 @@ impl Kind {
             Self::Join(join) => join.wrong_part(at),
             Self::Read(read) => Some(read.first_focus(cx)),
             Self::Compose(compose) => compose.wrong_part(at, cx),
+            Self::Script(script) => script.wrong_part(at, cx),
         }
     }
 
@@ -303,7 +320,7 @@ impl Kind {
             Self::Sort(sort) => Some(&sort.table),
             Self::Group(group) => Some(&group.table),
             Self::Shape(shape) => Some(&shape.table),
-            Self::Join(_) | Self::Read(_) | Self::Compose(_) => None,
+            Self::Join(_) | Self::Read(_) | Self::Compose(_) | Self::Script(_) => None,
         }
     }
 
@@ -314,7 +331,9 @@ impl Kind {
             Self::Sort(sort) => sort.refused(issue, locale),
             Self::Group(group) => group.refused(issue, locale),
             Self::Shape(shape) => shape.refused(issue, locale),
-            Self::Join(_) | Self::Read(_) | Self::Compose(_) => Problem::form(STALE, locale),
+            Self::Join(_) | Self::Read(_) | Self::Compose(_) | Self::Script(_) => {
+                Problem::form(STALE, locale)
+            }
         }
     }
 }
@@ -352,6 +371,7 @@ impl TableForm {
     pub(super) fn stops(&self, cx: &App) -> Vec<FocusHandle> {
         let tabs = self.tabs.iter().cloned();
         tabs.chain(self.blocks(cx).into_iter().flatten())
+            .chain(self.script().into_iter().flat_map(|one| one.side_stops(cx)))
             .chain(self.preview.stops(cx))
             .collect()
     }
@@ -429,10 +449,12 @@ impl TableForm {
                 Kind::Group(group) => group.part_focus(key, part),
                 Kind::Shape(shape) => shape.part_focus(key, part),
                 Kind::Compose(compose) => compose.part_focus(key, part),
+                Kind::Script(script) => script.part_focus(place),
                 Kind::Join(_) | Kind::Read(_) => None,
             },
             Open::File | Open::Option(_) => match &self.kind {
                 Kind::Read(read) => read.part_focus(place),
+                Kind::Script(script) => script.part_focus(place),
                 _ => None,
             },
             Open::Pair(key, part) => self.join()?.part_focus(key, part),
@@ -483,6 +505,7 @@ impl Studio {
         };
         let results = match &kind {
             Kind::Compose(_) => compose::results(draft),
+            Kind::Script(_) => Vec::new(),
             _ => predicate_picker::result_tables(draft, &sources),
         };
         let names: Vec<_> = kind
@@ -500,6 +523,10 @@ impl Studio {
             keys.map(|key| outputs.get(key).cloned())
                 .collect::<Vec<_>>()
         });
+        // The code is what the user came for.
+        let shows_rows = matches!(kind, Kind::Script(_));
+        let mut preview = Preview::new(window, cx);
+        preview.script = shows_rows;
         let source = cx.focus_handle().tab_stop(true);
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
@@ -522,13 +549,14 @@ impl Studio {
             open: None,
             problem: None,
             scroll: ScrollHandle::new(),
-            preview: Preview::new(window, cx),
-            shows_rows: false,
+            preview,
+            shows_rows,
             tabs: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
         };
         // The first thing that has to be chosen.
         let first = match &form.kind {
             Kind::Join(join) => join.first_focus(),
+            Kind::Script(script) => Some(script.editor_focus(cx)),
             _ => form.kind.wrong_part(0, cx),
         };
         let first = first.or_else(|| form.stops(cx).into_iter().nth(2));
@@ -691,6 +719,7 @@ impl Studio {
             match form.kind {
                 Kind::Read(_) => self.edit_with_read_form(window, cx),
                 Kind::Compose(_) => self.edit_with_compose_form(window, cx),
+                Kind::Script(_) => self.edit_with_script_form(window, cx),
                 _ => self.edit_with_table_form(window, cx),
             }
         } else if form.is_composing(cx) {
@@ -698,19 +727,23 @@ impl Studio {
         } else {
             Err(Problem::form(STALE, locale))
         };
-        let Err(problem) = result else {
-            return;
-        };
+        if let Err(problem) = result {
+            self.show_form_problem(problem, window, cx);
+        }
+    }
+
+    /// Say it, and give the keyboard to what has to change.
+    fn show_form_problem(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
-        // The keyboard goes to what has to change.
-        form.shows_rows = false;
+        form.shows_rows = problem.at == Spot::Code;
         let stop = match problem.at {
             Spot::Form => None,
             Spot::Item(at) => form.kind.wrong_part(at, cx),
             Spot::Columns => form.join().map(Join::columns_focus),
             Spot::Result(at) => form.result[at].stops(cx).next(),
+            Spot::Code => form.script().map(|script| script.editor_focus(cx)),
         };
         if let Some(stop) = stop {
             window.focus(&stop, cx);

@@ -496,17 +496,48 @@ impl EditorSession {
         self.values_before(cursor)
     }
 
+    /// The variables that a script can get at this place: the inputs of the
+    /// workflow, and what earlier steps certainly made. In the order of the
+    /// declarations. Dispatch checks them again.
+    pub fn script_sources(&self, target: PriorTextTarget<'_>) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
+        let cursor = match target {
+            PriorTextTarget::Insert(slot) => {
+                self.check_target(&slot.workflow, slot.revision)?;
+                slot_cursor(document, slot)?
+            }
+            PriorTextTarget::Saved {
+                workflow,
+                revision,
+                node,
+            } => {
+                self.check_target(workflow, revision)?;
+                match all_nodes(document.body()).find(|candidate| candidate.id() == node) {
+                    Some(Node::Action { id, action })
+                        if (action.id(), action.version()) == crate::script::SCRIPT_STEP =>
+                    {
+                        Cursor::Before(id)
+                    }
+                    _ => return Err(EditError::InvalidScope),
+                }
+            }
+        };
+        self.known_before(cursor, &crate::script::TYPES.map(|(ty, _)| ty))
+    }
+
     /// Text, whole numbers and dates that are there for certain at this place.
     fn values_before(&self, cursor: Cursor<'_>) -> Result<Vec<&Id>, EditError> {
+        self.known_before(cursor, &[Scalar::Text, Scalar::Integer, Scalar::Date])
+    }
+
+    fn known_before(&self, cursor: Cursor<'_>, kinds: &[Scalar]) -> Result<Vec<&Id>, EditError> {
         let document = self.document();
         let mut found = HashSet::new();
-        for kind in [Scalar::Text, Scalar::Integer, Scalar::Date] {
-            found.extend(self.available_sources(cursor, kind, None)?);
+        for kind in kinds {
+            found.extend(self.available_sources(cursor, *kind, None)?);
         }
-        let given = |variable: &Variable| {
-            variable.scope == Scope::Input
-                && matches!(variable.ty, Scalar::Text | Scalar::Integer | Scalar::Date)
-        };
+        let given =
+            |variable: &Variable| variable.scope == Scope::Input && kinds.contains(&variable.ty);
         let variables = document.variables().iter();
         Ok(variables
             .filter(|variable| given(variable) || found.contains(&variable.id))
@@ -1024,9 +1055,14 @@ fn publish_outputs<'a>(
                 && matches!(bindings.inputs.get(input.key), Some(Input::Text(_)))
                 && bindings.outputs.contains_key(output.key)
         });
+    let script = ((action.id, action.version) == crate::script::SCRIPT_STEP)
+        .then(|| crate::script::script_step(bindings))
+        .flatten();
     for (key, destination) in &bindings.outputs {
         // Never infer types or provenance from metadata alone.
-        let producer = if set_kind.is_some() {
+        let producer = if let Some(script) = &script {
+            script.result(key).map(|result| result.ty)
+        } else if set_kind.is_some() {
             set_kind
         } else if text_producer(action.id, action.version, key) || set_text {
             Some(Scalar::Text)

@@ -596,6 +596,41 @@ fn set_variable_profile(version: u32, fields: &'static [Field]) -> Entry {
     }
 }
 
+pub const SCRIPT_JAVASCRIPT_ID: &str = "script.javascript";
+
+/// V2 holds its code itself and gives it no right to files, the network or other
+/// programs. V1 names a file of code and may do anything.
+pub const SCRIPT_JAVASCRIPT_PURE_VERSION: u32 = 2;
+
+/// `script` has the code and what goes in and comes out. Each result has its
+/// own output, with the name that the code gives it.
+static SCRIPT_JAVASCRIPT_V2_FIELDS: [Field; 2] = [
+    typed_field("script", Role::Input, FieldType::JSON),
+    typed_field("results", Role::Output, FieldType::Record),
+];
+
+static SCRIPT_JAVASCRIPT_V2: LazyLock<Entry> = LazyLock::new(|| {
+    let original = lookup(SCRIPT_JAVASCRIPT_ID).expect("v1 catalog row");
+    Entry {
+        id: original.id,
+        title: Titles {
+            en: "Run JavaScript",
+            vi: "Chạy JavaScript",
+        },
+        aliases: original.aliases,
+        icon: original.icon,
+        group: original.group,
+        subgroup: original.subgroup,
+        subgroup_title: original.subgroup_title,
+        kind: Kind::Action(Action {
+            version: SCRIPT_JAVASCRIPT_PURE_VERSION,
+            effect: Effect::Pure,
+            capabilities: &[],
+            fields: &SCRIPT_JAVASCRIPT_V2_FIELDS,
+        }),
+    }
+});
+
 /// The exact case-sensitive Text vocabulary for date.boundary@1.which.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MonthBoundary {
@@ -823,6 +858,9 @@ pub fn resolve(id: &str, version: Option<u32>) -> Result<&'static Entry, Availab
     }
     if id == SET_VARIABLE_ID && version == Some(SET_VARIABLE_FORMULA_VERSION) {
         return Ok(&SET_VARIABLE_V3);
+    }
+    if id == SCRIPT_JAVASCRIPT_ID && version == Some(SCRIPT_JAVASCRIPT_PURE_VERSION) {
+        return Ok(&SCRIPT_JAVASCRIPT_V2);
     }
     let expected = match &entry.kind {
         Kind::Action(action) => Some(action.version),

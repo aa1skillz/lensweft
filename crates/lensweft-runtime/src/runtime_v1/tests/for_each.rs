@@ -263,6 +263,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             last: false,
             person: None,
             web: None,
+            script: None,
             calls: Vec::new(),
         };
         let mut events = Vec::new();
@@ -285,6 +286,7 @@ fn item_limit_is_independent_of_the_current_smaller_split_and_regex_limits() {
             refused_file: None,
             refused_column: None,
             refused_variable: None,
+            script_problem: None,
             caught: &mut Vec::new(),
         };
         let result = execute(

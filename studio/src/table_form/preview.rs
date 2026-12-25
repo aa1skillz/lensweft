@@ -74,6 +74,26 @@ const NOT_WAITED: Msg = Msg::Source(
     "Stopped. You can press Apply without the rows.",
     "Đã dừng. Vẫn nhấn Áp dụng được khi chưa có các hàng.",
 );
+const CODE_STOPPED: Msg = Msg::Source(
+    "Stopped. You can press Apply without trying the code.",
+    "Đã dừng. Vẫn nhấn Áp dụng được khi chưa chạy thử code.",
+);
+const CODE_TOO_LONG: Msg = Msg::Source(
+    "The steps and the code took too long, so Studio stopped.",
+    "Các bước và code chạy quá lâu nên Studio đã dừng.",
+);
+const CODE_ASKS: Msg = Msg::Source(
+    "The steps before this one ask for a value when the workflow starts, so the code cannot be tried here.",
+    "Các bước trước bước này cần một giá trị khi quy trình bắt đầu, nên chưa chạy thử code ở đây được.",
+);
+const CODE_NOT_REACHED: Msg = Msg::Source(
+    "The steps before this one did not come to it, so the code did not run.",
+    "Các bước trước không đi tới bước này, nên code chưa chạy.",
+);
+const CODE_NOT_TRIED: Msg = Msg::Source(
+    "The code cannot be tried here. Run the workflow to see what stops it.",
+    "Không chạy thử code ở đây được. Hãy chạy quy trình để biết điều gì chặn lại.",
+);
 const TOO_LONG: Msg = Msg::Source(
     "The rows took longer than 30 seconds, so Studio stopped. You can press Apply without them.",
     "Các hàng cần hơn 30 giây nên Studio đã dừng. Vẫn nhấn Áp dụng được khi chưa có chúng.",
@@ -151,6 +171,8 @@ pub(super) struct Preview {
     pub(super) since: Option<Instant>,
     /// The files are read, and not only this step run again.
     reads: bool,
+    /// The step is code of the user.
+    pub(super) script: bool,
     /// Stop, and show the rows after all.
     pub(super) press: FocusHandle,
     /// When it was last pressed: the second half of a double click does not undo
@@ -187,6 +209,9 @@ struct Job {
     /// are only there to read the tables then.
     guess: Option<[Id; 2]>,
     stop: StopSignal,
+    /// The step is code of the user: any kind of value comes out of it.
+    script: bool,
+    longest: Duration,
 }
 
 /// The workflows to run, the step and its tables.
@@ -209,6 +234,7 @@ struct Made {
 enum Ending {
     Made(Made),
     Guessed(Option<pairs::Found>),
+    Tried(script::Tried),
     NotReached,
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
@@ -225,7 +251,7 @@ impl Job {
             right_alone: None,
             cells: Vec::new(),
         };
-        let deadline = Deadline::after(LONGEST).expect("valid fixed duration");
+        let deadline = Deadline::after(self.longest).expect("valid fixed duration");
         let control = self.stop.control();
         for (wire, grants) in self.wires.iter().zip(&self.grants) {
             let request = Request {
@@ -244,6 +270,7 @@ impl Job {
                 today: crate::today::today(),
                 person: None,
                 web: None,
+                script: crate::script::runner(),
             };
             let run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
             let here = run.report.rejected_node.as_ref() == Some(&self.step);
@@ -253,6 +280,26 @@ impl Job {
             {
                 let late = || control.check().is_err() || deadline.remaining().is_zero();
                 return Ending::Guessed(pairs::found([left, right], &late));
+            }
+            let failed = matches!(
+                run.report.terminal,
+                Terminal::Rejected(Failure::Script) | Terminal::Failed(Failure::Script)
+            );
+            let worked = matches!(run.report.terminal, Terminal::Succeeded) && run.reached;
+            if self.script && (worked || here && failed) {
+                let report = run.report;
+                let lines = report.log.entries.into_iter();
+                let lines = lines.filter(|line| line.node == self.step);
+                return Ending::Tried(script::Tried {
+                    values: report.outputs.into_iter().collect(),
+                    lines: lines.map(|line| line.text.to_string()).collect(),
+                    omitted: report.log.omitted,
+                    problem: report.script_problem,
+                    rounds: { run.rounds.iter() }
+                        .map(|(_, rounds)| *rounds)
+                        .max()
+                        .unwrap_or(1),
+                });
             }
             match run.report.terminal {
                 Terminal::Succeeded => {}
@@ -331,6 +378,7 @@ impl Preview {
             stop: StopSignal::default(),
             since: None,
             reads: true,
+            script: false,
             press: cx.focus_handle().tab_stop(true),
             pressed: None,
             left: Vec::new(),
@@ -351,7 +399,12 @@ impl Preview {
     pub(super) fn halt(&mut self) {
         self.stop.stop();
         self.left = self.files.iter().flat_map(Files::opening).collect();
-        (self.state, self.since, self.shown) = (State::Stopped(NOT_WAITED), None, None);
+        let words = if self.script {
+            CODE_STOPPED
+        } else {
+            NOT_WAITED
+        };
+        (self.state, self.since, self.shown) = (State::Stopped(words), None, None);
     }
 
     /// "Reading orders.csv", or that the rows are made again.
@@ -363,6 +416,9 @@ impl Preview {
             let name = name.and_then(|name| name.to_str()).unwrap_or(path);
             run_results::readable(name)
         };
+        if self.script {
+            return say("Running the code", "Đang chạy code").into();
+        }
         match (names.as_slice(), self.reads, locale) {
             (_, false, _) => say("Working out the rows", "Đang tính các hàng").into(),
             ([], ..) => say("Reading the rows", "Đang đọc các hàng").into(),
@@ -450,6 +506,8 @@ impl Kind {
             },
             // The form shows the text itself.
             Self::Compose(_) => Err(""),
+            // It has a workflow of its own to try.
+            Self::Script(_) => Err(""),
         }
     }
 
@@ -487,7 +545,7 @@ impl Kind {
             Self::Group(group) => grouped_rows(group, set, made, locale, view),
             Self::Shape(_) => shaped_rows(set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
-            Self::Read(_) | Self::Compose(_) => read_rows(made, locale, view),
+            Self::Read(_) | Self::Compose(_) | Self::Script(_) => read_rows(made, locale, view),
         }
     }
 }
@@ -841,6 +899,14 @@ impl Studio {
         if matches!(form.kind, Kind::Compose(_)) {
             return;
         }
+        // Code runs only when the user asks for it. What waits for a file goes on
+        // when the file is there, and a try that runs is not disturbed.
+        if let Kind::Script(script) = &form.kind {
+            let waits = matches!(form.preview.state, State::Files | State::Working);
+            if !script.asked || !waits || form.preview.kept.is_none() {
+                return;
+            }
+        }
         let preview = &mut form.preview;
         // What is there belongs to the settings before.
         if matches!(preview.state, State::Shown | State::Stopped(_)) {
@@ -859,6 +925,18 @@ impl Studio {
             });
         })
         .detach();
+    }
+
+    /// The user asked for it by name, so it does not wait for the typing.
+    pub(super) fn preview_asked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
+            return;
+        };
+        let visit = Rc::new(());
+        form.preview.visit = visit.clone();
+        form.preview.stop.stop();
+        self.preview_begins(false, cx);
+        self.make_preview(&visit, window, cx);
     }
 
     fn make_preview(&mut self, visit: &Rc<()>, window: &mut Window, cx: &mut Context<Self>) {
@@ -881,6 +959,8 @@ impl Studio {
         let locale = form.place.locale;
         self.name_read_table(window, cx);
         let form = self.table_form().expect("the same form");
+        let script = form.script().is_some();
+        let words = |rows: Msg, code: Msg| locale.label(if script { code } else { rows });
         let (mut wires, step, outputs) = match self.preview_wires(form, cx) {
             Ok(ready) => ready,
             Err(words) => {
@@ -900,7 +980,7 @@ impl Studio {
         let Some(cut) = cut else {
             let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
             if let Some(form) = form {
-                form.preview.state = State::None(locale.label(NO_ROWS).into());
+                form.preview.state = State::None(words(NO_ROWS, CODE_NOT_TRIED).into());
                 form.preview.shown = None;
                 cx.notify();
             }
@@ -963,8 +1043,8 @@ impl Studio {
             }
         }
         if asks {
-            let words = if asks_here { ASKS_HERE } else { ASKS };
-            preview.state = State::None(locale.label(words).into());
+            let words = words(if asks_here { ASKS_HERE } else { ASKS }, CODE_ASKS);
+            preview.state = State::None(words.into());
             preview.shown = None;
             cx.notify();
             return;
@@ -1001,13 +1081,20 @@ impl Studio {
                 inputs.insert(value.id, path);
             }
         }
+        let selection = preview.selection;
+        let time = form
+            .script_mut()
+            .map(|one| one.runs(selection, &outputs, cx));
+        let preview = &mut form.preview;
         let job = Job {
+            script,
+            longest: time.map_or(LONGEST, |time| time + LONGEST),
             wires,
             grants,
             workflow,
             step,
             outputs,
-            selection: preview.selection,
+            selection,
             inputs,
             columns,
             rules,
@@ -1040,6 +1127,10 @@ impl Studio {
     /// The workflow with the step in it, for each of the settings to try, and
     /// the tables that the step gives.
     fn preview_wires(&self, form: &TableForm, cx: &App) -> Result<Wires, SharedString> {
+        if form.script().is_some() {
+            let (wire, step, outputs) = self.script_wire(form, cx)?;
+            return Ok((vec![wire], step, outputs));
+        }
         let locale = form.place.locale;
         let say = |words: Msg| SharedString::from(locale.label(words));
         let saved = self
@@ -1127,6 +1218,26 @@ impl Studio {
             cx.notify();
             return;
         }
+        if let Kind::Script(script) = &mut form.kind {
+            script.asked = false;
+            let none = |words: Msg| State::None(locale.label(words).into());
+            preview.state = match ending {
+                Ending::Tried(tried) => {
+                    script.tried(tried, locale, window, cx);
+                    State::Shown
+                }
+                Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
+                    State::Stopped(CODE_TOO_LONG)
+                }
+                Ending::Failed(failure, _) => run_results::data_message(failure, locale)
+                    .map_or_else(|| none(CODE_NOT_TRIED), |words| State::None(words.into())),
+                Ending::NotReached => none(CODE_NOT_REACHED),
+                _ => none(CODE_NOT_TRIED),
+            };
+            preview.since = None;
+            cx.notify();
+            return;
+        }
         let none = |words: Msg| State::None(locale.label(words).into());
         let asked_later = preview.asked_later;
         // New rows take the place of those that have the keyboard.
@@ -1135,7 +1246,7 @@ impl Studio {
             focus.contains_focused(window, cx)
         });
         (preview.state, preview.shown) = match ending {
-            Ending::Stopped | Ending::Guessed(_) => return,
+            Ending::Stopped | Ending::Guessed(_) | Ending::Tried(_) => return,
             Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
                 (State::Stopped(TOO_LONG), None)
             }

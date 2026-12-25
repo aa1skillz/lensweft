@@ -8,6 +8,7 @@
     "lensweft-wait": "foundation",
     "lensweft-connections": "foundation",
     "lensweft-web": "foundation",
+    "lensweft-script": "foundation",
     "lensweft-log-trace": "foundation",
     "lensweft-journal": "journal",
     "lensweft-queue": "queue",
