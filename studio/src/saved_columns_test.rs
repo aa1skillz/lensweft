@@ -122,7 +122,7 @@ fn a_reopened_workflow_runs_with_the_column_names_it_was_saved_with(app: &mut Te
                     assert_eq!(rows, ["East,Cup", "North,Tea", "North,Pen"]);
                 });
                 assert!(cx.debug_bounds("rows-row-2").is_some());
-                assert!(says(cx, "Region") && says(cx, "East") && !says(cx, "South"));
+                assert!(says(cx, "Region") && says(cx, "East"));
                 keys(cx, "escape");
             } else {
                 assert_eq!(

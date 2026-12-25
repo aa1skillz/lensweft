@@ -8,6 +8,8 @@ mod action;
 mod date;
 mod edit_fields;
 pub use edit_fields::{DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS};
+mod groups;
+pub use groups::{CopiedSteps, MAX_STEPS_AT_ONCE};
 mod if_structure;
 mod if_v2;
 mod loop_edit;
@@ -550,11 +552,47 @@ pub enum Command {
         node_id: Id,
         retry: Retry,
     },
+    /// Remove several steps of one sequence with all that is inside them.
+    DeleteSteps {
+        workflow: Id,
+        revision: u64,
+        scope: Vec<BranchStep>,
+        nodes: Vec<Id>,
+    },
+    /// Bring several steps of one sequence together at a gap of it, in their order.
+    MoveSteps {
+        slot: InsertionSlot,
+        nodes: Vec<Id>,
+    },
+    /// Put copies of steps at a gap. `nodes` pairs every step with a fresh ID,
+    /// `locals` each variable of [`CopiedSteps::declares`] with a fresh one.
+    InsertSteps {
+        slot: InsertionSlot,
+        steps: Box<CopiedSteps>,
+        nodes: Vec<(Id, Id)>,
+        locals: Vec<(Id, Variable)>,
+    },
+    /// Give a step a name of its own, or take it away. The name is a label for
+    /// people: no step and no run reads it.
+    RenameStep {
+        workflow: Id,
+        revision: u64,
+        node_id: Id,
+        label: Option<String>,
+    },
     Undo,
     SetOrientation(Orientation),
 }
 
 impl Command {
+    /// An edit of several steps: always checked as a whole workflow.
+    fn is_of_steps(&self) -> bool {
+        matches!(
+            self,
+            Self::DeleteSteps { .. } | Self::MoveSteps { .. } | Self::InsertSteps { .. }
+        )
+    }
+
     /// Address an already accepted edit to the current revision for Redo.
     fn retarget(&mut self, current: u64) {
         match self {
@@ -571,6 +609,8 @@ impl Command {
             | Self::DuplicateForEach { slot, .. }
             | Self::DuplicateIfV2 { slot, .. }
             | Self::MoveAction { slot, .. }
+            | Self::MoveSteps { slot, .. }
+            | Self::InsertSteps { slot, .. }
             | Self::MoveIfV2 { slot, .. } => slot.revision = current,
             Self::AddVariable { revision, .. }
             | Self::DeclareWorkflowInput { revision, .. }
@@ -582,6 +622,8 @@ impl Command {
             | Self::DeleteIfV2 { revision, .. }
             | Self::DeleteForEach { revision, .. }
             | Self::DeleteTry { revision, .. }
+            | Self::DeleteSteps { revision, .. }
+            | Self::RenameStep { revision, .. }
             | Self::SetTryRetry { revision, .. }
             | Self::SetCall { revision, .. }
             | Self::SetSubflows { revision, .. }
@@ -832,8 +874,9 @@ enum UndoEntry {
         inputs: BTreeMap<Id, Input>,
         outputs: BTreeMap<Id, Id>,
     },
-    /// The whole document: every call can have lost something.
-    Subflows(Box<WorkflowDocument>),
+    /// The whole document: every call can have lost something, or several steps
+    /// went to other places at once.
+    Document(Box<WorkflowDocument>),
     /// What a loop goes through, with all declarations as they were before.
     LoopRows {
         node_id: Id,
@@ -935,10 +978,12 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         // Multi-step authoring requires the full persisted workflow encoder,
         // not EditorSession's narrower extract-wire entry point.
-        if matches!(
-            &command,
-            Command::EditFields { .. } | Command::DuplicateIfV2 { .. }
-        ) && !persisted_draft
+        if (command.is_of_steps()
+            || matches!(
+                &command,
+                Command::EditFields { .. } | Command::DuplicateIfV2 { .. }
+            ))
+            && !persisted_draft
         {
             return Err(EditError::InvalidBinding);
         }
@@ -1025,7 +1070,10 @@ impl EditorSession {
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
-            Command::EditFields { .. } | Command::DuplicateIfV2 { .. } => true,
+            Command::EditFields { .. }
+            | Command::DuplicateIfV2 { .. }
+            | Command::RenameStep { .. } => true,
+            command if command.is_of_steps() => true,
             // This edit publishes a declaration and a binding atomically.
             // Always validate complete workflow bytes and flow dependencies.
             Command::SetBindingWithLocal { .. } => true,
@@ -1108,7 +1156,8 @@ impl EditorSession {
                 ..
             } => {
                 check_binding_edit(node.id, node.version)
-                    || (persisted_draft && (node.id, node.version) == ("text.split", 1))
+                    || (persisted_draft
+                        && matches!((node.id, node.version), ("text.split" | "csv.read", 1)))
             }
             Command::SetBinding {
                 binding:
@@ -1622,6 +1671,31 @@ impl EditorSession {
             Command::MoveForEach { slot, node_id } => {
                 self.move_in_sequence(slot, node_id, for_each_index)
             }
+            Command::DeleteSteps {
+                workflow,
+                revision,
+                scope,
+                nodes,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.delete_steps(&scope, &nodes)
+            }
+            Command::MoveSteps { slot, nodes } => self.move_steps(slot, &nodes),
+            Command::RenameStep {
+                workflow,
+                revision,
+                node_id,
+                ..
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.rename_step(&node_id)
+            }
+            Command::InsertSteps {
+                slot,
+                steps,
+                nodes,
+                locals,
+            } => self.insert_steps(slot, *steps, nodes, locals),
             Command::Undo => self.undo(),
             Command::SetOrientation(orientation) => {
                 self.orientation = orientation;
@@ -1880,7 +1954,7 @@ impl EditorSession {
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
         let before = std::mem::replace(&mut self.document, changed);
-        self.record_edit(revision, state, UndoEntry::Subflows(Box::new(before)));
+        self.record_edit(revision, state, UndoEntry::Document(Box::new(before)));
         Ok(())
     }
 
@@ -2043,7 +2117,7 @@ impl EditorSession {
                 now_inputs.clone_from(inputs);
                 now_outputs.clone_from(outputs);
             }
-            UndoEntry::Subflows(before) => self.document = (**before).clone(),
+            UndoEntry::Document(before) => self.document = (**before).clone(),
             UndoEntry::ForEachItems { node_id, previous } => {
                 loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
                     .clone_from(previous);

@@ -211,7 +211,9 @@ impl FieldHeading<'_> {
             .role(Role::Label)
             .aria_label(field_name)
             .aria_description(description)
-            .when(show_tip, |heading| {
+            // Its name is on the screen, and the type of a plain input helps
+            // nobody who fills it in.
+            .when(show_tip && tells_more(field), |heading| {
                 heading.tooltip(super::super::commands::tip(theme, &tip))
             })
             .flex()
@@ -264,7 +266,7 @@ pub(super) fn row() -> Div {
 
 pub(super) fn caption(field: &Field, name: &'static str, locale: Locale) -> &'static str {
     if field.role == FieldRole::Output {
-        locale.label(Msg::Source("Save result to", "Lưu kết quả vào"))
+        locale.label(Msg::Source("Result", "Kết quả"))
     } else {
         name
     }
@@ -276,6 +278,11 @@ pub(super) fn scope_label(scope: Scope, locale: Locale) -> Option<&'static str> 
         Scope::Output => Msg::Source("Output", "Đầu ra"),
         Scope::Input => return None,
     }))
+}
+
+/// Whether the words about the type say more than the field itself.
+fn tells_more(field: &Field) -> bool {
+    field.role == FieldRole::Output || field.ty == FieldType::Any
 }
 
 pub(super) fn metadata(field: &Field, locale: Locale) -> (String, &'static str, String) {

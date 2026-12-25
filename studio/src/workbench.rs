@@ -7,7 +7,6 @@ mod regressions;
 pub mod m {
     pub const RAIL: i32 = 78;
     pub const RAIL_COMPACT: i32 = 48;
-    pub const R4_SIDE_STRIP: i32 = 32;
     /// Ground shown around every docked sheet and below the Canvas.
     pub const GUTTER: i32 = 8;
     pub const BAR: i32 = 48;
@@ -185,6 +184,7 @@ impl Layout {
     pub fn panel(&self, s: Side) -> Panel {
         self.panels[s.idx()]
     }
+    /// The ground between the canvas and the window where no panel is docked.
     pub fn side_strip_width(&self, s: Side) -> i32 {
         if !self.focus && s != Side::Bottom && self.panel(s).mode != Mode::Docked {
             self.side_strip
@@ -268,13 +268,7 @@ impl State {
         overflow: i32,
     ) -> Layout {
         let gutter = if self.focus { 0 } else { m::GUTTER };
-        self.solve_with_strip(
-            w,
-            h,
-            chrome,
-            (full, overflow),
-            (0, m::R4_SIDE_STRIP, gutter),
-        )
+        self.solve_with_strip(w, h, chrome, (full, overflow), (0, gutter, gutter))
     }
     fn solve_with_strip(
         &self,
@@ -701,32 +695,25 @@ mod tests {
 }
 
 #[cfg(test)]
-mod r4_strip_tests {
+mod r4_closed_panel_tests {
     use super::*;
     #[test]
-    fn r4_docked_and_named_32px_strips_share_canonical_canvas_geometry() {
+    fn a_closed_panel_leaves_its_whole_room_to_the_canvas() {
         let state = State::default();
         let opened = state.solve_r4(1288, 712);
-        assert_eq!(opened.side_strip_width(Side::Left), 0);
-        assert_eq!(opened.side_strip_width(Side::Right), 0);
         let closed = state
             .toggle_panel(Side::Left, 1288, 712)
             .toggle_panel(Side::Right, 1288, 712);
         let solved = closed.solve_r4(1288, 712);
-        assert_eq!(solved.side_strip_width(Side::Left), 32);
-        assert_eq!(solved.side_strip_width(Side::Right), 32);
-        assert_eq!(solved.canvas.x, solved.rail + 32);
-        assert_eq!(solved.canvas.w, 1288 - solved.rail - 64);
+        assert_eq!(solved.canvas.x, solved.rail + m::GUTTER);
+        assert_eq!(solved.canvas.w, 1288 - solved.rail - 2 * m::GUTTER);
         assert_eq!(
             solved.canvas.w - opened.canvas.w,
-            opened.panel(Side::Left).size + opened.panel(Side::Right).size + 4 * m::GUTTER - 64
+            opened.panel(Side::Left).size + opened.panel(Side::Right).size + 2 * m::GUTTER
         );
         let focused = closed.toggle_focus().solve_r4(1288, 712);
         assert_eq!(focused.canvas.w, 1288);
-        assert_eq!(focused.side_strip_width(Side::Left), 0);
         let compact = state.solve_r4(352, 320);
-        assert_eq!(compact.side_strip_width(Side::Left), 32);
-        assert_eq!(compact.side_strip_width(Side::Right), 32);
-        assert_eq!(compact.canvas.w, 352 - compact.rail - 64);
+        assert_eq!(compact.canvas.w, 352 - compact.rail - 2 * m::GUTTER);
     }
 }

@@ -12584,7 +12584,8 @@ fn saved_csv_required_table_never_cycles_to_an_unset_destination(cx: &mut TestAp
             "variables":vars,
             "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
                 "inputs":{"path":{"kind":"variable","id":"source"},
-                    "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}}},
+                    "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}},
+                    "encoding":{"kind":"literal","value":{"type":"Text","value":""}}},
                 "outputs":{"table":incumbent}}]
         });
         let OpenedWorkflow::Editable(workflow) =
@@ -12698,6 +12699,8 @@ fn assert_csv_saved_capacity_alert(window: &Window, expected: &str) {
     );
 }
 
+/// An empty encoding is one that the form of Read CSV does not hold, so these
+/// steps keep the list of fields.
 fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool) {
     use lensweft_editor::workflow::{DraftEditError, MAX_WORKFLOW_BYTES, OpenedWorkflow, decode};
 
@@ -12724,7 +12727,7 @@ fn check_saved_csv_option_capacity(cx: &mut TestAppContext, reference_mode: bool
                 "file-edit-1",
                 Locale::En,
                 text(","),
-                text("utf-8"),
+                text(""),
                 text("\t"),
                 Input::Text("\t".into()),
                 text("|"),
@@ -12958,13 +12961,9 @@ fn saved_csv_path_capacity_explains_and_retries_existing_literal_or_reference(
                 {"id":"rows","name":"Rows","type":"DataTable","scope":"output"}
             ],
             "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
-                "inputs":{"path":prior,"delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}}},
+                "inputs":{"path":prior,"delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}},"encoding":{"kind":"literal","value":{"type":"Text","value":""}}},
                 "outputs":{"table":"rows"}}]
         });
-        if as_reference {
-            seed["body"][0]["inputs"]["encoding"] =
-                json!({"kind":"literal","value":{"type":"Text","value":""}});
-        }
         let overhead = serde_json::to_vec(&seed).unwrap().len();
         seed["layout"]["groups"][0]["name"] = json!("n".repeat(MAX_WORKFLOW_BYTES - overhead - 2));
         let mut over = seed.clone();
@@ -13160,7 +13159,8 @@ fn saved_csv_output_capacity_retries_the_same_chooser_in_an_inert_tabular_workfl
         "body":[
             {"id":"read","kind":"action","action":"csv.read","version":1,
                 "inputs":{"path":{"kind":"variable","id":"csv_path"},
-                    "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}}},
+                    "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}},
+                    "encoding":{"kind":"literal","value":{"type":"Text","value":""}}},
                 "outputs":{"table":CURRENT}},
             {"id":"map","kind":"action","action":"data.map_columns","version":1,
                 "inputs":{"table":{"kind":"variable","id":"map_input"},
@@ -14357,7 +14357,8 @@ fn saved_csv_read_table_search_stages_only_existing_writable_datatables(cx: &mut
         ],
         "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
             "inputs":{"path":{"kind":"variable","id":"path"},
-                      "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}}},
+                      "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}},
+                    "encoding":{"kind":"literal","value":{"type":"Text","value":""}}},
             "outputs":{"table":"read_local"}}]
     });
     let mount = |cx: &mut VisualTestContext, locale, wire: &Value| {
@@ -14546,7 +14547,8 @@ fn saved_csv_read_table_ignores_a_held_result_across_query_repaint(cx: &mut Test
         ],
         "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
             "inputs":{"path":{"kind":"variable","id":"source_path"},
-                      "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}}},
+                      "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}},
+                    "encoding":{"kind":"literal","value":{"type":"Text","value":""}}},
             "outputs":{"table":"dest_current"}}]
     });
     let OpenedWorkflow::Editable(workflow) = decode(&serde_json::to_vec(&seed).unwrap()).unwrap()
@@ -16210,7 +16212,7 @@ fn saved_csv_read_encoding_search_keeps_the_existing_optional_field_lifecycle(
         ],
         "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
             "inputs":{"path":{"kind":"variable","id":"csv_path"},
-                      "delimiter":{"kind":"literal","value":{"type":"Text","value":"\t"}},
+                      "delimiter":{"kind":"literal","value":{"type":"Text","value":""}},
                       "encoding":{"kind":"variable","id":"encoding_a"}},
             "outputs":{"table":"table"}}]
     });
@@ -16573,7 +16575,7 @@ fn saved_csv_read_delimiter_search_preserves_tab_and_the_other_fields(cx: &mut T
         ],
         "body":[{"id":"read","kind":"action","action":"csv.read","version":1,
             "inputs":{"path":{"kind":"variable","id":"csv_path"},
-                      "delimiter":text("\t"),"encoding":text("utf-8")},
+                      "delimiter":text("\t"),"encoding":text("")},
             "outputs":{"table":"rows"}}]
     });
     let mut legacy = seed.clone();
@@ -20203,6 +20205,14 @@ fn saved_csv_read_optional_presence_fixture(
         select(cx, 0);
         let before = snapshot(&studio, cx);
         assert_eq!((&before.0, before.1), (&imported, 0));
+        if prior.is_none() {
+            // The form of Read CSV holds such a step, so this list of plain
+            // fields is not offered for it.
+            assert!(!crate::studio::step_menu::test_presses::offers_all_fields(
+                cx
+            ));
+            continue;
+        }
         assert!(crate::studio::step_menu::test_presses::offers_all_fields(
             cx
         ));
@@ -20297,6 +20307,16 @@ fn saved_csv_read_optional_presence_fixture(
         };
         assert_eq!(reopened.to_bytes().unwrap(), bytes);
         if deliberate_clear {
+            // The form of Read CSV holds the step now, so the list of plain
+            // fields that had the keyboard is gone with the next frames.
+            for _ in 0..3 {
+                cx.update(|w, c| {
+                    w.refresh();
+                    w.draw(c).clear(c);
+                    w.simulate_next_frame(c);
+                });
+                cx.run_until_parked();
+            }
             cx.simulate_keystrokes("ctrl-z");
             cx.run_until_parked();
             imported["revision"] = json!(9);

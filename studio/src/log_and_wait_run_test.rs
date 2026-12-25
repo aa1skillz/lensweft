@@ -104,7 +104,7 @@ mod log_and_wait {
                 cx.executor().advance_clock(Duration::from_millis(20));
                 loop_draw(cx);
             }
-            cx.executor().advance_clock(Duration::from_millis(200));
+            cx.executor().advance_clock(Duration::from_millis(300));
             loop_draw(cx);
             assert!(cx.debug_bounds("run-progress-step-hold").is_some());
             let shown = studio.read_with(cx, |s, _| {

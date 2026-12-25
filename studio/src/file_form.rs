@@ -5956,7 +5956,7 @@ impl Studio {
         if matches!(mode, FormMode::Insert) && (entry.id, entry.version) == ("csv.read", 1) {
             let mut picker = self.picker.iter();
             if picker.any(|p| p.searching() && !p.is_composing(cx)) {
-                self.open_read_form(window, cx);
+                self.open_read_form(None, window, cx);
             }
             return;
         }
@@ -9106,7 +9106,7 @@ impl Studio {
                     }))
                 })
                 .when(direct_output, |line| {
-                    let title = locale.label(Msg::Source("Save result to", "Lưu kết quả vào"));
+                    let title = locale.label(Msg::Source("Result", "Kết quả"));
                     let description = locale.label(if row.choices.is_empty() {
                         Msg::Source("No writable Text destination exists. Create a Local when adding this action. Workflow inputs never receive results.",
                             "Chưa có biến Text có thể ghi. Tạo biến cục bộ khi thêm hành động. Đầu vào quy trình không nhận kết quả.")

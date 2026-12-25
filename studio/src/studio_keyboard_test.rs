@@ -166,6 +166,16 @@ fn choose_view_theme(studio: &Entity<Studio>, window: &mut Window, cx: &mut App,
     press(window, cx, &["enter"]);
 }
 
+/// A few presses of one key lead to the control.
+fn reach(wanted: &gpui::FocusHandle, by: &'static str, window: &mut Window, cx: &mut App) {
+    let mut presses = 0;
+    while !wanted.is_focused(window) {
+        presses += 1;
+        assert!(presses <= 8, "{:?}", window.viewport_size());
+        press(window, cx, &[by]);
+    }
+}
+
 fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mut App) {
     press(window, cx, &["alt-3"]);
     let trigger = studio.read(cx).file_trigger.clone();
@@ -198,28 +208,16 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             window.resize(viewport);
             window.bounds_changed(cx);
             assert_eq!(window.viewport_size(), viewport);
-            press(window, cx, &["tab", "tab", "tab"]);
-            assert!(steps.is_focused(window));
-            press(window, cx, &["tab", "tab"]);
-            assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"; 5]);
-            assert!(trigger.is_focused(window));
+            // The buttons of the panels stand between them where there is room.
+            let search = studio.read(cx).search_trigger.clone();
+            reach(&steps, "tab", window, cx);
+            reach(&search, "tab", window, cx);
+            reach(&trigger, "shift-tab", window, cx);
+            reach(&search, "tab", window, cx);
             press(
                 window,
                 cx,
-                &[
-                    "tab",
-                    "tab",
-                    "tab",
-                    "tab",
-                    "tab",
-                    "enter",
-                    "tab",
-                    "shift-tab",
-                    "x",
-                    "x",
-                    "enter",
-                ],
+                &["enter", "tab", "shift-tab", "x", "x", "enter"],
             );
             assert!(studio.read(cx).palette.is_some());
             assert!(studio.read(cx).picker.is_none());
@@ -230,15 +228,20 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(studio.read(cx).picker.is_some());
             press(window, cx, &["escape"]);
             assert!(studio.read(cx).search_trigger.is_focused(window));
-            press(window, cx, &["shift-tab"; 5]);
-            assert!(trigger.is_focused(window));
+            reach(&trigger, "shift-tab", window, cx);
         }
         press(
             window,
             cx,
-            &["tab", "tab", "tab", if dark { "enter" } else { "space" }],
+            &[
+                "tab",
+                "tab",
+                "tab",
+                "tab",
+                if dark { "enter" } else { "space" },
+            ],
         );
-        // Three stops on is the Steps view; it keeps the keyboard there.
+        // Four stops on is the Steps view; it keeps the keyboard there.
         assert!(studio.read(cx).steps_focus.is_focused(window));
         let canvas = studio.read(cx).focus.clone();
         window.focus(&canvas, cx);
@@ -1349,6 +1352,7 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
             "keyboard must reach the live {name}"
         );
     };
+    // Read CSV has a form of its own, with tests of its own.
     for (query, action, key, ty, dest, optional) in [
         (
             &[
@@ -1380,23 +1384,10 @@ fn exercise_file_reads(studio: &Entity<Studio>, window: &mut Window, cx: &mut Ap
             "file_result",
             &["encoding"][..],
         ),
-        (
-            &["c", "s", "v", ".", "r", "e", "a", "d", "@", "1"][..],
-            "csv.read",
-            "table",
-            FieldType::DataTable,
-            "csv_rows",
-            &["delimiter", "encoding"][..],
-        ),
     ] {
         let wire_before_insert = draft(studio, cx).workflow_bytes();
         let history_before_insert = draft(studio, cx).editor().history_state();
-        // Read CSV has a form of its own, with tests of its own. The step that
-        // it makes is changed below like the others.
-        if action == "csv.read" {
-            insert_read_csv(studio, [("path", Input::FilePath("x".into()))], dest, cx);
-            window.focus(&studio.read(cx).focus.clone(), cx);
-        } else {
+        {
             press(window, cx, &["a"]);
             press(window, cx, query);
             draw(window, cx);
@@ -1705,7 +1696,9 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
     let inputs = [
         ("path", id("path_in")),
         ("delimiter", Input::Text(";".into())),
-        ("encoding", Input::Text("utf-16".into())),
+        // The form of Read CSV holds no empty one, so the list of fields
+        // stays.
+        ("encoding", Input::Text(String::new())),
     ];
     insert_read_csv(studio, inputs, "output_rows", cx);
     press(window, cx, &["tab", "alt-3"]);
@@ -1731,7 +1724,7 @@ fn exercise_csv_variables(studio: &Entity<Studio>, window: &mut Window, cx: &mut
         Input::Variable(Id::new("path_in").unwrap())
     );
     assert_eq!(bindings.inputs["delimiter"], Input::Text(";".into()));
-    assert_eq!(bindings.inputs["encoding"], Input::Text("utf-16".into()));
+    assert_eq!(bindings.inputs["encoding"], Input::Text(String::new()));
     assert_eq!(bindings.outputs["table"].as_str(), "output_rows");
     let lensweft_editor::workflow::OpenedWorkflow::Editable(reopened) =
         lensweft_editor::workflow::decode(&d.workflow_bytes()).unwrap()

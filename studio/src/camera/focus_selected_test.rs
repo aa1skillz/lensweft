@@ -717,7 +717,7 @@ fn whole_workflow_fit_can_return_to_the_exact_pre_fit_panned_view(cx: &mut TestA
         let (before, wire, history) = studio.read_with(test, |s, _| {
             let d = s.document.editable().unwrap();
             let viewport = s.flow_bounds().unwrap();
-            assert_eq!(viewport.size.width < px(280.), locale == Locale::Vi);
+            assert_eq!(viewport.size.width < px(320.), locale == Locale::Vi);
             (
                 s.camera_pose(),
                 d.portable_test_wire().unwrap(),

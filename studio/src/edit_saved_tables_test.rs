@@ -181,7 +181,7 @@ fn open_form(studio: &Entity<Studio>, cx: &mut VisualTestContext, mouse: bool) {
     if mouse {
         click(cx, "saved-table-edit");
     } else {
-        press(studio, cx, "Edit table step", |s, _| {
+        press(studio, cx, "Edit step", |s, _| {
             s.edit_all_focus.clone()
         });
     }

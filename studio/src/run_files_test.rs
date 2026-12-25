@@ -95,6 +95,29 @@ mod run_files_journey {
         })
     }
 
+    /// Another file for the chosen Read CSV step, with the form that made it.
+    /// `row` is a value that its rows show.
+    fn give_read_file(cx: &mut VisualTestContext, file: &std::path::Path, row: &str) {
+        click(cx, "saved-read-edit");
+        click(cx, "read-browse");
+        assert!(cx.did_prompt_for_paths(), "Browse opens the native file chooser");
+        let file = file.to_owned();
+        cx.simulate_path_prompt_response(move |options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            Some(vec![file])
+        });
+        cx.executor().allow_parking();
+        for _ in 0..200 {
+            if says(cx, row) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            cx.executor().advance_clock(std::time::Duration::from_millis(300));
+            settle(cx);
+        }
+        assert!(says(cx, row), "the rows of the file are shown");
+    }
+
     fn read_step(id: &str, path: Wire, table: &str) -> Wire {
         json!({
             "id":id,"kind":"action","action":"csv.read","version":1,
@@ -305,9 +328,7 @@ mod run_files_journey {
 
             // Nothing is remembered for the next run. It asks for the file again.
             cx.executor().advance_clock(Duration::from_secs(1));
-            // A narrow window has Run on the bar only.
-            let wide = cx.debug_bounds("run-again").is_some();
-            click(cx, if wide { "run-again" } else { "runtime-v1-run" });
+            click(cx, "runtime-v1-run");
             assert!(cx.debug_bounds("run-file-0").is_some());
             studio.read_with(cx, |s, _| {
                 assert!(s.in_memory.as_ref().unwrap().active.is_none());
@@ -489,7 +510,7 @@ mod run_files_journey {
 
         // The file is another one than the user chose.
         cx.executor().advance_clock(Duration::from_secs(1));
-        click(cx, "run-again");
+        click(cx, "runtime-v1-run");
         click(cx, "run-file-confirm-0");
         std::fs::write(&path, "Region,Item\nWest,Secret\n").unwrap();
         click(cx, "runtime-v1-submit");
@@ -503,7 +524,7 @@ mod run_files_journey {
         // Closed before its report came.
         let start = |cx: &mut VisualTestContext| {
             cx.executor().advance_clock(Duration::from_secs(1));
-            click(cx, "run-again");
+            click(cx, "runtime-v1-run");
             click(cx, "run-file-confirm-0");
             studio.read_with(cx, |s, _| {
                 s.in_memory.as_ref().unwrap().hold_terminal_delivery.set(true);
@@ -546,7 +567,7 @@ mod run_files_journey {
         // The window goes while a run is still on. Its line is on disk before
         // the application can end.
         cx.executor().advance_clock(Duration::from_secs(1));
-        click(cx, "run-again");
+        click(cx, "runtime-v1-run");
         for row in ["run-file-confirm-0", "run-file-confirm-1"] {
             if cx.debug_bounds(row).is_some() {
                 click(cx, row);
@@ -700,36 +721,26 @@ mod run_files_journey {
                 columns.map(|column| column.1.caption).collect::<Vec<_>>()
             })
         };
-        let choose = |cx: &mut VisualTestContext, step: &str, file: &PathBuf| {
+        let choose = |cx: &mut VisualTestContext, step: &str, file: &PathBuf, row: &str| {
             studio.update(cx, |s, c| {
                 s.document.editable_mut().unwrap().selected = Some(Id::new(step).unwrap());
                 c.notify();
             });
             settle(cx);
-            click(cx, "file-edit-0");
-            click(cx, "path-browse-0");
-            let file = file.clone();
-            cx.simulate_path_prompt_response(move |_| Some(vec![file]));
-            for _ in 0..100 {
-                if cx.debug_bounds("csv-check-preview").is_some() {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                settle(cx);
-            }
-            click(cx, "commit-insert");
+            give_read_file(cx, file, row);
+            click(cx, "table-form-apply");
         };
-        choose(cx, "read", &orders);
+        choose(cx, "read", &orders, "Khách hàng");
         let first = ["Order", "Khách hàng", "Amount"];
         assert_eq!(offered(cx, "orders"), first);
         // The step takes the semicolon that the check has found.
-        choose(cx, "second", &payments);
+        choose(cx, "second", &payments, "For order");
         assert_eq!(offered(cx, "payments"), ["Date", "For order"]);
         assert_eq!(offered(cx, "orders"), first);
-        // The second step takes the file of the first, and Undo takes it back.
-        // It keeps its semicolon, and a run finds this one column too.
-        choose(cx, "second", &orders);
-        assert_eq!(offered(cx, "payments"), ["Order,Khách hàng,Amount"]);
+        // The second step takes the file of the first with the comma of that
+        // file, and Undo takes it back.
+        choose(cx, "second", &orders, "Khách hàng");
+        assert_eq!(offered(cx, "payments"), first);
         studio.update_in(cx, |s, w, c| s.undo(w, c));
         settle(cx);
         assert_eq!(offered(cx, "payments"), ["Date", "For order"]);
@@ -772,38 +783,11 @@ mod run_files_journey {
                 keys(cx, "enter");
             }
             assert!(says(cx, "previous.csv"));
-            click(cx, "file-edit-0");
+            give_read_file(cx, &chosen, "1,50");
+            assert!(says(cx, "Amount") && says(cx, "Hue"), "the rows show split cells");
+            assert_eq!(snapshot(cx), before, "only a look");
             resize(cx, (640., 430.));
-            assert!(cx.debug_bounds("csv-file-path").is_some());
-            assert!(cx.debug_bounds("csv-check-preview").is_none());
-            if !keyboard {
-                keys(cx, "ctrl-a");
-                cx.simulate_input(chosen.to_str().unwrap());
-                settle(cx);
-                assert!(cx.debug_bounds("csv-check-state").is_none(), "typing does not inspect content");
-                click(cx, "csv-check-file");
-                wait_for(cx, "csv-check-preview");
-                assert_eq!(snapshot(cx), before, "Check file is staged only");
-            }
-            if keyboard {
-                keys(cx, "tab enter");
-            } else {
-                click(cx, "path-browse-0");
-            }
-            assert!(cx.did_prompt_for_paths(), "Browse owns the native file chooser");
-            cx.simulate_path_prompt_response(|options| {
-                assert!(options.files && !options.directories && !options.multiple);
-                Some(vec![chosen.clone()])
-            });
-            wait_for(cx, "csv-check-preview");
-            assert!(says(cx, "Amount") && says(cx, "1,50"), "the sample shows split cells");
-            assert!(says(cx, if keyboard { "Tab" } else { "Semicolon" }));
-            assert_eq!(snapshot(cx), before);
-            if keyboard {
-                keys(cx, "enter");
-            } else {
-                click(cx, "commit-insert");
-            }
+            click(cx, "table-form-apply");
             let (applied, depth) = snapshot(cx);
             assert_eq!(depth, before.1 + 1, "path and suggestions are one edit");
             let saved: Wire = serde_json::from_slice(&applied).unwrap();
@@ -868,7 +852,7 @@ mod run_files_journey {
             bytes.extend(unit.to_le_bytes());
         }
         std::fs::write(&chosen, bytes).unwrap();
-        for saved in [typed("Text", "|"), typed("Text", ",")] {
+        for saved in [typed("Text", "^"), typed("Text", "~")] {
             let mut step = read_step("read", literal(&old), "rows");
             step["inputs"]["delimiter"] = saved.clone();
             let wire = flow(json!([table("rows", "output")]), json!([step]));

@@ -95,8 +95,8 @@ fn if_refusal_keeps_canvas_focus_selection_and_document_in_both_locales(app: &mu
     let raw = serde_json::to_vec(&doc).unwrap();
 
     for (locale, phrase) in [
-        (Locale::En, "would lose its binding"),
-        (Locale::Vi, "sẽ không đọc được biến"),
+        (Locale::En, "from a step before it"),
+        (Locale::Vi, "từ một bước ở trước nó"),
     ] {
         let (studio, cx) = mount(app, &raw, locale, SIZES[2], View::Steps);
         let before = bytes(&studio, cx);

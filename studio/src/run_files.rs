@@ -349,6 +349,11 @@ impl Files {
         })
     }
 
+    /// Every path that is asked for, as the user reads it.
+    pub(in crate::studio) fn asked(&self) -> Vec<String> {
+        self.rows.iter().map(Row::short_name).collect()
+    }
+
     pub(in crate::studio) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }

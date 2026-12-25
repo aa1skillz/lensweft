@@ -8771,7 +8771,7 @@ mod search_tests {
                 } else {
                     [
                         "Input · File path: Literal",
-                        "Input · Delimiter: Not set",
+                        "Input · Separator: Not set",
                         "Output · Table result: Variable destination",
                     ]
                 },

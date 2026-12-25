@@ -650,13 +650,13 @@ fn another_pair_leaves_out_the_column_with_a_name_that_is_taken(app: &mut TestAp
     assert_eq!(saved(&studio, cx).pairs.len(), 1);
 }
 
-/// Apply gives the keyboard back to a field of the step before, which is not
-/// drawn any more. The next key works all the same.
+/// Apply gives the keyboard back to a control that is still drawn, and the next
+/// key works.
 #[gpui::test]
 fn the_keyboard_works_after_apply(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
-    let field = studio.read_with(cx, |s, _| s.file_focus[0].clone());
+    let field = studio.read_with(cx, |s, _| s.edit_all_focus.clone());
     cx.update(|w, c| {
         w.activate_window();
         w.focus(&field, c);
@@ -669,10 +669,34 @@ fn the_keyboard_works_after_apply(app: &mut TestAppContext) {
     assert_eq!(presses::apply(&studio, cx), None);
     settle(cx);
     cx.update(|w, c| {
-        assert!(!field.is_rendered(w), "the new step has other fields");
         assert!(w.focused(c).is_some_and(|focused| focused.is_rendered(w)));
     });
     assert!(studio.read_with(cx, |s, _| s.picker.is_none()));
     picker(cx);
     assert!(studio.read_with(cx, |s, _| s.picker.is_some()));
+}
+
+/// Under its name every column says which table it is from, and a space that is
+/// not seen has a mark and words.
+#[gpui::test]
+fn the_result_says_where_columns_are_from_and_marks_spaces(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let orders = "Order,Customer,Date\nDH-001,An,2026-12-01\nDH-002,Binh,2026-12-01\n";
+    let payments = "Date,For order,Paid\n2026-12-01,DH-001,1.000.000\n2026-12-02, dh-002,480.000\n";
+    let (studio, cx) = two_files(app, dir.path(), [orders, payments]);
+    open_join(cx);
+    wait(cx);
+    let (tables, right) = form(&studio, cx, |form, c| {
+        let rows = form.preview.rows().unwrap();
+        (rows.tables(c), rows.right_columns(c))
+    });
+    let [orders, payments] = ["from Orders", "from Payments"];
+    assert_eq!(tables, [orders, orders, orders, payments]);
+    assert_eq!(right, [false, false, false, true]);
+    assert!(cx.debug_bounds("rows-spaces").is_none(), "no cell has one");
+
+    // One order of the payments has a space before it.
+    choose(&studio, cx, Open::Source(0), 1);
+    wait(cx);
+    assert!(cx.debug_bounds("rows-spaces").is_some());
 }

@@ -140,11 +140,11 @@ fn filled_bar(facts: &Facts, theme: Theme) -> Div {
         .flex()
         .w_full()
         .max_w(px(120.))
-        .h(px(6.))
+        .h(px(4.))
         .gap(px(1.))
         .rounded(px(metrics::SPACE_4))
         .overflow_hidden()
-        .children(piece(fit, theme.tone(Family::Table).ink))
+        .children(piece(fit, theme.wire(Family::Table)))
         .children(piece(facts.empty, theme.control_outline))
         .children(piece(facts.unfit, theme.danger))
 }
@@ -743,7 +743,12 @@ impl Studio {
                 .flex_1()
                 .min_h(px(metrics::ROW_COMPACT * 7.))
                 .children(few)
-                .child(div().flex_1().min_h_0().child(rows.view(&variable.name)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .child(rows.view(&variable.name, cx)),
+                )
                 .into_any_element();
         }
         div()

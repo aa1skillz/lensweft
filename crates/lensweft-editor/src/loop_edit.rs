@@ -298,7 +298,7 @@ fn copy_declarations<'a>(document: &'a WorkflowDocument, source: &Node) -> Vec<&
         .collect()
 }
 
-fn rename_copy(
+pub(super) fn rename_copy(
     node: &mut Node,
     ids: &HashMap<&Id, &Id>,
     locals: &HashMap<&Id, &Id>,

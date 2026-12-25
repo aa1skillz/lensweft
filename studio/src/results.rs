@@ -48,9 +48,21 @@ pub(super) enum Item {
     Caught,
     /// The result at this place in the report.
     Output(usize),
+    /// The first rows of a table that the chosen step gave, by its place in the
+    /// report. It is there while that step is chosen.
+    Rows(usize),
     Log,
     /// What the user entered before the run.
     Answers,
+    /// The result at this place in the report of the run before, which is still
+    /// there because this one gave none.
+    Previous(usize),
+}
+
+/// What the last run that ended well gave.
+struct Previous {
+    report: Arc<RunReport>,
+    names: HashMap<Id, String>,
 }
 
 /// What the run hands over when it ends.
@@ -62,8 +74,6 @@ pub(super) struct Ended {
     pub(super) stopped: bool,
     pub(super) sent_inputs: Vec<SentInput>,
     pub(super) took: Duration,
-    /// Nothing was asked before the run, so it can start again at once.
-    pub(super) direct: bool,
 }
 
 /// The first rows of the step that is chosen in the page Steps.
@@ -80,7 +90,6 @@ pub(super) struct Results {
     sent_inputs: Vec<SentInput>,
     took: Duration,
     ended: Instant,
-    direct: bool,
     summary: Summary,
     /// What a loop made last, so that the run kept its last round only.
     last_round: HashSet<Id>,
@@ -95,6 +104,11 @@ pub(super) struct Results {
     peek: Option<Peek>,
     /// The sheet over the flowchart is open.
     sheet: bool,
+    /// Another run began after this one.
+    pub(super) older: bool,
+    previous: Option<Previous>,
+    /// The Results tab was opened since this run ended.
+    pub(super) seen: bool,
     focus: ResultsFocus,
     /// The list, what is chosen in it, and the steps.
     scroll: [ScrollHandle; 3],
@@ -103,7 +117,6 @@ pub(super) struct Results {
 struct ResultsFocus {
     pages: [FocusHandle; 3],
     reading: FocusHandle,
-    again: FocusHandle,
     open: FocusHandle,
     close: FocusHandle,
     show: FocusHandle,
@@ -152,7 +165,14 @@ fn last_round(draft: &Draft, report: &RunReport) -> HashSet<Id> {
 }
 
 impl Results {
-    fn new(ended: Ended, draft: &Draft, locale: Locale, now: Instant, cx: &App) -> Self {
+    fn new(
+        ended: Ended,
+        before: Option<Self>,
+        draft: &Draft,
+        locale: Locale,
+        now: Instant,
+        cx: &App,
+    ) -> Self {
         let Ended {
             pin,
             identity,
@@ -160,7 +180,6 @@ impl Results {
             stopped,
             sent_inputs,
             took,
-            direct,
         } = ended;
         // A stopped run gives nothing, not even by its steps. The log stays.
         if stopped || report.terminal == Terminal::Stopped {
@@ -168,6 +187,9 @@ impl Results {
             report.tables.clear();
             report.first_rows = Default::default();
         }
+        // A run that gave nothing takes nothing away.
+        let failed = stopped || report.terminal != Terminal::Succeeded;
+        let previous = before.filter(|_| failed).and_then(Self::into_previous);
         let summary = Summary::capture(draft, &report, locale, cx);
         let mut items = Vec::new();
         items.extend(run_results::problem(&report, locale).map(|_| Item::Problem));
@@ -175,6 +197,8 @@ impl Results {
         items.extend((0..report.outputs.len()).map(Item::Output));
         items.extend((!report.log.entries.is_empty()).then_some(Item::Log));
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
+        let kept = previous.iter().flat_map(|old| 0..old.report.outputs.len());
+        items.extend(kept.map(Item::Previous));
         // The table that the workflow ends with is what the user ran it for. One
         // that the user made a result goes before one that nothing reads, such as
         // the rows of a Join without a partner.
@@ -183,8 +207,20 @@ impl Results {
         let item = items.first().filter(|item| **item == Item::Problem);
         let variables = draft.document().variables();
         let made = |item: &&Item| matches!(item, Item::Output(at) if variables.iter().any(|one| one.scope == lensweft_editor::Scope::Output && one.id == report.outputs[*at].0));
-        let item = item.or_else(|| items.iter().rev().filter(table).find(made));
-        let item = item.or_else(|| items.iter().rev().find(table));
+        // Of these the one of the last step, and its first one where it has two.
+        // Without the steps, the last one.
+        let step = |item: &&Item| {
+            let Item::Output(at) = item else { return None };
+            let made = report
+                .tables
+                .iter()
+                .rfind(|one| one.output == report.outputs[*at].0)?;
+            let step = report.tables.iter().position(|one| one.node == made.node)?;
+            Some((step, std::cmp::Reverse(*at)))
+        };
+        let tables = || items.iter().filter(table);
+        let item = item.or_else(|| tables().filter(made).max_by_key(step));
+        let item = item.or_else(|| tables().max_by_key(step));
         let item = item.or_else(|| items.iter().rev().find(output));
         let item = item.or(items.first()).copied();
         let stop = || cx.focus_handle().tab_stop(true);
@@ -200,7 +236,6 @@ impl Results {
             sent_inputs,
             took,
             ended: now,
-            direct,
             page: Page::Results,
             items: items.into_iter().map(|item| (item, stop())).collect(),
             item,
@@ -208,10 +243,12 @@ impl Results {
             text: String::new(),
             peek: None,
             sheet: false,
+            older: false,
+            previous,
+            seen: false,
             focus: ResultsFocus {
                 pages: std::array::from_fn(|_| stop()),
                 reading: stop(),
-                again: stop(),
                 open: stop(),
                 close: stop(),
                 show: stop(),
@@ -234,6 +271,17 @@ impl Results {
         let whole = whole.filter(|(_, value)| matches!(value, Value::Table(_)));
         let counted = self.report.tables.iter().rev().map(|table| &table.output);
         whole.map(|(id, _)| id).chain(counted).next().cloned()
+    }
+
+    /// What the next run keeps of this one when it gives nothing itself.
+    fn into_previous(self) -> Option<Previous> {
+        if self.report.terminal != Terminal::Succeeded || self.report.outputs.is_empty() {
+            return self.previous;
+        }
+        Some(Previous {
+            report: self.report,
+            names: self.names,
+        })
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -320,16 +368,26 @@ impl Results {
         let of = |cells, window: &mut Window, cx: &mut App| {
             Some(RowsView::of(cells, None, locale, window, cx))
         };
-        self.text = match self.item {
-            Some(Item::Output(at)) => match &self.report.outputs[at].1 {
+        let held = match self.item {
+            Some(Item::Output(at)) => Some((Arc::clone(&self.report), at)),
+            Some(Item::Previous(at)) => {
+                { self.previous.as_ref() }.map(|old| (Arc::clone(&old.report), at))
+            }
+            _ => None,
+        };
+        self.text = match &held {
+            Some((report, at)) => match &report.outputs[*at].1 {
                 Value::Table(_) | Value::ListText(_) => String::new(),
                 value => view::shown_text(value, locale),
             },
-            _ => String::new(),
+            None => String::new(),
         };
-        self.rows = match self.item {
-            Some(Item::Output(at)) => match &self.report.outputs[at].1 {
-                Value::Table(_) => of(Cells::Result(Arc::clone(&self.report), at), window, cx),
+        self.rows = match (self.item, held) {
+            (Some(Item::Rows(at)), _) => {
+                few_cells(&self.report, &self.report.tables[at]).and_then(|few| of(few, window, cx))
+            }
+            (_, Some((report, at))) => match &report.outputs[at].1 {
+                Value::Table(_) => of(Cells::Result(Arc::clone(&report), at), window, cx),
                 Value::ListText(texts) => {
                     let name = locale.label(Msg::Source("Text", "Văn bản")).to_owned();
                     let rows = texts.iter().map(|text| vec![text.to_string()]);
@@ -341,8 +399,50 @@ impl Results {
                 }
                 _ => None,
             },
-            _ => None,
+            (_, None) => None,
         };
+    }
+
+    /// What shows the table of this step: the whole result where the run has
+    /// it, or the rows that it kept.
+    fn item_of(&self, step: &Id) -> Option<Item> {
+        let tables = &self.report.tables;
+        let at = tables.iter().position(|table| table.node == *step)?;
+        let id = &tables[at].output;
+        // Another step can have written the same variable after this one.
+        let last = tables.iter().rposition(|table| table.output == *id) == Some(at);
+        let whole =
+            |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
+        let whole = self.report.outputs.iter().position(whole);
+        match whole.filter(|_| last) {
+            Some(at) => Some(Item::Output(at)),
+            None => few_cells(&self.report, &tables[at]).map(|_| Item::Rows(at)),
+        }
+    }
+
+    /// Show the table of this step, when the run has one. The keyboard stays.
+    fn follow(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) -> bool {
+        let Some(item) = self.item_of(step) else {
+            return false;
+        };
+        if self.item == Some(item) {
+            return true;
+        }
+        self.items
+            .retain(|(old, _)| !matches!(old, Item::Rows(_)) || *old == item);
+        if !self.items.iter().any(|(old, _)| *old == item) {
+            let outputs = |(item, _): &(Item, FocusHandle)| {
+                matches!(item, Item::Problem | Item::Caught | Item::Output(_))
+            };
+            let at = self.items.iter().rposition(outputs).map_or(0, |at| at + 1);
+            let focus = cx.focus_handle().tab_stop(true);
+            self.items.insert(at, (item, focus));
+        }
+        self.item = Some(item);
+        self.open_rows(locale, window, cx);
+        self.scroll[1].set_offset(point(px(0.), px(0.)));
+        self.show_item();
+        true
     }
 
     fn open_peek(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) {
@@ -411,7 +511,8 @@ impl Studio {
         let Some(draft) = self.document.editable() else {
             return;
         };
-        let mut results = Results::new(ended, draft, self.locale, now, cx);
+        let before = self.results.take();
+        let mut results = Results::new(ended, before, draft, self.locale, now, cx);
         results.open_rows(self.locale, window, cx);
         results.show_item();
         // A low window has no room for both, so the results get all of it.
@@ -419,6 +520,7 @@ impl Studio {
             self.results_open = true;
         }
         results.sheet = !self.results_open;
+        results.seen = self.results_open;
         // A panel over the flowchart would hide the sheet.
         self.workbench.drawer = None;
         let focus = results.first_focus(results.sheet, cx);
@@ -499,6 +601,41 @@ impl Studio {
         (whole.is_some() || counted).then_some((report, whole))
     }
 
+    pub(super) fn run_has_rows_of(&self, step: &Id) -> bool {
+        let results = self.current_results();
+        results.is_some_and(|results| results.item_of(step).is_some())
+    }
+
+    /// The open results go along with the step that is chosen in the workflow.
+    pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
+        if self.results_sheet(window).is_some()
+            && let Some(results) = &mut self.results
+        {
+            results.follow(step, locale, window, cx);
+        }
+    }
+
+    /// The rows of a step, under the workflow where both have room.
+    pub(super) fn open_rows_of(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = self.locale;
+        let fits = Self::sheet_fits(window);
+        let Some(results) = &mut self.results else {
+            return;
+        };
+        if !results.follow(step, locale, window, cx) {
+            return;
+        }
+        if fits {
+            results.sheet = true;
+            self.workbench.drawer = None;
+        } else {
+            results.page = Page::Results;
+            self.open_results(window, cx);
+        }
+        cx.notify();
+    }
+
     /// What the user answered for this input before the last run.
     pub(super) fn last_answer(&self, id: &Id) -> Option<&str> {
         self.results
@@ -509,6 +646,10 @@ impl Studio {
     }
 
     pub(super) fn results_summary(&self) -> Option<&Summary> {
+        // From the moment that the progress of a run shows, only its own marks do.
+        if self.run_progress_shows() {
+            return None;
+        }
         Some(&self.current_results()?.summary)
     }
 
@@ -545,6 +686,7 @@ impl Studio {
         self.results_open = true;
         if let Some(results) = &mut self.results {
             results.sheet = false;
+            results.seen = true;
             results.show_item();
             let focus = match results.page {
                 Page::Results => results.first_focus(false, cx),
@@ -598,7 +740,7 @@ impl Studio {
             return false;
         };
         let focus = &results.focus;
-        let own = [&focus.reading, &focus.again, &focus.open, &focus.close];
+        let own = [&focus.reading, &focus.open, &focus.close];
         let own = own
             .into_iter()
             .chain([&focus.show, &focus.save, &focus.copy])
@@ -697,14 +839,8 @@ impl Studio {
         });
     }
 
-    fn run_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if window.is_window_active() {
-            self.run_in_memory(None, window, cx);
-        }
-    }
-
     fn save_open_result(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(results) = &self.results else {
+        let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
             return;
         };
         if let Some(table) = results.open_table() {
@@ -714,7 +850,7 @@ impl Studio {
     }
 
     fn copy_open_result(&mut self, cx: &mut Context<Self>) {
-        let Some(results) = &self.results else {
+        let Some(results) = self.results.as_ref().filter(|_| self.in_memory.is_none()) else {
             return;
         };
         let report = Arc::clone(&results.report);
@@ -745,15 +881,14 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old = self.results.take().expect("a finished run");
+        let old = self.results.as_mut().expect("a finished run");
         let ended = Ended {
-            pin: old.pin,
+            pin: old.pin.clone(),
             identity: old.identity,
             report,
             stopped: false,
-            sent_inputs: old.sent_inputs,
+            sent_inputs: std::mem::take(&mut old.sent_inputs),
             took: old.took,
-            direct: old.direct,
         };
         self.show_ended_run(ended, window, cx);
     }

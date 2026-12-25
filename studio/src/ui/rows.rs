@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Sizable,
+    ActiveTheme, Sizable,
     table::{Column, DataTable as KitTable, TableDelegate, TableState},
 };
 use lensweft_runtime::{
@@ -24,6 +24,13 @@ const WIDEST: f32 = 260.;
 const MEASURED: usize = 40;
 /// More of one cell does not fit on a line.
 const SHOWN_TEXT: usize = 200;
+/// More cells than this are not looked at for the line about spaces.
+const LOOKED_AT: usize = 2_000_000;
+/// More spaces in a row do not say more.
+const MARKS: usize = 4;
+const MARK: f32 = 7.;
+/// The name of a column and the table that it is from.
+const TWO_LINES: f32 = 46.;
 
 /// Where the cells are. A large table is never copied for the screen.
 pub enum Cells {
@@ -83,6 +90,10 @@ struct Grid {
     rows: Option<Vec<usize>>,
     widths: Vec<f32>,
     names: Vec<SharedString>,
+    /// Columns with nothing but numbers.
+    numbers: Vec<bool>,
+    /// The table that each column is from, when there is more than one.
+    origins: Vec<SharedString>,
     locale: Locale,
 }
 
@@ -96,6 +107,119 @@ fn one_line(text: &str) -> String {
     shown.collect()
 }
 
+/// A number is read from its end. A code such as 007 is no number.
+fn is_number(cell: &str) -> bool {
+    let plain = cell.trim();
+    let digits = plain.strip_prefix(['-', '+']).unwrap_or(plain);
+    let mut signs = digits.chars();
+    let code = digits.len() > 1
+        && digits.starts_with('0')
+        && !digits.starts_with("0.")
+        && !digits.starts_with("0,");
+    signs.next().is_some_and(|c| c.is_ascii_digit())
+        && digits.ends_with(|c: char| c.is_ascii_digit())
+        && signs.all(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        && !code
+}
+
+/// The columns whose first cells are all numbers.
+pub(crate) fn number_columns<'a>(
+    columns: usize,
+    rows: impl Iterator<Item = &'a [String]>,
+) -> Vec<bool> {
+    let mut found = vec![None; columns];
+    for row in rows.take(MEASURED) {
+        for (found, cell) in found.iter_mut().zip(row) {
+            if !cell.trim().is_empty() {
+                *found = Some(found.unwrap_or(true) && is_number(cell));
+            }
+        }
+    }
+    let found = found.into_iter();
+    found.map(|found| found.unwrap_or(false)).collect()
+}
+
+/// How many spaces a cell has before its text and after it.
+fn outer_spaces(cell: &str) -> (usize, usize) {
+    let before = cell.chars().take_while(|c| c.is_whitespace()).count();
+    let after = cell.chars().rev().take_while(|c| c.is_whitespace());
+    let only_spaces = cell.trim_start().is_empty();
+    (before, if only_spaces { 0 } else { after.count() })
+}
+
+pub(crate) fn has_outer_spaces(cell: &str) -> bool {
+    outer_spaces(cell) != (0, 0)
+}
+
+/// Spaces are not seen, and still they make two codes differ.
+fn space_mark(warning: Hsla) -> Div {
+    div()
+        .flex_none()
+        .w(px(MARK - 1.))
+        .h(px(15.))
+        .rounded(px(2.))
+        .bg(warning.opacity(0.22))
+        .border_b_2()
+        .border_color(warning)
+}
+
+/// The text of a cell, with a mark for each space around it.
+pub(crate) fn cell_text(cell: &str, number: bool, warning: Hsla) -> Div {
+    let (before, after) = outer_spaces(cell);
+    let marks = |count: usize| (0..count.min(MARKS)).map(move |_| space_mark(warning));
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(1.))
+        .when(number, |cell| cell.justify_end())
+        .children(marks(before))
+        .child(div().min_w_0().truncate().child(one_line(cell.trim())))
+        .children(marks(after))
+}
+
+/// What a screen reader says of a cell.
+pub(crate) fn cell_words(cell: &str, locale: Locale) -> String {
+    let text = one_line(cell.trim());
+    let around = match outer_spaces(cell) {
+        (0, 0) => return text,
+        _ if text.is_empty() => {
+            return locale
+                .label(Msg::Source("only spaces", "chỉ có khoảng trắng"))
+                .into();
+        }
+        (_, 0) => Msg::Source("space at the start", "khoảng trắng ở đầu"),
+        (0, _) => Msg::Source("space at the end", "khoảng trắng ở cuối"),
+        _ => Msg::Source(
+            "spaces at the start and the end",
+            "khoảng trắng ở đầu và cuối",
+        ),
+    };
+    format!("{text}, {}", locale.label(around))
+}
+
+/// What the marks of spaces say, under the table.
+pub(crate) fn spaces_line(locale: Locale, cx: &App) -> Stateful<Div> {
+    let words = locale.label(Msg::Source(
+        "marks a space at the start or end of a cell",
+        "là khoảng trắng ở đầu hoặc cuối ô",
+    ));
+    div()
+        .id("rows-spaces")
+        .debug_selector(|| "rows-spaces".into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .text_size(px(metrics::CAPTION))
+        .text_color(cx.theme().muted_foreground)
+        .child(space_mark(cx.theme().warning))
+        .child(div().min_w_0().whitespace_normal().child(words))
+}
+
 impl Grid {
     fn new(cells: Cells, rows: Option<Vec<usize>>, locale: Locale) -> Self {
         let names = cells.names().into_iter();
@@ -107,8 +231,11 @@ impl Grid {
             }
         }
         let width = |letters| (letters as f32 * 7.5 + 24.).clamp(NARROWEST, WIDEST);
+        let measured = (0..cells.count()).map(|row| cells.row(row));
         Self {
             widths: longest.into_iter().map(width).collect(),
+            numbers: number_columns(names.len(), measured),
+            origins: Vec::new(),
             names,
             cells,
             rows,
@@ -124,15 +251,27 @@ impl Grid {
         }
     }
 
-    fn cell(&self, row: usize, column: usize) -> String {
-        let Some(place) = self.place(row) else {
-            return String::new();
-        };
-        let Some(column) = column.checked_sub(1) else {
-            return self.locale.quantity(place + 1);
-        };
-        let cell = self.cells.row(place).get(column);
-        cell.map_or_else(String::new, |cell| one_line(cell))
+    /// The cell as it is in the table. The first column of the view is not of it.
+    fn raw(&self, row: usize, column: usize) -> &str {
+        let place = self.place(row);
+        let cell = place.and_then(|place| self.cells.row(place).get(column));
+        cell.map_or("", String::as_str)
+    }
+
+    /// The place of a row in the table, as it is said.
+    fn number(&self, row: usize) -> String {
+        let place = self.place(row);
+        place.map_or_else(String::new, |place| self.locale.quantity(place + 1))
+    }
+
+    fn marks_spaces(&self) -> bool {
+        let count = self.rows.as_ref().map_or(self.cells.count(), Vec::len);
+        let rows = count.min(LOOKED_AT / self.names.len().max(1));
+        let mut rows = (0..rows).filter_map(|row| self.place(row));
+        rows.any(|place| {
+            let mut cells = self.cells.row(place).iter();
+            cells.any(|cell| has_outer_spaces(cell))
+        })
     }
 }
 
@@ -151,7 +290,13 @@ impl TableDelegate for Grid {
             let name = self.locale.label(Msg::Source("Row", "Hàng"));
             return Column::new("row", name).width(px(NUMBER));
         };
-        Column::new(format!("column-{at}"), self.names[at].clone()).width(px(self.widths[at]))
+        let column = Column::new(format!("column-{at}"), self.names[at].clone());
+        let column = column.width(px(self.widths[at]));
+        if self.numbers[at] {
+            column.text_right()
+        } else {
+            column
+        }
     }
 
     fn render_header(
@@ -169,7 +314,19 @@ impl TableDelegate for Grid {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let name = self.column(column, cx).name;
-        div().w_full().truncate().child(name)
+        let origin = column.checked_sub(1).and_then(|at| self.origins.get(at));
+        div()
+            .w_full()
+            .min_w_0()
+            .child(div().truncate().child(name))
+            .children(origin.map(|origin| {
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::NORMAL)
+                    .text_size(px(metrics::CAPTION))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(origin.clone())
+            }))
     }
 
     fn render_tr(
@@ -188,21 +345,31 @@ impl TableDelegate for Grid {
         row: usize,
         column: usize,
         _: &mut Window,
-        _: &mut Context<TableState<Self>>,
+        cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        div()
-            .w_full()
-            .truncate()
-            .when(column == 0, |cell| cell.opacity(0.65))
-            .child(self.cell(row, column))
+        match column.checked_sub(1) {
+            None => cell_text(&self.number(row), false, cx.theme().warning).opacity(0.65),
+            Some(at) => cell_text(self.raw(row, at), self.numbers[at], cx.theme().warning),
+        }
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        Some(self.cell(row, column).into())
+        let words = match column.checked_sub(1) {
+            None => self.number(row),
+            Some(at) => cell_words(self.raw(row, at), self.locale),
+        };
+        Some(words.into())
     }
 }
 
-pub struct RowsView(Entity<TableState<Grid>>);
+pub struct RowsView {
+    table: Entity<TableState<Grid>>,
+    /// Some cell has a space before its text or after it.
+    marks: bool,
+    /// The header has a second line with the table of each column.
+    two_lines: bool,
+    locale: Locale,
+}
 
 impl RowsView {
     pub fn new(
@@ -223,34 +390,78 @@ impl RowsView {
         cx: &mut App,
     ) -> Self {
         let grid = Grid::new(cells, rows, locale);
-        Self(cx.new(|cx| {
+        let marks = grid.marks_spaces();
+        let table = cx.new(|cx| {
             TableState::new(grid, window, cx)
                 .col_movable(false)
                 .col_selectable(false)
                 .sortable(false)
                 .loop_selection(false)
-        }))
+        });
+        Self {
+            table,
+            marks,
+            two_lines: false,
+            locale,
+        }
+    }
+
+    /// Says under the name of each column which table it is from.
+    pub fn with_tables(mut self, table_of: impl Fn(&str) -> String, cx: &mut App) -> Self {
+        self.two_lines = true;
+        self.table.update(cx, |table, cx| {
+            let from = self.locale.label(Msg::Source("from", "từ"));
+            let grid = table.delegate_mut();
+            let names = grid.cells.names().into_iter();
+            let origins: Vec<SharedString> = names
+                .map(|name| format!("{from} {}", one_line(&table_of(name))).into())
+                .collect();
+            for (width, origin) in grid.widths.iter_mut().zip(&origins) {
+                let letters = origin.chars().count() as f32;
+                *width = width.max((letters * 6.5 + 24.).min(WIDEST));
+            }
+            grid.origins = origins;
+            table.refresh(cx);
+        });
+        self
     }
 
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.0.focus_handle(cx)
+        self.table.focus_handle(cx)
     }
 
     /// `name` is what a screen reader calls the table.
-    pub fn view(&self, name: &str) -> impl IntoElement + use<> {
-        let table = KitTable::new(&self.0)
+    pub fn view(&self, name: &str, cx: &App) -> impl IntoElement + use<> {
+        let table = KitTable::new(&self.table)
             .with_size(px(metrics::ROW_COMPACT))
-            .accessibility_label(name.to_owned());
+            .accessibility_label(name.to_owned())
+            .when(self.two_lines, |table| {
+                table.header_row_height(px(TWO_LINES))
+            });
         div()
             .key_context(KIT_SURFACE)
             .size_full()
             .text_size(px(metrics::BODY))
-            .child(table)
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(table))
+            .children(self.marks.then(|| spaces_line(self.locale, cx)))
+    }
+
+    /// What the header says of the table of each column.
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(crate) fn tables(&self, cx: &App) -> Vec<SharedString> {
+        self.table.read(cx).delegate().origins.clone()
+    }
+
+    #[cfg(all(test, target_os = "linux", debug_assertions))]
+    pub(crate) fn right_columns(&self, cx: &App) -> Vec<bool> {
+        self.table.read(cx).delegate().numbers.clone()
     }
 
     #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(crate) fn all(&self, cx: &App) -> Vec<String> {
-        let grid = self.0.read(cx).delegate();
+        let grid = self.table.read(cx).delegate();
         let count = grid.rows.as_ref().map_or(grid.cells.count(), Vec::len);
         (0..count)
             .map(|row| self.cells(row, cx).join(","))
@@ -259,9 +470,34 @@ impl RowsView {
 
     #[cfg(all(test, target_os = "linux", debug_assertions))]
     pub(crate) fn cells(&self, row: usize, cx: &App) -> Vec<String> {
-        let grid = self.0.read(cx).delegate();
+        let grid = self.table.read(cx).delegate();
         (1..=grid.names.len())
-            .map(|at| grid.cell(row, at))
+            .map(|at| one_line(grid.raw(row, at - 1)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Locale, cell_words, is_number, number_columns, outer_spaces};
+
+    #[test]
+    fn numbers_and_spaces_are_told_apart_from_text() {
+        for number in ["0", "7", "-1,250.50", "1.250.000", " 480 ", "0.5", "+3"] {
+            assert!(is_number(number), "{number}");
+        }
+        for text in ["007", "DH-003", "2026-12-01", "1,", "-", "", "12 000 kg"] {
+            assert!(!is_number(text), "{text}");
+        }
+        let rows = [["7", "", "007", ""], ["", "x", "12", ""]];
+        let rows = rows.map(|row| row.map(str::to_owned));
+        let found = number_columns(4, rows.iter().map(<[String; 4]>::as_slice));
+        assert_eq!(found, [true, false, false, false]);
+        assert_eq!(outer_spaces("  dh 2 "), (2, 1));
+        assert_eq!(outer_spaces("   "), (3, 0));
+        let words = |cell| cell_words(cell, Locale::En);
+        assert_eq!(words("A 1"), "A 1");
+        assert_eq!(words("A-1 "), "A-1, space at the end");
+        assert_eq!(words("  "), "only spaces");
     }
 }

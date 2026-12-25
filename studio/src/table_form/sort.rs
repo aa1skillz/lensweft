@@ -43,7 +43,7 @@ pub(super) struct Sort {
 /// The two ways of a key, the usual one first.
 const WAYS: [SortDirection; 2] = [SortDirection::Asc, SortDirection::Desc];
 
-fn way_words(compare: CellCompare, way: SortDirection, locale: Locale) -> &'static str {
+pub(super) fn way_words(compare: CellCompare, way: SortDirection, locale: Locale) -> &'static str {
     let first = way == SortDirection::Asc;
     locale.label(match compare {
         CellCompare::Text { .. } if first => Msg::Source("A to Z", "A đến Z"),

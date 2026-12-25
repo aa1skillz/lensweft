@@ -7,7 +7,7 @@ use crate::workbench::{Mode, Side};
 use lensweft_editor::Branch;
 
 /// A run that ends sooner shows only what it gave, so nothing blinks.
-const SHOWN_AFTER: Duration = Duration::from_millis(200);
+const SHOWN_AFTER: Duration = Duration::from_millis(300);
 /// Enough for a workflow that people read. The rest is told by its number.
 const MAX_LINES: usize = 256;
 
@@ -305,12 +305,22 @@ impl Studio {
         shell.layout.drawer = None;
         let gap = shell.layout.chrome.status;
         let room = self.progress_room(&shell, window);
+        let page = self.run_on_page();
+        let sheet = self.results_sheet(window).filter(|_| !page);
+        let sheet = sheet.map(|results| Self::sheet_height(results, window));
+        let room = room.filter(|_| !page);
         let below = match room {
+            // It takes the place of the results, and nothing moves.
+            Some(Room::Below(_) | Room::Line) if sheet.is_some() => sheet.unwrap_or_default(),
             Some(Room::Below(height)) => height,
             Some(Room::Line) => LINE,
             _ => 0.,
         };
-        let reserve = if below > 0. { below + gap as f32 } else { 0. };
+        let reserve = if below > 0. && sheet.is_none() {
+            below + gap as f32
+        } else {
+            0.
+        };
         shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
         let canvas = shell.layout.canvas;
         let right = shell.layout.panel(Side::Right).size as f32;
@@ -372,7 +382,7 @@ impl Studio {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.editor_body_above(&shell, theme, reserve, c))
+                    .child(self.run_body(&shell, reserve, window, theme, c))
                     .child(
                         div()
                             .id("runtime-v1-readonly-designer-scrim")
@@ -382,7 +392,7 @@ impl Studio {
                             .on_mouse_down(MouseButton::Left, still)
                             .on_mouse_down(MouseButton::Right, still)
                             // Actions cannot be used now, and looks like it.
-                            .when(actions > 0., |scrim| {
+                            .when(actions > 0. && !page && active.progress.shown, |scrim| {
                                 let veil = gpui::Hsla::from(rgb(theme.ground)).opacity(0.55);
                                 scrim.child(
                                     div().absolute().left_0().w(px(actions)).h_full().bg(veil),

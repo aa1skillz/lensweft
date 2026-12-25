@@ -155,6 +155,8 @@ fn project_studio_kit_theme(dark: bool, palette: Theme, cx: &mut App) {
         colors.table_active = rgb(palette.selection).into();
         colors.table_active_border = rgb(palette.focus).into();
         colors.table_hover = rgb(palette.hover).into();
+        colors.muted_foreground = rgb(palette.muted).into();
+        colors.warning = rgb(palette.warning).into();
     });
 }
 

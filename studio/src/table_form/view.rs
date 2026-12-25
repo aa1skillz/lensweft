@@ -6,7 +6,9 @@ use herogpui_components::{Dropdown, DropdownPlacement, MenuItem};
 
 const WIDTH: f32 = 468.;
 /// The part of a wide window that the sheet takes, with the rows in it.
-const SHARE: f32 = 0.66;
+const SHARE: f32 = 0.6;
+/// Less than a card with some room around it shows no step.
+const LEAST_CANVAS: f32 = 300.;
 const LEAST_ROWS: f32 = 400.;
 pub(super) const REMOVE: f32 = 28.;
 
@@ -56,6 +58,14 @@ impl Studio {
             point(viewport.width - edge - width, edge),
             size(width, height),
         )
+    }
+
+    /// Where the canvas ends beside an open form. None where the form lies over
+    /// the workflow.
+    pub(in crate::studio) fn beside_table_form(&self, window: &Window) -> Option<i32> {
+        self.picker.as_ref()?.table_form.as_ref()?;
+        let start = f32::from(Self::table_form_bounds(window).left()) - metrics::SPACE_8;
+        (!Self::compact(window) && start >= LEAST_CANVAS).then_some(start as i32)
     }
 
     pub(in crate::studio) fn table_form_sheet(
@@ -409,7 +419,7 @@ impl Studio {
                     .border_1()
                     .border_color(rgb(theme.border))
                     .overflow_hidden()
-                    .child(rows.view(name))
+                    .child(rows.view(name, cx))
             }))
     }
 

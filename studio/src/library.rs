@@ -1647,14 +1647,14 @@ mod family_navigation_view_tests {
                 s.apply_theme(dark, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             cx.run_until_parked();
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                cx.simulate_keystrokes("enter");
+                cx.simulate_keystrokes("ctrl-b");
             }
-            cx.simulate_keystrokes("enter");
+            cx.simulate_keystrokes("ctrl-b");
             cx.simulate_input("unknown-library-entry-b614");
             cx.run_until_parked();
             let (search, before) = cx.update(|w, c| {
@@ -2662,18 +2662,11 @@ mod empty_clear_tests {
                 c.notify();
             });
             refresh(cx);
-            let is_visible = cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w));
-            if is_visible {
-                let trigger = cx
-                    .debug_bounds("toggle-actions")
-                    .expect("R4 Actions header toggle");
-                cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+            if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
+                cx.simulate_keystrokes("ctrl-b");
                 refresh(cx);
             }
-            let trigger = cx
-                .debug_bounds("toggle-actions")
-                .expect("R4 named Actions strip reentry");
-            cx.simulate_click(trigger.center(), gpui::Modifiers::none());
+            cx.simulate_keystrokes("ctrl-b");
             refresh(cx);
             cx.simulate_input("unknown catalog catalog-family-147 / text.replace");
             refresh(cx);

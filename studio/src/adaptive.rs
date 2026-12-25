@@ -65,6 +65,7 @@ impl Studio {
         let (w, h) = viewport(window);
         self.cancel_resize();
         self.accept_layout(self.workbench.toggle_panel(panel.side(), w, h));
+        self.drawer_from = None;
         if panel == Panel::Actions && self.show_panel(panel, window) {
             window.focus(&self.library_search.focus_handle(cx), cx);
         } else if panel == Panel::Properties && self.show_panel(panel, window) {
@@ -72,7 +73,7 @@ impl Studio {
         } else if self.workbench.focus {
             window.focus(&self.focus_trigger, cx);
         } else {
-            window.focus(self.trigger(panel.side()), cx);
+            window.focus(self.trigger(panel.side(), window), cx);
         }
         cx.notify();
     }
@@ -85,16 +86,18 @@ impl Studio {
                 action: Action::Log { .. },
                 ..
             }) => &self.message_focus,
+            Some(Node::Action { action, .. })
+                if self.offers_table_edit(action)
+                    || self.offers_text_edit(action)
+                    || table_form::holds_read(action) =>
+            {
+                &self.edit_all_focus
+            }
             // A Log bound to a variable shows only its source button.
             Some(Node::Action { action, .. })
                 if binding_entry(action).is_some() || action.id() == crate::catalog::LOG.id =>
             {
                 &self.file_focus[0]
-            }
-            Some(Node::Action { action, .. })
-                if self.offers_table_edit(action) || self.offers_text_edit(action) =>
-            {
-                &self.edit_all_focus
             }
             _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
             Some(Node::If { .. }) => &self.condition_focus,
@@ -103,7 +106,18 @@ impl Studio {
         window.focus(first, cx);
     }
 
-    pub(super) fn trigger(&self, side: Side) -> &FocusHandle {
+    /// The button of the panel, or the workspace while a small bar has no room
+    /// for it: keys go nowhere from a control that is not drawn.
+    pub(super) fn trigger(&self, side: Side, window: &Window) -> &FocusHandle {
+        let button = self.panel_button(side);
+        if button.is_rendered(window) {
+            button
+        } else {
+            &self.focus
+        }
+    }
+
+    pub(super) fn panel_button(&self, side: Side) -> &FocusHandle {
         if side == Side::Left {
             &self.library_trigger
         } else {
@@ -148,6 +162,13 @@ impl Studio {
             &self.focus_trigger,
         ];
         let gone = window.focused(cx);
+        let edges = [&self.library_trigger, &self.properties_trigger];
+        if gone.as_ref().is_some_and(|gone| edges.contains(&gone))
+            && !self.measure_shell(window, cx.text_scale_factor()).panels
+        {
+            self.give_keys_to_the_workspace(window, cx);
+            return;
+        }
         let Some(gone) = gone.filter(|focused| !bar.contains(&focused)) else {
             self.give_keys_to_the_workspace(window, cx);
             return;
@@ -190,14 +211,14 @@ impl Studio {
                 if self.workbench.focus {
                     window.focus(&self.focus_trigger, cx);
                 } else {
-                    window.focus(self.trigger(panel.side()), cx);
+                    window.focus(self.trigger(panel.side(), window), cx);
                 }
             }
         }
         // Its button went with the panel.
         if self.menu == Some(Menu::Step) && !self.show_panel(Panel::Properties, window) {
             self.menu = None;
-            window.focus(self.trigger(Side::Right), cx);
+            window.focus(self.trigger(Side::Right, window), cx);
         }
         if let Some(settings) = &self.settings {
             settings.reveal_setting_row(window);
@@ -235,7 +256,7 @@ impl Studio {
             if let Some(panel) = panel
                 && !self.show_panel(panel, window)
             {
-                window.focus(self.trigger(panel.side()), cx);
+                window.focus(self.trigger(panel.side(), window), cx);
             } else if panel.is_some()
                 || previous.is_rendered(window)
                 // Focus hides the panel edges. Their one control, on the strip
@@ -265,10 +286,15 @@ impl Studio {
         if let Some(side) = drawer
             && layer == Some("drawer")
         {
+            // A step that was opened from its card gives the keys back to it.
+            let card = self.drawer_from.take();
+            let card = card.filter(|card| side == Side::Right && card.is_rendered(window));
             if self.workbench.focus {
                 window.focus(&self.focus_trigger, cx);
+            } else if let Some(card) = card {
+                window.focus(&card, cx);
             } else {
-                window.focus(self.trigger(side), cx);
+                window.focus(self.trigger(side, window), cx);
             }
         }
         cx.notify();
@@ -412,12 +438,18 @@ impl Studio {
         // GPUI starts a drag on threshold crossing, even after button loss,
         // and delivers any mouse-up to on_drop. Guard both sources in capture.
         let pan = cx.listener(|s, e: &gpui::MouseMoveEvent, w, c| {
+            if s.step_box_move(e, w, c) {
+                return;
+            }
             if e.pressed_button != Some(MouseButton::Left) {
                 s.cancel_sources(w, c);
             }
             s.pan_move(e, w, c);
         });
         let end = cx.listener(|s, e: &gpui::MouseUpEvent, w, c| {
+            if e.button == MouseButton::Left && s.step_box_end(w, c) {
+                return;
+            }
             s.library_pressed = false;
             if e.button != MouseButton::Left {
                 s.cancel_sources(w, c);
@@ -535,7 +567,7 @@ impl Studio {
             }
             (Panel::Properties, Document::ReadOnly { workflow, .. }) => div()
                 .size_full()
-                .child(self.panel_header(self.locale.label(Msg::Properties), panel, theme, cx))
+                .child(self.panel_header(self.locale.label(Msg::Properties)))
                 .child(div().p_3().child(read_only_message(workflow, self.locale)))
                 .into_any_element(),
         };
@@ -576,11 +608,15 @@ pub(super) const FAMILY: &str = crate::style::FAMILY;
 #[derive(Clone)]
 pub(super) struct Shell {
     pub layout: Layout,
+    /// What an open form takes of the canvas, at its right.
+    pub beside: i32,
     pub detail: shell_bar::Detail,
     /// Search stays on the bar in all but the smallest windows.
     pub search: bool,
     /// The views stand in the middle of the bar.
     pub centred: bool,
+    /// The buttons for the two panels show on the bar.
+    pub panels: bool,
     /// Room for the state of the file on the narrowest bar.
     pub state: shell_bar::StateRoom,
     pub font: f32,
@@ -706,9 +742,18 @@ impl Studio {
                 )
                 .0
             }),
+            panels: !self.workbench.focus && !self.page_open(),
         };
         let widths = shell_bar::BarWidths::measure(captions, bar_end);
-        let mut layout = self.presentation().solve_r4_measured(
+        // Beside an open form the canvas has all the room that is left, so the
+        // step that is edited stays in sight.
+        let form = self.beside_table_form(window);
+        let mut state = self.presentation();
+        if form.is_some() {
+            state.prefs.iter_mut().for_each(|panel| panel.open = false);
+            state.drawer = None;
+        }
+        let mut layout = state.solve_r4_measured(
             w,
             h,
             chrome,
@@ -716,12 +761,21 @@ impl Studio {
             widths.views.ceil() as i32,
         );
         layout.canvas.y += above;
+        let end = layout.canvas.x + layout.canvas.w;
+        let beside = form.map_or(0, |start| (end - start).max(0));
+        layout.canvas.w -= beside;
         self.bar_height.set(chrome.tabs as f32);
         Shell {
             layout,
+            beside,
             detail: widths.detail(w as f32),
             centred: w as f32 >= widths.centre.max(widths.full),
             search: shell_bar::has_search(w as f32 - bar_end, self.workbench.focus),
+            panels: if widths.detail(w as f32) == shell_bar::Detail::Tiny {
+                shell_bar::has_panels(w as f32 - bar_end, captions)
+            } else {
+                captions.panels
+            },
             state: shell_bar::state_room(w as f32 - bar_end, captions),
             font,
             line,
@@ -867,7 +921,7 @@ mod tests {
         )));
         resize(cx, 640);
         cx.simulate_keystrokes("escape");
-        cx.update(|w, c| assert!(studio.read(c).library_trigger.is_focused(w)));
+        cx.update(|w, c| assert!(studio.read(c).trigger(Side::Left, w).is_focused(w)));
         cx.simulate_keystrokes("enter");
         for (id, version) in [
             (crate::catalog::CLIPBOARD_WRITE_ID, 1),
@@ -951,7 +1005,7 @@ mod tests {
         cx.simulate_keystrokes("escape escape");
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
+            assert!(s.trigger(Side::Left, w).is_focused(w) && s.workbench.drawer.is_none());
             assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 0);
         });
     }
@@ -966,7 +1020,7 @@ mod tests {
             s.comfortable = comfortable;
             s.library_show_all = true;
             s.dark = comfortable;
-            w.focus(&s.library_trigger, c);
+            w.focus(s.trigger(Side::Left, w), c);
             c.notify();
             s.document.editable().unwrap().workflow_bytes()
         });
@@ -1233,7 +1287,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.library_trigger.is_focused(w) && s.workbench.drawer.is_none());
+            assert!(s.trigger(Side::Left, w).is_focused(w) && s.workbench.drawer.is_none());
             let draft = s.document.editable().unwrap();
             assert_eq!(draft.workflow_bytes(), before);
             assert_eq!(draft.editor().undo_depth(), 0);
@@ -1372,48 +1426,7 @@ mod tests {
 
     #[cfg(all(target_os = "linux", debug_assertions))]
     #[gpui::test]
-    fn u1_strip_names_are_whole_or_absent_however_short_the_strip(app: &mut TestAppContext) {
-        app.update(|c| {
-            crate::ui::init_studio_kit(c);
-            bind_keys(c);
-            crate::input::bind_keys(c);
-        });
-        for locale in [Locale::En, Locale::Vi] {
-            let (_, test) = mount_condition_designer(app, locale, 640., 430., "alt-1");
-            let mut whole = [None; 2];
-            let (mut shortest, mut dropped) = (f32::MAX, false);
-            // An open run pane at 640x430 leaves about 110 DIP for the strips.
-            for height in [430., 300., 250., 200., 180., 160., 140., 120., 100.] {
-                test.simulate_resize(size(px(640.), px(height)));
-                draw_condition_designer(test);
-                for (at, (strip, label)) in [
-                    ("r4-actions-strip", "r4-actions-strip-label"),
-                    ("r4-properties-strip", "r4-properties-strip-label"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let strip = test.debug_bounds(strip).unwrap();
-                    let Some(label) = test.debug_bounds(label) else {
-                        dropped = true;
-                        assert!(strip.size.height < px(110.), "{locale:?} {strip:?}");
-                        continue;
-                    };
-                    shortest = shortest.min(strip.size.height.into());
-                    assert!(label.top() >= strip.top() && label.bottom() <= strip.bottom());
-                    // Never squeezed: at most two type sizes smaller.
-                    let full = *whole[at].get_or_insert(label.size.height);
-                    assert!(label.size.height >= full * 0.75, "{locale:?} {height}");
-                }
-            }
-            assert!(shortest <= 125., "a short strip was exercised: {shortest}");
-            assert!(dropped, "a strip too short for the word was exercised");
-        }
-    }
-
-    #[cfg(all(target_os = "linux", debug_assertions))]
-    #[gpui::test]
-    fn r4_named_panel_strips_reopen_preserve_canvas_and_focus_drawer(app: &mut TestAppContext) {
+    fn panel_buttons_on_the_bar_reopen_preserve_canvas_and_focus_drawer(app: &mut TestAppContext) {
         app.update(|c| {
             crate::ui::init_studio_kit(c);
             bind_keys(c);
@@ -1438,25 +1451,25 @@ mod tests {
                 )
             });
             let initial = studio.read_with(test, |s, _| s.scroll.bounds().size.width);
+            let places = ["toggle-actions", "toggle-properties"];
+            let at = places.map(|name| test.debug_bounds(name).unwrap());
+            let bar = test.debug_bounds("studio-document-titlebar").unwrap();
+            assert!(at.iter().all(|one| bar.contains(&one.center())));
+            assert!(at[0].right() <= test.debug_bounds("edit.undo").unwrap().left());
+            assert!(at[1].left() >= test.debug_bounds("search-commands").unwrap().right());
+            assert!(at[1].right() <= test.debug_bounds("runtime-v1-run").unwrap().left());
+            assert!(test.debug_bounds("r4-properties-selected-dot").is_none());
             click(test, "toggle-actions");
             click(test, "toggle-properties");
-            let left = test.debug_bounds("r4-actions-strip").unwrap();
-            let right = test.debug_bounds("r4-properties-strip").unwrap();
-            assert_eq!(left.size.width, px(32.));
-            assert_eq!(right.size.width, px(32.));
-            for (selector, strip) in [
-                ("r4-actions-strip-label", left),
-                ("r4-properties-strip-label", right),
-            ] {
-                let label = test
-                    .debug_bounds(selector)
-                    .expect("mounted native vertical word label");
-                assert_eq!(label.size.width, px(24.));
-                // As long as its own word, whatever the language.
-                assert!(label.size.height >= px(40.));
-                assert!(label.left() >= strip.left() && label.right() <= strip.right());
-                assert!(label.top() >= strip.top() && label.bottom() <= strip.bottom());
-            }
+            // The buttons stay where they are, and the canvas has all the room.
+            assert_eq!(places.map(|name| test.debug_bounds(name).unwrap()), at);
+            let chosen = studio.read_with(test, |s, _| {
+                s.document.editable().unwrap().selected.is_some()
+            });
+            assert_eq!(
+                test.debug_bounds("r4-properties-selected-dot").is_some(),
+                chosen
+            );
             assert!(
                 studio.read_with(test, |s, _| s.scroll.bounds().size.width) > initial + px(400.)
             );
@@ -1480,21 +1493,10 @@ mod tests {
             });
             click(test, "toggle-properties");
             click(test, "toggle-actions");
-            assert!(
-                test.debug_bounds("r4-actions-strip").is_none()
-                    && test.debug_bounds("r4-properties-strip").is_none()
-            );
             studio.read_with(test, |s, _| assert_eq!(s.workbench.prefs, before.2));
             test.simulate_resize(size(px(640.), px(480.)));
             draw_condition_designer(test);
-            assert_eq!(
-                test.debug_bounds("r4-actions-strip").unwrap().size.width,
-                px(32.)
-            );
-            assert!(test.debug_bounds("r4-actions-strip-label").is_some());
-            assert!(test.debug_bounds("r4-properties-strip-label").is_some());
             click(test, "toggle-properties");
-            assert!(test.debug_bounds("r4-properties-strip-label").is_none());
             studio.read_with(test, |s, _| {
                 assert_eq!(s.workbench.drawer, Some(Side::Right))
             });
@@ -1502,10 +1504,7 @@ mod tests {
             // owns one toggle; do not create a second Focus control here.
             test.simulate_keystrokes("ctrl-alt-f");
             draw_condition_designer(test);
-            assert!(
-                test.debug_bounds("r4-actions-strip").is_none()
-                    && test.debug_bounds("r4-properties-strip").is_none()
-            );
+            assert!(test.debug_bounds("toggle-actions").is_none());
             studio.read_with(test, |s, _| {
                 assert!(s.workbench.focus && s.workbench.drawer.is_none())
             });
@@ -1604,11 +1603,15 @@ mod tests {
             draw_condition_designer(test);
             test.update(|w, c| {
                 let s = studio.read(c);
-                assert!(s.workbench.drawer.is_none() && s.properties_trigger.is_focused(w));
+                assert!(s.workbench.drawer.is_none());
+                // The keys are back on the card that opened it.
+                let step = s.document.editable().unwrap().selected.as_ref().unwrap();
+                let card = format!("node-{}", step.as_str());
+                assert!(s.canvas_controls.borrow()[&card].focus.is_focused(w));
                 assert!(!s.condition_focus.is_rendered(w));
             });
-            // The actual toolbar retains its own entry and the edited current selection.
-            test.simulate_keystrokes("enter");
+            // The key opens it again with the edited current selection.
+            test.simulate_keystrokes("ctrl-alt-b");
             draw_condition_designer(test);
             test.update(|w, c| {
                 let s = studio.read(c);
@@ -1885,7 +1888,7 @@ mod tests {
         resize(cx, 1060);
         cx.update(|w, c| {
             studio.update(c, |s, c| {
-                assert!(s.library_trigger.is_focused(w));
+                assert!(s.trigger(Side::Left, w).is_focused(w));
                 assert!(s.show_panel(Panel::Properties, w));
                 s.toggle_focus(w, c);
                 s.toggle_panel(Panel::Actions, w, c);
@@ -1916,7 +1919,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.library_trigger.is_focused(w));
+            assert!(s.trigger(Side::Left, w).is_focused(w));
             assert_eq!(s.workbench, State::default());
             assert!(!s.document.editable().unwrap().is_dirty());
         });
@@ -2149,7 +2152,7 @@ mod tests {
         cx.simulate_click(pos(380.), Default::default());
         cx.update(|w, c| {
             let s = studio.read(c);
-            assert!(s.properties_trigger.is_focused(w));
+            assert!(s.trigger(Side::Right, w).is_focused(w));
             assert_eq!(s.workbench, State::default());
             assert!(!s.document.editable().unwrap().is_dirty());
         });

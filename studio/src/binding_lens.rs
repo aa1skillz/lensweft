@@ -455,14 +455,19 @@ impl Studio {
         {
             return;
         }
-        if let Some(lens) = self
-            .document
-            .editable()
-            .and_then(|draft| inspect(draft, field))
-            .filter(|lens| !lens.uses.is_empty())
-        {
-            self.show_binding_lens(lens, w, c);
+        let draft = self.document.editable();
+        let lens = draft.and_then(|draft| inspect(draft, field));
+        if let Some(lens) = lens.filter(|lens| !lens.uses.is_empty()) {
+            self.open_data_of(&lens.variable.id, w, c);
         }
+    }
+
+    /// The view that the list of variables opens, here for a field.
+    #[cfg(test)]
+    pub(super) fn show_field_lens(&mut self, field: usize, w: &mut Window, c: &mut Context<Self>) {
+        let draft = self.document.editable();
+        let lens = draft.and_then(|draft| inspect(draft, field)).unwrap();
+        self.show_binding_lens(lens, w, c);
     }
 
     pub(super) fn prune_authored_use_return(&mut self) {
@@ -3705,7 +3710,6 @@ mod use_table_tests {
                 }
             };
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             let next = test.debug_bounds("binding-lens-next-page").unwrap();
             test.simulate_click(next.center(), Modifiers::default());
@@ -3825,7 +3829,6 @@ mod use_table_tests {
                 }
             };
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             let scope = test.debug_bounds("binding-lens-branch-scope").unwrap();
             test.simulate_click(scope.center(), Modifiers::default());
@@ -4249,7 +4252,6 @@ mod use_table_tests {
                 snapshot(s)
             });
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             let table = test.debug_bounds("binding-lens-open-table").unwrap();
             test.simulate_click(table.center(), Modifiers::default());
@@ -4800,7 +4802,6 @@ mod use_table_tests {
                 unchanged(s)
             });
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             let click = |test: &mut gpui::VisualTestContext, selector| {
                 let offer = test.debug_bounds(selector).unwrap();
@@ -5408,7 +5409,6 @@ mod lens_branch_scope_test {
                 )
             });
             settle(cx);
-            cx.simulate_keystrokes("enter");
             settle(cx);
             let first_row = studio.read_with(cx, |s, _| {
                 let panel = s.binding_lens.as_ref().unwrap();
@@ -5548,7 +5548,6 @@ mod lens_branch_scope_test {
                 (draft.workflow_bytes(), draft.editor().history_state())
             });
             settle(cx);
-            cx.simulate_keystrokes("enter");
             settle(cx);
             let scoped = locale == Locale::Vi;
             if scoped {
@@ -5627,7 +5626,6 @@ mod lens_branch_scope_test {
                 assert_eq!(draft.editor().undo_depth(), 0);
             });
             studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
-            cx.simulate_keystrokes("enter");
             settle(cx);
             studio.read_with(cx, |s, _| {
                 let panel = s.binding_lens.as_ref().unwrap();
@@ -5710,7 +5708,7 @@ mod lens_branch_scope_test {
                     });
                 };
             settle(cx);
-            cx.simulate_keystrokes("enter");
+            studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
             settle(cx);
             cx.simulate_keystrokes("pagedown");
             settle(cx);
@@ -5769,7 +5767,6 @@ mod lens_branch_scope_test {
                 assert_eq!(snapshot(s), original);
             });
             studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
-            cx.simulate_keystrokes("enter");
             settle(cx);
             expect(cx, "source", false, 0, 0, "main_0", false);
             studio.update_in(cx, |s, w, app| {
@@ -5787,7 +5784,6 @@ mod lens_branch_scope_test {
             studio.update_in(cx, |s, w, app| open_fixture(s, w, app));
             settle(cx);
             studio.update_in(cx, |s, w, app| s.focus_where_used(0, w, app));
-            cx.simulate_keystrokes("enter");
             settle(cx);
             studio.update_in(cx, |s, w, app| {
                 assert!(!std::rc::Rc::ptr_eq(&old_session, &s.document_session));
@@ -5825,7 +5821,6 @@ mod lens_branch_scope_test {
                 s.document.editable().unwrap().workflow_bytes()
             });
             test.run_until_parked();
-            test.simulate_keystrokes("enter");
             test.run_until_parked();
             let find = studio.read_with(test, |s, _| {
                 s.binding_lens.as_ref().unwrap().find_button.clone()
@@ -5890,7 +5885,6 @@ mod lens_branch_scope_test {
                 s.document.editable().unwrap().workflow_bytes()
             });
             test.run_until_parked();
-            test.simulate_keystrokes("enter");
             test.run_until_parked();
             let find = studio.read_with(test, |s, _| {
                 s.binding_lens.as_ref().unwrap().find_button.clone()
@@ -6023,7 +6017,6 @@ mod lens_branch_scope_test {
                 }
             };
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             if branch {
                 let control = test.debug_bounds("binding-lens-branch-scope").unwrap();
@@ -6193,7 +6186,6 @@ mod lens_branch_scope_test {
                 (query, snapshot(s))
             });
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             assert!(test.debug_bounds("binding-lens-inspect-pair").is_none());
             let click = |test: &mut VisualTestContext, selector| {
@@ -6344,7 +6336,6 @@ mod lens_branch_scope_test {
                 (crate::catalog::fold_search(label), snapshot(s))
             });
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             let click = |test: &mut VisualTestContext, selector| {
                 let control = test.debug_bounds(selector).unwrap();
@@ -6488,7 +6479,6 @@ mod lens_branch_scope_test {
                 }
             };
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             if branch {
                 let control = test.debug_bounds("binding-lens-branch-scope").unwrap();
@@ -6631,7 +6621,6 @@ mod lens_branch_scope_test {
             });
             let before = studio.read_with(test, |s, _| state(s));
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             if branch {
                 click(test, "binding-lens-branch-scope");
@@ -6782,7 +6771,6 @@ mod lens_branch_scope_test {
                 snapshot(s)
             });
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             let (trim, replace) = studio.read_with(test, |s, _| {
                 let rows = &s.binding_lens.as_ref().unwrap().lens.uses;
@@ -6881,7 +6869,6 @@ mod lens_branch_scope_test {
                 snapshot(s)
             });
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             if locale == Locale::En {
                 test.simulate_keystrokes("ctrl-f");
@@ -7005,7 +6992,6 @@ mod lens_branch_scope_test {
             });
             let before = studio.read_with(test, |s, _| snapshot(s));
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             test.simulate_keystrokes("ctrl-f");
             settle(test);
@@ -7136,7 +7122,6 @@ mod lens_branch_scope_test {
             });
             let before = studio.read_with(test, |s, _| state(s));
             settle(test);
-            test.simulate_keystrokes("enter");
             settle(test);
             if branch {
                 click(test, "binding-lens-branch-scope");
@@ -7265,7 +7250,6 @@ mod lens_branch_scope_test {
                     app.notify();
                 });
                 settle(test);
-                test.simulate_keystrokes("enter");
                 settle(test);
                 test.update(|w, app| {
                     let s = studio.read(app);
@@ -7585,7 +7569,6 @@ mod lens_branch_scope_test {
                 (draft.workflow_bytes(), draft.is_dirty())
             });
             settle(cx);
-            cx.simulate_keystrokes("enter");
             settle(cx);
             let (retired_scope, retired_row) = studio.read_with(cx, |s, _| {
                 let panel = s.binding_lens.as_ref().unwrap();
@@ -7663,7 +7646,6 @@ mod lens_branch_scope_test {
                 (draft.workflow_bytes(), draft.is_dirty())
             });
             settle(cx);
-            cx.simulate_keystrokes("enter");
             settle(cx);
             cx.simulate_accessibility_activation();
             settle(cx);
@@ -7749,7 +7731,6 @@ mod lens_branch_scope_test {
                 (draft.workflow_bytes(), draft.is_dirty())
             });
             settle(cx);
-            cx.simulate_keystrokes("enter");
             settle(cx);
             cx.simulate_accessibility_activation();
             settle(cx);
@@ -7846,7 +7827,6 @@ mod lens_branch_scope_test {
             s.document.editable().unwrap().workflow_bytes()
         });
         settle(cx);
-        cx.simulate_keystrokes("enter");
         settle(cx);
         cx.simulate_keystrokes("tab enter");
         settle(cx);

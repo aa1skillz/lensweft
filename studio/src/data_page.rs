@@ -465,6 +465,15 @@ impl Studio {
         cx.notify();
     }
 
+    /// The page with this table or value chosen, where a field of a step leads.
+    pub(super) fn open_data_of(&mut self, id: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.data_open() {
+            self.toggle_data(window, cx);
+        }
+        self.choose_data(id, window, cx);
+        self.show_detail(true, window, cx);
+    }
+
     /// Follow the workflow and its last run while the page is open.
     pub(super) fn refresh_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.data.0 else {

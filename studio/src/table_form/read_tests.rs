@@ -553,3 +553,87 @@ fn a_held_key_on_stop_does_not_start_the_look_again(app: &mut TestAppContext) {
         click(cx, "table-form-rows-stop");
     }
 }
+
+fn chosen_wire(studio: &Entity<Studio>, cx: &VisualTestContext) -> serde_json::Value {
+    let bytes = studio.read_with(cx, |s, _| s.document.editable().unwrap().workflow_bytes());
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+/// The form that added the step changes it, too, with one Undo.
+#[gpui::test]
+fn a_saved_step_opens_in_the_form_that_added_it(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (dir.path().join("orders.csv"), dir.path().join("late.csv"));
+    std::fs::write(&first, "Order;Amount\nA-1;1500\n").unwrap();
+    std::fs::write(&second, "Order,Amount\nB-1,7\nB-2,8\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    browse(cx, &first);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let before = chosen_wire(&studio, cx);
+    settle(cx);
+    assert!(cx.debug_bounds("saved-read").is_some(), "{before}");
+    for id in ["File", "Separator", "Encoding", "Result"] {
+        let row = format!("step-summary-{id}").leak();
+        assert!(cx.debug_bounds(row).is_some(), "{id}");
+    }
+
+    // Nothing is another one: the step is the same after Apply.
+    click(cx, "saved-read-edit");
+    wait(cx);
+    assert_eq!(total(&studio, cx), "1 row, 2 columns");
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(chosen_wire(&studio, cx)["body"], before["body"]);
+
+    // Another file is written another way, and goes to the same table.
+    click(cx, "saved-read-edit");
+    wait(cx);
+    browse(cx, &second);
+    assert_eq!(total(&studio, cx), "2 rows, 2 columns");
+    assert_eq!(first_row(&studio, cx), ["B-1", "7"]);
+    assert_eq!(presses::apply(&studio, cx), None);
+    let after = chosen_wire(&studio, cx);
+    let (old, new) = (&before["body"][0], &after["body"][0]);
+    assert_eq!(after["body"].as_array().unwrap().len(), 1);
+    assert_eq!(new["id"], old["id"]);
+    assert_eq!(new["outputs"], old["outputs"]);
+    assert_eq!(after["variables"], before["variables"]);
+    let path = second.to_str().unwrap();
+    assert_eq!(new["inputs"]["path"]["value"]["value"], path);
+    assert!(new["inputs"].get("delimiter").is_none(), "{new}");
+    cx.simulate_keystrokes("ctrl-z");
+    settle(cx);
+    assert_eq!(chosen_wire(&studio, cx)["body"], before["body"]);
+}
+
+/// The step that is edited is still seen, and the canvas goes back after that.
+#[gpui::test]
+fn the_form_stands_beside_the_step(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order,Amount\nA-1,1500\n").unwrap();
+    let (studio, cx) = open_read(app, Locale::En);
+    browse(cx, &path);
+    assert_eq!(presses::apply(&studio, cx), None);
+    for (width, height) in [(1920., 1080.), (1440., 900.), (1200., 760.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        settle(cx);
+        let panel = cx.debug_bounds("saved-read").is_some();
+        assert!(panel, "Properties at {width}");
+        click(cx, "saved-read-edit");
+        wait(cx);
+        let form = cx.debug_bounds("table-form").unwrap();
+        let card = studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            let id = s.document.editable().unwrap().selected.clone().unwrap();
+            controls[&format!("node-{}", id.as_str())].bounds.get()
+        });
+        assert!(card.right() <= form.left(), "{width}: {card:?} {form:?}");
+        assert!(card.left() >= px(0.) && card.top() >= px(0.));
+        assert!(cx.debug_bounds("saved-read").is_none());
+        cx.simulate_keystrokes("escape");
+        wait(cx);
+        assert!(cx.debug_bounds("table-form").is_none());
+        // The keyboard is where it was.
+        cx.update(|w, c| assert!(studio.read(c).edit_all_focus.is_focused(w), "{width}"));
+    }
+}

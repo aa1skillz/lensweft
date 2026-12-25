@@ -477,7 +477,7 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
             let suggested = super::file_form::csv_delimiter_label(delimiter, locale);
             return match locale {
                 Locale::En => format!(
-                    "A comma makes one column of this file. Choose {suggested} in Delimiter and run again. If one column is right, choose Comma there."
+                    "A comma makes one column of this file. Choose {suggested} in Separator and run again. If one column is right, choose Comma there."
                 ),
                 Locale::Vi => format!(
                     "Dấu phẩy chỉ tạo một cột từ tệp này. Hãy chọn {suggested} trong mục Dấu phân cách rồi chạy lại. Nếu một cột là đúng, hãy chọn dấu phẩy ở đó."
@@ -496,7 +496,7 @@ pub(super) fn file_message(error: ReadError, locale: Locale) -> String {
         } => {
             return match locale {
                 Locale::En => format!(
-                    "The row at line {line} of this CSV file has {cells} cells, and the first row has {expected}. Correct that line, or check the delimiter."
+                    "The row at line {line} of this CSV file has {cells} cells, and the first row has {expected}. Correct that line, or check the separator."
                 ),
                 Locale::Vi => format!(
                     "Dòng {line} của tệp CSV này có {cells} ô, còn dòng đầu có {expected} ô. Hãy sửa dòng đó, hoặc kiểm tra dấu phân cách."
@@ -661,7 +661,7 @@ pub(super) fn data_message(failure: Failure, locale: Locale) -> Option<String> {
         ),
         Failure::UnsupportedOption("delimiter") => label(
             locale,
-            "Choose one of the listed delimiters in Delimiter. This version reads no other.",
+            "Choose one of the listed separators in Separator. This version reads no other.",
             "Hãy chọn một dấu có trong mục Dấu phân cách. Phiên bản này chưa đọc dấu phân cách khác.",
         ),
         Failure::UnsupportedOption("sheet") => label(

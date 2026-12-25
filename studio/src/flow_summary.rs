@@ -1,29 +1,19 @@
-//! R4-07: document-level Properties when no authored step is selected.
-//! Counts and declarations come from the current authored workflow, not a
-//! catalog census, simulated values, or a retained execution report.
+//! Properties when no step is chosen: the workflow in four rows and what to do
+//! next. Everything here is from the workflow and its last run.
 use super::*;
+use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::Scope;
 
-#[derive(Debug, PartialEq, Eq)]
-struct SummaryCounts {
-    actions: usize,
-    branches: usize,
-    inputs: usize,
-    outputs: usize,
-    locals: usize,
-}
-fn counts(draft: &Draft) -> SummaryCounts {
-    let mut result = SummaryCounts {
-        actions: 0,
-        branches: 0,
-        inputs: 0,
-        outputs: 0,
-        locals: 0,
-    };
+type Act = fn(&mut Studio, &mut Window, &mut Context<Studio>);
+
+/// Every step, also those in loops and conditions.
+fn steps(draft: &Draft) -> usize {
     let mut pending: Vec<_> = draft.document().body().iter().collect();
+    let mut found = 0;
     while let Some(node) = pending.pop() {
+        found += 1;
         match node {
-            Node::Action { .. } | Node::Call { .. } => result.actions += 1,
+            Node::Action { .. } | Node::Call { .. } => {}
             Node::ForEach { body, .. } => pending.extend(body),
             Node::Try {
                 body, catch_body, ..
@@ -37,124 +27,175 @@ fn counts(draft: &Draft) -> SummaryCounts {
                 then_body,
                 else_body,
                 ..
-            } => {
-                result.branches += 1;
-                pending.extend(then_body);
-                pending.extend(else_body);
-            }
+            } => pending.extend(then_body.iter().chain(else_body)),
         }
     }
-    for variable in draft.document().variables() {
-        match variable.scope {
-            Scope::Input => result.inputs += 1,
-            Scope::Output => result.outputs += 1,
-            Scope::Local => result.locals += 1,
-        }
-    }
-    result
+    found
 }
+
 impl Studio {
     fn current_flow_summary(&self, pin: &DraftPin, w: &Window, c: &App) -> bool {
         w.is_window_active()
             && self.flow_summary_focus.is_rendered(w)
             && pin.matches(self)
             && !self.blocked(c)
-            && self.variables.is_none()
-            && self.binding_lens.is_none()
-            && self.debugger.is_none()
-            && self.test_panel.is_none()
-            && self.live_presentation.is_none()
-            && self.in_memory.is_none()
+            && self.can_open_in_memory(c)
             && self.show_panel(Panel::Properties, w)
             && self
                 .document
                 .editable()
                 .is_some_and(|draft| draft.selected_node().is_none())
     }
-    fn edit_flow_contract(&mut self, pin: &DraftPin, w: &mut Window, c: &mut Context<Self>) {
-        if self.current_flow_summary(pin, w, c) && self.flow_summary_focus.is_focused(w) {
-            self.open_variables(w, c);
-        }
-    }
+
+    /// What the workflow is, and the one thing to do next.
     pub(super) fn flow_summary(&self, draft: &Draft, theme: Theme, cx: &Context<Self>) -> Div {
-        const MAX_ROWS: usize = 24;
         let locale = self.locale;
-        let title = locale.label(Msg::Source(
-            "Workflow inputs and results",
-            "Đầu vào và kết quả của quy trình",
-        ));
-        let summary = counts(draft);
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
         let name = draft.workflow_draft().name().to_owned();
-        let count_text = format!(
-            "{}: {} · {}: {}",
-            locale.label(Msg::Source("Actions", "Hành động")),
-            summary.actions,
-            locale.label(Msg::Source("Conditions", "Điều kiện")),
-            summary.branches
-        );
-        let local_count = format!(
-            "{}: {}",
-            locale.label(Msg::Source("Local variables", "Biến cục bộ")),
-            summary.locals
-        );
-        let edit = locale.label(Msg::Source(
-            "Edit inputs and variables",
-            "Sửa đầu vào và biến",
-        ));
-        let edit_pin = DraftPin::for_draft(&self.document_session, draft);
-        let key = DraftPin::for_draft(&self.document_session, draft);
-        let press = DraftPin::for_draft(&self.document_session, draft);
-        let edit_id = ElementId::from(format!(
-            "r4-flow-contract-edit-{:p}-{}",
-            Rc::as_ptr(&self.document_session),
-            draft.document().revision()
-        ));
+        let document = draft.document();
+        let steps = steps(draft);
+        let files = in_memory_run::files::Files::of(draft, document, locale, cx);
+        let asks = { document.variables().iter() }
+            .filter(|one| one.scope == Scope::Input && !files.covers(&one.id))
+            .map(|one| one.name.clone());
+        let nothing = |names: Vec<String>| match names.is_empty() {
+            true => say("Nothing", "Không có").to_owned(),
+            false => names.join(", "),
+        };
+        let last = match &self.results {
+            None => say("Not run yet", "Chưa chạy").to_owned(),
+            Some(last) if self.last_run_is_old() => format!(
+                "{}. {}",
+                last.heading(locale),
+                say("The steps changed since", "Các bước đã đổi sau đó")
+            ),
+            Some(last) => last.heading(locale),
+        };
+        let row = |label, value: String| step_summary::Row {
+            label,
+            tip: Some(value.clone().into()),
+            value: value.into(),
+            icon: None,
+        };
+        let rows = vec![
+            row(Msg::Source("Steps", "Các bước"), steps.to_string()),
+            row(
+                Msg::Source("Files it reads", "Tệp cần đọc"),
+                nothing(files.asked()),
+            ),
+            row(
+                Msg::Source("Asks when it runs", "Hỏi khi chạy"),
+                nothing(asks.collect()),
+            ),
+            row(Msg::Source("Last run", "Lần chạy gần nhất"), last),
+        ];
+        // Run stays on the bar and is not here a second time.
+        let (next, press_next) = if steps == 0 {
+            let go: Act = |s, w, c| s.execute(palette::Command::Insert, w, c);
+            (
+                say("Add the first step.", "Thêm bước đầu tiên."),
+                Some((say("Add a step", "Thêm bước"), Icon::Actions, go)),
+            )
+        } else if self.results.is_some() {
+            let go: Act = |s, w, c| s.open_results(w, c);
+            (
+                say(
+                    "Look at what the last run gave.",
+                    "Xem kết quả của lượt chạy gần nhất.",
+                ),
+                Some((say("Open Results", "Mở Kết quả"), Icon::Runs, go)),
+            )
+        } else {
+            (
+                say(
+                    "Press Run to see what comes out.",
+                    "Nhấn Chạy để xem kết quả.",
+                ),
+                None,
+            )
+        };
+        let parts = Parts::new(theme, Density::Compact);
+        // Both act only on the workflow that they were painted for.
+        let press = |id: &'static str, kind, words: &'static str, icon, act: Act| {
+            let pin = DraftPin::for_draft(&self.document_session, draft);
+            let go = Rc::new(move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+                if s.current_flow_summary(&pin, w, c) {
+                    act(s, w, c);
+                }
+            });
+            let key = go.clone();
+            parts
+                .action(id, kind, words)
+                .debug_selector(move || id.into())
+                .key_context("ActivateChoice")
+                .gap(px(6.))
+                .child(parts.action_icon(kind, icon))
+                .child(words)
+                .on_click(cx.listener(move |s, _, w, c| go(s, w, c)))
+                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c)))
+        };
+        let heading = |id: &'static str, words: String, level| {
+            div()
+                .id(id)
+                .role(Role::Heading)
+                .aria_level(level)
+                .aria_label(words.clone())
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_normal()
+                .child(words)
+        };
+        let quiet = |words| {
+            div()
+                .text_color(rgb(theme.muted))
+                .whitespace_normal()
+                .child(words)
+        };
         div().p_3().child(
-            div().id("r4-flow-summary").debug_selector(||"r4-flow-summary".into())
-                .role(Role::Group).aria_label(title).flex().flex_col().gap_2().min_w_0()
-                .child(div().id("r4-flow-summary-name").debug_selector(||"r4-flow-summary-name".into())
-                    .role(Role::Heading).aria_level(2).aria_label(name.clone()).font_weight(FontWeight::SEMIBOLD)
-                    .min_w_0().flex().items_start().gap_2().child(Icon::Properties.glyph(theme.accent).flex_none()).child(div().min_w_0().flex_1().whitespace_normal().child(name)))
-                .child(div().id("r4-flow-summary-counts").debug_selector(||"r4-flow-summary-counts".into())
-                    .role(Role::Status).aria_label(count_text.clone()).flex().flex_col().gap_1()
-                    .text_size(px(metrics::CAPTION)).child(count_text).child(local_count))
-                // Current signed host has no retained last-run projection after
-                // the Runtime visit closes. Never invent a result or open a
-                // new run when a user expects to inspect a previous one.
-                .child(button(theme,edit_id).debug_selector(||"r4-edit-flow-contract".into())
-                    .track_focus(&self.flow_summary_focus).key_context("ActivateChoice")
-                    .aria_label(edit).px_2().min_w_0().child(div().min_w_0().truncate().child(edit))
-                    .on_mouse_down(MouseButton::Left,cx.listener(move|s,_,w,c|{
-                        if !s.current_flow_summary(&press,w,c){w.prevent_default();c.stop_propagation();}
-                    }))
-                    .on_action(cx.listener(move|s,_:&ActivateChoice,w,c|s.edit_flow_contract(&key,w,c)))
-                    .on_click(cx.listener(move|s,_,w,c|s.edit_flow_contract(&edit_pin,w,c))))
-                .child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).whitespace_normal()
-                    .child(locale.label(Msg::Source("Manage workflow inputs and local variables. Results below are read only.","Quản lý đầu vào và biến cục bộ. Kết quả bên dưới chỉ xem."))))
-                .children([(Scope::Input,summary.inputs,Msg::Source("Workflow inputs","Đầu vào quy trình")),
-                    (Scope::Output,summary.outputs,Msg::Source("Workflow results","Kết quả của quy trình"))].into_iter().map(|(scope,total,label)|{
-                        let heading=format!("{} ({total})",locale.label(label));
-                        div().flex().flex_col().gap_1().min_w_0()
-                            .child(div().id(("r4-flow-summary-scope",scope as usize))
-                                .debug_selector(move||if scope==Scope::Input{"r4-flow-inputs".into()}else{"r4-flow-outputs".into()})
-                                .role(Role::Heading).aria_level(3).aria_label(heading.clone()).font_weight(FontWeight::SEMIBOLD).child(heading))
-                            .when(total==0,|d|d.child(div().text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION))
-                                .child(locale.label(Msg::Source("None yet","Chưa có")))))
-                            .children(draft.document().variables().iter().filter(move|v|v.scope==scope).take(MAX_ROWS).map(move|v|{
-                                let kind=variables::type_label(v.ty);
-                                let full=format!("{} · {kind} · {}",v.name,v.id.as_str());
-                                div().id(format!("r4-flow-variable-{}",v.id.as_str()))
-                                    .role(Role::Label).aria_label(full.clone()).min_w_0().flex().flex_col()
-                                    .gap_1().py_1().border_b_1().border_color(rgb(theme.border))
-                                    .child(div().flex().items_center().gap_2().min_w_0()
-                                        .child(div().flex_1().min_w_0().truncate().child(v.name.clone()))
-                                        .child(div().flex_none().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(kind)))
-                                    .when(v.name != v.id.as_str(), |row| row.child(div().min_w_0().truncate().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(v.id.as_str().to_owned())))
-                                    .tooltip(commands::tip(theme,&full))
-                            }))
-                            .when(total>MAX_ROWS,|d|d.child(div().text_size(px(metrics::CAPTION)).text_color(rgb(theme.muted)).child(format!("{}: {}",locale.label(Msg::Source("More","Thêm")),total-MAX_ROWS))))
-                    }))
-                .child(div().text_color(rgb(theme.muted)).text_size(px(metrics::CAPTION)).child(locale.label(Msg::SelectStep)))
+            div()
+                .id("r4-flow-summary")
+                .debug_selector(|| "r4-flow-summary".into())
+                .role(Role::Group)
+                .aria_label(name.clone())
+                .flex()
+                .flex_col()
+                .gap_3()
+                .min_w_0()
+                .child(
+                    div()
+                        .child(heading("r4-flow-summary-name", name, 2))
+                        .child(quiet(say("No step chosen", "Chưa chọn bước nào"))),
+                )
+                .child(step_summary::rows(rows, locale, theme))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(heading(
+                            "flow-next-title",
+                            say("Next", "Việc tiếp theo").to_owned(),
+                            3,
+                        ))
+                        .child(
+                            quiet(next)
+                                .id("flow-next-words")
+                                .role(Role::Note)
+                                .aria_label(next),
+                        ),
+                )
+                .children(press_next.map(|(words, icon, go)| {
+                    press("flow-next", Button::Secondary, words, icon, go)
+                }))
+                .child(
+                    press(
+                        "flow-data",
+                        Button::Quiet,
+                        say("Tables and values", "Bảng và giá trị"),
+                        Icon::Table,
+                        |s, w, c| s.toggle_data(w, c),
+                    )
+                    .track_focus(&self.flow_summary_focus),
+                ),
         )
     }
 }
@@ -211,9 +252,7 @@ mod tests {
         ))
     }
     #[gpui::test]
-    fn r4_empty_properties_shows_exact_authored_contract_and_opens_existing_variables(
-        cx: &mut TestAppContext,
-    ) {
+    fn properties_without_a_step_say_what_to_do_next(cx: &mut TestAppContext) {
         cx.update(|c| {
             bind_keys(c);
             crate::input::bind_keys(c);
@@ -235,16 +274,7 @@ mod tests {
                     s.toggle_panel(Panel::Properties, w, c);
                 }
                 let d = s.document.editable().unwrap();
-                assert_eq!(
-                    counts(d),
-                    SummaryCounts {
-                        actions: 2,
-                        branches: 1,
-                        inputs: 1,
-                        outputs: 1,
-                        locals: 1
-                    }
-                );
+                assert_eq!(steps(d), 3);
                 (d.workflow_bytes(), d.editor().history_state())
             });
             let draw = |test: &mut VisualTestContext| {
@@ -259,69 +289,79 @@ mod tests {
             };
             draw(test);
             assert!(test.debug_bounds("r4-flow-summary").is_some());
+            let said = test.update(|w, _| {
+                let tree: serde_json::Value =
+                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
+                let nodes = tree["nodes"].as_object().unwrap().values();
+                nodes
+                    .filter_map(|n| Some(n["aria"]["label"].as_str()?.to_owned()))
+                    .collect::<Vec<_>>()
+            });
+            let words = match locale {
+                Locale::Vi => [
+                    "Các bước: 3",
+                    "Hỏi khi chạy: Request",
+                    "Nhấn Chạy để xem kết quả.",
+                    "Lần chạy gần nhất: Chưa chạy",
+                ],
+                _ => [
+                    "Steps: 3",
+                    "Asks when it runs: Request",
+                    "Press Run to see what comes out.",
+                    "Last run: Not run yet",
+                ],
+            };
+            for words in words.into_iter().chain(["Flow contract fixture"]) {
+                assert!(said.iter().any(|one| one == words), "{words}: {said:?}");
+            }
             assert!(
-                test.debug_bounds("r4-flow-inputs").is_some()
-                    && test.debug_bounds("r4-flow-outputs").is_some()
+                test.debug_bounds("flow-next").is_none(),
+                "Run is on the bar"
             );
-            test.update(|w, _| {
-                let tree: serde_json::Value =
-                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                let names = tree["nodes"]
-                    .as_object()
-                    .unwrap()
-                    .values()
-                    .filter_map(|n| n["aria"]["label"].as_str())
-                    .collect::<Vec<_>>();
-                assert!(names.contains(&"Flow contract fixture"));
-                assert!(names.iter().any(|n| n.contains("Request")
-                    && n.contains("Text")
-                    && n.contains("input_text")));
-            });
-            let scroll = test.debug_bounds("properties-scroll").unwrap();
-            let distance = studio.read_with(test, |s, _| s.binding_scroll.scroll.max_offset().y);
-            if distance > px(0.) {
-                test.simulate_event(gpui::ScrollEvent {
-                    position: scroll.center(),
-                    modifiers: gpui::Modifiers::default(),
-                    delta: gpui::ScrollDelta::Pixels(point(px(0.), -distance)),
-                    ..Default::default()
-                });
-                draw(test);
-            }
-            test.update(|w, _| {
-                let tree: serde_json::Value =
-                    serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
-                assert!(tree["nodes"].as_object().unwrap().values().any(|n| {
-                    n["aria"]["label"].as_str().is_some_and(|label| {
-                        label.contains("Response")
-                            && label.contains("Record")
-                            && label.contains("output_record")
-                    })
-                }));
-            });
-            if distance > px(0.) {
-                test.simulate_event(gpui::ScrollEvent {
-                    position: scroll.center(),
-                    modifiers: gpui::Modifiers::default(),
-                    delta: gpui::ScrollDelta::Pixels(point(px(0.), distance)),
-                    ..Default::default()
-                });
-                draw(test);
-            }
-            let edit = test
-                .debug_bounds("r4-edit-flow-contract")
-                .expect("real existing Variables entry");
-            test.simulate_click(edit.center(), gpui::Modifiers::default());
+            let data = test.debug_bounds("flow-data").unwrap().center();
+            test.simulate_click(data, gpui::Modifiers::default());
             draw(test);
-            assert!(studio.read_with(test, |s, _| s.variables.is_some() && s.property.is_none()));
-            test.simulate_keystrokes("escape");
-            draw(test);
-            test.update(|w, c| {
-                let s = studio.read(c);
-                assert!(s.variables.is_none() && s.flow_summary_focus.is_focused(w));
+            studio.read_with(test, |s, _| {
+                assert!(s.data_open());
                 let d = s.document.editable().unwrap();
                 assert_eq!((d.workflow_bytes(), d.editor().history_state()), before);
             });
         }
+    }
+
+    /// An empty workflow has one thing to do: its first step.
+    #[gpui::test]
+    fn an_empty_workflow_offers_its_first_step(cx: &mut TestAppContext) {
+        cx.update(|c| {
+            bind_keys(c);
+            crate::input::bind_keys(c);
+        });
+        let (studio, test) = cx.add_window_view(|w, c| Studio::with_preferences(w, c, Err(())));
+        test.simulate_resize(size(px(1440.), px(900.)));
+        studio.update_in(test, |s, w, c| {
+            let doc =
+                WorkflowDocument::with_variables(Id::new("empty").unwrap(), 1, vec![], vec![]);
+            let draft = Draft::new(WorkflowDraft::new(
+                "Empty",
+                EditorSession::new(doc.unwrap()),
+            ));
+            s.replace_document(Document::Editable(Box::new(draft)), "Empty", w, c);
+            w.activate_window();
+            if !s.show_panel(Panel::Properties, w) {
+                s.toggle_panel(Panel::Properties, w, c);
+            }
+        });
+        for _ in 0..3 {
+            test.run_until_parked();
+            test.update(|w, c| {
+                w.simulate_next_frame(c);
+                w.refresh();
+                w.draw(c).clear(c);
+            });
+        }
+        let next = test.debug_bounds("flow-next").unwrap().center();
+        test.simulate_click(next, gpui::Modifiers::default());
+        test.run_until_parked();
+        assert!(studio.read_with(test, |s, _| s.picker.is_some()));
     }
 }

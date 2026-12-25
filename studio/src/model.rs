@@ -343,6 +343,14 @@ impl Draft {
         &self.workflow
     }
 
+    /// One edit of the workflow with one Undo.
+    pub(super) fn edit_steps(
+        &mut self,
+        command: lensweft_editor::Command,
+    ) -> Result<(), DraftEditError> {
+        self.workflow.dispatch_step_edit(command)
+    }
+
     pub(crate) fn workflow_draft_mut(&mut self) -> &mut WorkflowDraft {
         &mut self.workflow
     }
@@ -2262,10 +2270,10 @@ impl Draft {
             .unwrap_or(node.as_str());
         if locale == Locale::Vi {
             format!(
-                "Bước «{consumer}» sẽ không đọc được biến «{variable}». Bản nháp không thay đổi."
+                "Bước «{consumer}» cần «{variable}» từ một bước ở trước nó. Chưa có gì thay đổi."
             )
         } else {
-            format!("“{consumer}” would lose its binding to “{variable}”. Draft unchanged.")
+            format!("“{consumer}” needs “{variable}” from a step before it. Nothing was changed.")
         }
     }
 

@@ -104,6 +104,19 @@ pub(super) struct Added {
     focus: FocusHandle,
 }
 
+/// Which table each column of the result is from.
+pub(super) struct Origins {
+    tables: [String; 2],
+    added: Vec<String>,
+}
+
+impl Origins {
+    pub(super) fn table_of(&self, column: &str) -> String {
+        let second = self.added.iter().any(|name| name == column);
+        self.tables[usize::from(second)].clone()
+    }
+}
+
 pub(super) struct Join {
     /// The step was saved by version 1, which compares in another way.
     older: bool,
@@ -456,6 +469,15 @@ impl Join {
         twice.map(|(_, one)| one.caption.as_str()).collect()
     }
 
+    pub(super) fn origins(&self) -> Origins {
+        let added = self.offered().filter(|(_, one)| !self.chooses || one.on);
+        let sides = self.sides.each_ref();
+        Origins {
+            tables: sides.map(|side| file_form::field_anatomy::bare(&side.name).to_owned()),
+            added: added.map(|(_, one)| one.caption.clone()).collect(),
+        }
+    }
+
     /// The chosen columns that the second table does not have any more.
     pub(super) fn names_lost(&self) -> Vec<&str> {
         let added = self.offered().filter(|(_, one)| self.chooses && one.on);
@@ -578,7 +600,7 @@ impl Join {
 /// The step in the words of version 2, and whether it was of version 1. That one
 /// compares every text as it is, leaves a row with no match out and stops where
 /// several rows match. What version 2 has no setting for is told by `OLDER`.
-fn saved_join(node: &CatalogAction) -> Option<(TypedJoin, bool)> {
+pub(super) fn saved_join(node: &CatalogAction) -> Option<(TypedJoin, bool)> {
     if let Some(join) = saved_typed_join(node) {
         return Some((join, false));
     }

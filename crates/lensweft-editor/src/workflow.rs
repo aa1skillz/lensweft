@@ -375,6 +375,19 @@ impl WorkflowDraft {
         // Every dispatched edit can be redone, so undoing a plain step or a
         // loop never discards the redo of an If undone before it.
         let replay = (command != Command::Undo).then(|| command.clone());
+        let renamed = match &command {
+            Command::RenameStep { node_id, label, .. } => {
+                let label = label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty());
+                if self.metadata.node_label(node_id) == label {
+                    return Ok(());
+                }
+                Some((node_id.clone(), label.map(str::to_owned)))
+            }
+            _ => None,
+        };
         let mut copied_metadata = match &command {
             Command::DuplicateIfV2 { nodes, locals, .. } => {
                 let fresh: std::collections::HashSet<_> = nodes
@@ -403,12 +416,33 @@ impl WorkflowDraft {
                 }
                 Some(self.metadata.with_copied_nodes(nodes))
             }
+            Command::InsertSteps { steps, nodes, .. } => {
+                let taken = |fresh: &Id| {
+                    let groups = self.layout().get("groups").and_then(Value::as_array);
+                    let mut groups = groups.into_iter().flatten();
+                    groups.any(|group| group["id"].as_str() == Some(fresh.as_str()))
+                };
+                if nodes.iter().any(|(_, fresh)| taken(fresh)) {
+                    return Err(DraftEditError::Edit(EditError::InvalidBinding));
+                }
+                Some(self.metadata.with_labels(&steps.labels, nodes))
+            }
             _ => None,
         };
+        let copied = matches!(&command, Command::InsertSteps { .. });
         let previous = self.editor.orientation();
-        let mut projected_metadata = None;
+        let mut projected_metadata =
+            { renamed.as_ref() }.map(|(id, label)| self.metadata.with_label(id, label.as_deref()));
         let deleted = match &command {
             Command::DeleteAction { node_id, .. } => Some(vec![node_id.clone()]),
+            Command::DeleteSteps { scope, nodes, .. } => {
+                let ids = self
+                    .editor
+                    .steps_with_children(scope, nodes)
+                    .map_err(DraftEditError::Edit)?;
+                projected_metadata = Some(self.metadata.without_nodes(&ids));
+                Some(ids)
+            }
             Command::DeleteIfV2 {
                 workflow,
                 revision,
@@ -460,7 +494,19 @@ impl WorkflowDraft {
                 let checked = if capacity_only {
                     v1::check_text_insert_capacity(candidate, metadata)
                 } else {
-                    v1::encode(candidate, metadata).map(|_| ())
+                    v1::encode(candidate, metadata).and_then(|bytes| {
+                        // Copies can name something that is gone by now. What
+                        // Open would not take is not put in either.
+                        if copied {
+                            let OpenedWorkflow::Editable(opened) = decode(&bytes)? else {
+                                return Err(WorkflowError::Invalid("a copied step"));
+                            };
+                            if opened.editor.document() != candidate.document() {
+                                return Err(WorkflowError::Invalid("a copied step"));
+                            }
+                        }
+                        Ok(())
+                    })
                 };
                 checked.map_err(|error| {
                     wire_too_large = matches!(error, WorkflowError::TooLarge);
@@ -479,8 +525,12 @@ impl WorkflowDraft {
                 .remove_nodes(self.editor.history_state(), &ids);
         } else if let Some(state) = undo {
             self.metadata.restore_node(state);
+            self.metadata.undo_rename(state);
         }
         let after = self.editor.history_state();
+        if let Some((id, label)) = &renamed {
+            self.metadata.rename(after, id, label.as_deref());
+        }
         if let Some(projected) = copied_metadata.take() {
             self.metadata.adopt_node_fields(projected);
         }
@@ -492,7 +542,9 @@ impl WorkflowDraft {
                 .is_some_and(|(edited, _)| *edited == state)
             {
                 let (_, command) = self.history.applied_edits.pop().expect("matched edit");
-                if let Command::DuplicateIfV2 { nodes, .. } = &command {
+                if let Command::DuplicateIfV2 { nodes, .. } | Command::InsertSteps { nodes, .. } =
+                    &command
+                {
                     self.metadata.forget_copied_node_fields(nodes);
                 }
                 if self.history.redo_base != Some(before) {
@@ -515,6 +567,18 @@ impl WorkflowDraft {
             self.metadata.set_orientation(self.editor.orientation());
         }
         Ok(())
+    }
+
+    /// These steps of one sequence, to put copies of them somewhere with
+    /// [`Command::InsertSteps`].
+    pub fn copy_steps(
+        &self,
+        scope: &[crate::BranchStep],
+        nodes: &[Id],
+    ) -> Result<crate::CopiedSteps, EditError> {
+        let ids = self.editor.steps_with_children(scope, nodes)?;
+        let labels = self.metadata.labels_of(ids.iter());
+        self.editor.copy_steps(scope, nodes, labels)
     }
 
     pub fn can_redo(&self) -> bool {

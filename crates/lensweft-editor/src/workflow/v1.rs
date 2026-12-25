@@ -30,6 +30,8 @@ pub(super) struct Metadata {
     pub layout: Value,
     nodes: HashMap<Id, Object>,
     deleted: Vec<DeletedMetadata>,
+    /// The label that a step had before each rename, for its Undo.
+    renamed: Vec<(HistoryStateId, Id, Option<Value>)>,
 }
 
 // Match deletion to the editor's Undo by identity
@@ -62,6 +64,7 @@ impl Metadata {
             layout: json!({ "positions": {} }),
             nodes: HashMap::new(),
             deleted: Vec::new(),
+            renamed: Vec::new(),
         }
     }
 
@@ -73,6 +76,7 @@ impl Metadata {
             layout: self.layout.clone(),
             nodes: self.nodes.clone(),
             deleted: Vec::new(),
+            renamed: Vec::new(),
         };
         projected.take_nodes(ids);
         projected
@@ -88,6 +92,60 @@ impl Metadata {
             }
         }
         projected
+    }
+
+    /// The name and the switch that these steps have.
+    pub(super) fn labels_of<'a>(&self, ids: impl Iterator<Item = &'a Id>) -> Vec<(Id, Object)> {
+        ids.filter_map(|id| Some((id.clone(), self.nodes.get(id)?.clone())))
+            .collect()
+    }
+
+    /// Give copied steps the names that the first ones had, also when those are
+    /// gone by now.
+    pub(super) fn with_labels(&self, labels: &[(Id, Object)], pairs: &[(Id, Id)]) -> Self {
+        let mut projected = self.without_nodes(&[]);
+        for (old, fresh) in pairs {
+            if let Some((_, fields)) = labels.iter().find(|(id, _)| id == old) {
+                projected.nodes.insert(fresh.clone(), fields.clone());
+            }
+        }
+        projected
+    }
+
+    pub(super) fn with_label(&self, id: &Id, label: Option<&str>) -> Self {
+        let mut projected = self.without_nodes(&[]);
+        projected.set_label(id, label.map(Value::from));
+        projected
+    }
+
+    fn set_label(&mut self, id: &Id, label: Option<Value>) {
+        match label {
+            Some(label) => {
+                let fields = self.nodes.entry(id.clone()).or_default();
+                fields.insert("label".into(), label);
+            }
+            None => {
+                if let Some(fields) = self.nodes.get_mut(id) {
+                    fields.remove("label");
+                    if fields.is_empty() {
+                        self.nodes.remove(id);
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn rename(&mut self, state: HistoryStateId, id: &Id, label: Option<&str>) {
+        let old = self.nodes.get(id).and_then(|fields| fields.get("label"));
+        self.renamed.push((state, id.clone(), old.cloned()));
+        self.set_label(id, label.map(Value::from));
+    }
+
+    pub(super) fn undo_rename(&mut self, state: HistoryStateId) {
+        if self.renamed.last().map(|entry| entry.0) == Some(state) {
+            let (_, id, old) = self.renamed.pop().expect("matched rename");
+            self.set_label(&id, old);
+        }
     }
 
     pub(super) fn adopt_node_fields(&mut self, projected: Self) {

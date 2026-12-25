@@ -4,7 +4,10 @@ use super::{
     EditorSession, Id, Node, UndoEntry, Variable, Variables,
 };
 
-fn sequence_at<'a>(mut nodes: &'a [Node], scope: &[BranchStep]) -> Result<&'a [Node], EditError> {
+pub(super) fn sequence_at<'a>(
+    mut nodes: &'a [Node],
+    scope: &[BranchStep],
+) -> Result<&'a [Node], EditError> {
     for step in scope {
         nodes = nodes
             .iter()

@@ -230,7 +230,7 @@ fn block_members<'a>(nodes: &'a [Node], output: &mut HashSet<&'a Id>) {
     }
 }
 
-fn edge_speed(distance: Pixels) -> Pixels {
+pub(super) fn edge_speed(distance: Pixels) -> Pixels {
     px((metrics::BUTTON - f32::from(distance)).max(0.) * 0.375)
 }
 
@@ -465,7 +465,7 @@ impl Studio {
         bounds
     }
 
-    fn over_buttons(&self, position: Point<Pixels>) -> bool {
+    pub(super) fn over_buttons(&self, position: Point<Pixels>) -> bool {
         self.navigation
             .buttons
             .get()
@@ -3645,10 +3645,10 @@ mod selection_fit_tests {
         let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
         // The walk starts at the percentage: plus, the first place to add a
         // step, the steps with their places, Properties, the
-        // bar, Actions, Overview, Layout and minus.
+        // bar, Actions with its switch, Overview, Layout and minus.
         assert_eq!(first(At::Step), 3, "{walk:?}");
         assert!(last(At::Step) + 3 < first(At::Action), "{walk:?}");
-        assert!(walk.len() - last(At::Action) <= 6, "{walk:?}");
+        assert!(walk.len() - last(At::Action) <= 7, "{walk:?}");
     }
 
     fn block_paint(s: &Studio, c: &App) -> FitBlockPaint {

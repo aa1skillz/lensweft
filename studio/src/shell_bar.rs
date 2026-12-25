@@ -66,6 +66,8 @@ pub(super) struct Captions {
     pub trouble: Option<(f32, bool)>,
     /// The way out of Focus, while it shows.
     pub exit: Option<f32>,
+    /// The two buttons for the panels, on Flowchart and Steps only.
+    pub panels: bool,
 }
 
 impl BarWidths {
@@ -78,23 +80,32 @@ impl BarWidths {
         let views = text.views + 3. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 6. + 4.;
         let exit = text.exit.map_or(0., |label| label + CAPTION_ROOM + GAP);
         let exit_icon = if exit > 0. { ICON + GAP } else { 0. };
+        // A button for each panel at the two ends.
+        let panel = if text.panels { ICON + GAP } else { 0. };
         // Search, then Run or Stop.
-        let right = ICON + run;
+        let right = ICON + run + panel;
         // Trouble with the file takes its own room, never that of the name.
         let state = |save: f32| {
             text.trouble.map_or(save, |(words, saves)| {
                 words_room(words) + if saves { save + GAP } else { 0. }
             })
         };
-        let named =
-            around + name + NAME_MIN + state(save_slot(text.save)) + history + views + right;
+        let named = around
+            + name
+            + NAME_MIN
+            + state(save_slot(text.save))
+            + panel
+            + history
+            + views
+            + right;
         let icons = 3. * ICON + 10. + 2. * ICON;
-        let slim = around + name + NAME_LEAST + state(ICON) + icons + right + exit_icon;
+        let slim = around + name + NAME_LEAST + state(ICON) + icons + panel + right + exit_icon;
         let tools = text.data + text.check + 2. * CAPTION_ROOM + exit;
-        let left = name + NAME_MIN + state(save_slot(text.save)) + history + 4. * GAP;
-        let side = left.max(right + tools + 5. * GAP);
+        let left = name + NAME_MIN + state(save_slot(text.save)) + panel + history + 5. * GAP;
+        // The middle is that of the window, so the window buttons count here.
+        let side = left.max(right + tools + 5. * GAP + end);
         Self {
-            centre: 2. * (side + EDGE + 12.) + views + end,
+            centre: 2. * (side + EDGE + 12.) + views,
             full: named + tools,
             views: named + 2. * ICON + exit,
             icons: slim + history,
@@ -143,6 +154,20 @@ pub(super) fn has_search(width: f32, exit: bool) -> bool {
     width >= 340. + if exit { ICON + GAP } else { 0. }
 }
 
+/// Everything on the narrowest bar without the state of the file.
+const TINY: f32 = 396.;
+
+/// Narrowest window that shows the buttons of the panels. Below it the keys and
+/// Search open them.
+pub(super) fn has_panels(width: f32, text: Captions) -> bool {
+    let exit = text.exit.map_or(0., |_| ICON + GAP);
+    // Save goes before them.
+    let save = text.trouble.map_or(ICON, |(_, saves)| {
+        ICON + if saves { ICON + GAP } else { 0. }
+    });
+    text.panels && width >= TINY + exit + save + 2. * (ICON + 2.)
+}
+
 pub(super) fn state_room(width: f32, text: Captions) -> StateRoom {
     let exit = text.exit.map_or(0., |_| ICON + GAP);
     let (words, icons) = text.trouble.map_or((0., ICON), |(words, saves)| {
@@ -150,7 +175,12 @@ pub(super) fn state_room(width: f32, text: Captions) -> StateRoom {
         (words_room(words) + save, ICON + save)
     });
     // Everything else on the narrowest bar, with the shortest name.
-    let rest = 396. + exit;
+    let panels = if has_panels(width, text) {
+        2. * (ICON + 2.)
+    } else {
+        0.
+    };
+    let rest = TINY + exit + panels;
     if width >= rest + words.max(ICON) {
         StateRoom::Words
     } else if width >= rest + icons {
@@ -327,8 +357,10 @@ impl Studio {
         let open = self.menu == Some(Menu::File);
         let label = self.document_label();
         let menu_name = self.locale.label(WORKFLOW_MENU);
-        let dirty =
-            self.document.editable().is_some_and(Draft::is_dirty) || self.inline_changed(cx);
+        // Save on the bar says it already. Without room for it a dot does.
+        let dirty = shell.detail == Detail::Tiny
+            && shell.state == StateRoom::None
+            && (self.document.editable().is_some_and(Draft::is_dirty) || self.inline_changed(cx));
         let tip_label = label.clone();
         let name = div()
             .id("active-document")
@@ -459,12 +491,7 @@ impl Studio {
                     self.bar_command((Cmd::Save, Icon::Save, None), shell, theme, cx)
                         .aria_keyshortcuts("Control+S")
                         .when_some(caption, |save, caption| {
-                            save.w_auto()
-                                .px(px(10.))
-                                .border_1()
-                                .border_color(rgb(theme.control_outline))
-                                .bg(rgb(theme.workspace))
-                                .child(caption)
+                            save.w_auto().px(px(8.)).child(caption)
                         }),
                 )
             })
@@ -523,14 +550,19 @@ impl Studio {
         let state = match cmd {
             Cmd::Save => Some(self.document_status().to_string()),
             Cmd::Test => self.check_words(),
+            Cmd::Data if reason.is_none() => Some(
+                self.locale
+                    .label(Msg::Source(
+                        "Every table and value of this workflow, where it comes from and which steps use it. Results shows what the last run gave.",
+                        "Mọi bảng và giá trị của quy trình, đến từ đâu và bước nào dùng. Kết quả cho xem lượt chạy gần nhất.",
+                    ))
+                    .to_owned(),
+            ),
             _ => None,
         };
         let state = state.map(|state| format!("{} · {state}", text.trim_end()));
-        let ink = if reason.is_some() {
-            theme.muted
-        } else {
-            theme.ink
-        };
+        let dim = reason.is_some() && !self.run_is_brief();
+        let ink = if dim { theme.muted } else { theme.ink };
         let id = cmd.id();
         button(theme, id)
             .debug_selector(move || id.into())
@@ -543,10 +575,7 @@ impl Studio {
                 None => d.tooltip(tip(theme, text.trim_end())),
             })
             .text_color(rgb(ink))
-            .child(
-                icon.glyph(ink)
-                    .when(reason.is_some(), |glyph| glyph.opacity(0.55)),
-            )
+            .child(icon.glyph(ink).when(dim, |glyph| glyph.opacity(0.55)))
             .when_some(caption, |d, caption| {
                 d.px(px(10.)).gap(px(6.)).child(caption)
             })
@@ -559,6 +588,84 @@ impl Studio {
                     }
                 }))
             })
+    }
+
+    /// Opens and closes one panel from the same place on the bar.
+    fn bar_panel(
+        &self,
+        panel: Panel,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let side = panel.side();
+        let open =
+            shell.layout.panel(side).mode == Mode::Docked || shell.layout.drawer == Some(side);
+        let (id, icon, keys, hint, show, hide) = if panel == Panel::Actions {
+            (
+                "toggle-actions",
+                if open {
+                    Icon::ActionsOpen
+                } else {
+                    Icon::Actions
+                },
+                "Control+B",
+                "Ctrl+B",
+                Msg::Source("Show Actions panel", "Hiện bảng hành động"),
+                Msg::Source("Hide Actions panel", "Ẩn bảng hành động"),
+            )
+        } else {
+            (
+                "toggle-properties",
+                if open {
+                    Icon::PropertiesOpen
+                } else {
+                    Icon::Properties
+                },
+                "Control+Alt+B",
+                "Ctrl+Alt+B",
+                Msg::Source("Show Properties panel", "Hiện bảng thuộc tính"),
+                Msg::Source("Hide Properties panel", "Ẩn bảng thuộc tính"),
+            )
+        };
+        let label = self.locale.label(if open { hide } else { show });
+        let chosen = panel == Panel::Properties
+            && !open
+            && self
+                .document
+                .editable()
+                .is_some_and(|draft| draft.selected.is_some());
+        let ink = if open { theme.ink } else { theme.muted };
+        button(theme, id)
+            .debug_selector(move || id.into())
+            .track_focus(self.panel_button(side))
+            // The keys that change a step do nothing from here.
+            .key_context("ActivateChoice PanelHeader")
+            .relative()
+            .h(px(shell.control()))
+            .w(px(ICON))
+            .flex_none()
+            .justify_center()
+            .aria_label(label)
+            .aria_expanded(open)
+            .aria_keyshortcuts(keys)
+            .tooltip(tip(theme, &format!("{label} {hint}")))
+            .child(icon.glyph(ink))
+            .when(chosen, |place| {
+                place.child(
+                    div()
+                        .debug_selector(|| "r4-properties-selected-dot".into())
+                        .absolute()
+                        .top(px(5.))
+                        .right(px(5.))
+                        .size(px(6.))
+                        .rounded_full()
+                        .bg(rgb(theme.accent)),
+                )
+            })
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| s.toggle_panel(panel, w, c)))
+            .on_click(cx.listener(move |s, _, w, c| s.toggle_panel(panel, w, c)))
     }
 
     fn bar_reason(&self, cmd: Cmd) -> Option<&'static str> {
@@ -577,6 +684,7 @@ impl Studio {
         let locale = self.locale;
         let named = shell.detail >= Detail::Views;
         let running = self.in_memory.is_some();
+        let brief = self.run_is_brief();
         let view = self.document.editable().map(|d| d.view);
         let shape =
             |id: &'static str, name: &'static str, icon: Icon, selected: bool, enabled: bool| {
@@ -600,10 +708,10 @@ impl Studio {
                     .when(!named, |d| {
                         d.w(px(ICON)).child(
                             icon.glyph(ink)
-                                .when(!enabled && !selected, |glyph| glyph.opacity(0.55)),
+                                .when(!enabled && !selected && !brief, |glyph| glyph.opacity(0.55)),
                         )
                     })
-                    .when(!enabled && !selected && named, |d| d.opacity(0.7))
+                    .when(!enabled && !selected && named && !brief, |d| d.opacity(0.7))
                     .when(selected, |d| {
                         d.bg(rgb(theme.workspace))
                             .shadow_sm()
@@ -613,7 +721,12 @@ impl Studio {
             };
         let design = |cmd: Cmd, own: View, icon, id| {
             let name = cmd.label(locale);
-            let selected = (running || !self.page_open()) && view == Some(own);
+            let page = if running {
+                self.run_on_page()
+            } else {
+                self.page_open()
+            };
+            let selected = !page && view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
@@ -653,8 +766,14 @@ impl Studio {
         };
         let results = locale.label(Msg::Source("Results", "Kết quả"));
         let waits = running && !self.can_leave_run();
+        let new_results = !running && { self.results.as_ref() }.is_some_and(|last| !last.seen);
         let results_hint = locale.label(if waits {
             STOP_FIRST
+        } else if new_results {
+            Msg::Source(
+                "New results of the last run",
+                "Kết quả mới của lượt chạy gần nhất",
+            )
         } else if self.results.is_some() {
             Msg::Source("What the last run gave", "Kết quả của lượt chạy gần nhất")
         } else if self.run_log.is_some() {
@@ -665,7 +784,7 @@ impl Studio {
                 "Chạy quy trình để xem kết quả",
             )
         });
-        let shows_results = !running && self.results_open;
+        let shows_results = self.results_open && (!running || self.run_on_page());
         div()
             .id("designer-canvas-view-tabs")
             .debug_selector(|| "designer-canvas-view-tabs".into())
@@ -700,6 +819,19 @@ impl Studio {
                         !waits,
                     )
                     .aria_description(results_hint)
+                    .relative()
+                    .when(new_results, |tab| {
+                        tab.child(
+                            div()
+                                .debug_selector(|| "results-new".into())
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(rgb(theme.accent)),
+                        )
+                    })
                     .tooltip(tip(theme, results_hint))
                     .key_context("ActivateChoice")
                     .on_click(cx.listener(|this, _, w, c| this.results_tab(w, c)))
@@ -740,7 +872,7 @@ impl Studio {
             .text_color(rgb(theme.on_run))
             .font_weight(FontWeight::SEMIBOLD)
             .w(px(if shell.detail == Detail::Tiny {
-                40.
+                in_memory_run::TINY_SLOT_WIDTH
             } else {
                 in_memory_run::EXECUTION_SLOT_WIDTH
             }))
@@ -878,6 +1010,9 @@ impl Studio {
             .gap(px(gap))
             .child(self.bar_document(shell, theme, cx))
             .child(self.bar_saved(shell, theme, cx))
+            .when(shell.panels, |left| {
+                left.child(self.bar_panel(Panel::Actions, shell, theme, cx))
+            })
             .when(detail > Detail::Slim, |left| {
                 left.child(
                     self.bar_command((Cmd::Undo, Icon::Undo, None), shell, theme, cx)
@@ -943,10 +1078,14 @@ impl Studio {
                 .relative()
                 .children(self.check_badge(theme)),
             )
+            // Over the edge of its panel, as the other one is over the Actions.
+            .when(shell.panels, |tools| {
+                tools.child(self.bar_panel(Panel::Properties, shell, theme, cx))
+            })
             .when(running, |tools| {
                 tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
             });
-        let stop = self.toolbar_stop_control(shell.control(), theme, cx);
+        let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()
             .id("studio-document-titlebar")
             .debug_selector(|| "studio-document-titlebar".into())
@@ -959,9 +1098,7 @@ impl Studio {
             .h(px(shell.layout.chrome.tabs as f32))
             .relative()
             .pl(px(if detail == Detail::Tiny { 6. } else { EDGE }))
-            .pr(px(
-                shell.bar_end + if detail == Detail::Tiny { 6. } else { EDGE }
-            ))
+            .pr(px(if detail == Detail::Tiny { 6. } else { EDGE }))
             .gap(px(if named { 12. } else { gap }))
             .text_size(px(shell.font))
             .line_height(px(shell.line))
@@ -998,9 +1135,13 @@ impl Studio {
                     .child(
                         acts(div())
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(px(gap))
-                            .when(shell.layout.focus && !running, |right| {
+                            // Not on the part around it, which would then be
+                            // wider than the other end of the bar.
+                            .mr(px(shell.bar_end))
+                            .when(shell.layout.focus, |right| {
                                 right.child(self.bar_exit_focus(shell, theme, cx))
                             })
                             .child(tools)
@@ -1009,7 +1150,7 @@ impl Studio {
                                 self.document.editable().is_some() && stop.is_none(),
                                 |right| right.child(self.bar_run(shell, theme, cx).ml(px(4.))),
                             )
-                            .children(stop),
+                            .children(stop.map(|stop| div().flex_none().ml(px(4.)).child(stop))),
                     ),
             )
     }
