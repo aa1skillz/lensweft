@@ -179,7 +179,7 @@ Studio has no window for these questions yet. It says that it cannot run the ste
 - `in_memory_run_entry.rs` follows a run from its start. A run gives exactly one line: with its report, or as stopped when its window, page or workflow is closed first. A setup that never ran gives none.
 - **Row counts** are of the whole run or missing: only of a run that finished, and never of a table that a loop made, because the report has the tables of its last round only. `folder` says that files of a chosen folder may have been read too; they are not listed.
 - One thread writes. A slow or damaged disk never delays a run; only a closing window waits, at most two seconds.
-- `run_log::SHOWN` is false in the product, so nothing is written yet. The page that shows the list, turns it off and clears it makes it true.
+- The page Earlier runs in Results shows the list, turns it off and clears it. A run that went on after an error in a Try has an ending of its own, so it is never listed as one without errors.
 
 ## Target direction (PROPOSED)
 

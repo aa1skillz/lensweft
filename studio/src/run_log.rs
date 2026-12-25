@@ -968,6 +968,7 @@ mod tests {
             json!({
                 "version": 1, "recording": true, "switched": 0, "cleared": 0,
                 "runs": [
+                    entry(4, "finished_after_errors", &step),
                     entry(3, "business_reason", &step), entry(2, "stopped", &step),
                     entry(1, "failed", &Value::Null), entry(0, "finished", &step),
                 ],
