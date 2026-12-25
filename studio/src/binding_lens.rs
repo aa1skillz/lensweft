@@ -2215,6 +2215,48 @@ impl Studio {
         c.stop_propagation();
     }
 
+    /// The steps that use it with a form of their own.
+    fn lens_steps(&self, lens: &Lens, theme: Theme) -> Stateful<Div> {
+        let locale = self.locale;
+        let draft = self.document.editable();
+        let lines = lens.steps.iter().enumerate().map(|(at, step)| {
+            let title = draft.and_then(|draft| {
+                let node = draft.node(&step.node)?;
+                Some(draft.localized_title(node, locale).to_owned())
+            });
+            let how = locale.label(match (step.reads, step.writes) {
+                (true, true) => Msg::Source("uses it and fills it", "dùng và điền biến này"),
+                (true, false) => Msg::Source("uses it", "dùng biến này"),
+                _ => Msg::Source("fills it", "điền biến này"),
+            });
+            let words = format!("#{} · {}: {how}", step.ordinal, title.unwrap_or_default());
+            div()
+                .id(("binding-lens-step", at))
+                .debug_selector(move || format!("binding-lens-step-{at}"))
+                .role(Role::ListItem)
+                .aria_label(words.clone())
+                .whitespace_normal()
+                .child(words)
+        });
+        let more = (lens.more_steps > 0).then(|| {
+            let more = locale.quantity(lens.more_steps);
+            match locale {
+                Locale::En => format!("and {more} more steps"),
+                Locale::Vi => format!("và {more} bước nữa"),
+            }
+        });
+        div()
+            .id("binding-lens-steps")
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_1()
+            .max_h(px(160.))
+            .overflow_y_scroll()
+            .children(lines)
+            .children(more.map(|more| div().text_color(rgb(theme.muted)).child(more)))
+    }
+
     fn binding_lens_dock_available(&self, panel: &Panel, window: &Window) -> bool {
         // The whole window: the docked lens lies below the bar of the
         // workbench, which needs no row of its own for the window buttons.
@@ -3153,8 +3195,11 @@ impl Studio {
                         .child(label),
                 )
             })
+            .when(current && !lens.steps.is_empty(), |dialog| {
+                dialog.child(self.lens_steps(lens, theme))
+            })
             .when(
-                current && lens.uses.is_empty() && !declared_json && !declared_extract
+                current && lens.uses.is_empty() && lens.steps.is_empty() && !declared_json && !declared_extract
                     && lens.typed_if_conditions == 0 && lens.loops == 0 && lens.calls == 0,
                 |dialog| {
                     let guidance = match lens.variable.scope {

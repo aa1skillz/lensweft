@@ -18,7 +18,7 @@ use lensweft_editor::{
         typed_table::*,
         OpenedWorkflow, WorkflowDraft,
     },
-    Action, CatalogAction, Command, EditorSession, Id, InsertionSlot, Node, Scalar, Scope,
+    Action, CatalogAction, Command, EditorSession, Id, Input, InsertionSlot, Node, Scalar, Scope,
     Variable, WorkflowDocument,
 };
 use serde_json::{json, Value};
@@ -405,6 +405,56 @@ fn a_refused_edit_changes_nothing() {
         columns.typed_table_schema(&form.draft, session, &visit, &lease),
         Err(MetadataError::ForeignSession)
     ));
+}
+
+/// A saved step can read another table, if that one is written before it.
+#[test]
+fn a_saved_step_takes_another_table_that_is_there_before_it() {
+    let mut form = Form::new();
+    let amount = form.choices("rows")[0].clone();
+    let end = form.end();
+    form.put("rows", end, "sorted", by(&amount, plain()))
+        .unwrap();
+    form.group();
+    let sorted = form.choices("sorted")[0].clone();
+    let end = form.end();
+    let few = RuleValue::Literal("9".into());
+    form.put("sorted", end, "kept", at_most(&sorted, few.clone()))
+        .unwrap();
+
+    // Not the table that it fills itself, also when an earlier step filled it.
+    let before = form.bytes();
+    let sorted = form.choices("sorted")[0].clone();
+    let saved = form.saved("step2");
+    assert!(form
+        .put("sorted", saved, "sorted", at_most(&sorted, few.clone()))
+        .is_err());
+    assert_eq!(form.bytes(), before);
+
+    // The first step runs before anything wrote these.
+    for table in ["counted", "kept"] {
+        let column = form.choices(table)[0].clone();
+        let first = form.saved("step0");
+        assert_eq!(
+            form.put(table, first, "sorted", by(&column, plain())),
+            Err(TypedTableApplyIssue::TargetChanged),
+            "{table}"
+        );
+    }
+    assert_eq!(form.bytes(), before);
+
+    // From the sorted rows to the counted ones, and back with one Undo.
+    let before = form.bytes();
+    let counted = form.choices("counted")[0].clone();
+    let saved = form.saved("step2");
+    form.put("counted", saved, "kept", at_most(&counted, few))
+        .unwrap();
+    assert_eq!(
+        form.step(2).bindings().inputs["table"],
+        Input::Variable(id("counted"))
+    );
+    form.draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(graph(&form.bytes())["body"], graph(&before)["body"]);
 }
 
 /// Steps of version 1 stay version 1 until the user changes them.

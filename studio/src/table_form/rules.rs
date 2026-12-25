@@ -78,7 +78,7 @@ fn number_example(format: NumberFormat) -> String {
 
 /// A point where the column writes a comma. "1.234" is how many people write
 /// 1234, so it is asked about and never read as 1.234.
-fn stray_point(compare: CellCompare, typed: &str) -> bool {
+pub(super) fn stray_point(compare: CellCompare, typed: &str) -> bool {
     let CellCompare::Number(format) = compare else {
         return false;
     };
@@ -88,9 +88,26 @@ fn stray_point(compare: CellCompare, typed: &str) -> bool {
         && ExactNumber::parse(format, typed).is_none()
 }
 
+/// How to write a number beside a column that is read like this.
+pub(super) fn point_words(compare: CellCompare) -> Option<Msg> {
+    let CellCompare::Number(format) = compare else {
+        return None;
+    };
+    Some(match format.group() {
+        None => Msg::Source(
+            "This column writes numbers like 1234,5. Write the value like that, without a point.",
+            "Cột này viết số dạng 1234,5. Hãy viết giá trị như vậy, không dùng dấu chấm.",
+        ),
+        Some(_) => Msg::Source(
+            "This column writes numbers like 1.234,5. Write the value like that.",
+            "Cột này viết số dạng 1.234,5. Hãy viết giá trị như vậy.",
+        ),
+    })
+}
+
 /// The words in a value field are missing, or no number or day as the column
 /// writes it.
-fn wrong_words(compare: CellCompare, typed: String) -> bool {
+pub(super) fn wrong_words(compare: CellCompare, typed: String) -> bool {
     if stray_point(compare, &typed) {
         return true;
     }
@@ -104,7 +121,7 @@ fn wrong_words(compare: CellCompare, typed: String) -> bool {
 
 /// What the user typed, in the plain form that a rule is saved with. A number or
 /// a day can be typed as the column writes it.
-fn plain_value(compare: CellCompare, text: String) -> String {
+pub(super) fn plain_value(compare: CellCompare, text: String) -> String {
     let typed = text.trim();
     match compare {
         CellCompare::Text { .. } => text,
@@ -140,7 +157,7 @@ fn plain_value(compare: CellCompare, text: String) -> String {
 
 /// A saved value as the user would type it here, so that it is read back as the
 /// same one: 1.234 beside a column that writes 1,234 for it.
-fn shown_value(compare: CellCompare, value: RuleValue) -> RuleValue {
+pub(super) fn shown_value(compare: CellCompare, value: RuleValue) -> RuleValue {
     match (compare, value) {
         (CellCompare::Number(format), RuleValue::Literal(plain))
             if format.decimal() == Separator::Comma =>
@@ -211,6 +228,9 @@ pub(super) struct Column {
     /// The caption, and the place of the column when another one has it too.
     pub(super) label: String,
     pub(super) kind: Scalar,
+    /// Its cells can be compared and counted with. The others can only be
+    /// passed on.
+    pub(super) reads: bool,
 }
 
 impl Column {
@@ -227,6 +247,7 @@ impl Column {
                     caption.to_owned()
                 },
                 kind: column.kind(),
+                reads: true,
             }
         });
         all.collect()
@@ -286,7 +307,7 @@ impl ValueField {
         }
     }
 
-    fn value(&self, cx: &App) -> RuleValue {
+    pub(super) fn value(&self, cx: &App) -> RuleValue {
         match &self.variable {
             Some(id) => RuleValue::Variable(id.clone()),
             None => RuleValue::Literal(self.input.read(cx).value().to_owned()),
@@ -311,6 +332,21 @@ impl ValueField {
         field
     }
 
+    /// Typed text of any number of lines, exactly as it is.
+    pub(super) fn lines(text: &str, label: &'static str, cx: &mut Context<Studio>) -> Self {
+        let mut field = Self::with_room(None, "", label, 0., cx);
+        let theme = ui::shown_theme(cx).unwrap_or(Theme::LIGHT);
+        field.input = cx.new(|cx| {
+            let mut input = TextInput::multiline(theme, text, label, label, cx).for_a_form(0.);
+            input.fit_field_row(true, cx);
+            input
+        });
+        field._watch = TextInput::observe_committed_changes(&field.input, cx, |studio, cx| {
+            studio.table_form_changed(cx);
+        });
+        field
+    }
+
     /// A name with nothing in the workflow to put in its place.
     pub(super) fn named(name: &str, label: &'static str, cx: &mut Context<Studio>) -> Self {
         let name = Some(RuleValue::Literal(name.to_owned()));
@@ -323,7 +359,7 @@ impl ValueField {
         input.into_iter().chain([self.focus.clone()])
     }
 
-    fn is_untouched(&self, cx: &App) -> bool {
+    pub(super) fn is_untouched(&self, cx: &App) -> bool {
         self.variable.is_none() && self.input.read(cx).value().is_empty()
     }
 }
@@ -501,22 +537,10 @@ impl RuleRow {
     /// How to write a number with a point in the wrong place.
     pub(super) fn point_problem(&self, cx: &App) -> Option<Msg> {
         let mut values = self.values.iter().map(|value| value.value(cx));
-        let CellCompare::Number(format) = self.compare else {
-            return None;
-        };
         let stray = values.any(
             |value| matches!(value, RuleValue::Literal(text) if stray_point(self.compare, &text)),
         );
-        stray.then(|| match format.group() {
-            None => Msg::Source(
-                "This column writes numbers like 1234,5. Write the value like that, without a point.",
-                "Cột này viết số dạng 1234,5. Hãy viết giá trị như vậy, không dùng dấu chấm.",
-            ),
-            Some(_) => Msg::Source(
-                "This column writes numbers like 1.234,5. Write the value like that.",
-                "Cột này viết số dạng 1.234,5. Hãy viết giá trị như vậy.",
-            ),
-        })
+        point_words(self.compare).filter(|_| stray)
     }
 
     fn typed(&self, value: &ValueField, cx: &App) -> RuleValue {

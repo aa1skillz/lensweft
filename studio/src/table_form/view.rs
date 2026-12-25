@@ -40,12 +40,11 @@ pub(super) type Pick = Rc<dyn Fn(&mut TableForm, usize, &mut Window, &mut Contex
 impl Studio {
     /// Where the sheet stands: at the right, so that the step stays in view
     /// beside it, or over a small window.
+    /// `below_bar` has it below the bar already, so the bar does not count here.
     fn table_form_bounds(window: &Window) -> Bounds<Pixels> {
-        let viewport = window.viewport_size();
+        let viewport = window_frame::dialog_size(window);
         let edge = px(metrics::SPACE_8);
-        let title = viewport.height - window_frame::dialog_size(window).height;
-        let top = title + edge;
-        let height = (viewport.height - top - edge).max(px(0.));
+        let height = (viewport.height - edge * 2.).max(px(0.));
         let room = (viewport.width - edge * 2.).max(px(0.));
         let width = if Self::compact(window) {
             room
@@ -54,7 +53,7 @@ impl Studio {
             room.min(share.max(px(WIDTH + LEAST_ROWS)))
         };
         Bounds::new(
-            point(viewport.width - edge - width, top),
+            point(viewport.width - edge - width, edge),
             size(width, height),
         )
     }
@@ -206,16 +205,22 @@ impl Studio {
                     "table-form-rules",
                     match form.kind {
                         Kind::Filter(_) => Msg::Source("Rules", "Quy tắc"),
-                        Kind::Sort(_) | Kind::Group(_) | Kind::Join(_) | Kind::Read(_) => {
-                            Msg::Source("Settings", "Cài đặt")
-                        }
+                        Kind::Sort(_)
+                        | Kind::Group(_)
+                        | Kind::Shape(_)
+                        | Kind::Join(_)
+                        | Kind::Read(_)
+                        | Kind::Compose(_) => Msg::Source("Settings", "Cài đặt"),
                     },
                     false,
                     rules,
                 ))
                 .child(tab(
                     "table-form-rows",
-                    Msg::Source("Rows", "Hàng"),
+                    match form.kind {
+                        Kind::Compose(_) => Msg::Source("Text", "Văn bản"),
+                        _ => Msg::Source("Rows", "Hàng"),
+                    },
                     true,
                     rows,
                 )),
@@ -243,7 +248,17 @@ impl Studio {
                 .text_color(rgb(theme.muted))
                 .child(words)
         };
+        let text = match &form.kind {
+            Kind::Compose(compose) => Some(self.composed_side(form, compose, theme, cx)),
+            _ => None,
+        };
         let body = match (&preview.state, &preview.shown) {
+            _ if text.is_some() => div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .children(text)
+                .into_any_element(),
             (preview::State::None(words), _) => note(words.clone()).into_any_element(),
             (preview::State::Files, _) => {
                 let files = preview.files.as_ref();
@@ -285,7 +300,10 @@ impl Studio {
             .id("table-form-side")
             .debug_selector(|| "table-form-side".into())
             .role(Role::Group)
-            .aria_label(say("Rows with these settings", "Các hàng với cài đặt này"))
+            .aria_label(match form.kind {
+                Kind::Compose(_) => say("The text so far", "Văn bản hiện tại"),
+                _ => say("Rows with these settings", "Các hàng với cài đặt này"),
+            })
             .flex_1()
             .min_w_0()
             .h_full()
@@ -409,6 +427,20 @@ impl Studio {
             .picker
             .as_ref()
             .is_some_and(|p| p.saved_table.is_some());
+        let (button, gone, again, icon) = match form.kind {
+            Kind::Compose(_) => (
+                say("Use a variable that is there", "Dùng biến đã có"),
+                say("Variable not found", "Không tìm thấy biến"),
+                say("Make a new variable", "Tạo biến mới"),
+                Icon::Variable,
+            ),
+            _ => (
+                say("Use a table that is there", "Dùng bảng đã có"),
+                say("Table not found", "Không tìm thấy bảng"),
+                say("Make a new table", "Tạo bảng mới"),
+                Icon::Table,
+            ),
+        };
         let id = match at {
             0 => "table-form-result",
             _ => "table-form-rest",
@@ -420,12 +452,12 @@ impl Studio {
                 place: Open::Result(at),
                 id: id.into(),
                 label: label.into(),
-                button: say("Use a table that is there", "Dùng bảng đã có"),
-                gone: say("Table not found", "Không tìm thấy bảng"),
-                icon: Icon::Table,
+                button,
+                gone,
+                icon,
                 // The table of a saved step has its name in Data.
-                type_again: (!saved).then(|| say("Make a new table", "Tạo bảng mới")),
-                kind: Scalar::DataTable,
+                type_again: (!saved).then_some(again),
+                kind: form.kind.gives_a(),
                 items: form.results.clone(),
             },
             move |form| form.result.get_mut(at),
@@ -459,8 +491,10 @@ impl Studio {
             Kind::Filter(filter) => self.filter_settings(form, filter, parts, cx),
             Kind::Sort(sort) => self.sort_settings(form, sort, parts, cx),
             Kind::Group(group) => self.group_settings(form, group, parts, cx),
+            Kind::Shape(shape) => self.shape_settings(form, shape, parts, cx),
             Kind::Join(join) => self.join_settings(form, join, parts, cx),
             Kind::Read(read) => self.read_settings(form, read, parts, cx),
+            Kind::Compose(compose) => self.compose_settings(form, compose, parts, cx),
         };
         let results = (0..form.result.len()).map(|at| self.result_field(form, at, parts, cx));
         div()
@@ -481,27 +515,53 @@ impl Studio {
             .children(results)
     }
 
-    /// The table that comes in and cannot be changed here.
+    /// The table that comes in. A list when the step can read another one.
     pub(super) fn source_block(
         &self,
         form: &TableForm,
-        label: &'static str,
         source: &str,
         parts: Parts<'static>,
+        cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let name = file_form::field_anatomy::bare(source).to_owned();
-        let held = file_form::field_anatomy::held(name, Some(Scalar::DataTable), parts.theme);
-        let origin = self.recalled_note(
-            form.place.known.iter().map(|(table, _)| table),
-            form.place.locale,
-            parts.theme,
-        );
+        let bare = |name: &str| file_form::field_anatomy::bare(name).to_owned();
+        let locale = form.place.locale;
+        let label = locale.label(Msg::Source("Rows from", "Hàng lấy từ"));
+        let known = form.place.known.as_ref().map(|(table, _)| table);
+        let shown = if form.chooses_source() {
+            let choices = Choices {
+                place: Open::Source(0),
+                id: "table-form-source-choice".into(),
+                label: label.into(),
+                words: bare(source).into(),
+                chosen: form
+                    .sources
+                    .iter()
+                    .position(|(table, _)| Some(table) == known),
+                items: form
+                    .sources
+                    .iter()
+                    .map(|(_, name)| bare(name).into())
+                    .collect(),
+            };
+            let pick: Pick = Rc::new(|form, at, _, _| {
+                let table = form.sources.get(at).map(|(table, _)| table.clone());
+                let now = form.place.known.as_ref().map(|(table, _)| table);
+                form.wanted = table.filter(|table| Some(table) != now);
+            });
+            let list = self.choice(form, choices, &form.source, parts, pick, cx);
+            div().w_full().child(list)
+        } else {
+            let held =
+                file_form::field_anatomy::held(bare(source), Some(Scalar::DataTable), parts.theme);
+            div().child(held)
+        };
+        let origin = self.recalled_note(known, locale, parts.theme);
         let field = div()
             .flex()
             .flex_col()
             .items_start()
             .gap_2()
-            .child(held)
+            .child(shown)
             .children(origin);
         parts
             .field_group("table-form-source", label, field, None)

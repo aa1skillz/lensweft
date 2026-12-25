@@ -1,10 +1,7 @@
 //! Join: two tables, the columns whose cells belong together, what happens to a
 //! row with no match or with several, and the columns to add.
 use super::*;
-use crate::{
-    catalog::fold_search,
-    ui::parts::{Density, Parts},
-};
+use crate::ui::parts::{Density, Parts};
 use lensweft_editor::{
     Input,
     workflow::{
@@ -91,6 +88,8 @@ pub(super) struct PairRow {
     /// Said of a column that is not among those of its table.
     pub(super) missing: [Option<String>; 2],
     pub(super) compare: JoinCompare,
+    /// Why these two columns stand here before the user chose any.
+    pub(super) found: Option<pairs::Found>,
     /// The two columns, their readings, the spaces and Remove.
     focus: [FocusHandle; 6],
 }
@@ -120,6 +119,10 @@ pub(super) struct Join {
     pub(super) lease: JoinSourceLease,
     pub(super) pairs: Vec<PairRow>,
     next_key: usize,
+    /// The cells were not looked at yet for the first pair.
+    guesses: bool,
+    /// The user said which columns to add. Nothing found later changes that.
+    columns_by_user: bool,
     pub(super) alone: RowsAlone,
     pub(super) several: SeveralPartners,
     /// Whether only some columns are added.
@@ -160,6 +163,7 @@ impl PairRow {
             columns: [None, None],
             missing: [None, None],
             compare: TEXT,
+            found: None,
             focus: std::array::from_fn(|_| new_stop(cx)),
         }
     }
@@ -225,6 +229,7 @@ impl PairRow {
     fn choose(&mut self, side: usize, column: &Column, sides: &[Side; 2]) {
         self.columns[side] = Some(column.reference.clone());
         self.missing[side] = None;
+        self.found = None;
         // A whole number is only read as one.
         for side in [0, 1] {
             let ways = self.ways(side, sides);
@@ -247,17 +252,6 @@ impl PairRow {
         let last = if self.reads_text() { spaces } else { second };
         vec![left, right, remove, first, last]
     }
-}
-
-/// A column of each table with the same name, which is a good first guess.
-fn same_name(sides: &[Side; 2]) -> Option<[usize; 2]> {
-    let [left, right] = sides;
-    let folded = |column: &Column| fold_search(column.caption.trim());
-    let mut firsts = left.columns.iter().map(folded).enumerate();
-    firsts.find_map(|(at, name)| {
-        let other = right.columns.iter().position(|one| folded(one) == name)?;
-        Some([at, other])
-    })
 }
 
 impl Join {
@@ -354,22 +348,82 @@ impl Join {
         first
     }
 
-    /// Start again with the columns of these tables.
+    /// Start again with the columns of these tables. Which of them belong
+    /// together is found in the cells, as soon as those are there.
     fn begin(&mut self, cx: &mut Context<Studio>) {
         self.pairs.clear();
         self.add_pair(cx);
-        let guess = same_name(&self.sides);
-        let pair = &mut self.pairs[0];
-        for (side, at) in guess.into_iter().flatten().enumerate() {
-            pair.choose(side, &self.sides[side].columns[at], &self.sides);
-        }
-        // A name that is there already cannot be added again.
+        self.guesses = true;
+        self.columns_by_user = false;
+        self.leave_out_taken();
+    }
+
+    /// A name that is there already cannot be added again.
+    fn leave_out_taken(&mut self) {
         let taken: Vec<_> = self.sides[0].columns.iter().map(|c| &c.caption).collect();
         for one in &mut self.added {
             one.on = !taken.contains(&&one.caption);
         }
         let left_out = self.offered().any(|(_, one)| !one.on);
         self.chooses = left_out;
+    }
+
+    /// Whether the cells still have to say which columns belong together. Not
+    /// after the user began to choose.
+    pub(super) fn guesses(&self) -> bool {
+        let [pair] = self.pairs.as_slice() else {
+            return false;
+        };
+        self.guesses && pair.compare == TEXT && pair.columns.iter().all(Option::is_none)
+    }
+
+    /// Settings that any two tables allow. They are only for reading both.
+    pub(super) fn probe(&self) -> Option<TypedJoin> {
+        let text = |side: &Side| {
+            let mut columns = side.columns.iter();
+            let text = columns.find(|column| column.kind == Scalar::Text)?;
+            Some(text.reference.clone())
+        };
+        let [left, right] = &self.sides;
+        Some(TypedJoin {
+            pairs: vec![JoinPair {
+                left: text(left)?,
+                right: text(right)?,
+                compare: TEXT,
+            }],
+            alone: RowsAlone::Keep,
+            several: SeveralPartners::First,
+            columns: Some(Vec::new()),
+        })
+    }
+
+    /// The cells were looked at.
+    pub(super) fn guessed(&mut self, found: Option<pairs::Found>) {
+        let open = self.guesses();
+        self.guesses = false;
+        let Some(found) = found.filter(|_| open) else {
+            return;
+        };
+        let at = |side: usize| {
+            let mut columns = self.sides[side].columns.iter();
+            columns.position(|column| column.caption == found.names[side])
+        };
+        let (Some(left), Some(right)) = (at(0), at(1)) else {
+            return;
+        };
+        let pair = &mut self.pairs[0];
+        for (side, at) in [left, right].into_iter().enumerate() {
+            pair.choose(side, &self.sides[side].columns[at], &self.sides);
+        }
+        if let JoinCompare::Text { ignore_case, .. } = &mut pair.compare {
+            *ignore_case = found.ignore_case;
+        }
+        pair.found = Some(found);
+        if self.columns_by_user {
+            self.pairs_changed();
+        } else {
+            self.leave_out_taken();
+        }
     }
 
     /// Another pair was chosen. A column that is in no pair any more can have the
@@ -630,6 +684,8 @@ impl Studio {
             lease: two.lease,
             pairs: Vec::new(),
             next_key: 0,
+            guesses: false,
+            columns_by_user: false,
             alone: RowsAlone::Keep,
             several: SeveralPartners::Refuse,
             chooses: false,
@@ -1104,6 +1160,30 @@ impl Studio {
                 .child(second)
                 .child(gap()),
         )
+        .children(pair.found.as_ref().map(|found| {
+            let [left, right] = found
+                .names
+                .each_ref()
+                .map(|name| run_results::readable(name));
+            let (shared, of) = (locale.quantity(found.shared), locale.quantity(found.of));
+            let words = match locale {
+                Locale::En => {
+                    format!("Found in the data: {left} has {shared} of the {of} values of {right}.")
+                }
+                Locale::Vi => format!(
+                    "Tìm thấy trong dữ liệu: {left} có {shared} trên {of} giá trị của {right}."
+                ),
+            };
+            div()
+                .id(id("found"))
+                .debug_selector(move || format!("pair-{key}-found"))
+                .role(Role::Label)
+                .aria_label(words.clone())
+                .whitespace_normal()
+                .text_size(px(metrics::CAPTION))
+                .text_color(rgb(theme.muted))
+                .child(words)
+        }))
         .children(problem.map(|problem| problem_line("pair-problem", problem.words, theme)))
     }
 
@@ -1121,6 +1201,7 @@ impl Studio {
             move |form: &mut TableForm| {
                 if let Some(join) = form.join_mut() {
                     join.chooses = on;
+                    join.columns_by_user = true;
                 }
             }
         };
@@ -1179,9 +1260,10 @@ impl Studio {
                 .mt(px(4. - metrics::SPACE_14))
                 .on_click(cx.listener(move |studio, _, window, cx| {
                     studio.change_table_form(window, cx, |form, _, _| {
-                        let one = form.join_mut().and_then(|join| join.added.get_mut(at));
-                        if let Some(one) = one {
+                        let Some(join) = form.join_mut() else { return };
+                        if let Some(one) = join.added.get_mut(at) {
                             one.on = !one.on;
+                            join.columns_by_user = true;
                         }
                     });
                 }))

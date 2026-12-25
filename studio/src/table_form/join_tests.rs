@@ -102,7 +102,10 @@ fn the_orders_without_a_payment_are_one_press_away(app: &mut TestAppContext) {
     form(&studio, cx, |form, _| {
         let join = form.join().unwrap();
         assert_eq!(join.sources().map(Id::as_str), ["orders", "payments"]);
-        // The column that both have is the first guess.
+        // Two of the three payments name an order.
+        let found = join.pairs[0].found.as_ref().unwrap();
+        assert_eq!(found.names, ["Order", "Order"]);
+        assert_eq!((found.shared, found.of, found.ignore_case), (2, 3, false));
         assert!(join.pairs[0].columns.iter().all(Option::is_some));
         assert!(join.chooses, "Amount is there already");
     });
@@ -157,6 +160,187 @@ fn the_orders_without_a_payment_are_one_press_away(app: &mut TestAppContext) {
     assert_eq!(left, 2);
 }
 
+/// The two tables of the trial: a Date in both, and an order number that one
+/// file calls "For order" and writes in small letters once.
+#[gpui::test]
+fn the_pair_is_found_in_the_cells_and_not_in_the_names(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let orders = "Order,Customer,Date\nDH-001,An,2026-12-01\nDH-002,Binh,2026-12-01\n\
+        DH-003,Hoang,2026-12-03\nDH-006,Ha,2026-12-09\n";
+    let payments = "Date,For order,Paid\n2026-12-01,DH-001,1.000.000\n\
+        2026-12-02, dh-002,480.000\n2026-12-03,DH-099,70.000\n2026-12-10,DH-006,150.000\n";
+    let (studio, cx) = two_files(app, dir.path(), [orders, payments]);
+    open_join(cx);
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        let pair = &form.join().unwrap().pairs[0];
+        assert_eq!(pair.found.as_ref().unwrap().names, ["Order", "For order"]);
+        assert!(matches!(
+            pair.compare,
+            JoinCompare::Text {
+                ignore_case: true,
+                ignore_spaces: true
+            }
+        ));
+    });
+    assert!(cx.debug_bounds("pair-0-found").is_some(), "it says why");
+    assert_eq!(piles(&studio, cx), [("Result", 4), ("No match", 1)]);
+    // The user chooses, and then nothing speaks for the choice but the user.
+    choose(&studio, cx, pair(0, PairPart::Column(1)), 0);
+    wait(cx);
+    assert!(cx.debug_bounds("pair-0-found").is_none());
+    form(&studio, cx, |form, _| {
+        assert!(form.join().unwrap().pairs[0].found.is_none());
+    });
+}
+
+/// What the user said while the cells were still read stays as it is.
+#[gpui::test]
+fn what_is_found_never_changes_a_choice(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
+    open_join(cx);
+    presses::press(cx, "join-some-columns");
+    let on = |cx: &mut VisualTestContext| {
+        form(&studio, cx, |form, _| {
+            let added = form.join().unwrap().added.iter();
+            added.map(|one| one.on).collect::<Vec<_>>()
+        })
+    };
+    // Paid on is the last one. The others have a name that the orders have.
+    presses::press(cx, "join-column-2");
+    let said = on(cx);
+    assert!(!said[2]);
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        assert!(form.join().unwrap().pairs[0].found.is_some());
+    });
+    assert_eq!(on(cx), said);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    // A reading that was chosen first means that the user makes the pair.
+    open_join(cx);
+    choose(&studio, cx, pair(0, PairPart::Reading(0)), 1);
+    let compare = |cx: &mut VisualTestContext| {
+        form(&studio, cx, |form, _| form.join().unwrap().pairs[0].compare)
+    };
+    let said = compare(cx);
+    wait(cx);
+    assert_eq!(compare(cx), said);
+    form(&studio, cx, |form, _| {
+        assert_eq!(form.join().unwrap().pairs[0].columns, [None, None]);
+    });
+}
+
+/// A Join gives two tables, and the closest one is only a guess. The form reads
+/// the other one after one choice, for a new step and for a saved one.
+#[gpui::test]
+fn a_filter_goes_from_the_joined_rows_to_those_with_no_match(app: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
+    open_join(cx);
+    wait(cx);
+    assert_eq!(presses::apply(&studio, cx), None);
+    picker(cx);
+    click(cx, "picker-filter-authorized");
+    wait(cx);
+    let tables = |cx: &mut VisualTestContext| {
+        form(&studio, cx, |form, _| {
+            let (now, _) = form.place.known.as_ref().unwrap();
+            let names = form.sources.iter();
+            let names = names
+                .map(|(id, name)| (file_form::field_anatomy::bare(name).to_owned(), id == now));
+            names.collect::<Vec<_>>()
+        })
+    };
+    let row = |cx: &mut VisualTestContext, name: &str| {
+        let all = tables(cx);
+        all.iter()
+            .position(|(one, _)| one == name)
+            .expect("offered")
+    };
+    let is_read = |cx: &mut VisualTestContext, name: &str| {
+        let all = tables(cx);
+        assert!(all.iter().any(|(one, now)| one == name && *now), "{all:?}");
+    };
+    let start = row(cx, "Joined rows");
+    choose(&studio, cx, Open::Source(0), start);
+    wait(cx);
+    is_read(cx, "Joined rows");
+    // "Paid on" comes from the payments, so only the joined rows have it.
+    let column = |cx: &mut VisualTestContext, name: &str| {
+        form(&studio, cx, |form, _| {
+            let columns = &form.filter().unwrap().table.columns;
+            columns.iter().position(|one| one.caption == name).unwrap()
+        })
+    };
+    let paid = column(cx, "Paid on");
+    choose(&studio, cx, Open::Rule(0, Part::Column), paid);
+    click(cx, "filter-add-rule");
+    let customer = column(cx, "Customer");
+    choose(&studio, cx, Open::Rule(1, Part::Column), customer);
+    for rule in [0, 1] {
+        choose(&studio, cx, Open::Rule(rule, Part::Operator), 9);
+    }
+    let rules = |cx: &mut VisualTestContext| {
+        form(&studio, cx, |form, _| {
+            let filter = form.filter().unwrap();
+            let rules = filter.rules.iter();
+            rules
+                .map(|rule| {
+                    let live = rule.chosen.live(&filter.table).is_some();
+                    (live, rule.chosen.missing.clone())
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(rules(cx), [(true, None), (true, None)]);
+
+    let other = row(cx, "Rows with no match");
+    choose(&studio, cx, Open::Source(0), other);
+    wait(cx);
+    is_read(cx, "Rows with no match");
+    let now = rules(cx);
+    assert_eq!(now[1], (true, None), "Customer is in both");
+    assert!(!now[0].0, "nothing takes the place of Paid on");
+    assert!(now[0].1.as_ref().unwrap().contains("Paid on"), "{now:?}");
+    // The form says so at the rule, and does not go on.
+    click(cx, APPLY);
+    assert_eq!(problem(&studio, cx), Some((Some(0), "Choose a column")));
+
+    // Back again, and the column is there again.
+    let start = row(cx, "Joined rows");
+    choose(&studio, cx, Open::Source(0), start);
+    assert_eq!(rules(cx), [(true, None), (true, None)]);
+    assert_eq!(presses::apply(&studio, cx), None);
+    assert_eq!(body(&studio, cx)[3]["inputs"]["table"]["id"], "result");
+
+    // The saved step reads the other table after one edit.
+    click(cx, "saved-table-edit");
+    wait(cx);
+    let other = row(cx, "Rows with no match");
+    choose(&studio, cx, Open::Source(0), other);
+    let order = column(cx, "Order");
+    choose(&studio, cx, Open::Rule(0, Part::Column), order);
+    wait(cx);
+    assert!(form(&studio, cx, |form, _| form.preview.shown.is_some()));
+    assert_eq!(presses::apply(&studio, cx), None);
+    let saved = body(&studio, cx);
+    assert_eq!(
+        saved[3]["inputs"]["table"]["id"],
+        saved[2]["outputs"]["unmatched"]
+    );
+    studio.update(cx, |s, _| {
+        s.document.editable_mut().unwrap().undo().unwrap()
+    });
+    let back = body(&studio, cx);
+    assert_eq!(
+        back[3]["inputs"]["table"]["id"],
+        back[2]["outputs"]["table"]
+    );
+}
+
 /// An order that is paid twice stops the step, and the form says which setting
 /// answers that.
 #[gpui::test]
@@ -190,7 +374,7 @@ fn two_tables_can_write_one_day_in_two_ways(app: &mut TestAppContext) {
     let (studio, cx) = two_files(app, dir.path(), [left, right]);
     open_join(cx);
     wait(cx);
-    // Nothing is guessed when no name is the same.
+    // Two days in two ways of writing are no cells that are the same.
     form(&studio, cx, |form, _| {
         assert!(form.preview.shown.is_none());
         assert_eq!(form.join().unwrap().pairs[0].columns, [None, None]);
@@ -263,6 +447,7 @@ fn a_saved_join_opens_with_its_settings(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
     open_join(cx);
+    wait(cx);
     click(cx, "join-every");
     click(cx, "join-add-pair");
     choose(&studio, cx, pair(1, PairPart::Column(0)), 2);
@@ -294,6 +479,7 @@ fn a_chosen_column_that_is_gone_is_named(app: &mut TestAppContext) {
     let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
     cx.simulate_accessibility_activation();
     open_join(cx);
+    wait(cx);
     click(cx, APPLY);
     let join = studio.read_with(cx, |s, _| {
         s.document.editable().unwrap().selected.clone().unwrap()
@@ -344,6 +530,7 @@ fn two_results_cannot_share_one_name(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (studio, cx) = two_files(app, dir.path(), [ORDERS, PAYMENTS]);
     open_join(cx);
+    wait(cx);
     name_result(&studio, cx, "rows with no match");
     click(cx, APPLY);
     let problem = form(&studio, cx, |form, _| {
@@ -423,8 +610,8 @@ fn the_keyboard_reaches_everything_in_join(app: &mut TestAppContext) {
     assert!(seen, "{last:?} in {settings:?}");
 }
 
-/// Both files have a Date, so that is the first guess. The user takes the order
-/// number for the pair. The second Date is left out, and Apply works.
+/// Both files have a Date, which says nothing about the rows. The user chooses
+/// that pair, and then the order number. The second Date is left out again.
 #[gpui::test]
 fn another_pair_leaves_out_the_column_with_a_name_that_is_taken(app: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -432,6 +619,15 @@ fn another_pair_leaves_out_the_column_with_a_name_that_is_taken(app: &mut TestAp
     let payments = "For order,Date\nA-1,2026-12-05\n";
     let (studio, cx) = two_files(app, dir.path(), [orders, payments]);
     open_join(cx);
+    wait(cx);
+    form(&studio, cx, |form, _| {
+        let join = form.join().unwrap();
+        assert_eq!(join.pairs[0].columns, [None, None], "no guess by the name");
+        assert!(form.preview.shown.is_none());
+    });
+    choose(&studio, cx, pair(0, PairPart::Column(0)), 1);
+    choose(&studio, cx, pair(0, PairPart::Column(1)), 1);
+    click(cx, "join-all-columns");
     wait(cx);
     form(&studio, cx, |form, _| {
         assert!(!form.join().unwrap().chooses, "Date is only in the pair");

@@ -142,4 +142,35 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
          DH-003,\"Lê, Hoàng\",2026-12-03,2.000.000\r\n\
          DH-005,Đỗ Minh,2026-12-08,3.100.000\r\n"
     );
+
+    // Back at the flowchart, a step shows the rows it gave in this run.
+    studio.update(cx, |s, c| {
+        s.results_open = false;
+        let draft = s.document.editable_mut().unwrap();
+        let first = draft.document().body()[0].id().clone();
+        draft.selected = Some(first);
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("step-rows-table").is_some());
+    assert!(says(cx, "6 rows") && says(cx, "Phạm Dung"));
+
+    // Every table step counts as a use of the tables that it reads and writes.
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let used = |id: &str| {
+            let id = Id::new(id).unwrap();
+            let lens = binding_lens_query::inspect_declaration(draft, &id).unwrap();
+            let steps = lens.steps.iter();
+            let rest = steps.map(|step| (step.ordinal, step.reads, step.writes));
+            rest.collect::<Vec<_>>()
+        };
+        let body = wire["body"].as_array().unwrap();
+        for side in ["left", "right"] {
+            let table = body[2]["inputs"][side]["id"].as_str().unwrap();
+            assert!(used(table).contains(&(3, true, false)), "{side}");
+        }
+        let unmatched = body[2]["outputs"]["unmatched"].as_str().unwrap();
+        assert_eq!(used(unmatched), [(3, false, true), (4, true, false)]);
+    });
 }

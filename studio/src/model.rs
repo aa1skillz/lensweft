@@ -103,11 +103,8 @@ pub struct Draft {
     // Session-only, scoped to this open document. Never part of SavedPoint or Undo.
     pub(crate) debugger_draft: Rc<()>,
     pub(crate) debugger_marks: (Option<u64>, HashSet<Id>),
-    pub csv_preview: Option<crate::csv_preview::Preview>,
     #[cfg(all(test, target_os = "linux"))]
     pub step: Option<crate::studio::csv_step::Session>,
-    #[cfg(all(test, any(target_os = "linux", windows)))]
-    pub csv_request: Option<std::sync::Arc<[u8; 32]>>,
 }
 
 pub enum Document {
@@ -264,13 +261,10 @@ impl Draft {
             selected: None,
             additional_steps: HashSet::new(),
             folded: HashSet::new(),
-            csv_preview: None,
             debugger_draft: Rc::new(()),
             debugger_marks: Default::default(),
             #[cfg(all(test, target_os = "linux"))]
             step: None,
-            #[cfg(all(test, any(target_os = "linux", windows)))]
-            csv_request: None,
         }
     }
 
@@ -430,7 +424,9 @@ impl Draft {
             ..
         } = node
         {
-            if let Some(entry) = crate::catalog::binding_entry(action) {
+            let own = crate::catalog::registered_entry(action.id(), action.version())
+                .filter(|entry| entry.composes_text());
+            if let Some(entry) = own.or_else(|| crate::catalog::binding_entry(action)) {
                 return entry.title;
             }
             return lensweft_catalog::resolve(action.id(), Some(action.version()))
@@ -859,7 +855,7 @@ impl Draft {
             .map_err(Into::into)
     }
 
-    fn insert_configured_with_diagnostic(
+    pub(super) fn insert_configured_with_diagnostic(
         &mut self,
         slot: &InsertionSlot,
         action: Action,

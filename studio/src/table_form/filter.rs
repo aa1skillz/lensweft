@@ -45,6 +45,17 @@ impl Filter {
         }
     }
 
+    pub(super) fn take_table(&mut self, table: OneTable, locale: Locale, cx: &mut Context<Studio>) {
+        let before = std::mem::replace(&mut self.table, table);
+        for rule in &mut self.rules {
+            let kind = rule.chosen.follow(&before, &self.table, locale);
+            let ways = kind.map(readings).unwrap_or_default();
+            if let Some(way) = ways.first().filter(|_| !ways.contains(&rule.compare)) {
+                rule.read(*way, locale, cx);
+            }
+        }
+    }
+
     pub(super) fn is_composing(&self, cx: &App) -> bool {
         let mut values = self.rules.iter().flat_map(|rule| &rule.values);
         values.any(|value| value.input.read(cx).is_composing())
@@ -310,13 +321,12 @@ impl Studio {
     }
 
     /// The variables of one type, for a value that comes from the run.
-    fn variables_for(&self, compare: CellCompare) -> Vec<(Id, String)> {
+    pub(super) fn variables_of(&self, kind: Scalar) -> Vec<(Id, String)> {
         let Some(draft) = self.document.editable() else {
             return Vec::new();
         };
         let variables = draft.document().variables();
         let names = file_form::name_counts(variables);
-        let kind = compare.variable_type();
         variables
             .iter()
             .filter(|variable| variable.ty == kind)
@@ -361,12 +371,7 @@ impl Studio {
                 }
             }
         };
-        let source = self.source_block(
-            form,
-            say("Rows from", "Hàng lấy từ"),
-            &filter.table.source,
-            parts,
-        );
+        let source = self.source_block(form, &filter.table.source, parts, cx);
         let head = self.two_choices(
             say("Rules", "Quy tắc"),
             [
@@ -653,7 +658,7 @@ impl Studio {
                 icon: Icon::Variable,
                 type_again: Some(say("Type a value", "Nhập giá trị")),
                 kind: rule.compare.variable_type(),
-                items: self.variables_for(rule.compare),
+                items: self.variables_of(rule.compare.variable_type()),
             },
             move |form| form.filter_mut()?.rule_mut(key)?.values.get_mut(value),
             parts,

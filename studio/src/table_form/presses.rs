@@ -92,7 +92,7 @@ pub(in crate::studio) fn columns(
         live.or(missing.clone()).unwrap_or_default()
     };
     form(studio, cx, |form, _| match &form.kind {
-        Kind::Read(_) => Vec::new(),
+        Kind::Read(_) | Kind::Compose(_) => Vec::new(),
         Kind::Filter(filter) => {
             let rules = filter.rules.iter();
             let names = rules.map(|rule| {
@@ -114,6 +114,18 @@ pub(in crate::studio) fn columns(
             let keys = group.keys.iter().map(|row| &row.chosen);
             let names =
                 keys.map(|one| named(&group.table.columns, one.column.as_ref(), &one.missing));
+            names.collect()
+        }
+        Kind::Shape(shape) => {
+            let pieces = shape.items.iter().flat_map(|row| row.what.pieces());
+            let names = pieces.map(|piece| {
+                let chosen = &piece.chosen;
+                named(
+                    &shape.table.columns,
+                    chosen.column.as_ref(),
+                    &chosen.missing,
+                )
+            });
             names.collect()
         }
         Kind::Join(join) => {

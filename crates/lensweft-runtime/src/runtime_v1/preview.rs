@@ -4,6 +4,7 @@ use super::{
     execute, rounds, Branch, Budget, Date, Failure, FileHost, Host, Id, Node, Operation, Scalar,
     Step, Trace, Value, WorkflowDocument,
 };
+use crate::csv::DataTable;
 use lensweft_editor::{workflow::column_identity::ColumnRef, Retry, Subflow};
 use std::{collections::HashMap, time::Duration};
 
@@ -22,6 +23,15 @@ impl StepPreview {
     /// Whether the next preview may need to read the files again.
     pub fn is_empty(&self) -> bool {
         self.kept.is_none()
+    }
+
+    /// A table that a step before this one gave.
+    #[must_use]
+    pub fn table(&self, id: &Id) -> Option<&DataTable> {
+        match self.kept.as_ref()?.values.get(id)? {
+            Value::Table(table) => Some(table),
+            _ => None,
+        }
     }
 
     /// Forget everything, to read the files again.

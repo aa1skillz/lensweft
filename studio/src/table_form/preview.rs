@@ -45,6 +45,10 @@ const ASKS: Msg = Msg::Source(
     "The steps before this one ask for a value when the workflow starts, so there are no rows to show yet.",
     "Các bước trước bước này cần một giá trị khi quy trình bắt đầu, nên chưa có hàng để xem.",
 );
+const ASKS_HERE: Msg = Msg::Source(
+    "This step uses a value that is asked for when the workflow starts, so there are no rows to show yet.",
+    "Bước này dùng một giá trị được hỏi khi quy trình bắt đầu, nên chưa có hàng để xem.",
+);
 pub(super) const ALLOW_FILE: Msg = Msg::Source(
     "Studio opens a file only when you say so.",
     "Studio chỉ mở tệp khi bạn cho phép.",
@@ -179,6 +183,9 @@ struct Job {
     columns: Vec<(ColumnRef, String)>,
     /// The name of the column of each rule and how it is read.
     rules: Vec<(String, CellCompare)>,
+    /// The two tables to find the columns in that belong together. The settings
+    /// are only there to read the tables then.
+    guess: Option<[Id; 2]>,
     stop: StopSignal,
 }
 
@@ -201,6 +208,7 @@ struct Made {
 
 enum Ending {
     Made(Made),
+    Guessed(Option<pairs::Found>),
     NotReached,
     /// Why, and whether it was this step that stopped.
     Failed(Failure, bool),
@@ -238,6 +246,14 @@ impl Job {
                 web: None,
             };
             let run = preview_step(request, host, &self.step, self.selection, kept, &|_| {});
+            let here = run.report.rejected_node.as_ref() == Some(&self.step);
+            if let Some(guess) = &self.guess
+                && (here || matches!(run.report.terminal, Terminal::Succeeded))
+                && let [Some(left), Some(right)] = guess.each_ref().map(|id| kept.table(id))
+            {
+                let late = || control.check().is_err() || deadline.remaining().is_zero();
+                return Ending::Guessed(pairs::found([left, right], &late));
+            }
             match run.report.terminal {
                 Terminal::Succeeded => {}
                 Terminal::Stopped | Terminal::Cancelled => return Ending::Stopped,
@@ -245,7 +261,6 @@ impl Job {
                     return Ending::Failed(Failure::Wait(WaitError::TimedOut), false);
                 }
                 Terminal::Rejected(failure) | Terminal::Failed(failure) => {
-                    let here = run.report.rejected_node.as_ref() == Some(&self.step);
                     return Ending::Failed(failure, here);
                 }
             }
@@ -416,6 +431,11 @@ impl Kind {
             }
             Self::Sort(sort) => one(&sort.table, sort.config(locale)),
             Self::Group(group) => one(&group.table, group.config(locale, cx)),
+            Self::Shape(shape) => one(&shape.table, shape.config(locale, cx)),
+            Self::Join(join) if join.guesses() => join
+                .probe()
+                .map(|probe| vec![Config::Join(probe)])
+                .ok_or_else(|| say(join::CHOOSE_PAIR)),
             Self::Join(join) => match join.config(locale) {
                 Ok(now) => Ok(vec![Config::Join(now)]),
                 Err(problem) if problem.at == Spot::Columns => Err(problem.words),
@@ -428,6 +448,8 @@ impl Kind {
                     .map(|now| vec![Config::Read(now)])
                     .map_err(|p| p.words),
             },
+            // The form shows the text itself.
+            Self::Compose(_) => Err(""),
         }
     }
 
@@ -443,6 +465,7 @@ impl Kind {
             }
             (Self::Read(_), Failure::File(error)) if here => Some(read::file_words(error, locale)),
             (Self::Group(_), Failure::UnfitCell) if here => Some(locale.label(group::UNFIT).into()),
+            (Self::Shape(_), Failure::UnfitCell) if here => Some(locale.label(shape::UNFIT).into()),
             _ => run_results::data_message(failure, locale),
         }
     }
@@ -454,8 +477,9 @@ impl Kind {
             Self::Filter(_) => filter_rows(made, locale, view),
             Self::Sort(sort) => sorted_rows(sort, set, made, locale, view),
             Self::Group(group) => grouped_rows(group, set, made, locale, view),
+            Self::Shape(_) => shaped_rows(set, made, locale, view),
             Self::Join(join) => join_rows(join, made, locale, view),
-            Self::Read(_) => read_rows(made, locale, view),
+            Self::Read(_) | Self::Compose(_) => read_rows(made, locale, view),
         }
     }
 }
@@ -629,6 +653,47 @@ fn grouped_rows(
     }
 }
 
+/// Every row with its new columns, or as it comes in while the settings are not
+/// finished.
+fn shaped_rows(shaped: bool, made: Made, locale: Locale, view: View<'_>) -> Shown {
+    let table = &made.tables[0][0];
+    let count = table.rows().len();
+    let mut notes = Vec::new();
+    for one in made.cells.iter().flat_map(|step| &step.keys) {
+        if !shaped || one.unfit == 0 {
+            continue;
+        }
+        let count = locale.quantity(one.unfit as usize);
+        let name = run_results::readable(&one.column);
+        let how = rules::reading_words(one.compare, locale);
+        let note = SharedString::from(match locale {
+            Locale::En => format!(
+                "Cells of {name} that cannot be read {how}, or that are a zero to divide by: {count}. The result is empty there."
+            ),
+            Locale::Vi => format!(
+                "Ô của {name} không đọc được {how}, hoặc là số 0 ở chỗ chia: {count}. Kết quả ở đó để trống."
+            ),
+        });
+        // Two calculations can have the same cells.
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    let columns = locale.quantity(table.columns().count());
+    let rows = locale.quantity(count);
+    Shown {
+        total: match (shaped, locale) {
+            (false, _) => rows_in(count, locale),
+            (true, Locale::En) if count == 1 => format!("1 row, {columns} columns"),
+            (true, Locale::En) => format!("{rows} rows, {columns} columns"),
+            (true, Locale::Vi) => format!("{rows} hàng, {columns} cột"),
+        },
+        piles: Vec::new(),
+        every: Some(view(table, None)),
+        notes,
+    }
+}
+
 /// The rows of the file as the step reads them.
 fn read_rows(made: Made, locale: Locale, view: View<'_>) -> Shown {
     let table = &made.tables[0][0];
@@ -764,6 +829,10 @@ impl Studio {
         let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
             return;
         };
+        // A text has no rows, and is shown as it is typed.
+        if matches!(form.kind, Kind::Compose(_)) {
+            return;
+        }
         let preview = &mut form.preview;
         // What is there belongs to the settings before.
         if matches!(preview.state, State::Shown | State::Stopped(_)) {
@@ -844,13 +913,17 @@ impl Studio {
         // A rule can ask for a value that only a run has. Then the rows that come
         // in are all there is to see.
         let form = self.table_form().expect("checked above");
-        let asked_later = form.filter().is_some_and(|filter| {
-            let mut asked = filter.variables();
-            asked.any(|id| {
-                let mut inputs = draft.document().variables().iter();
-                inputs.any(|one| one.id == *id && one.scope == Scope::Input) && !files.covers(id)
-            })
-        });
+        let later = |id: &Id| {
+            let mut inputs = draft.document().variables().iter();
+            inputs.any(|one| one.id == *id && one.scope == Scope::Input) && !files.covers(id)
+        };
+        let asked_later = form
+            .filter()
+            .is_some_and(|filter| filter.variables().any(later));
+        let asks_here = match &form.kind {
+            Kind::Shape(shape) => shape.variables().any(later),
+            _ => false,
+        };
         if asked_later {
             wires.truncate(1);
         }
@@ -861,6 +934,8 @@ impl Studio {
             return;
         };
         let rules = form.filter().map(Filter::readings).unwrap_or_default();
+        let guess = form.join().filter(|join| join.guesses());
+        let guess = guess.map(|join| join.sources().map(Id::clone));
         form.preview.asked_later = asked_later;
         let preview = &mut form.preview;
         preview.stop = stop.clone();
@@ -880,7 +955,8 @@ impl Studio {
             }
         }
         if asks {
-            preview.state = State::None(locale.label(ASKS).into());
+            let words = if asks_here { ASKS_HERE } else { ASKS };
+            preview.state = State::None(locale.label(words).into());
             preview.shown = None;
             cx.notify();
             return;
@@ -927,6 +1003,7 @@ impl Studio {
             inputs,
             columns,
             rules,
+            guess,
             stop,
         };
         let Some(mut kept) = preview.kept.take() else {
@@ -969,7 +1046,7 @@ impl Studio {
         for (at, (field, gives)) in form.result.iter().zip(form.kind.gives()).enumerate() {
             outputs.push(field.variable.clone().unwrap_or_else(|| {
                 let name = draft.free_name(locale.label(gives.name), &[]);
-                let table = new_table(draft, at, name);
+                let table = new_result(draft, at, name, Scalar::DataTable);
                 let id = table.id.clone();
                 declare.push(table);
                 id
@@ -1033,6 +1110,15 @@ impl Studio {
             self.make_preview(&newest, window, cx);
             return;
         }
+        if let Ending::Guessed(found) = ending {
+            if let Some(join) = form.join_mut() {
+                join.guessed(found);
+            }
+            // The tables are there, so the rows follow at once.
+            self.make_preview(visit, window, cx);
+            cx.notify();
+            return;
+        }
         let none = |words: Msg| State::None(locale.label(words).into());
         let asked_later = preview.asked_later;
         // New rows take the place of those that have the keyboard.
@@ -1041,7 +1127,7 @@ impl Studio {
             focus.contains_focused(window, cx)
         });
         (preview.state, preview.shown) = match ending {
-            Ending::Stopped => return,
+            Ending::Stopped | Ending::Guessed(_) => return,
             Ending::Failed(Failure::Wait(WaitError::TimedOut), _) => {
                 (State::Stopped(TOO_LONG), None)
             }

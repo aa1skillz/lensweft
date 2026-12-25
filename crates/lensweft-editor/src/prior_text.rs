@@ -2,7 +2,7 @@
 //! Not a runtime executor, general variable mode, or capability grant.
 use super::subflow::{publish_call, Walk};
 use super::{
-    all_nodes, Action, Binding, Branch, Change, Command, EditError, EditorSession, Id,
+    all_nodes, Action, Binding, Branch, BranchStep, Change, Command, EditError, EditorSession, Id,
     IfV2Condition, IfV2Target, Input, InsertionSlot, Node, RowCell, Scalar, Scope, Variable,
     WorkflowDocument, MAX_ROW_CELLS,
 };
@@ -396,6 +396,41 @@ impl EditorSession {
         Ok(tables)
     }
 
+    /// The same tables for a saved step: those written before it runs.
+    pub fn tables_before(&self, node: &Id) -> Result<Vec<&Id>, EditError> {
+        fn gap(body: &[Node], node: &Id, scope: &mut Vec<BranchStep>) -> Option<Option<Id>> {
+            let mut left = None;
+            for one in body {
+                if one.id() == node {
+                    return Some(left);
+                }
+                for (branch, inside) in one.arms() {
+                    scope.push(BranchStep {
+                        parent: one.id().clone(),
+                        branch,
+                    });
+                    if let Some(left) = gap(inside, node, scope) {
+                        return Some(left);
+                    }
+                    scope.pop();
+                }
+                left = Some(one.id().clone());
+            }
+            None
+        }
+
+        let document = self.document();
+        let mut scope = Vec::new();
+        let left = gap(document.body(), node, &mut scope).ok_or(EditError::InvalidScope)?;
+        self.prior_tables(&InsertionSlot {
+            workflow: document.id().clone(),
+            revision: document.revision(),
+            scope,
+            left,
+            right: Some(node.clone()),
+        })
+    }
+
     /// The same choice for a saved loop: lists proven before it runs.
     pub fn saved_for_each_sources(
         &self,
@@ -419,15 +454,53 @@ impl EditorSession {
         let document = self.document();
         // This proves the place and that the step is such an If.
         self.if_v2_sources(target)?;
+        let cursor = match target {
+            IfV2Target::Insert(slot) => slot_cursor(document, slot)?,
+            IfV2Target::Saved { node, .. } => all_nodes(document.body())
+                .find(|candidate| candidate.id() == node)
+                .map(|node| Cursor::Before(node.id()))
+                .ok_or(EditError::InvalidScope)?,
+        };
+        self.values_before(cursor)
+    }
+
+    /// The variables that a text put together from pieces can hold at this
+    /// place: the inputs of the workflow, and what earlier steps certainly
+    /// made. In the order of the declarations. Dispatch checks them again.
+    pub fn text_piece_sources(&self, target: PriorTextTarget<'_>) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
+        let cursor = match target {
+            PriorTextTarget::Insert(slot) => {
+                self.check_target(&slot.workflow, slot.revision)?;
+                slot_cursor(document, slot)?
+            }
+            PriorTextTarget::Saved {
+                workflow,
+                revision,
+                node,
+            } => {
+                self.check_target(workflow, revision)?;
+                let is_this = |action: &Action| {
+                    (action.id(), action.version())
+                        == (
+                            lensweft_catalog::TEXT_FORMAT_ID,
+                            lensweft_catalog::TEXT_FORMAT_PIECES_VERSION,
+                        )
+                };
+                match all_nodes(document.body()).find(|candidate| candidate.id() == node) {
+                    Some(Node::Action { id, action }) if is_this(action) => Cursor::Before(id),
+                    _ => return Err(EditError::InvalidScope),
+                }
+            }
+        };
+        self.values_before(cursor)
+    }
+
+    /// Text, whole numbers and dates that are there for certain at this place.
+    fn values_before(&self, cursor: Cursor<'_>) -> Result<Vec<&Id>, EditError> {
+        let document = self.document();
         let mut found = HashSet::new();
         for kind in [Scalar::Text, Scalar::Integer, Scalar::Date] {
-            let cursor = match target {
-                IfV2Target::Insert(slot) => slot_cursor(document, slot)?,
-                IfV2Target::Saved { node, .. } => all_nodes(document.body())
-                    .find(|candidate| candidate.id() == node)
-                    .map(|node| Cursor::Before(node.id()))
-                    .ok_or(EditError::InvalidScope)?,
-            };
             found.extend(self.available_sources(cursor, kind, None)?);
         }
         let given = |variable: &Variable| {

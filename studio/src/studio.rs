@@ -758,8 +758,8 @@ struct Picker {
     grouping: Option<grouping_picker::GroupingPicker>,
     grouping_offer_focus: FocusHandle,
     grouping_offer_epoch: std::cell::RefCell<Option<Rc<grouping_picker::Offer>>>,
-    predicate_offer_focus: [FocusHandle; 5],
-    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 5]>,
+    predicate_offer_focus: [FocusHandle; 6],
+    predicate_offer_epoch: std::cell::RefCell<[Option<Rc<predicate_picker::Offer>>; 6]>,
     preview_edit_search: FocusHandle,
     show_every: FocusHandle,
     widen_search: FocusHandle,
@@ -3229,6 +3229,9 @@ impl Studio {
     ) -> Option<(&'static str, AnyElement)> {
         let locale = self.locale;
         if let Some(value) = self.saved_table_properties(draft, action, theme, cx) {
+            let settings = Msg::Source("Settings", "Cài đặt");
+            Some((locale.label(settings), value))
+        } else if let Some(value) = self.saved_text_properties(draft, action, theme, cx) {
             let settings = Msg::Source("Settings", "Cài đặt");
             Some((locale.label(settings), value))
         } else if let Some(value) = self.file_info_properties(draft, theme, cx) {

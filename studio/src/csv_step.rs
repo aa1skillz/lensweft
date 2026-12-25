@@ -374,7 +374,6 @@ impl Studio {
         };
         let stop = StopSignal::default();
         let control = Arc::new(stop.control());
-        draft.csv_preview = None;
         draft.step = Some(Session {
             stop,
             control: control.clone(),

@@ -150,7 +150,11 @@ fn insert(studio: &Entity<Studio>, cx: &mut VisualTestContext, recipe: &Recipe) 
 fn every_offered_recipe_goes_from_the_picker_into_the_workflow(cx: &mut TestAppContext) {
     let (studio, cx) = setup(cx);
     let mut offered: Vec<_> = recipe::all().collect();
-    offered.retain(|one| crate::catalog::registered_entry(one.id, one.version).is_some());
+    // A text put together has a form of its own, with its own tests.
+    offered.retain(|one| {
+        let entry = crate::catalog::registered_entry(one.id, one.version);
+        entry.is_some_and(|entry| !entry.composes_text())
+    });
     assert!(offered.len() > 5);
     let both = [true, false];
     let cases = offered.into_iter().enumerate();
