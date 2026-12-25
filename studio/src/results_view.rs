@@ -1,6 +1,7 @@
 //! How the results of a run look: the sheet over the flowchart and the view
 //! Results. Both show the same list and the same viewer.
 use super::*;
+use crate::studio::choices::Separator;
 use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers};
 use run_rows::disc;
@@ -11,7 +12,7 @@ const LIST: f32 = 248.;
 /// What an earlier run gave, while the next one is on.
 const DIMMED: f32 = 0.55;
 const LIST_NARROW: f32 = 168.;
-const ITEM: f32 = 44.;
+pub(in crate::studio) const ITEM: f32 = 44.;
 /// The list and the viewer stand beside each other from here on.
 const WIDE: f32 = 900.;
 
@@ -172,7 +173,12 @@ impl Results {
                 let shown = { &self.report.first_rows }
                     .get(&table.node, &table.output)
                     .map_or(0, |few| few.rows.len());
-                let words = first_rows_words(shown, table.rows, locale);
+                let mut words = first_rows_words(shown, table.rows, locale);
+                // Two steps can write the same table. The step tells them apart.
+                let same = |one: &&StepTable| one.output == table.output;
+                if self.report.tables.iter().filter(same).count() > 1 {
+                    words = format!("{}, {words}", self.summary.title(&table.node));
+                }
                 (Icon::Table, self.name(&table.output), words)
             }
             Item::Log => (
@@ -333,7 +339,7 @@ impl Studio {
                     .flex_none()
                     .items_center()
                     .gap_2()
-                    .h(px(52.))
+                    .h(px(results_sheet::HEAD))
                     .pl_4()
                     .pr_2()
                     .border_b_1()
@@ -351,6 +357,27 @@ impl Studio {
                             )
                             .on_click(cx.listener(|s, _, w, c| s.open_results(w, c))),
                     )
+                    .when(!results.is_empty(), |head| {
+                        let (words, icon) = if self.sheet.folded {
+                            (say("Show the results", "Hiện kết quả"), Icon::Collapsed)
+                        } else {
+                            (say("Fold the results", "Thu gọn kết quả"), Icon::Expanded)
+                        };
+                        head.child(
+                            parts
+                                .button("results-fold", Button::Icon, words, Some(icon))
+                                .debug_selector(|| "results-fold".into())
+                                .flex_none()
+                                .key_context("ActivateChoice")
+                                .aria_expanded(!self.sheet.folded)
+                                .track_focus(&self.sheet.fold)
+                                .tooltip(commands::tip(theme, words))
+                                .on_action(
+                                    cx.listener(|s, _: &ActivateChoice, w, c| s.toggle_sheet(w, c)),
+                                )
+                                .on_click(cx.listener(|s, _, w, c| s.toggle_sheet(w, c))),
+                        )
+                    })
                     .child(
                         parts
                             .button("results-close", Button::Icon, close, Some(Icon::Close))
@@ -365,10 +392,13 @@ impl Studio {
                             .on_click(cx.listener(|s, _, w, c| s.close_results_sheet(w, c))),
                     ),
             )
-            .child(
-                self.results_and_viewer(results, list, LIST_NARROW, theme, cx)
-                    .when(self.run_goes_on(), |body| body.opacity(DIMMED)),
-            )
+            // Folded, nothing of the rest is left for Tab or a screen reader.
+            .when(!self.sheet.folded || results.is_empty(), |sheet| {
+                sheet.child(
+                    self.results_and_viewer(results, list, LIST_NARROW, theme, cx)
+                        .when(self.run_goes_on(), |body| body.opacity(DIMMED)),
+                )
+            })
     }
 
     /// The view Results, over the whole width.
@@ -451,9 +481,10 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let pages =
             Page::ALL.map(|page| {
+                // Not the names of the views on the bar.
                 let (id, en, vi) = match page {
-                    Page::Results => ("results-tab-results", "Results", "Kết quả"),
-                    Page::Steps => ("results-tab-steps", "Steps", "Các bước"),
+                    Page::Results => ("results-tab-results", "Output", "Đầu ra"),
+                    Page::Steps => ("results-tab-steps", "Step log", "Nhật ký bước"),
                     Page::Earlier => ("results-tab-earlier", "Earlier runs", "Lượt chạy trước"),
                 };
                 parts
@@ -525,6 +556,8 @@ impl Studio {
     ) -> Stateful<Div> {
         let locale = self.locale;
         let order: Rc<[_]> = results.items.iter().map(|(item, _)| *item).collect();
+        let step = |(item, _): &(Item, FocusHandle)| matches!(item, Item::Rows(_));
+        let first_step = results.items.iter().position(step);
         let rows = results.items.iter().enumerate().map(|(at, (item, focus))| {
             let item = *item;
             let on = results.item == Some(item);
@@ -542,7 +575,15 @@ impl Studio {
                     format!("run-results-output-{id}").into()
                 }
                 Item::Rows(at) => {
-                    format!("run-step-rows-{}", results.report.tables[at].node.as_str()).into()
+                    let tables = &results.report.tables;
+                    let node = &tables[at].node;
+                    let first = tables.iter().position(|table| table.node == *node) == Some(at);
+                    let node = node.as_str();
+                    if first {
+                        format!("run-step-rows-{node}").into()
+                    } else {
+                        format!("run-step-rows-{node}-{}", tables[at].output.as_str()).into()
+                    }
                 }
                 Item::Previous(at) => {
                     let old = results.previous.as_ref().expect("its items are listed");
@@ -552,7 +593,7 @@ impl Studio {
                 Item::Answers => "result-answers".into(),
             };
             let order = order.clone();
-            button_base(theme, selector.clone())
+            let row = button_base(theme, selector.clone())
                 .debug_selector(move || selector.to_string())
                 .role(Role::ListItem)
                 .aria_label(format!("{name}, {caption}"))
@@ -610,7 +651,29 @@ impl Studio {
                         s.choose_result_item(*next, w, c);
                     }
                     c.stop_propagation();
-                }))
+                }));
+            if first_step != Some(at) {
+                return row.into_any_element();
+            }
+            // One child for each item, as the list scrolls to them by number.
+            let caption = locale.label(Msg::Source("From the steps", "Từ các bước"));
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .text_size(px(metrics::CAPTION))
+                        .line_height(px(metrics::CAPTION_LINE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.muted))
+                        .child(caption),
+                )
+                .child(row)
+                .into_any_element()
         });
         div()
             .id("results-list")
@@ -771,8 +834,56 @@ impl Studio {
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
                 .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
         });
+        let separators = table.filter(|_| !saving).map(|_| {
+            let group = say(
+                "Between values in the CSV file",
+                "Giữa các giá trị trong tệp CSV",
+            );
+            let choices = Separator::ALL.into_iter().zip(&results.focus.separators);
+            let choices = choices.map(|(one, focus)| {
+                let id = format!("run-export-{}", one.code());
+                let (short, name) = one.words();
+                let choice = parts
+                    .segment(
+                        id.clone(),
+                        locale.label(short),
+                        self.choices.separator == one,
+                    )
+                    .aria_label(locale.label(name))
+                    .debug_selector(move || id)
+                    .flex_none()
+                    .min_w(px(28.))
+                    .track_focus(focus)
+                    // Waiting for a run, the part itself says why it is quiet.
+                    .when(!running, |choice| {
+                        choice.tooltip(rail::status_tip(theme, locale.label(name)))
+                    });
+                in_memory_run::pressed(choice, cx, move |s, _, c| {
+                    s.choose(|choices| choices.separator = one);
+                    c.notify();
+                })
+            });
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .child(parts.caption(say("Separator", "Dấu phân cách")))
+                .child(
+                    parts
+                        .segments("run-export-separators", group)
+                        .flex_none()
+                        .children(choices),
+                )
+        });
         // Only the first rows are there, and a copy would look like all of them.
         // What a run before gave is there to look at, not to take for new.
+        let too_large = results.too_large_to_copy.then(|| {
+            say(
+                "This table is too large to copy. Save it as CSV.",
+                "Bảng quá lớn để sao chép. Hãy lưu thành CSV.",
+            )
+        });
         let few = matches!(item, Item::Rows(_) | Item::Previous(_));
         let copy = if table.is_some() {
             say("Copy table", "Sao chép bảng")
@@ -821,19 +932,26 @@ impl Studio {
                             .flex()
                             .flex_none()
                             .gap_2()
+                            .children(separators)
                             .children(save)
                             .when(!few, |bar| {
                                 bar.child(
-                                    parts
-                                        .button("run-export-copy", Button::Secondary, copy, None)
-                                        .debug_selector(|| "run-export-copy".into())
-                                        .flex_none()
-                                        .key_context("ActivateChoice")
-                                        .track_focus(&results.focus.copy)
-                                        .on_action(cx.listener(|s, _: &ActivateChoice, _, c| {
-                                            s.copy_open_result(c)
-                                        }))
-                                        .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
+                                    match too_large {
+                                        Some(reason) => parts.state(State::Disabled(reason)),
+                                        None => parts,
+                                    }
+                                    .button("run-export-copy", Button::Secondary, copy, None)
+                                    .debug_selector(|| "run-export-copy".into())
+                                    .when_some(too_large, |copy, reason| {
+                                        copy.aria_description(reason)
+                                    })
+                                    .flex_none()
+                                    .key_context("ActivateChoice")
+                                    .track_focus(&results.focus.copy)
+                                    .on_action(cx.listener(|s, _: &ActivateChoice, _, c| {
+                                        s.copy_open_result(c)
+                                    }))
+                                    .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
                                 )
                             }),
                     ),

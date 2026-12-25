@@ -432,6 +432,53 @@ fn a_key_on_a_result_never_changes_the_chosen_step(app: &mut TestAppContext) {
     assert!(studio.read_with(cx, bytes) != before);
 }
 
+/// Every control of the sheet, not only the one that has the keys at first.
+#[gpui::test]
+fn no_control_of_the_sheet_lets_a_key_change_the_chosen_step(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update(cx, |s, _| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+    });
+    let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
+    let before = studio.read_with(cx, bytes);
+    for control in 0..3 {
+        give(&studio, cx, vec![("first", table(3, 2))]);
+        let handle = studio.read_with(cx, |s, _| match control {
+            0 => s.sheet.edge.clone(),
+            1 => s.sheet.fold.clone(),
+            _ => s.results.as_ref().unwrap().focus.separators[1].clone(),
+        });
+        cx.update(|w, c| w.focus(&handle, c));
+        settle(cx);
+        cx.update(|w, _| assert!(handle.is_focused(w), "{control}"));
+        for key in ["delete", "a", "ctrl-x", "ctrl-v", "ctrl-d", "alt-down"] {
+            cx.simulate_keystrokes(key);
+            settle(cx);
+            studio.read_with(cx, |s, c| {
+                assert!(s.picker.is_none(), "{control} {key}");
+                assert!(bytes(s, c) == before, "{control} {key}");
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+        assert!(cx.debug_bounds("results-sheet").is_none(), "{control}");
+    }
+}
+
+#[gpui::test]
+fn a_folded_sheet_leaves_no_control_behind(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    let save = studio.read_with(cx, |s, _| s.results.as_ref().unwrap().focus.save.clone());
+    cx.update(|w, _| assert!(save.is_rendered(w)));
+    for folded in [true, false] {
+        studio.update_in(cx, |s, w, c| s.toggle_sheet(w, c));
+        settle(cx);
+        assert!(cx.debug_bounds("results-sheet").is_some());
+        cx.update(|w, _| assert!(save.is_rendered(w) != folded));
+    }
+}
+
 #[gpui::test]
 fn a_panel_over_the_flowchart_makes_room_for_the_results(app: &mut TestAppContext) {
     let (studio, cx) = ran(app, (900., 800.));

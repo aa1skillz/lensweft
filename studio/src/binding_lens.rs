@@ -2769,14 +2769,14 @@ impl Studio {
             .as_ref()
             .is_some_and(|visit| visit.expanded);
         let title = self.locale.label(if contextual {
-            Msg::Source("Data Lens · Selected field", "Data Lens · Trường đã chọn")
-        } else if expanded {
             Msg::Source(
-                "Data Lens · Everywhere it is used",
-                "Data Lens · Mọi nơi sử dụng",
+                "Where used · Selected field",
+                "Nơi sử dụng · Trường đã chọn",
             )
+        } else if expanded {
+            Msg::Source("Everywhere it is used", "Mọi nơi sử dụng")
         } else {
-            Msg::Source("Data Lens · Where used", "Data Lens · Nơi sử dụng")
+            WHERE_USED
         });
         let origin_caption = if (contextual || expanded)
             && let Origin::Field { entry, index, .. } = &lens.origin
@@ -2977,10 +2977,10 @@ impl Studio {
                     .child(div().flex_1().min_w_0().line_clamp(2).font_weight(FontWeight::SEMIBOLD).child(title))
                     .when(self.binding_lens_dock_available(panel, window), |heading| {
                         let (name, caption) = if expanded {
-                            (Msg::Source("Dock Data Lens to selected field", "Gắn Data Lens vào trường đã chọn"),
+                            (Msg::Source("Show beside the selected field", "Hiện cạnh trường đã chọn"),
                              Msg::Source("Dock", "Gắn"))
                         } else {
-                            (Msg::Source("Open the full Data Lens", "Mở Data Lens đầy đủ"),
+                            (Msg::Source("Show everywhere it is used", "Hiện mọi nơi sử dụng"),
                              Msg::Source("Expand", "Mở rộng"))
                         };
                         let painted = panel.presentation_button.clone();

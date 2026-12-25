@@ -156,6 +156,8 @@ mod step_selection;
 mod table_form;
 use crate::catalog::binding_entry;
 use file_form::BindingForm;
+#[path = "choices.rs"]
+mod choices;
 #[path = "draft_test.rs"]
 mod draft_test;
 #[path = "in_memory_run.rs"]
@@ -202,6 +204,8 @@ mod reorder;
 mod result_export;
 #[path = "results.rs"]
 mod results;
+#[path = "results_sheet.rs"]
+mod results_sheet;
 #[path = "run_list.rs"]
 mod run_list;
 #[path = "run_presentation.rs"]
@@ -253,6 +257,7 @@ actions!(
         OpenSettings,
         ChooseSetting,
         SearchCommands,
+        FindStep,
         NextCommand,
         PreviousCommand,
         RunCommand,
@@ -343,6 +348,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-alt-f5", SimulateDraft, context),
         KeyBinding::new("ctrl-f5", RunInMemory, context),
         KeyBinding::new("ctrl-k", SearchCommands, context),
+        KeyBinding::new("ctrl-f", FindStep, context),
         KeyBinding::new("enter", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("space", SearchCommands, Some("SearchTrigger")),
         KeyBinding::new("down", NextCommand, Some("CommandPalette")),
@@ -374,6 +380,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, Some("Results")),
         KeyBinding::new("shift-tab", BackTab, Some("Results")),
         KeyBinding::new("ctrl-k", SearchCommands, Some("Results")),
+        KeyBinding::new("ctrl-f", FindStep, Some("Results")),
         KeyBinding::new("f5", CheckDraft, Some("Results")),
         #[cfg(test)]
         KeyBinding::new("ctrl-alt-f5", SimulateDraft, Some("Results")),
@@ -665,6 +672,8 @@ pub struct Studio {
     last_width: i32,
     last_height: i32,
     drag_start: Pixels,
+    choices: choices::Choices,
+    sheet: results_sheet::Sheet,
     properties_trigger: FocusHandle,
     before_focus: Option<(FocusHandle, Option<Panel>)>,
     before_focus_drawer: Option<Side>,
@@ -1099,6 +1108,8 @@ impl Studio {
             last_width: adaptive::viewport(window).0,
             last_height: adaptive::viewport(window).1,
             drag_start: px(0.),
+            choices: Default::default(),
+            sheet: results_sheet::Sheet::new(cx),
             properties_trigger: cx.focus_handle().tab_stop(true),
             before_focus: None,
             before_focus_drawer: None,
@@ -2482,7 +2493,7 @@ impl Studio {
         let Some(results) = self.results_sheet(window) else {
             return body.child(self.editor_body_above(&shell, theme, 0., cx));
         };
-        let height = Self::sheet_height(results, window);
+        let height = self.sheet_height(results, window);
         shell.layout.canvas.h = (shell.layout.canvas.h - height as i32 - gap).max(0);
         let (left, width) = (shell.layout.canvas.x, shell.layout.canvas.w);
         body.child(self.editor_body_above(&shell, theme, height + gap as f32, cx))
@@ -2493,18 +2504,9 @@ impl Studio {
                     .left(px(left as f32))
                     .w(px(width as f32))
                     .h(px(height))
-                    .child(TabPlace::Below.wrap(self.results_sheet_view(results, theme, cx))),
+                    .child(TabPlace::Below.wrap(self.results_sheet_view(results, theme, cx)))
+                    .children(self.sheet_edge(results, height, window, cx)),
             )
-    }
-
-    fn sheet_height(results: &results::Results, window: &Window) -> f32 {
-        let height = f32::from(window_frame::screen_size(window).height);
-        // One line of words needs no room of a table.
-        if results.is_empty() {
-            108.
-        } else {
-            (height * 0.42).clamp(260., 440.).floor()
-        }
     }
 
     /// The same body with `reserve` DIP kept free below the Canvas only, so what
@@ -2570,6 +2572,7 @@ impl Studio {
                             cx,
                         )))
                     })
+                    .children(self.closed_panel_toggles(layout, theme, cx))
                     .when_some(layout.drawer, |body, side| {
                         // Keep the drawer itself occluding, but expose the visible gaps
                         // behind its scrim for the duration of an Actions drag.
@@ -2607,16 +2610,25 @@ impl Studio {
             )
     }
 
-    fn panel_header(&self, title: impl IntoElement) -> impl IntoElement {
+    fn panel_header(
+        &self,
+        panel: Panel,
+        title: impl IntoElement,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let toggle = || self.panel_toggle(panel, true, theme, cx);
         div()
             // Keys that edit a step, such as Delete, never act from this header.
             .key_context("PanelHeader")
             .flex()
             .items_center()
+            .gap_1()
             .flex_none()
-            .h(px(44.))
-            .pl_3()
-            .pr(px(6.))
+            .h(px(adaptive::PANEL_HEAD))
+            .px(px(adaptive::TOGGLE_INSET))
+            .when(panel == Panel::Properties, |head| head.pl_3())
+            .when(panel == Panel::Actions, |head| head.child(toggle()))
             .child(
                 div()
                     .flex_1()
@@ -2628,6 +2640,7 @@ impl Studio {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
+            .when(panel == Panel::Properties, |head| head.child(toggle()))
     }
 
     fn actions_panel(
@@ -2642,7 +2655,7 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(self.locale.label(Msg::Actions)))
+            .child(self.panel_header(Panel::Actions, self.locale.label(Msg::Actions), theme, cx))
             .child(self.library(draft, theme, cx))
     }
 
@@ -3182,7 +3195,12 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.panel_header(self.right_panel_tabs(theme, cx)))
+                .child(self.panel_header(
+                    Panel::Properties,
+                    self.right_panel_tabs(theme, cx),
+                    theme,
+                    cx,
+                ))
                 .child(self.variables_tab(draft, theme, cx));
         }
         if !draft.additional_steps.is_empty() {
@@ -3192,7 +3210,12 @@ impl Studio {
                 .flex_col()
                 .size_full()
                 .flex_none()
-                .child(self.panel_header(self.right_panel_tabs(theme, cx)))
+                .child(self.panel_header(
+                    Panel::Properties,
+                    self.right_panel_tabs(theme, cx),
+                    theme,
+                    cx,
+                ))
                 .child(self.properties_body(draft, content, theme, cx));
         }
         let content = if let Some(Node::Action {
@@ -3454,7 +3477,12 @@ impl Studio {
             .w_full()
             .flex_none()
             .h_full()
-            .child(self.panel_header(self.right_panel_tabs(theme, cx)))
+            .child(self.panel_header(
+                Panel::Properties,
+                self.right_panel_tabs(theme, cx),
+                theme,
+                cx,
+            ))
             .child(self.scope_header(draft, theme, cx))
             .when_some(
                 self.saved_request_input_properties(draft, theme, cx),
@@ -3896,10 +3924,13 @@ impl Studio {
                 .on_click(names)
                 // Keep clear of the step number in the card's corner. Its text
                 // stops shrinking at the legible size, so reserve that size.
-                .mr(px(flow_ordinal.map_or(0., |ordinal| {
-                    let digits = ordinal.to_string().len() as f32;
-                    flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 4.
-                })))
+                .mr(px(flow_ordinal.filter(|_| self.choices.numbers).map_or(
+                    0.,
+                    |ordinal| {
+                        let digits = ordinal.to_string().len() as f32;
+                        flowchart_paint::caption_size(11., zoom) * 0.7 * digits + 12.
+                    },
+                )))
                 .truncate()
                 .into_any_element()
         };
@@ -4013,11 +4044,12 @@ impl Studio {
                     }),
             )
             .children(results)
-            .when_some(flow_ordinal.filter(|_| flowchart_paint::show_detail(zoom)), |card, ordinal| {
+            .when_some(flow_ordinal.filter(|_| self.choices.numbers && flowchart_paint::show_detail(zoom)), |card, ordinal| {
                 let selector = format!("flowchart-number-{}-{ordinal}", id.as_str());
                 // The number names the step in Steps, Properties and run reports.
                 card.child(div().id(selector.clone()).debug_selector(move || selector)
-                    .absolute().top(px(5. * zoom)).right(px(9. * zoom))
+                    .absolute().top(px(5. * zoom)).right(px(6. * zoom))
+                    .px(px(5. * zoom)).rounded(px(metrics::CHIP_RADIUS * zoom)).bg(rgb(theme.hover))
                     .text_size(px(flowchart_paint::caption_size(11., zoom)))
                     .line_height(px(14. * zoom.max(0.85)))
                     .text_color(rgb(theme.muted))
@@ -4160,7 +4192,7 @@ impl Studio {
                         item.origin.0 + item.size.0 / 2.,
                         item.origin.1 + item.size.1,
                     );
-                    self.step_tables(draft, node, (line.0 * z, line.1 * z), z, theme)
+                    self.step_tables(draft, node, (line.0 * z, line.1 * z), z, theme, cx)
                 }
                 _ => None,
             })
@@ -4728,6 +4760,11 @@ impl Studio {
             .when(!shell.layout.focus, |sheet| {
                 sheet.rounded(px(metrics::CARD_RADIUS))
             })
+            // Rows reach both edges, where the buttons of closed panels stand.
+            .when(
+                draft.view == View::Steps && adaptive::has_closed_panel(&shell.layout),
+                |sheet| sheet.pt(px(adaptive::PANEL_HEAD)),
+            )
             .children(self.canvas_tools(draft, shell, theme, cx))
             .when(strip > 0., |designer| {
                 // A real sibling below graph paint, not an occluding floating
@@ -5445,6 +5482,7 @@ impl Studio {
             .on_action(cx.listener(|this, _: &SearchCommands, window, cx| {
                 this.open_palette(None, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &FindStep, window, cx| this.find_step(window, cx)))
             .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.move_command(false, cx)))
             .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.move_command(true, cx)))
             .on_action(

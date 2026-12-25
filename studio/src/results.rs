@@ -2,6 +2,7 @@
 //! next run starts or another workflow opens. After a run from the flowchart a
 //! sheet lies over the lower part of it; the view Results has the whole width.
 use super::*;
+use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};
 use in_memory_run::{ExecutionStatus, run_summary::Summary};
 use lensweft_runtime::{
@@ -15,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use view::{first_rows_words, row_words, shown_text, took_words, with_dots};
+pub(super) use view::{ITEM, first_rows_words, row_words, shown_text, took_words, with_dots};
 #[path = "results_view.rs"]
 mod view;
 
@@ -48,8 +49,8 @@ pub(super) enum Item {
     Caught,
     /// The result at this place in the report.
     Output(usize),
-    /// The first rows of a table that the chosen step gave, by its place in the
-    /// report. It is there while that step is chosen.
+    /// The first rows of a table that a step gave on the way, by its place in the
+    /// report. The run does not hold on to the rest.
     Rows(usize),
     Log,
     /// What the user entered before the run.
@@ -101,6 +102,8 @@ pub(super) struct Results {
     rows: Option<RowsView>,
     /// The chosen value as it is read, when it is no table.
     text: String,
+    /// The open table does not fit in the clipboard.
+    too_large_to_copy: bool,
     peek: Option<Peek>,
     /// The sheet over the flowchart is open.
     sheet: bool,
@@ -123,6 +126,8 @@ struct ResultsFocus {
     /// "Show the step" of each failure that a Try took over.
     caught: Vec<FocusHandle>,
     save: FocusHandle,
+    /// What stands between two values in a saved table.
+    separators: [FocusHandle; Separator::ALL.len()],
     copy: FocusHandle,
 }
 
@@ -195,6 +200,8 @@ impl Results {
         items.extend(run_results::problem(&report, locale).map(|_| Item::Problem));
         items.extend((!report.caught.is_empty()).then_some(Item::Caught));
         items.extend((0..report.outputs.len()).map(Item::Output));
+        let steps = (0..report.tables.len()).filter_map(|at| item_at(&report, at));
+        items.extend(steps.filter(|item| matches!(item, Item::Rows(_))));
         items.extend((!report.log.entries.is_empty()).then_some(Item::Log));
         items.extend((!sent_inputs.is_empty()).then_some(Item::Answers));
         let kept = previous.iter().flat_map(|old| 0..old.report.outputs.len());
@@ -241,6 +248,7 @@ impl Results {
             item,
             rows: None,
             text: String::new(),
+            too_large_to_copy: false,
             peek: None,
             sheet: false,
             older: false,
@@ -254,6 +262,7 @@ impl Results {
                 show: stop(),
                 caught,
                 save: stop(),
+                separators: std::array::from_fn(|_| stop()),
                 copy: stop(),
             },
             scroll: std::array::from_fn(|_| ScrollHandle::new()),
@@ -288,7 +297,7 @@ impl Results {
         self.items.is_empty()
     }
 
-    fn status(&self) -> ExecutionStatus {
+    pub(super) fn status(&self) -> ExecutionStatus {
         match self.report.terminal {
             Terminal::Succeeded if self.stopped => ExecutionStatus::Stopped,
             terminal => ExecutionStatus::ended(terminal),
@@ -368,6 +377,10 @@ impl Results {
         let of = |cells, window: &mut Window, cx: &mut App| {
             Some(RowsView::of(cells, None, locale, window, cx))
         };
+        self.too_large_to_copy = match self.open_table().map(|at| &self.report.outputs[at].1) {
+            Some(Value::Table(table)) => result_export::too_large_to_copy(table),
+            _ => false,
+        };
         let held = match self.item {
             Some(Item::Output(at)) => Some((Arc::clone(&self.report), at)),
             Some(Item::Previous(at)) => {
@@ -406,37 +419,45 @@ impl Results {
     /// What shows the table of this step: the whole result where the run has
     /// it, or the rows that it kept.
     fn item_of(&self, step: &Id) -> Option<Item> {
-        let tables = &self.report.tables;
-        let at = tables.iter().position(|table| table.node == *step)?;
-        let id = &tables[at].output;
-        // Another step can have written the same variable after this one.
-        let last = tables.iter().rposition(|table| table.output == *id) == Some(at);
-        let whole =
-            |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
-        let whole = self.report.outputs.iter().position(whole);
-        match whole.filter(|_| last) {
-            Some(at) => Some(Item::Output(at)),
-            None => few_cells(&self.report, &tables[at]).map(|_| Item::Rows(at)),
-        }
+        let mut tables = self.report.tables.iter();
+        let at = tables.position(|table| table.node == *step)?;
+        item_at(&self.report, at)
+    }
+
+    /// The most rows and the most entries in the list that there are to see.
+    pub(super) fn extent(&self) -> (usize, usize) {
+        let rows = self.items.iter().map(|(item, _)| match *item {
+            Item::Output(at) => match &self.report.outputs[at].1 {
+                Value::Table(table) => table.rows().len(),
+                Value::ListText(texts) => texts.len(),
+                _ => 1,
+            },
+            Item::Rows(at) => {
+                let table = &self.report.tables[at];
+                let kept = self.report.first_rows.get(&table.node, &table.output);
+                kept.map_or(0, |kept| kept.rows.len())
+            }
+            // Words, which have no height of their own here.
+            Item::Problem | Item::Caught | Item::Previous(_) => 8,
+            Item::Log => self.report.log.entries.len(),
+            Item::Answers => self.sent_inputs.len(),
+        });
+        let list = match self.items.len() {
+            1 => 0,
+            items => items,
+        };
+        (rows.max().unwrap_or(0), list)
     }
 
     /// Show the table of this step, when the run has one. The keyboard stays.
     fn follow(&mut self, step: &Id, locale: Locale, window: &mut Window, cx: &mut App) -> bool {
-        let Some(item) = self.item_of(step) else {
-            return false;
-        };
+        let item = self.item_of(step);
+        item.is_some_and(|item| self.show(item, locale, window, cx))
+    }
+
+    fn show(&mut self, item: Item, locale: Locale, window: &mut Window, cx: &mut App) -> bool {
         if self.item == Some(item) {
             return true;
-        }
-        self.items
-            .retain(|(old, _)| !matches!(old, Item::Rows(_)) || *old == item);
-        if !self.items.iter().any(|(old, _)| *old == item) {
-            let outputs = |(item, _): &(Item, FocusHandle)| {
-                matches!(item, Item::Problem | Item::Caught | Item::Output(_))
-            };
-            let at = self.items.iter().rposition(outputs).map_or(0, |at| at + 1);
-            let focus = cx.focus_handle().tab_stop(true);
-            self.items.insert(at, (item, focus));
         }
         self.item = Some(item);
         self.open_rows(locale, window, cx);
@@ -461,6 +482,23 @@ impl Results {
             step: step.clone(),
             tables: tables.collect(),
         });
+    }
+}
+
+/// The whole result where the run has it, or the rows that it kept.
+fn item_at(report: &RunReport, at: usize) -> Option<Item> {
+    let table = &report.tables[at];
+    let id = &table.output;
+    // Another step can have written the same variable after this one.
+    let mut writers = report.tables.iter();
+    let last = writers.rposition(|table| table.output == *id) == Some(at);
+    let whole = |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
+    match report.outputs.iter().position(whole).filter(|_| last) {
+        Some(at) => Some(Item::Output(at)),
+        None => {
+            let kept = report.first_rows.get(&table.node, id);
+            kept.map(|_| Item::Rows(at))
+        }
     }
 }
 
@@ -523,7 +561,14 @@ impl Studio {
         results.seen = self.results_open;
         // A panel over the flowchart would hide the sheet.
         self.workbench.drawer = None;
-        let focus = results.first_focus(results.sheet, cx);
+        // What went wrong is never behind a folded sheet.
+        let problem = |(item, _): &(Item, FocusHandle)| *item == Item::Problem;
+        self.sheet.folded &= !results.items.iter().any(problem) && !results.is_empty();
+        let focus = if results.sheet && self.sheet.folded {
+            self.sheet.fold.clone()
+        } else {
+            results.first_focus(results.sheet, cx)
+        };
         window.focus(&focus, cx);
         self.results = Some(results);
         cx.notify();
@@ -618,14 +663,34 @@ impl Studio {
 
     /// The rows of a step, under the workflow where both have room.
     pub(super) fn open_rows_of(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
+        let item = self.results.as_ref().and_then(|last| last.item_of(step));
+        self.open_rows_item(item, window, cx);
+    }
+
+    /// The same for one of the tables that a step gave.
+    pub(super) fn open_rows_of_table(
+        &mut self,
+        step: &Id,
+        output: &Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let item = self.results.as_ref().and_then(|last| {
+            let mut tables = last.report.tables.iter();
+            let at = tables.position(|table| table.node == *step && table.output == *output)?;
+            item_at(&last.report, at)
+        });
+        self.open_rows_item(item, window, cx);
+    }
+
+    fn open_rows_item(&mut self, item: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
         let fits = Self::sheet_fits(window);
-        let Some(results) = &mut self.results else {
+        let (Some(results), Some(item)) = (&mut self.results, item) else {
             return;
         };
-        if !results.follow(step, locale, window, cx) {
-            return;
-        }
+        results.show(item, locale, window, cx);
+        self.sheet.folded = false;
         if fits {
             results.sheet = true;
             self.workbench.drawer = None;
@@ -744,6 +809,8 @@ impl Studio {
         let own = own
             .into_iter()
             .chain([&focus.show, &focus.save, &focus.copy])
+            .chain([&self.sheet.fold, &self.sheet.edge])
+            .chain(&focus.separators)
             .chain(&focus.caught)
             .chain(results.items.iter().map(|(_, focus)| focus));
         let rows = results.rows.as_ref().map(|rows| rows.focus_handle(cx));

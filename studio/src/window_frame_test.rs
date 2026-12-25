@@ -97,7 +97,6 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
                 "edit.redo-if",
                 "designer-canvas-view-tabs",
                 "search-commands",
-                Cmd::Data.id(),
                 Cmd::Test.id(),
                 "runtime-v1-run",
             ];
@@ -133,7 +132,7 @@ fn one_row_holds_the_workflow_run_and_the_window_buttons(app: &mut TestAppContex
             assert!(row.len() >= shown, "{at}");
             shown = row.len();
         }
-        assert_eq!(shown, 9, "a wide window shows everything");
+        assert_eq!(shown, 8, "a wide window shows everything");
         let names = button_names(cx);
         for name in [
             Msg::Source("Minimize", "Thu nhỏ"),
@@ -202,7 +201,9 @@ fn a_table_form_keeps_its_buttons_below_the_one_bar(app: &mut TestAppContext) {
         let bar = bounds(cx, "studio-document-titlebar");
         let form = bounds(cx, "table-form");
         let edge = px(metrics::SPACE_8);
-        assert_eq!(form.top(), bar.bottom() + edge, "{at}");
+        // Beside the canvas it starts level with it; alone it keeps an edge.
+        let above = if width < 900. { edge } else { px(0.) };
+        assert_eq!(form.top(), bar.bottom() + above, "{at}");
         assert_eq!(form.bottom(), px(height) - edge, "{at}");
         assert_eq!(form.right(), px(width) - edge, "{at}");
         for button in ["cancel-insert", "table-form-apply"] {
@@ -322,7 +323,7 @@ fn trouble_with_the_file_never_takes_the_room_of_the_name(app: &mut TestAppConte
                 let views = bounds(cx, "designer-canvas-view-tabs");
                 assert!(name.right() <= state.left(), "{at}: {name:?} {state:?}");
                 assert!(state.right() <= views.left(), "{at}: {state:?} {views:?}");
-                assert_eq!(cx.debug_bounds("file.save").is_some(), changed, "{at}");
+                assert!(cx.debug_bounds("file.save").is_some(), "{at}");
                 if width == 1920 {
                     let middle = views.center().x;
                     assert!((middle - px(960.)).abs() <= px(1.), "{at}: {middle:?}");

@@ -312,6 +312,7 @@ impl Store {
             .as_str()
             .and_then(Locale::from_code)
             .unwrap_or_default();
+        studio.choices = choices::Choices::read(&self.data);
         if let Some(density) = self.data["density"].as_str() {
             studio.comfortable = density == "comfortable";
         }
@@ -350,6 +351,12 @@ impl Store {
             .as_str()
             .and_then(PresentationPreference::from_key)
             .unwrap_or_default()
+    }
+
+    fn save_choices(&mut self, choices: &choices::Choices) -> Result<(), Access> {
+        let mut next = self.data.clone();
+        choices.write(&mut next);
+        self.commit(next, |stage, bytes| stage.write_all(bytes))
     }
 
     fn save_run_presentation(&mut self, value: PresentationPreference) -> Result<(), Access> {
@@ -485,6 +492,22 @@ impl Studio {
                 })
             });
         if let Err(reason) = result {
+            self.set_notice(reason.notice(), true);
+        }
+    }
+
+    /// Changes how the workbench looks, now and in the next sessions.
+    pub(super) fn choose(&mut self, change: impl FnOnce(&mut choices::Choices)) {
+        let before = self.choices.clone();
+        change(&mut self.choices);
+        let store = self.preferences.as_mut();
+        // When nothing can be kept, the user was told so at the start.
+        let store = store.filter(|store| store.access == Access::Writable);
+        if let Some(store) = store
+            && self.choices != before
+            && let Err(reason) = store.save_choices(&self.choices)
+        {
+            store.access = reason;
             self.set_notice(reason.notice(), true);
         }
     }

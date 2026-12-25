@@ -377,20 +377,25 @@ impl Studio {
     fn library_family_heading(
         &self,
         group: crate::catalog::Group,
-        count: usize,
+        rows: &[&'static Entry],
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let heading = self.locale.label(group.labels());
         let folded = self.library_folded(group, cx);
-        let hover = SharedString::from(format!("library-family-{group:?}"));
+        // A closed group shows what is in it.
+        let inside = rows
+            .iter()
+            .filter(|_| folded)
+            .take(4)
+            .map(|entry| library_icon(entry).glyph(theme.muted).size(px(14.)));
+        let inside: Vec<_> = inside.collect();
         div()
             .id(("library-family", group as usize))
-            .group(hover.clone())
             .role(Role::Heading)
             .aria_level(3)
             .aria_label(heading)
-            .aria_description(self.locale.quantity(count))
+            .aria_description(self.locale.quantity(rows.len()))
             .flex()
             .items_center()
             .h(px(HEADING))
@@ -425,24 +430,24 @@ impl Studio {
                         .h_full()
                         .px_0()
                         .gap_1()
-                        .child(div().min_w_0().truncate().child(heading))
+                        .child(
+                            if folded {
+                                Icon::Collapsed
+                            } else {
+                                Icon::Expanded
+                            }
+                            .glyph(theme.muted)
+                            .size(px(12.)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(heading))
+                        .children(inside)
                         .child(
                             div()
                                 .flex_none()
-                                // Quiet until it is needed, except where it
-                                // is the only sign that rows are hidden.
-                                .when(!folded, |mark| {
-                                    mark.invisible().group_hover(hover, |style| style.visible())
-                                })
-                                .child(
-                                    if folded {
-                                        Icon::Collapsed
-                                    } else {
-                                        Icon::Expanded
-                                    }
-                                    .glyph(theme.muted)
-                                    .size(px(12.)),
-                                ),
+                                .min_w(px(18.))
+                                .text_right()
+                                .font_weight(FontWeight::NORMAL)
+                                .child(rows.len().to_string()),
                         )
                         .on_click(toggle),
                 )
@@ -664,7 +669,8 @@ impl Studio {
                     .iter()
                     .take_while(|item| item.group == entry.group)
                     .count();
-                list = list.child(self.library_family_heading(entry.group, count, theme, cx));
+                let rows = &entries[index..index + count];
+                list = list.child(self.library_family_heading(entry.group, rows, theme, cx));
             }
             if folded {
                 continue;
@@ -732,6 +738,7 @@ impl Studio {
                         .when_some(self.library_clear_control(theme, cx), |row, clear| {
                             row.child(clear)
                         })
+                        .children(self.library_fold_all(theme, cx))
                         .child(self.library_filter(theme, cx)),
                 )
             })

@@ -72,16 +72,64 @@ pub(super) fn status_tip(
     }
 }
 
+/// "Save Ctrl+S · Saved" as its words, its keys and what follows them.
+fn shortcut(label: &str) -> Option<(&str, &str, &str)> {
+    let (head, more) = label.split_once(" · ").unwrap_or((label, ""));
+    let (words, keys) = head.trim_end().rsplit_once(' ')?;
+    let function = keys
+        .strip_prefix('F')
+        .is_some_and(|number| number.parse::<u8>().is_ok());
+    let chord = ["Ctrl+", "Alt+", "Shift+"]
+        .iter()
+        .any(|start| keys.starts_with(start));
+    (function || chord).then_some((words, keys, more))
+}
+
 impl Render for RailTip {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
         let tip = div()
-            .bg(rgb(self.theme.panel))
-            .text_color(rgb(self.theme.ink))
-            .border_1()
-            .border_color(rgb(self.theme.control_outline))
-            .p_2();
+            .bg(rgb(theme.workspace))
+            .text_color(rgb(theme.ink))
+            .text_size(px(metrics::CAPTION))
+            .line_height(px(16.))
+            .rounded(px(metrics::CARD_RADIUS))
+            .shadow(theme.lifted())
+            .px(px(9.))
+            .py(px(6.))
+            .max_w((window.viewport_size().width - px(32.)).clamp(px(1.), px(320.)));
         let id = match self.kind {
-            TipKind::Plain => return tip.child(self.label.clone()).into_any_element(),
+            TipKind::Plain => {
+                let Some((words, keys, more)) = shortcut(&self.label) else {
+                    return tip.child(self.label.clone()).into_any_element();
+                };
+                return tip
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(div().min_w_0().child(words.to_owned()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .rounded(px(metrics::CHIP_RADIUS))
+                                    .bg(rgb(theme.hover))
+                                    .text_color(rgb(theme.muted))
+                                    .child(keys.to_owned()),
+                            ),
+                    )
+                    .when(!more.is_empty(), |tip| {
+                        tip.child(
+                            div()
+                                .mt(px(2.))
+                                .text_color(rgb(theme.muted))
+                                .child(more.to_owned()),
+                        )
+                    })
+                    .into_any_element();
+            }
             TipKind::DocumentTitle => "active-document-title-tip",
             TipKind::PropertiesScope => "properties-scope-tip",
             TipKind::PropertiesBinding => "properties-binding-tip",
@@ -92,9 +140,6 @@ impl Render for RailTip {
             .debug_selector(move || id.into())
             .role(Role::Tooltip)
             .aria_label(self.label.clone())
-            .max_w((window.viewport_size().width - px(32.)).clamp(px(1.), px(320.)))
-            .text_size(px(metrics::CAPTION))
-            .line_height(px(16.))
             // Without `occlude`: a press goes to the card below the tip.
             .when(
                 matches!(self.kind, TipKind::DocumentTitle | TipKind::FlowNode),
@@ -127,5 +172,21 @@ impl Studio {
         } else {
             window.focus(&self.focus, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut;
+
+    #[test]
+    fn a_tip_tells_its_keys_from_its_words() {
+        assert_eq!(
+            shortcut("Save Ctrl+S · Saved"),
+            Some(("Save", "Ctrl+S", "Saved"))
+        );
+        assert_eq!(shortcut("Run F5"), Some(("Run", "F5", "")));
+        assert_eq!(shortcut("Stop the run first"), None);
+        assert_eq!(shortcut("Undo · Nothing to undo"), None);
     }
 }

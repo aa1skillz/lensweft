@@ -54,6 +54,7 @@ impl Menu {
                 FocusSelected,
                 FocusCameraNavigation,
                 LayoutPreview,
+                StepNumbers,
             ],
             Self::Layout => &[Vertical, Horizontal],
             // The step or the place itself says what it offers.
@@ -663,6 +664,7 @@ impl Studio {
                         (d.editor().orientation() == Orientation::Horizontal)
                             == (cmd == Cmd::Horizontal)
                     }),
+                    Cmd::StepNumbers => self.choices.numbers,
                     Cmd::Fit => menu == Menu::Zoom && self.camera == Camera::Fit,
                     Cmd::ActualSize => self.shows_actual_size(),
                     Cmd::AboutStep => self.step_details_open(),
@@ -866,6 +868,10 @@ impl Studio {
                 .absolute()
                 .top_2()
                 .right_2()
+                .when(
+                    adaptive::panel_is_closed(&shell.layout, Side::Right),
+                    |tools| tools.right(px(adaptive::TOGGLE + 2. * adaptive::TOGGLE_INSET)),
+                )
                 .max_w(px((width as f32 * 0.6).max(0.)))
                 .flex()
                 .items_center()
@@ -1092,18 +1098,17 @@ mod tests {
             assert!(tab.left() >= px(0.) && tab.right() <= px(width));
             assert!(tab.size.width <= px(280.));
             let dirty = cx.debug_bounds("active-document-dirty");
-            // Save on the bar says it where it has room.
-            assert_eq!(dirty.is_some(), compact);
-            if let Some(dirty) = dirty {
-                assert_eq!(dirty.size, size(px(6.), px(6.)));
-                assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
+            // At every width the dot follows the name.
+            let dirty = dirty.unwrap();
+            assert_eq!(dirty.size, size(px(6.), px(6.)));
+            assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
+            assert_eq!(
+                title.left() - tab.left(),
+                px(8.),
+                "the name starts at the same inset at every width"
+            );
+            if compact {
                 compact_geometry = Some((tab, title, dirty));
-            } else {
-                assert_eq!(
-                    title.left() - tab.left(),
-                    px(8.),
-                    "the name starts at the same inset at every width"
-                );
             }
         }
         let (tab, title, dirty) = compact_geometry.unwrap();
@@ -1151,7 +1156,7 @@ mod tests {
             for (cmd, index) in [
                 (Cmd::Save, 0),
                 (Cmd::Undo, 0),
-                (Cmd::Data, 2),
+                (Cmd::Data, 1),
                 (Cmd::Test, 2),
             ] {
                 assert!(groups[index].contains(&test.debug_bounds(cmd.id()).unwrap().center()));
@@ -1216,8 +1221,8 @@ mod tests {
                 assert!(test.debug_bounds(gone).is_none(), "{gone}");
             }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
-            // Ctrl+B and Search open the panels here.
-            assert!(test.debug_bounds("toggle-actions").is_none());
+            // The buttons of the panels stand on the work area at every size.
+            assert!(test.debug_bounds("toggle-actions").is_some());
             let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
             for kept in [
                 Cmd::Test.id(),
@@ -1380,7 +1385,6 @@ mod tests {
                     Cmd::RedoIfEdit.id(),
                     "designer-canvas-view-tabs",
                     "search-commands",
-                    Cmd::Data.id(),
                     Cmd::Test.id(),
                     "runtime-v1-run",
                 ]
@@ -1391,8 +1395,8 @@ mod tests {
                 let shown = match detail {
                     shell_bar::Detail::Tiny if width < 430 => 5,
                     shell_bar::Detail::Tiny => 6,
-                    shell_bar::Detail::Slim => 7,
-                    _ => 9,
+                    shell_bar::Detail::Slim => 6,
+                    _ => 8,
                 };
                 assert_eq!(row.len(), shown, "{locale:?} {width} {detail:?}");
                 assert!(
@@ -1530,8 +1534,9 @@ mod tests {
                         })
                         .expect("R3 active canvas has one named native tab list");
                     let children = list["children"].as_array().unwrap();
-                    // Results is one of the views at every size.
-                    assert_eq!(children.len(), 3);
+                    // Results is one of the views at every size; Data waits
+                    // for room.
+                    assert_eq!(children.len(), if width < 430. { 3 } else { 4 });
                     for cmd in [Cmd::Flowchart, Cmd::Steps] {
                         let tab = children
                             .iter()
@@ -1803,15 +1808,14 @@ mod tests {
                 }));
             });
             let toolbar = cx.debug_bounds("studio-document-titlebar").unwrap();
-            // The bar has a button for each panel, except in the narrowest windows.
-            for id in ["toggle-actions", "toggle-properties"] {
-                let button = cx.debug_bounds(id);
-                assert_eq!(button.is_some(), mode == "full", "{id}");
-                if let Some(button) = button {
-                    assert!(toolbar.contains(&button.center()));
-                    assert!(button.size.width >= px(24.) && button.size.height >= px(24.));
-                }
-            }
+            // Each panel has its button below the bar, at its own edge.
+            let [left, right] = ["toggle-actions", "toggle-properties"].map(|id| {
+                let button = cx.debug_bounds(id).expect("a button for each panel");
+                assert!(button.top() >= toolbar.bottom());
+                assert!(button.size.width >= px(24.) && button.size.height >= px(24.));
+                button
+            });
+            assert!(left.right() < px(width / 2.) && right.left() > px(width / 2.));
             let controls = [
                 "file-trigger",
                 "designer-canvas-flowchart",
