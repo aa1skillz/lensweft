@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) use view::{row_words, shown_text, took_words, with_dots};
+pub(super) use view::{first_rows_words, row_words, shown_text, took_words, with_dots};
 #[path = "results_view.rs"]
 mod view;
 

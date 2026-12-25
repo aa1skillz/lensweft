@@ -2,6 +2,12 @@
 use super::*;
 
 impl Entry {
+    /// Text put together from words and values. It has a form of its own.
+    pub(crate) fn composes_text(&self) -> bool {
+        let version = lensweft_catalog::TEXT_FORMAT_PIECES_VERSION;
+        (self.id, self.version) == (FORMAT_ID, version)
+    }
+
     pub(crate) fn typed_pure_form(&self) -> bool {
         let (id, v) = (self.id, self.version);
         self.binding_form
@@ -65,6 +71,7 @@ pub(super) fn label(field: &Field) -> Option<Msg> {
         "path" => ("JSON Pointer", "Con trỏ JSON"),
         "min" => ("Minimum", "Tối thiểu"),
         "max" => ("Maximum", "Tối đa"),
+        "pieces" => ("Text and values", "Chữ và giá trị"),
         "parts" => ("Text list", "Danh sách văn bản"),
         "text" => ("Text", "Văn bản"),
         "delimiter" => ("Separator", "Dấu phân cách"),

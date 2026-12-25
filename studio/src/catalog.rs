@@ -188,6 +188,8 @@ pub(crate) use lensweft_editor::{
 };
 pub(crate) const SYSTEM_SESSION_ID: &str = "system.session";
 pub(crate) const FORMAT_ID: &str = "text.format";
+/// Version 2 of it, which has a form of its own.
+pub(crate) const COMPOSE_NAME: Msg = Msg::Source("Put text together", "Ghép văn bản");
 pub(crate) const REGEX_ID: &str = "text.regex";
 pub(crate) const PDF_EXTRACT_ID: &str = "pdf.extract_pages";
 pub(crate) const PDF_SPLIT_ID: &str = "pdf.split";
@@ -343,7 +345,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 91]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 92]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -432,6 +434,14 @@ static ENTRIES: std::sync::LazyLock<[Entry; 91]> = std::sync::LazyLock::new(|| {
         form_entry("date.boundary", Group::Text, true),
         form_entry("date.parse", Group::Text, true),
         form_entry(DATE_FORMAT_ID, Group::Text, true),
+        Entry {
+            title: COMPOSE_NAME,
+            ..pure::version(
+                FORMAT_ID,
+                lensweft_catalog::TEXT_FORMAT_PIECES_VERSION,
+                Group::Text,
+            )
+        },
         form_entry(FORMAT_ID, Group::Text, true),
         form_entry(REGEX_ID, Group::Text, true),
         form_entry("text.case", Group::Text, true),
@@ -1751,6 +1761,8 @@ pub(crate) fn registered_entry(id: &str, version: u32) -> Option<&'static Entry>
 pub fn binding_entry(action: &Action) -> Option<&'static Entry> {
     registered_entry(action.id(), action.version())
         .filter(|entry| entry.uses_binding_form() && !entry.factory_insert_only())
+        // Its Properties open a form of its own.
+        .filter(|entry| !entry.composes_text())
 }
 
 impl Entry {
@@ -2125,7 +2137,7 @@ impl Entry {
         if self.id == NOTIFY_ID {
             return self.group == Group::System && notify_v1_fields().is_some();
         }
-        if self.id == FORMAT_ID {
+        if self.id == FORMAT_ID && self.version == 1 {
             return self.group == Group::Text && format_v1_fields().is_some();
         }
         if self.id == REGEX_ID {
@@ -2805,6 +2817,7 @@ mod tests {
             "date.parse",
             DATE_FORMAT_ID,
             FORMAT_ID,
+            FORMAT_ID,
             REGEX_ID,
             "text.case",
             "text.length",
@@ -2871,6 +2884,7 @@ mod tests {
                 SYSTEM_WAIT_ID => SYSTEM_WAIT_MILLISECONDS_VERSION,
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
+                FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
                 _ => 1,
             };
@@ -3046,6 +3060,7 @@ mod tests {
                         Output("text"),
                     ]
                 }
+                FORMAT_ID if entry.version == 2 => &[Input("pieces"), Output("text")],
                 FORMAT_ID => &[Input("template"), Input("values"), Output("text")],
                 REGEX_ID => &[Input("text"), Input("pattern"), Output("matches")],
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
@@ -3227,6 +3242,7 @@ mod tests {
     fn text_contract<'a>(id: &str, version: u32, fields: impl Iterator<Item = &'a Field>) -> bool {
         let expected: &[Key] = match (id, version) {
             ("text.format", 1) => &[Input("template"), Input("values"), Output("text")],
+            ("text.format", 2) => &[Input("pieces"), Output("text")],
             ("text.regex", 1) => &[Input("text"), Input("pattern"), Output("matches")],
             ("text.replace", 1) => &[Input("text"), Input("from"), Input("to"), Output("text")],
             ("text.sanitize_filename", 1) => &[Input("text"), Output("name")],
@@ -3273,6 +3289,7 @@ mod tests {
             .eq(expected.iter().map(|&key| {
                 let ty = match (id, key) {
                     ("text.format", Input("values")) => &FieldType::Record,
+                    ("text.format", Input("pieces")) => &FieldType::JSON,
                     ("text.join", Input("parts")) => &FieldType::List,
                     ("text.compare", Output("result")) => &FieldType::Boolean,
                     (
@@ -3306,7 +3323,7 @@ mod tests {
                 entry.id,
                 entry.version
             );
-            assert!(!text_contract(entry.id, 2, entry.fields()));
+            assert!(!text_contract(entry.id, entry.version + 1, entry.fields()));
         }
         let replace = Filter::default().results("text.replace")[0];
         let needle = Field {

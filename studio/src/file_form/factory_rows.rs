@@ -519,6 +519,7 @@ mod tests {
             ("date.boundary", 1),
             ("date.parse", 1),
             ("date.format", 1),
+            ("text.format", 2),
             ("text.format", 1),
             ("text.regex", 1),
             ("text.case", 1),

@@ -54,6 +54,10 @@ pub(super) struct Lens {
     pub(super) loops: usize,
     /// Steps that give this to a subflow, or get it from one.
     pub(super) calls: usize,
+    /// Steps that use it in a way that has no row above, such as the two tables
+    /// of a Join. The first ones, and how many there are.
+    pub(super) steps: Vec<StepUse>,
+    pub(super) more_steps: usize,
     pub(super) json_declared_target: bool,
     pub(super) extract_json_declared_target: bool,
     origin_branch: Option<BranchKey>,
@@ -107,6 +111,15 @@ impl Lens {
                 Origin::Variables => draft.document().variables().contains(&self.variable),
             }
     }
+}
+
+/// A step that reads or fills the variable, whatever its form looks like.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct StepUse {
+    pub(super) node: Id,
+    pub(super) ordinal: usize,
+    pub(super) reads: bool,
+    pub(super) writes: bool,
 }
 
 // Retain only stable identity and catalog metadata, never an action payload.
@@ -370,6 +383,19 @@ fn form(action: &Action) -> Option<(&'static Entry, &Bindings)> {
     Some((binding_entry(action)?, node.bindings()))
 }
 
+/// Whether the step reads the variable, also inside its settings, and whether
+/// it fills it.
+fn touches(action: &Action, id: &Id) -> (bool, bool) {
+    let Action::Catalog(node) = action else {
+        return (false, false);
+    };
+    let bindings = node.bindings();
+    let mut inputs = bindings.inputs.values();
+    let reads = inputs.any(|input| matches!(input, Input::Variable(one) if one == id))
+        || node.rule_variables().iter().any(|(one, _)| one == id);
+    (reads, bindings.outputs.values().any(|one| one == id))
+}
+
 // Inputs and outputs may share the same key (e.g. text.trim).
 fn reference<'a>(bindings: &'a Bindings, field: &Field) -> Option<&'a Id> {
     match field.role {
@@ -505,6 +531,7 @@ fn inspect_page_with_find(
         && next.typed_if_conditions == lens.typed_if_conditions
         && next.loops == lens.loops
         && next.calls == lens.calls
+        && next.steps == lens.steps
         && next.origin_branch == lens.origin_branch
         && page < next.pages())
     .then_some(next)
@@ -541,6 +568,8 @@ fn collect_with_find(
     let mut typed_if_conditions = 0;
     let mut loops = 0;
     let mut calls = 0;
+    let mut steps = Vec::new();
+    let mut more_steps = 0;
     let mut json_declared_target = false;
     let mut extract_json_declared_target = false;
     let mut ordinal = 0;
@@ -644,13 +673,40 @@ fn collect_with_find(
                 }
                 // JSON binding metadata is not an editable form row, a run
                 // result, or a claim that the branch can execute.
-                json_declared_target |= declares_output(node, variable);
+                let json = declares_output(node, variable);
+                json_declared_target |= json;
                 // Reuse the exact typed Extract shape, but retain only a bit.
                 // No value, path, row, ordinal or activation belongs to this hint.
-                extract_json_declared_target |=
+                let extract =
                     super::typed_json_binding::selected(node, std::slice::from_ref(variable))
                         .is_some();
-                let Some((entry, bindings)) = form(action) else {
+                extract_json_declared_target |= extract;
+                let (mut reads, mut writes) = touches(action, &variable.id);
+                writes &= !json && !extract;
+                let shown = form(action);
+                let rows = shown.iter().flat_map(|(entry, bindings)| {
+                    entry
+                        .fields()
+                        .filter(|field| reference(bindings, field) == Some(&variable.id))
+                        .filter(|field| authored_reference(draft, id, entry, field, variable))
+                });
+                for field in rows {
+                    reads &= field.role != Role::Input;
+                    writes &= field.role != Role::Output;
+                }
+                if reads || writes {
+                    if steps.len() < ROW_LIMIT {
+                        steps.push(StepUse {
+                            node: id.clone(),
+                            ordinal,
+                            reads,
+                            writes,
+                        });
+                    } else {
+                        more_steps += 1;
+                    }
+                }
+                let Some((entry, bindings)) = shown else {
                     continue;
                 };
                 for (field_index, field) in entry.fields().enumerate() {
@@ -690,6 +746,8 @@ fn collect_with_find(
         typed_if_conditions,
         loops,
         calls,
+        steps,
+        more_steps,
         json_declared_target,
         extract_json_declared_target,
         origin_branch,

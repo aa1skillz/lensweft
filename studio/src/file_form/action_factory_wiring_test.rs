@@ -4243,8 +4243,9 @@ fn factory_format_insert_only_preserves_stable_ids_and_saved_read_only_propertie
         let original = snapshot(&studio, cx);
         cx.simulate_keystrokes("a");
         cx.simulate_input("text.format");
-        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        // The other version has a form of its own.
+        click(cx, "picker-text.format");
         original
     };
     let mut missing = wire.clone();
@@ -26074,8 +26075,9 @@ fn format_insert_record_review_restores_exact_staged_fields_and_refuses_stale_se
         let before = snapshot(&studio, cx);
         cx.simulate_keystrokes("a");
         cx.simulate_input("text.format");
-        cx.simulate_keystrokes("enter");
         cx.run_until_parked();
+        // The other version has a form of its own.
+        click(cx, "picker-text.format");
         assert!(cx.debug_bounds("format-record-review").is_none());
         cx.simulate_input("  {opaque Đơn 007}  ");
         for row in [1, 2] {

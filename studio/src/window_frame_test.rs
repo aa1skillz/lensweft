@@ -184,6 +184,38 @@ fn dialogs_leave_the_window_buttons_free(app: &mut TestAppContext) {
     assert!(palette.top() >= bounds(cx, "window-buttons").bottom());
 }
 
+/// The bar counts once: the form stands right below it, and its last row with
+/// Cancel and Add is inside the window.
+#[gpui::test]
+fn a_table_form_keeps_its_buttons_below_the_one_bar(app: &mut TestAppContext) {
+    let (studio, cx) = open(app);
+    for (width, height) in [(1920., 1032.), (1366., 768.), (1024., 700.), (640., 430.)] {
+        let at = format!("{width}x{height}");
+        show(cx, width, height);
+        cx.update(|w, _| w.activate_window());
+        cx.simulate_keystrokes("a");
+        draw(cx);
+        cx.simulate_input("csv.read");
+        draw(cx);
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        let bar = bounds(cx, "studio-document-titlebar");
+        let form = bounds(cx, "table-form");
+        let edge = px(metrics::SPACE_8);
+        assert_eq!(form.top(), bar.bottom() + edge, "{at}");
+        assert_eq!(form.bottom(), px(height) - edge, "{at}");
+        assert_eq!(form.right(), px(width) - edge, "{at}");
+        for button in ["cancel-insert", "table-form-apply"] {
+            let button = bounds(cx, button);
+            assert!(form.contains(&button.origin), "{at}: {button:?}");
+            assert!(form.contains(&button.bottom_right()), "{at}: {button:?}");
+        }
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        assert!(studio.read_with(cx, |s, _| s.picker.is_none()), "{at}");
+    }
+}
+
 #[gpui::test]
 fn a_screen_without_the_bar_gets_its_own_row(app: &mut TestAppContext) {
     let (studio, cx) = open(app);

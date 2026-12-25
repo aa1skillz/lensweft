@@ -137,7 +137,7 @@ struct Facts {
 /// The ways to read a column that its first cells allow. Two ways that would
 /// give another number leave it a text: nobody is told a wrong amount. What
 /// speaks against a number is looked for in every cell. None when stopped.
-fn readings(
+pub(super) fn readings(
     table: &DataTable,
     column: usize,
     stopped: &dyn Fn() -> bool,

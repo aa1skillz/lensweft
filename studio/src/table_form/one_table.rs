@@ -28,12 +28,48 @@ pub(super) struct Chosen {
     pub(super) column: Option<ColumnRef>,
     /// Said of a column that is not among those of the table.
     pub(super) missing: Option<String>,
+    /// The name of a column that another table had.
+    lost: Option<String>,
 }
 
 impl Chosen {
     pub(super) fn set(&mut self, column: &Column) {
         self.column = Some(column.reference.clone());
         self.missing = None;
+        self.lost = None;
+    }
+
+    /// The table has changed. The column with the same name takes the place of
+    /// the one before. Without one the old name stays, for the user to choose.
+    pub(super) fn follow(
+        &mut self,
+        from: &OneTable,
+        to: &OneTable,
+        locale: Locale,
+    ) -> Option<Scalar> {
+        let column = self.column.as_ref()?;
+        let name = match Column::find(&from.columns, Some(column)) {
+            Some(at) => Some(from.columns[at].caption.clone()),
+            None => self
+                .lost
+                .take()
+                .or_else(|| column.saved_name().map(str::to_owned)),
+        };
+        let mut same = to.columns.iter();
+        let mut same = same
+            .by_ref()
+            .filter(|one| Some(&one.caption) == name.as_ref());
+        match (same.next(), same.next()) {
+            (Some(one), None) => {
+                self.set(one);
+                Some(one.kind)
+            }
+            (_, several) => {
+                self.missing = Some(lost_label(name.as_deref(), several.is_some(), locale));
+                self.lost = name;
+                None
+            }
+        }
     }
 
     /// The column, if the table has it.
@@ -62,7 +98,7 @@ impl OneTable {
 
     /// A Filter that every row passes, to see them before the step is set.
     pub(super) fn every_row(&self) -> Option<TypedTableConfig> {
-        let column = self.columns.first()?;
+        let column = self.columns.iter().find(|column| column.reads)?;
         let rule = |operator| TypedRule {
             column: column.reference.clone(),
             compare: readings(column.kind)[0],
@@ -86,29 +122,97 @@ pub(super) struct ItemField<'a> {
 }
 
 impl Studio {
-    /// The table that this offer is about.
+    /// The table that this offer is about, with the columns that can be
+    /// compared.
     pub(super) fn offered_table(&mut self, offer: &Offer) -> Option<OneTable> {
+        self.offered_columns(offer, false)
+    }
+
+    /// The same with every column, for a step that passes them on.
+    pub(super) fn offered_columns(&mut self, offer: &Offer, every: bool) -> Option<OneTable> {
+        self.columns_of(&offer.table, every)
+    }
+
+    pub(super) fn columns_of(&mut self, table: &Id, every: bool) -> Option<OneTable> {
         let draft = self.document.editable()?;
-        let source = predicate_picker::source_caption(draft, &offer.table)?;
+        let source = predicate_picker::source_caption(draft, table)?;
         let draft = draft.workflow_draft();
         let attached = self.tabular_metadata.as_mut()?;
         let session = &self.document_session;
         let known = &mut attached.attachment;
-        let visit = known
-            .begin_typed_table_visit(draft, session, &offer.table)
-            .ok()?;
+        let visit = known.begin_typed_table_visit(draft, session, table).ok()?;
         let lease = known.typed_table_lease(draft, session, &visit).ok()?;
         let schema = known
             .typed_table_schema(draft, session, &visit, &lease)
             .ok()?;
-        let columns = schema.typed_column_choices().ok()?;
-        let columns = Column::all(&columns);
+        let typed = schema.typed_column_choices().ok()?;
+        let mut columns = match every {
+            true => Column::all(&schema.listed_column_choices().ok()?),
+            false => Column::all(&typed),
+        };
+        for column in &mut columns {
+            let mut typed = typed.iter();
+            column.reads = typed.any(|one| one.reference().same_column(&column.reference));
+        }
         Some(OneTable {
             source,
             columns,
             visit,
             lease,
         })
+    }
+
+    /// The user chose another table to read. The settings stay, and a column
+    /// that the new table does not have is named.
+    pub(super) fn read_wanted_table(&mut self, cx: &mut Context<Self>) {
+        let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
+        let Some((wanted, every)) = form.and_then(|form| {
+            let wanted = form.wanted.take()?;
+            Some((wanted, matches!(form.kind, Kind::Shape(_))))
+        }) else {
+            return;
+        };
+        let locale = self.locale;
+        let Some(table) = self.columns_of(&wanted, every) else {
+            self.table_form_refused(locale, cx);
+            return;
+        };
+        let results = self
+            .document
+            .editable()
+            .map(|draft| predicate_picker::result_tables(draft, std::slice::from_ref(&wanted)));
+        // A saved step declares no new table, so it goes back to its own.
+        let own = self.picker.as_ref().and_then(|picker| {
+            let step = &picker.saved_table.as_ref()?.node_id;
+            let Node::Action {
+                action: Action::Catalog(node),
+                ..
+            } = self.document.editable()?.node(step)?
+            else {
+                return None;
+            };
+            node.bindings().outputs.get("table").cloned()
+        });
+        let Some(form) = self.picker.as_mut().and_then(|p| p.table_form.as_mut()) else {
+            return;
+        };
+        for field in &mut form.result {
+            if field.variable.as_ref() == Some(&wanted) {
+                field.variable.clone_from(&own);
+            }
+        }
+        form.results = results.unwrap_or_default();
+        if let Some((known, _)) = &mut form.place.known {
+            *known = wanted;
+        }
+        let locale = form.place.locale;
+        match &mut form.kind {
+            Kind::Filter(filter) => filter.take_table(table, locale, cx),
+            Kind::Sort(sort) => sort.take_table(table, locale),
+            Kind::Group(group) => group.take_table(table, locale),
+            Kind::Shape(shape) => shape.take_table(table, locale, cx),
+            Kind::Join(_) | Kind::Read(_) | Kind::Compose(_) => {}
+        }
     }
 
     /// The columns of a saved step. One that is not there any more keeps its
@@ -124,6 +228,7 @@ impl Studio {
             missing: Column::find(&table.columns, Some(&column))
                 .is_none()
                 .then(|| column_label(&[], &ambiguous, &column, locale)),
+            lost: None,
             column: Some(column),
         });
         found.collect()

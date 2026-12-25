@@ -91,7 +91,9 @@ impl Studio {
             {
                 &self.file_focus[0]
             }
-            Some(Node::Action { action, .. }) if self.offers_table_edit(action) => {
+            Some(Node::Action { action, .. })
+                if self.offers_table_edit(action) || self.offers_text_edit(action) =>
+            {
                 &self.edit_all_focus
             }
             _ if self.typed_json_property_ready(cx) => &self.typed_json_focus,
@@ -913,6 +915,7 @@ mod tests {
             ("text.case", 1),
             (crate::catalog::REGEX_ID, 1),
             (crate::catalog::FORMAT_ID, 1),
+            (crate::catalog::FORMAT_ID, 2),
             (crate::catalog::DATE_FORMAT_ID, 1),
             ("date.parse", 1),
             ("date.boundary", 1),
@@ -1199,6 +1202,8 @@ mod tests {
         check(cx, crate::catalog::REGEX_ID, "library-text.regex");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::FORMAT_ID, "library-text.format");
+        cx.simulate_keystrokes("up");
+        check_versioned(cx, crate::catalog::FORMAT_ID, 2, "library-text.format");
         cx.simulate_keystrokes("up");
         check(cx, crate::catalog::DATE_FORMAT_ID, "library-date.format");
         cx.simulate_keystrokes("up");

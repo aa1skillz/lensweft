@@ -52,8 +52,6 @@ const NO_SESSION_DESTINATION: Msg = Msg::Source(
 mod configuration_header;
 #[path = "file_form/csv_check.rs"]
 mod csv_check;
-#[path = "csv_preview_view.rs"]
-mod csv_preview_view;
 #[path = "file_form/excel_session_insert.rs"]
 mod excel_session_insert;
 #[path = "file_form/field_anatomy.rs"]
@@ -76,6 +74,8 @@ mod saved_fields;
 mod saved_values;
 #[path = "file_form/shared_field_edit.rs"]
 mod shared_field_edit;
+#[path = "step_rows_view.rs"]
+mod step_rows_view;
 #[path = "file_form/wait_duration_units.rs"]
 mod wait_duration_units;
 use crate::catalog::{Group, MONTH_BOUNDARIES, binding_label, month_boundary_field};
@@ -5960,6 +5960,13 @@ impl Studio {
             }
             return;
         }
+        if matches!(mode, FormMode::Insert) && entry.composes_text() {
+            let mut picker = self.picker.iter();
+            if picker.any(|p| p.searching() && !p.is_composing(cx)) {
+                self.open_compose_form(None, window, cx);
+            }
+            return;
+        }
         let Some(draft) = self.document.editable() else {
             return;
         };
@@ -10570,13 +10577,12 @@ impl Studio {
             return panel;
         }
         panel.when(entry.id == "csv.read" && entry.version == 1, |panel| {
-            panel.child(csv_preview_view::panel(
-                draft,
-                bindings.outputs.get("table"),
-                locale,
-                theme,
-                self.row_height(),
-            ))
+            panel.children(
+                draft
+                    .selected
+                    .as_ref()
+                    .map(|step| self.step_rows(step, theme, self.row_height())),
+            )
         })
     }
 

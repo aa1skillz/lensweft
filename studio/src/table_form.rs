@@ -1,8 +1,8 @@
-//! The form of a step that works on tables: a heading, the settings, the rows
+//! The form of a step that works on tables, or puts a text together: a heading, the settings, the rows
 //! that the step would give, and the buttons. It opens for a new step and for
 //! one that is there, and the workflow changes once, when Apply is pressed.
 //! What each step asks is in its own file: `filter.rs`, `sort.rs`, `group.rs`,
-//! `join.rs`.
+//! `join.rs`, `read.rs`, `shape.rs`, `compose.rs`.
 use super::*;
 use crate::catalog::Msg;
 use gpui::Subscription;
@@ -20,8 +20,10 @@ use lensweft_editor::{
     },
 };
 use predicate_picker::Offer;
-use tabular_authoring::saved::{STALE, column_label};
+use tabular_authoring::saved::{STALE, column_label, lost_label};
 
+#[path = "table_form/compose.rs"]
+mod compose;
 #[path = "table_form/filter.rs"]
 mod filter;
 #[path = "table_form/group.rs"]
@@ -30,6 +32,8 @@ mod group;
 mod join;
 #[path = "table_form/one_table.rs"]
 mod one_table;
+#[path = "table_form/pairs.rs"]
+mod pairs;
 #[cfg(test)]
 #[path = "table_form/presses.rs"]
 pub(super) mod presses;
@@ -39,6 +43,8 @@ mod preview;
 mod read;
 #[path = "table_form/rules.rs"]
 mod rules;
+#[path = "table_form/shape.rs"]
+mod shape;
 #[path = "table_form/sort.rs"]
 mod sort;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
@@ -48,6 +54,7 @@ mod tests;
 mod view;
 #[path = "table_form/waiting.rs"]
 mod waiting;
+use compose::Compose;
 use filter::Filter;
 use group::Group;
 use join::Join;
@@ -57,6 +64,7 @@ use preview::Preview;
 use read::Read;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
+use shape::Shape;
 use sort::Sort;
 use view::REMOVE;
 
@@ -117,8 +125,10 @@ enum Kind {
     Filter(Box<Filter>),
     Sort(Box<Sort>),
     Group(Box<Group>),
+    Shape(Box<Shape>),
     Join(Box<Join>),
     Read(Box<Read>),
+    Compose(Box<Compose>),
 }
 
 /// What the form was opened for. Apply does nothing once it is another.
@@ -153,6 +163,11 @@ pub(super) struct TableForm {
     kind: Kind,
     /// The tables that can take a result in place of a new one.
     results: Vec<(Id, String)>,
+    /// The tables that a step with one table can read, the field for it, and
+    /// the one that the user just chose. It is read right after the change.
+    sources: Vec<(Id, String)>,
+    source: FocusHandle,
+    wanted: Option<Id>,
     result: Vec<ValueField>,
     open: Option<Open>,
     problem: Option<Problem>,
@@ -169,6 +184,7 @@ enum Config {
     Join(lensweft_editor::workflow::typed_join::TypedJoin),
     /// The inputs of the step.
     Read(Vec<(String, lensweft_editor::Input)>),
+    Text(lensweft_editor::recipe::Pieces),
 }
 
 /// A checked edit that is not made yet.
@@ -185,8 +201,10 @@ impl Kind {
             Self::Filter(_) => "data.filter",
             Self::Sort(_) => "data.sort",
             Self::Group(_) => "data.group",
+            Self::Shape(_) => "data.map_columns",
             Self::Join(_) => "data.join",
             Self::Read(_) => read::ID,
+            Self::Compose(_) => compose::ID,
         }
     }
 
@@ -195,8 +213,10 @@ impl Kind {
             Self::Filter(_) => Msg::Source("Filter rows", "Lọc hàng"),
             Self::Sort(_) => sort::NAME,
             Self::Group(_) => group::NAME,
+            Self::Shape(_) => shape::NAME,
             Self::Join(_) => join::NAME,
             Self::Read(_) => read::NAME,
+            Self::Compose(_) => compose::NAME,
         }
     }
 
@@ -205,8 +225,18 @@ impl Kind {
             Self::Filter(_) => &filter::GIVES,
             Self::Sort(_) => &sort::GIVES,
             Self::Group(_) => &group::GIVES,
+            Self::Shape(_) => &shape::GIVES,
             Self::Join(_) => &join::GIVES,
             Self::Read(_) => &read::GIVES,
+            Self::Compose(_) => &compose::GIVES,
+        }
+    }
+
+    /// What a result is.
+    fn gives_a(&self) -> Scalar {
+        match self {
+            Self::Compose(_) => Scalar::Text,
+            _ => Scalar::DataTable,
         }
     }
 
@@ -216,8 +246,10 @@ impl Kind {
             Self::Filter(filter) => filter.blocks(cx),
             Self::Sort(sort) => sort.blocks(),
             Self::Group(group) => group.blocks(cx),
+            Self::Shape(shape) => shape.blocks(cx),
             Self::Join(join) => join.blocks(),
             Self::Read(read) => read.blocks(cx),
+            Self::Compose(compose) => compose.blocks(cx),
         }
     }
 
@@ -225,7 +257,9 @@ impl Kind {
         match self {
             Self::Filter(filter) => filter.is_composing(cx),
             Self::Group(group) => group.is_composing(cx),
+            Self::Shape(shape) => shape.is_composing(cx),
             Self::Read(read) => read.path.input.read(cx).is_composing(),
+            Self::Compose(compose) => compose.is_composing(cx),
             Self::Sort(_) | Self::Join(_) => false,
         }
     }
@@ -236,8 +270,10 @@ impl Kind {
             Self::Filter(filter) => filter.config(locale, cx).map(Config::Table),
             Self::Sort(sort) => sort.config(locale).map(Config::Table),
             Self::Group(group) => group.config(locale, cx).map(Config::Table),
+            Self::Shape(shape) => shape.config(locale, cx).map(Config::Table),
             Self::Join(join) => join.config(locale).map(Config::Join),
             Self::Read(read) => read.config(locale, cx).map(Config::Read),
+            Self::Compose(compose) => compose.config(locale, cx).map(Config::Text),
         }
     }
 
@@ -247,8 +283,10 @@ impl Kind {
             Self::Filter(filter) => filter.wrong_part(at, cx),
             Self::Sort(sort) => sort.wrong_part(at),
             Self::Group(group) => group.wrong_part(at, cx),
+            Self::Shape(shape) => shape.wrong_part(at, cx),
             Self::Join(join) => join.wrong_part(at),
             Self::Read(read) => Some(read.first_focus(cx)),
+            Self::Compose(compose) => compose.wrong_part(at, cx),
         }
     }
 
@@ -258,7 +296,8 @@ impl Kind {
             Self::Filter(filter) => Some(&filter.table),
             Self::Sort(sort) => Some(&sort.table),
             Self::Group(group) => Some(&group.table),
-            Self::Join(_) | Self::Read(_) => None,
+            Self::Shape(shape) => Some(&shape.table),
+            Self::Join(_) | Self::Read(_) | Self::Compose(_) => None,
         }
     }
 
@@ -268,7 +307,8 @@ impl Kind {
             Self::Filter(filter) => filter.refused(issue, locale),
             Self::Sort(sort) => sort.refused(issue, locale),
             Self::Group(group) => group.refused(issue, locale),
-            Self::Join(_) | Self::Read(_) => Problem::form(STALE, locale),
+            Self::Shape(shape) => shape.refused(issue, locale),
+            Self::Join(_) | Self::Read(_) | Self::Compose(_) => Problem::form(STALE, locale),
         }
     }
 }
@@ -295,6 +335,9 @@ impl TableForm {
     /// The blocks of the part that scrolls: the settings, then each result.
     fn blocks(&self, cx: &App) -> Vec<Vec<FocusHandle>> {
         let mut blocks = self.kind.blocks(cx);
+        if self.chooses_source() {
+            blocks[0].push(self.source.clone());
+        }
         blocks.extend(self.result.iter().map(|name| name.stops(cx).collect()));
         blocks
     }
@@ -315,6 +358,11 @@ impl TableForm {
         if let Some(at) = held {
             self.scroll.scroll_to_item(at);
         }
+    }
+
+    /// Whether there is another table that the step can read.
+    fn chooses_source(&self) -> bool {
+        self.kind.one_table().is_some() && self.sources.len() > 1
     }
 
     fn filter(&self) -> Option<&Filter> {
@@ -345,6 +393,13 @@ impl TableForm {
         }
     }
 
+    fn shape_mut(&mut self) -> Option<&mut Shape> {
+        match &mut self.kind {
+            Kind::Shape(shape) => Some(shape),
+            _ => None,
+        }
+    }
+
     fn join(&self) -> Option<&Join> {
         match &self.kind {
             Kind::Join(join) => Some(join),
@@ -366,6 +421,8 @@ impl TableForm {
                 Kind::Filter(filter) => filter.part_focus(key, part),
                 Kind::Sort(sort) => sort.part_focus(key, part),
                 Kind::Group(group) => group.part_focus(key, part),
+                Kind::Shape(shape) => shape.part_focus(key, part),
+                Kind::Compose(compose) => compose.part_focus(key, part),
                 Kind::Join(_) | Kind::Read(_) => None,
             },
             Open::File | Open::Option(_) => match &self.kind {
@@ -373,7 +430,10 @@ impl TableForm {
                 _ => None,
             },
             Open::Pair(key, part) => self.join()?.part_focus(key, part),
-            Open::Source(at) => self.join()?.source_focus(at),
+            Open::Source(at) => match self.join() {
+                Some(join) => join.source_focus(at),
+                None => Some(self.source.clone()),
+            },
             Open::Result(at) => Some(self.result.get(at)?.focus.clone()),
         }
     }
@@ -385,13 +445,13 @@ fn name_is_taken(draft: &Draft, name: &str) -> bool {
     variables.any(|variable| variable.name.trim().to_lowercase() == name)
 }
 
-/// A new table for the result at this place. It is not in the workflow yet.
-fn new_table(draft: &Draft, at: usize, name: String) -> Variable {
+/// A new variable for the result at this place. It is not in the workflow yet.
+fn new_result(draft: &Draft, at: usize, name: String, ty: Scalar) -> Variable {
     let prefix = if at == 0 { "result" } else { "rest" };
     Variable {
         id: draft.fresh_authored_id(prefix, draft.document().revision()),
         name,
-        ty: Scalar::DataTable,
+        ty,
         scope: Scope::Local,
     }
 }
@@ -415,24 +475,39 @@ impl Studio {
             Kind::Join(join) => join.sources().map(Clone::clone).to_vec(),
             _ => place.known.iter().map(|(table, _)| table.clone()).collect(),
         };
-        let results = predicate_picker::result_tables(draft, &sources);
+        let results = match &kind {
+            Kind::Compose(_) => compose::results(draft),
+            _ => predicate_picker::result_tables(draft, &sources),
+        };
         let names: Vec<_> = kind
             .gives()
             .iter()
             .map(|one| draft.free_name(locale.label(one.name), &[]))
             .collect();
         let saved = saved.map(|node| {
-            let keys = ["table", "unmatched"].into_iter().take(names.len());
+            let keys = match &kind {
+                Kind::Compose(_) => ["text", ""],
+                _ => ["table", "unmatched"],
+            };
+            let keys = keys.into_iter().take(names.len());
             let outputs = &node.bindings().outputs;
             keys.map(|key| outputs.get(key).cloned())
                 .collect::<Vec<_>>()
         });
+        let source = cx.focus_handle().tab_stop(true);
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
             let label = locale.label(kind.gives()[at].label);
             ValueField::result(table, name, label, cx)
         });
+        let sources = match (kind.one_table(), self.picker.as_ref()) {
+            (Some(_), Some(picker)) => self.readable_tables(picker),
+            _ => Vec::new(),
+        };
         let form = TableForm {
+            sources,
+            source,
+            wanted: None,
             place,
             result: result.collect(),
             kind,
@@ -486,6 +561,9 @@ impl Studio {
     fn table_form_refused(&mut self, locale: Locale, cx: &mut Context<Self>) {
         if let Some(picker) = self.picker.as_mut() {
             picker.error = Some(locale.label(STALE));
+            if let Some(form) = picker.table_form.as_mut() {
+                form.problem = Some(Problem::form(STALE, locale));
+            }
         }
         cx.notify();
     }
@@ -574,6 +652,7 @@ impl Studio {
             picker.table_form = Some(form);
         }
         self.read_wanted_tables(cx);
+        self.read_wanted_table(cx);
         if !same {
             self.refresh_preview(cx);
         }
@@ -603,6 +682,7 @@ impl Studio {
         let result = if self.table_form_current(window, cx) {
             match form.kind {
                 Kind::Read(_) => self.edit_with_read_form(window, cx),
+                Kind::Compose(_) => self.edit_with_compose_form(window, cx),
                 _ => self.edit_with_table_form(window, cx),
             }
         } else if form.is_composing(cx) {
@@ -666,7 +746,7 @@ impl Studio {
             if name_is_taken(draft, &name) || before.any(|t| t.name.to_lowercase() == folded) {
                 return Err(wrong(NAME_TAKEN));
             }
-            let table = new_table(draft, at, name);
+            let table = new_result(draft, at, name, form.kind.gives_a());
             tables.push(table.id.clone());
             declare.push(table);
         }

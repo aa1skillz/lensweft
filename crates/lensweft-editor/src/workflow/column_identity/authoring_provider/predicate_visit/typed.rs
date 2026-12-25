@@ -2,7 +2,7 @@
 //! change a saved one of version 1 or 2, as one edit with one Undo.
 use super::*;
 use crate::workflow::typed_table::{TypedTableConfig, TypedTableError, TYPED_TABLE_VERSION};
-use crate::{Input, Node, Variable};
+use crate::{Input, Node, Scope, Variable};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedTableTarget {
@@ -125,8 +125,19 @@ fn incumbent(
     };
     let same_source =
         matches!(catalog.bindings.inputs.get("table"), Some(Input::Variable(id)) if id == source);
+    // Another table takes its place only if the step can read that one.
+    let document = draft.editor.document();
+    let readable = same_source
+        || document
+            .variables()
+            .iter()
+            .any(|one| one.id == *source && one.scope == Scope::Input)
+        || draft
+            .editor
+            .tables_before(&target.node_id)?
+            .contains(&source);
     let replaceable = catalog.id == id && matches!(catalog.version, 1 | TYPED_TABLE_VERSION);
-    if !same_source || !replaceable {
+    if !readable || !replaceable {
         return Err(TargetChanged);
     }
     Ok(Some(action.clone()))

@@ -18,6 +18,8 @@ use lensweft_editor::workflow::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
+#[path = "compose_tests.rs"]
+mod compose_tests;
 #[path = "group_tests.rs"]
 mod group_tests;
 #[path = "read_tests.rs"]
@@ -25,6 +27,8 @@ mod read_tests;
 
 #[path = "join_tests.rs"]
 mod join_tests;
+#[path = "shape_tests.rs"]
+mod shape_tests;
 #[path = "sort_tests.rs"]
 mod sort_tests;
 
@@ -349,6 +353,25 @@ fn a_value_can_come_from_a_variable_of_the_right_type(cx: &mut TestAppContext) {
         condition.rules[0].values,
         [RuleValue::Variable(Id::new("day").unwrap())]
     );
+    // Data Lens counts the step for a value of a rule too.
+    assert_eq!(lens_uses(&studio, cx, "day"), [(1, true, false)]);
+}
+
+/// The steps that Data Lens names for one variable: place, reads, writes.
+fn lens_uses(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    variable: &str,
+) -> Vec<(usize, bool, bool)> {
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        let id = Id::new(variable).unwrap();
+        let lens = binding_lens_query::inspect_declaration(draft, &id).unwrap();
+        let steps = lens.steps.iter();
+        steps
+            .map(|step| (step.ordinal, step.reads, step.writes))
+            .collect()
+    })
 }
 
 fn tables(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Vec<String> {

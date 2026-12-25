@@ -203,6 +203,19 @@ impl Group {
         }
     }
 
+    pub(super) fn take_table(&mut self, table: OneTable, locale: Locale) {
+        let before = std::mem::replace(&mut self.table, table);
+        for row in &mut self.keys {
+            row.chosen.follow(&before, &self.table, locale);
+        }
+        for at in 0..self.works.len() {
+            let row = &mut self.works[at];
+            if row.chosen.follow(&before, &self.table, locale).is_some() {
+                self.settle(at);
+            }
+        }
+    }
+
     fn fresh_key(&mut self) -> usize {
         self.next_key += 1;
         self.next_key - 1
@@ -600,12 +613,7 @@ impl Studio {
                 }
             }
         };
-        let source = self.source_block(
-            form,
-            say("Rows from", "Hàng lấy từ"),
-            &group.table.source,
-            parts,
-        );
+        let source = self.source_block(form, &group.table.source, parts, cx);
         let mut blocks = vec![source.into_any_element()];
         blocks.push(
             heading(if group.keys.is_empty() {

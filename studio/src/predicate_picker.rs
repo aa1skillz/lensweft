@@ -30,14 +30,16 @@ enum Offered {
     Filter,
     Sort,
     Group,
+    MapColumns,
     Join,
     Validate,
 }
 
-const OFFERED: [Offered; 5] = [
+const OFFERED: [Offered; 6] = [
     Offered::Filter,
     Offered::Sort,
     Offered::Group,
+    Offered::MapColumns,
     Offered::Join,
     Offered::Validate,
 ];
@@ -69,6 +71,7 @@ impl Offered {
             Self::Filter => Msg::Source("Filter rows", "Lọc hàng"),
             Self::Sort => Msg::Source("Sort rows", "Sắp xếp hàng"),
             Self::Group => Msg::Source("Group rows", "Nhóm hàng"),
+            Self::MapColumns => Msg::Source("Map columns", "Ánh xạ cột"),
             Self::Join => Msg::Source("Join tables", "Nối bảng"),
             Self::Validate => Msg::Source("Validate rows", "Kiểm tra hàng"),
         }
@@ -79,6 +82,7 @@ impl Offered {
             Self::Filter => "data.filter",
             Self::Sort => "data.sort",
             Self::Group => "data.group",
+            Self::MapColumns => "data.map_columns",
             Self::Join => "data.join",
             Self::Validate => "data.validate",
         }
@@ -89,6 +93,7 @@ impl Offered {
             Self::Filter => "picker-filter-authorized",
             Self::Sort => "picker-sort-authorized",
             Self::Group => "picker-group-authorized",
+            Self::MapColumns => "picker-map-columns-authorized",
             Self::Join => "picker-join-authorized",
             Self::Validate => "picker-validate-authorized",
         }
@@ -497,6 +502,10 @@ impl Studio {
                                 "One row for each value, with counts and totals. The workflow changes when you apply.",
                                 "Một hàng cho mỗi giá trị, kèm số đếm và tổng. Quy trình chỉ đổi khi bạn áp dụng.",
                             ),
+                            Offered::MapColumns => Msg::Source(
+                                "Add calculated columns, put texts together, rename or leave out columns. The workflow changes when you apply.",
+                                "Thêm cột tính, ghép chữ, đổi tên hoặc bỏ cột. Quy trình chỉ đổi khi bạn áp dụng.",
+                            ),
                             Offered::Join => Msg::Source(
                                 "Add the columns of a second table where the rows match. The workflow changes when you apply.",
                                 "Thêm cột của bảng thứ hai ở những hàng khớp. Quy trình chỉ đổi khi bạn áp dụng.",
@@ -554,6 +563,7 @@ impl Studio {
             Offered::Filter => self.open_filter_form(offer, None, w, cx),
             Offered::Sort => self.open_sort_form(offer, None, w, cx),
             Offered::Group => self.open_group_form(offer, None, w, cx),
+            Offered::MapColumns => self.open_shape_form(offer, None, w, cx),
             Offered::Join => self.begin_join(offer, w, cx),
             Offered::Validate => self.start_predicate_form(offer, w, cx),
         }
@@ -570,6 +580,7 @@ impl Studio {
             "data.filter" => Offered::Filter,
             "data.sort" => Offered::Sort,
             "data.group" => Offered::Group,
+            "data.map_columns" => Offered::MapColumns,
             _ => Offered::Validate,
         };
         let Some(offer) = self.predicate_offer(step, self.picker.as_ref().unwrap(), cx) else {
@@ -579,6 +590,7 @@ impl Studio {
             Offered::Filter => return self.open_filter_form(&offer, Some(node), w, cx),
             Offered::Sort => return self.open_sort_form(&offer, Some(node), w, cx),
             Offered::Group => return self.open_group_form(&offer, Some(node), w, cx),
+            Offered::MapColumns => return self.open_shape_form(&offer, Some(node), w, cx),
             Offered::Join | Offered::Validate => {}
         }
         let (input, outputs) = ("schema", ["valid", "errors"]);

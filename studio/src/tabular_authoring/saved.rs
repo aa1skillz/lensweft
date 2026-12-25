@@ -37,13 +37,14 @@ const WITHOUT_NAMES: Msg = Msg::Source(
     "This step is saved without its column names. They are too long or there was no room for them. Define the columns again after reopening.",
     "Bước này được lưu mà không có tên cột vì tên quá dài hoặc không đủ chỗ. Sau khi mở lại, hãy khai báo lại cột.",
 );
-const TABLE_STEPS: [&str; 6] = [
+const TABLE_STEPS: [&str; 7] = [
     "data.filter",
     "data.validate",
     "data.sort",
     "data.group",
     "data.deduplicate",
     "data.join",
+    "data.map_columns",
 ];
 
 /// Whether this step of version 2 has a form. The others only show what they do.
@@ -51,7 +52,12 @@ pub(in crate::studio) fn has_typed_form(node: &CatalogAction) -> bool {
     let table = saved_typed_table(node);
     matches!(
         table,
-        Some(TypedTableConfig::Filter(_) | TypedTableConfig::Sort(_) | TypedTableConfig::Group(_))
+        Some(
+            TypedTableConfig::Filter(_)
+                | TypedTableConfig::Sort(_)
+                | TypedTableConfig::Group(_)
+                | TypedTableConfig::Columns(_)
+        )
     ) || saved_typed_join(node).is_some()
 }
 
@@ -60,7 +66,9 @@ fn table_sources(action: &Action) -> Option<(&CatalogAction, &'static [&'static 
     let Action::Catalog(node) = action else {
         return None;
     };
-    let formed = action.version() == 1 || has_typed_form(node);
+    // Version 1 of Map columns takes a mapping, which the general form shows.
+    let first = action.version() == 1 && action.id() != "data.map_columns";
+    let formed = first || has_typed_form(node);
     (formed && TABLE_STEPS.contains(&action.id())).then(|| {
         let sources: &[&str] = if action.id() == "data.join" {
             &["left", "right"]
@@ -82,12 +90,13 @@ pub(in crate::studio) fn column_label(
     if let Some((_, label)) = columns.iter().find(|(column, _)| column.same_column(key)) {
         return label.clone();
     }
-    let reason = locale.label(if ambiguous.contains(key) {
-        AMBIGUOUS
-    } else {
-        MISSING
-    });
-    match key.saved_name() {
+    lost_label(key.saved_name(), ambiguous.contains(key), locale)
+}
+
+/// The same for a column of which only the name is known.
+pub(in crate::studio) fn lost_label(name: Option<&str>, several: bool, locale: Locale) -> String {
+    let reason = locale.label(if several { AMBIGUOUS } else { MISSING });
+    match name {
         Some(name) => format!("{reason}: {}", run_results::readable(name)),
         None => reason.to_owned(),
     }
@@ -185,6 +194,46 @@ impl Picker {
 }
 
 impl Studio {
+    /// The tables that the step of this popup can read, with their names. A saved
+    /// one cannot read what it writes.
+    pub(in crate::studio) fn readable_tables(&self, picker: &Picker) -> Vec<(Id, String)> {
+        let (Some(draft), Some(attached)) =
+            (self.document.editable(), self.tabular_metadata.as_ref())
+        else {
+            return Vec::new();
+        };
+        let session = &self.document_session;
+        let mut tables = match &picker.saved_table {
+            None => picker.table_sources(draft, attached, session),
+            Some(target) => {
+                let mut tables = draft
+                    .editor()
+                    .tables_before(&target.node_id)
+                    .unwrap_or_default();
+                let inputs = draft.document().variables().iter();
+                let inputs = inputs.filter(|one| one.scope == Scope::Input);
+                tables.extend(inputs.map(|one| &one.id));
+                let known = &attached.attachment;
+                tables.retain(|id| known.describe_schema(draft.document(), session, id).is_ok());
+                if let Some(Node::Action {
+                    action: Action::Catalog(node),
+                    ..
+                }) = draft.node(&target.node_id)
+                {
+                    tables.retain(|id| !node.bindings().outputs.values().any(|out| out == *id));
+                }
+                tables
+            }
+        };
+        let mut seen = std::collections::HashSet::new();
+        tables.retain(|id| seen.insert(*id));
+        let named = tables.into_iter().filter_map(|id| {
+            let name = predicate_picker::source_caption(draft, id)?;
+            Some((id.clone(), name))
+        });
+        named.collect()
+    }
+
     /// The columns of one saved step as the present columns of its table, and
     /// those whose name fits more than one. A column that is not found stays as
     /// it was saved: the form names it and never puts another in its place.

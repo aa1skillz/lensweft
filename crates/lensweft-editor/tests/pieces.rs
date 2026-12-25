@@ -2,8 +2,8 @@
 use lensweft_editor::{
     recipe::{DateStyle, Piece, Pieces, Problem, MAX_BYTES, MAX_PIECES},
     workflow::{decode, JsonLiteral, OpenedWorkflow, WorkflowDraft},
-    Action, Binding, Bindings, Change, Command, EditError, Id, Input, InsertionSlot, Scalar, Scope,
-    Variable,
+    Action, Binding, Bindings, Change, Command, EditError, Id, Input, InsertionSlot,
+    PriorTextTarget, Scalar, Scope, Variable,
 };
 use serde_json::{json, Value};
 
@@ -184,4 +184,85 @@ fn a_new_step_can_make_the_variable_of_its_result() {
     draft.dispatch(Command::Undo).unwrap();
     assert_eq!(draft.editor().document().body().len(), 1);
     assert_eq!(draft.editor().document().variables().len(), 4);
+}
+
+/// What can be put in a text at a place: inputs, and what steps before it make
+/// on every path. Dispatch refuses the others, and names them.
+#[test]
+fn a_text_holds_only_what_is_there_for_certain() {
+    let variables = [
+        ("given", "Text", "input"),
+        ("flag", "Boolean", "input"),
+        ("made", "Text", "local"),
+        ("maybe", "Text", "local"),
+        ("later", "Text", "local"),
+        ("never", "Date", "local"),
+        ("answer", "Text", "output"),
+    ]
+    .map(|(name, ty, scope)| json!({"id": name, "name": name, "type": ty, "scope": scope}));
+    let trim = |step: &str, to: &str| {
+        json!({"kind": "action", "id": step, "action": "text.trim", "version": 1,
+            "inputs": {"text": {"kind": "literal", "value": {"type": "Text", "value": " x "}}},
+            "outputs": {"text": to}})
+    };
+    let wire = json!({
+        "schema_version": 1, "workflow_id": "flow", "name": "Letter", "revision": 1,
+        "variables": variables, "resources": [], "subflows": [], "layout": {"positions": {}},
+        "body": [
+            trim("first", "made"),
+            {"kind": "if", "version": 2, "id": "if",
+                "condition": {"kind": "variable", "id": "flag"},
+                "then": [trim("one", "maybe")], "else": []},
+            trim("last", "later"),
+        ]
+    });
+    let OpenedWorkflow::Editable(mut draft) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("a workflow that can be edited")
+    };
+    let slot = |draft: &WorkflowDraft| InsertionSlot {
+        workflow: id("flow"),
+        revision: draft.editor().document().revision(),
+        scope: vec![],
+        left: Some(id("if")),
+        right: Some(id("last")),
+    };
+    let certain = [&id("given"), &id("made")];
+    let place = slot(&draft);
+    let offered = draft
+        .editor()
+        .text_piece_sources(PriorTextTarget::Insert(&place));
+    assert_eq!(offered.unwrap(), certain);
+
+    let insert = |draft: &mut WorkflowDraft, piece: Piece| {
+        let setting = Pieces::new(vec![piece]).unwrap().setting().unwrap();
+        draft.dispatch(Command::InsertAction {
+            slot: slot(draft),
+            node_id: id("work"),
+            action: step(Input::Json(setting)).unwrap(),
+        })
+    };
+    for lost in [
+        Piece::Text(id("maybe")),
+        Piece::Text(id("later")),
+        Piece::Date(id("never"), DateStyle::YearFirst),
+    ] {
+        assert!(insert(&mut draft, lost).is_err());
+    }
+    insert(&mut draft, Piece::Text(id("made"))).unwrap();
+
+    let saved = |node: &str, revision| {
+        let (workflow, node) = (id("flow"), id(node));
+        let target = PriorTextTarget::Saved {
+            workflow: &workflow,
+            revision,
+            node: &node,
+        };
+        let found = draft.editor().text_piece_sources(target);
+        found.map(|ids| ids.into_iter().cloned().collect::<Vec<_>>())
+    };
+    let revision = draft.editor().document().revision();
+    assert_eq!(saved("work", revision).unwrap(), [id("given"), id("made")]);
+    assert!(saved("first", revision).is_err(), "another step");
+    assert!(saved("work", revision - 1).is_err(), "an old workflow");
 }

@@ -86,6 +86,17 @@ impl Sort {
         }
     }
 
+    pub(super) fn take_table(&mut self, table: OneTable, locale: Locale) {
+        let before = std::mem::replace(&mut self.table, table);
+        for row in &mut self.keys {
+            let kind = row.chosen.follow(&before, &self.table, locale);
+            let ways = kind.map(readings).unwrap_or_default();
+            if let Some(way) = ways.first().filter(|_| !ways.contains(&row.compare)) {
+                row.compare = *way;
+            }
+        }
+    }
+
     fn add_key(&mut self, cx: &mut Context<Studio>) -> &mut KeyRow {
         self.keys.push(KeyRow::new(self.next_key, cx));
         self.next_key += 1;
@@ -247,12 +258,7 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let say = |en, vi| form.place.locale.label(Msg::Source(en, vi));
-        let source = self.source_block(
-            form,
-            say("Rows from", "Hàng lấy từ"),
-            &sort.table.source,
-            parts,
-        );
+        let source = self.source_block(form, &sort.table.source, parts, cx);
         let heading = div()
             .flex_none()
             .font_weight(FontWeight::SEMIBOLD)
