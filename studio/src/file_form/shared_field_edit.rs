@@ -153,6 +153,16 @@ impl Studio {
             .flex_col()
             .gap_2()
             .p_3()
+            .child(
+                div()
+                    .id("shared-heading")
+                    .debug_selector(|| "shared-count".into())
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(heading),
+            )
+            .child(self.group_commands(theme, cx))
             .children(self.block_section(draft, theme, cx));
         // A block has its own words. Its steps rarely share a field.
         let shares =
@@ -160,21 +170,15 @@ impl Studio {
         if draft.chosen_block().is_some() && !shares {
             return panel;
         }
-        let mut panel = panel
-            .child(
-                div()
-                    .id("shared-heading")
-                    .role(Role::Heading)
-                    .aria_level(2)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(locale.label(TITLE)),
-            )
-            .child(
-                div()
-                    .id("shared-count")
-                    .debug_selector(|| "shared-count".into())
-                    .child(heading),
-            );
+        let mut panel = panel.child(
+            div()
+                .id("shared-fields")
+                .role(Role::Heading)
+                .aria_level(3)
+                .pt_2()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(locale.label(TITLE)),
+        );
         if count < 2 {
             return panel.child(locale.label(NO_SHARED));
         }

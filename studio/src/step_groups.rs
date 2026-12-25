@@ -19,11 +19,23 @@ const NOT_FROM_HERE: Msg = Msg::Source(
     "Các bước đã sao chép thuộc quy trình khác nên không dán vào đây được.",
 );
 
-fn steps_word(count: usize, locale: Locale) -> String {
+pub(super) fn steps_word(count: usize, locale: Locale) -> String {
     match (locale, count) {
         (Locale::En, 1) => "1 step".into(),
         (Locale::En, _) => format!("{count} steps"),
         (Locale::Vi, _) => format!("{count} bước"),
+    }
+}
+
+/// The step that was copied has a name to tell, the copy has none.
+fn told_of_the_original(error: DraftEditError, ids: &[(Id, Id)]) -> DraftEditError {
+    match error {
+        DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
+            let from = ids.iter().find(|(_, fresh)| *fresh == node);
+            let node = from.map_or(node, |(old, _)| old.clone());
+            DraftEditError::Edit(EditError::UnavailableBinding { node, variable })
+        }
+        error => error,
     }
 }
 
@@ -66,7 +78,7 @@ impl Draft {
         around.any(|step| self.step_selected(&step.parent))
     }
 
-    fn chosen(&self) -> Result<Chosen, DraftEditError> {
+    pub(super) fn chosen(&self) -> Result<Chosen, DraftEditError> {
         match self.chosen_steps() {
             Some(Ok(chosen)) => Ok(chosen),
             _ => Err(DraftEditError::Edit(EditError::InvalidScope)),
@@ -141,28 +153,77 @@ impl Draft {
             Ok(()) => return Ok(None),
             Err(error) => error,
         };
-        let DraftEditError::Edit(EditError::UnavailableBinding { variable, .. }) = &refused else {
+        let Some((steps, table)) = self.on_the_nearest_table(steps, &slot, &refused) else {
             return Err(refused);
         };
-        let near = self.editor().prior_tables(&slot).unwrap_or_default();
-        let is_table = |one: &&Variable| one.id == *variable && one.ty == Scalar::DataTable;
-        let table = self.document().variables().iter().any(|one| is_table(&one));
-        let Some(near) = near.first().filter(|_| table).map(|id| (*id).clone()) else {
-            return Err(refused);
-        };
-        let other = steps.reading(variable, &near);
-        if other.is_ok_and(|steps| self.paste_as_they_are(&steps, slot).is_ok()) {
-            return Ok(self.variable_name(&near).map(str::to_owned));
+        match self.paste_as_they_are(&steps, slot) {
+            Ok(()) => Ok(Some(table)),
+            // What was wrong with the steps as they were copied says more.
+            Err(_) => Err(refused),
         }
-        // What was wrong with the steps as they were copied says more.
-        Err(refused)
     }
 
-    fn paste_as_they_are(
-        &mut self,
+    /// What [`Self::paste_steps`] would answer. Nothing changes.
+    pub(super) fn would_paste(
+        &self,
+        steps: &CopiedSteps,
+        slot: &InsertionSlot,
+    ) -> Result<Option<String>, DraftEditError> {
+        let check = |steps: &CopiedSteps| {
+            let (command, ids) = self.paste_command(steps, slot.clone());
+            let done = self.workflow_draft().would_take(command);
+            done.map_err(|error| told_of_the_original(error, &ids))
+        };
+        let refused = match check(steps) {
+            Ok(()) => return Ok(None),
+            Err(error) => error,
+        };
+        match self.on_the_nearest_table(steps, slot, &refused) {
+            Some((steps, table)) if check(&steps).is_ok() => Ok(Some(table)),
+            _ => Err(refused),
+        }
+    }
+
+    pub(super) fn would_move(
+        &self,
+        nodes: &[Id],
+        slot: &InsertionSlot,
+    ) -> Result<(), DraftEditError> {
+        self.workflow_draft()
+            .would_take(lensweft_editor::Command::MoveSteps {
+                slot: slot.clone(),
+                nodes: nodes.to_vec(),
+            })
+    }
+
+    /// The steps on the table made last before this place, and its name, when
+    /// they were refused only because their own table is not there.
+    fn on_the_nearest_table(
+        &self,
+        steps: &CopiedSteps,
+        slot: &InsertionSlot,
+        refused: &DraftEditError,
+    ) -> Option<(CopiedSteps, String)> {
+        let DraftEditError::Edit(EditError::UnavailableBinding { variable, .. }) = refused else {
+            return None;
+        };
+        let near = self.editor().prior_tables(slot).ok()?;
+        let near = near.first().map(|id| (*id).clone())?;
+        let is_table = |one: &Variable| one.id == *variable && one.ty == Scalar::DataTable;
+        self.document()
+            .variables()
+            .iter()
+            .find(|one| is_table(one))?;
+        let name = self.variable_name(&near)?.to_owned();
+        Some((steps.reading(variable, &near).ok()?, name))
+    }
+
+    /// The edit that puts copies there, and the fresh ID of each step.
+    fn paste_command(
+        &self,
         steps: &CopiedSteps,
         slot: InsertionSlot,
-    ) -> Result<(), DraftEditError> {
+    ) -> (lensweft_editor::Command, Vec<(Id, Id)>) {
         let revision = slot.revision;
         let ids: Vec<_> = steps
             .ids()
@@ -194,17 +255,19 @@ impl Draft {
             nodes: ids.clone(),
             locals,
         };
+        (command, ids)
+    }
+
+    fn paste_as_they_are(
+        &mut self,
+        steps: &CopiedSteps,
+        slot: InsertionSlot,
+    ) -> Result<(), DraftEditError> {
+        let (command, ids) = self.paste_command(steps, slot);
         let blocks = self.step_blocks().into_iter().map(|block| block.id);
         let blocks = blocks.collect();
-        self.edit_steps(command).map_err(|error| match error {
-            // The step that was copied has a name to tell, the copy has none.
-            DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
-                let from = ids.iter().find(|(_, fresh)| *fresh == node);
-                let node = from.map_or(node, |(old, _)| old.clone());
-                DraftEditError::Edit(EditError::UnavailableBinding { node, variable })
-            }
-            error => error,
-        })?;
+        self.edit_steps(command)
+            .map_err(|error| told_of_the_original(error, &ids))?;
         // The copy of a block comes in as one card.
         self.folded_blocks
             .extend(step_blocks::new_blocks(&blocks, self));
@@ -299,24 +362,14 @@ impl Studio {
         let steps = steps_word(count, locale);
         let undo = locale.label(Msg::Source("Ctrl+Z to undo", "Ctrl+Z để hoàn tác"));
         let (done, says) = match cmd {
+            // Nothing changes yet: the places to choose from show now.
             Cmd::CopySteps | Cmd::CutSteps => {
-                let Some(copied) = draft.copy_chosen() else {
+                let (Some(copied), Ok((_, ids))) = (draft.copy_chosen(), draft.chosen()) else {
                     return;
                 };
-                let done = match cmd {
-                    Cmd::CutSteps => draft.delete_chosen(),
-                    _ => Ok(()),
-                };
-                if done.is_ok() {
-                    self.copied_steps = Some(copied);
-                }
-                let says = match (cmd, locale) {
-                    (Cmd::CutSteps, Locale::En) => format!("{steps} cut · Ctrl+V to paste"),
-                    (Cmd::CutSteps, Locale::Vi) => format!("Đã cắt {steps} · Ctrl+V để dán"),
-                    (_, Locale::En) => format!("{steps} copied · Ctrl+V to paste"),
-                    (_, Locale::Vi) => format!("Đã sao chép {steps} · Ctrl+V để dán"),
-                };
-                (done, says)
+                self.copied_steps = Some(copied);
+                self.start_placing((cmd == Cmd::CutSteps).then_some(ids), w, c);
+                return;
             }
             Cmd::Duplicate => {
                 let Some(copied) = draft.copy_chosen() else {
@@ -370,7 +423,14 @@ impl Studio {
             return;
         };
         let slot = slot.unwrap_or_else(|| draft.after_chosen());
+        if self.placing.as_ref().is_some_and(|p| p.moves.is_some()) {
+            self.move_to(&slot, w, c);
+            return;
+        }
         let done = draft.paste_steps(&copied, slot);
+        if done.is_ok() {
+            self.placing = None;
+        }
         let steps = steps_word(copied.len(), locale);
         let table = done.as_ref().ok().cloned().flatten();
         let says = match (locale, table) {
@@ -440,7 +500,7 @@ impl Studio {
 
 impl Draft {
     /// The gap after the last chosen step of the sequence.
-    fn after_chosen(&self) -> InsertionSlot {
+    pub(super) fn after_chosen(&self) -> InsertionSlot {
         let last = match self.chosen_steps() {
             Some(Ok((_, ids))) => ids.last().cloned(),
             _ => self.selected.clone(),

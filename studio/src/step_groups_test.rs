@@ -135,12 +135,12 @@ fn a_group_is_copied_cut_pasted_and_removed_with_one_undo_each(app: &mut TestApp
 
     keys(cx, "ctrl-a");
     assert_eq!(chosen(&studio, cx), ["a", "b", "c", "d"]);
+    let before = undos(&studio, cx);
     keys(cx, "ctrl-x");
-    assert!(body(&studio, cx).is_empty());
-    keys(cx, "ctrl-v");
-    assert_eq!(body(&studio, cx).len(), 4);
-    keys(cx, "ctrl-z ctrl-z");
+    let (words, error) = status(&studio, cx);
+    assert!(error && words.contains("no other place"), "{words}");
     assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), before);
 }
 
 #[gpui::test]
@@ -613,4 +613,285 @@ fn a_card_is_dragged_into_another_branch_and_not_into_itself(app: &mut TestAppCo
     assert_eq!(drop("x", "shops"), ([2, 2, 2], 1));
     assert_eq!(drop("tail", "orders"), ([1, 3, 2], 2));
     assert_eq!(drop("gate", "orders"), ([1, 3, 2], 2), "not into itself");
+}
+
+/// Enter chooses when it comes up again, like on any button.
+fn enter(cx: &mut VisualTestContext) {
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    cx.simulate_event(gpui::KeyDownEvent {
+        keystroke: keystroke.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    settle(cx);
+}
+
+/// The words of the place with the keyboard.
+fn aimed(studio: &Entity<Studio>, cx: &mut VisualTestContext) -> Option<String> {
+    studio.update_in(cx, |s, w, _| {
+        let controls = s.canvas_controls.borrow();
+        let mut places = controls.values().filter(|one| one.focus.is_focused(w));
+        let target = places.find_map(|one| one.target.clone())?;
+        s.offer(&target)
+            .map(|offer| (offer.aimed, offer.words))
+            .map(|(aimed, words)| {
+                let aim = s.placing.as_ref().unwrap().told();
+                assert!(aimed, "{words} {aim:?}");
+                words
+            })
+    })
+}
+
+/// Every place that asks for the steps, and the middle of it.
+fn offered(studio: &Entity<Studio>, cx: &VisualTestContext) -> Vec<(String, Point<Pixels>)> {
+    studio.read_with(cx, |s, _| {
+        let controls = s.canvas_controls.borrow();
+        let places = controls.values().filter_map(|one| {
+            let offer = s.offer(one.target.as_ref()?)?;
+            Some((offer.words, one.bounds.get().center()))
+        });
+        places.collect()
+    })
+}
+
+fn placing(studio: &Entity<Studio>, cx: &VisualTestContext) -> bool {
+    studio.read_with(cx, |s, _| s.placing.is_some())
+}
+
+#[gpui::test]
+fn arrows_and_enter_choose_where_the_copies_go(app: &mut TestAppContext) {
+    let (studio, cx) = open_branches(app);
+    press(&studio, cx, "save", Modifiers::default());
+    keys(cx, "ctrl-c");
+    assert!(cx.debug_bounds("placing-dock").is_some());
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("Paste here"));
+    assert_eq!(chosen_everywhere(&studio, cx), ["save"]);
+    keys(cx, "down");
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("End of Yes"));
+    keys(cx, "right");
+    let beside = aimed(&studio, cx).unwrap();
+    assert!(
+        ["Paste here", "End of No"].contains(&beside.as_str()),
+        "{beside}"
+    );
+    keys(cx, "end");
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("Paste here"));
+    keys(cx, "home end up");
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("After the If"));
+    keys(cx, "up");
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("End of No"));
+    // What will happen there is told before it does.
+    let told = |studio: &Entity<Studio>, cx: &VisualTestContext| {
+        studio.read_with(cx, |s, _| s.placing.as_ref().unwrap().told().unwrap())
+    };
+    assert_eq!(told(&studio, cx), Ok(Some("Shops".into())));
+    assert_eq!(undos(&studio, cx), 0);
+    enter(cx);
+    let (counts, copy) = arms(&studio, cx);
+    assert_eq!(counts, [2, 3, 2], "{:?}", status(&studio, cx));
+    assert_eq!(copy["inputs"]["table"]["id"], "Shops");
+    assert!(!placing(&studio, cx));
+    keys(cx, "ctrl-z");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 1], "one Undo");
+
+    // Where the steps cannot go, the line says why and Enter changes nothing.
+    press(&studio, cx, "save", Modifiers::default());
+    keys(cx, "ctrl-c end");
+    assert!(told(&studio, cx).unwrap_err().contains("Orders"));
+    let before = undos(&studio, cx);
+    enter(cx);
+    assert_eq!(undos(&studio, cx), before);
+    assert!(status(&studio, cx).1 && placing(&studio, cx));
+    keys(cx, "up");
+    assert!(
+        cx.debug_bounds("placing-dock").is_some(),
+        "the news is over"
+    );
+    keys(cx, "escape");
+    assert!(!placing(&studio, cx));
+    press(&studio, cx, "shops", Modifiers::default());
+    keys(cx, "ctrl-v");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 2], "a copy stays after Escape");
+}
+
+fn chosen_everywhere(studio: &Entity<Studio>, cx: &VisualTestContext) -> Vec<String> {
+    studio.read_with(cx, |s, _| {
+        let (_, ids) = s.document.editable().unwrap().chosen().unwrap();
+        ids.iter().map(|id| id.as_str().to_owned()).collect()
+    })
+}
+
+#[gpui::test]
+fn cut_steps_stay_until_a_place_is_pressed(app: &mut TestAppContext) {
+    let (studio, cx) = open_branches(app);
+    press(&studio, cx, "x", Modifiers::default());
+    keys(cx, "ctrl-x");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 1]);
+    assert_eq!(undos(&studio, cx), 0);
+    studio.read_with(cx, |s, _| {
+        assert!(s.moves_away(&Id::new("x").unwrap()));
+        assert!(!s.moves_away(&Id::new("save").unwrap()));
+    });
+    let places = offered(&studio, cx);
+    let words = |one: &str| places.iter().filter(|(words, _)| words == one).count();
+    assert_eq!(words("End of Yes"), 0, "it stands there already");
+    assert_eq!((words("End of No"), words("After the If")), (1, 1));
+    // Paste is no way to make a copy of a stopped move.
+    keys(cx, "escape ctrl-v");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 1]);
+    assert!(!placing(&studio, cx));
+
+    press(&studio, cx, "x", Modifiers::default());
+    keys(cx, "ctrl-x");
+    let places = offered(&studio, cx);
+    let end = places
+        .iter()
+        .find(|(words, _)| words == "End of No")
+        .unwrap()
+        .1;
+    cx.simulate_click(end, Modifiers::default());
+    settle(cx);
+    let (counts, last) = arms(&studio, cx);
+    assert_eq!(counts, [2, 2, 2], "{:?}", status(&studio, cx));
+    assert_eq!(last["id"], "x", "the step itself, not a copy");
+    assert_eq!(chosen_everywhere(&studio, cx), ["x"]);
+    assert_eq!(undos(&studio, cx), 1);
+    assert!(!placing(&studio, cx));
+    keys(cx, "ctrl-z");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 1]);
+
+    // A block of branches has no place inside of itself.
+    press(&studio, cx, "gate", Modifiers::default());
+    keys(cx, "ctrl-x");
+    let places = offered(&studio, cx);
+    assert_eq!(places.len(), 1, "{places:?}");
+    enter(cx);
+    assert_eq!(body(&studio, cx), ["tail", "gate"]);
+}
+
+#[gpui::test]
+fn the_keys_of_the_chosen_steps_work_from_a_place(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Steps);
+    press(&studio, cx, "c", Modifiers::default());
+    press(&studio, cx, "d", Modifiers::control());
+    keys(cx, "ctrl-c up");
+    assert!(aimed(&studio, cx).is_some());
+    keys(cx, "delete");
+    assert_eq!(body(&studio, cx), ["a", "b"]);
+    assert!(!placing(&studio, cx), "an edit ends it");
+    keys(cx, "ctrl-z");
+
+    // The same in the list: a line for each place, and one Enter.
+    press(&studio, cx, "c", Modifiers::default());
+    keys(cx, "ctrl-x home");
+    enter(cx);
+    assert_eq!(body(&studio, cx), ["c", "a", "b", "d"]);
+    keys(cx, "ctrl-z");
+    assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
+}
+
+#[gpui::test]
+fn enter_that_chose_copy_in_a_menu_does_not_paste(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    press(&studio, cx, "c", Modifiers::default());
+    keys(cx, "ctrl-c");
+    let up = gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    };
+    cx.simulate_event(up);
+    settle(cx);
+    assert!(placing(&studio, cx));
+    assert_eq!(body(&studio, cx).len(), 4);
+    // A run of the workflow or another workflow ends it as well.
+    studio.update_in(cx, |s, w, c| {
+        let flow = decode(&s.document.editable().unwrap().workflow_bytes()).unwrap();
+        let OpenedWorkflow::Editable(flow) = flow else {
+            panic!("editable");
+        };
+        s.replace_document(Document::Editable(Box::new(Draft::new(flow))), "", w, c);
+    });
+    settle(cx);
+    assert!(!placing(&studio, cx));
+}
+
+#[gpui::test]
+fn places_answer_on_a_flowchart_from_left_to_right(app: &mut TestAppContext) {
+    let (studio, cx) = open_branches(app);
+    studio.update_in(cx, |s, w, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.orient(lensweft_editor::Orientation::Horizontal);
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    settle(cx);
+    press(&studio, cx, "x", Modifiers::default());
+    keys(cx, "ctrl-x");
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("Move here"));
+    keys(cx, "right");
+    assert_eq!(aimed(&studio, cx).as_deref(), Some("End of No"));
+    keys(cx, "up");
+    let above = aimed(&studio, cx);
+    assert!(above.is_some());
+    keys(cx, "down");
+    assert!(aimed(&studio, cx).is_some());
+    keys(cx, "escape");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 1]);
+}
+
+#[gpui::test]
+fn the_panel_of_several_steps_names_what_they_can_do(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    press(&studio, cx, "c", Modifiers::default());
+    press(&studio, cx, "d", Modifiers::shift());
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).expect(id).center();
+        cx.simulate_click(at, Modifiers::default());
+        settle(cx);
+    };
+    click(cx, "group-move");
+    assert!(placing(&studio, cx));
+    click(cx, "placing-stop");
+    assert!(!placing(&studio, cx));
+    click(cx, "group-duplicate");
+    assert_eq!(body(&studio, cx).len(), 6);
+    click(cx, "group-delete");
+    assert_eq!(body(&studio, cx).len(), 4);
+}
+
+#[gpui::test]
+fn a_move_that_ended_leaves_nothing_to_paste(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    let all = ["a", "b", "c", "d"];
+    // Every step has no other place, and the places of step c are gone too.
+    press(&studio, cx, "c", Modifiers::default());
+    keys(cx, "ctrl-x ctrl-a ctrl-x");
+    assert!(status(&studio, cx).1 && !placing(&studio, cx));
+    assert!(offered(&studio, cx).is_empty());
+    keys(cx, "ctrl-v");
+    assert_eq!(body(&studio, cx), all);
+
+    // An edit in the middle of a move.
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "alt-up");
+    press(&studio, cx, "c", Modifiers::default());
+    keys(cx, "ctrl-x ctrl-z");
+    assert!(!placing(&studio, cx));
+    keys(cx, "ctrl-v");
+    assert_eq!(body(&studio, cx), all);
+
+    // Another step was chosen since, and the line below does not speak of it.
+    press(&studio, cx, "c", Modifiers::default());
+    keys(cx, "ctrl-c");
+    press(&studio, cx, "d", Modifiers::default());
+    assert!(placing(&studio, cx));
+    let place = studio.read_with(cx, |s, _| {
+        let controls = s.canvas_controls.borrow();
+        let mut places = controls.values().filter(|one| one.target.is_some());
+        places.next().unwrap().focus.clone()
+    });
+    cx.update(|w, c| w.focus(&place, c));
+    settle(cx);
+    keys(cx, "delete");
+    assert_eq!(body(&studio, cx), all);
 }

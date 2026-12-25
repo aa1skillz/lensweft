@@ -270,7 +270,9 @@ impl Studio {
         let focused = controls
             .values()
             .find(|control| control.focus.is_focused(w));
-        if focused.is_some_and(|control| !control.node.as_ref().is_some_and(chosen))
+        let of_a_place = self.place_has_keys(w);
+        if (!of_a_place
+            && focused.is_some_and(|control| !control.node.as_ref().is_some_and(chosen)))
             || (cmd == Cmd::Duplicate && focused.is_none() && !self.focus.is_focused(w))
         {
             return;

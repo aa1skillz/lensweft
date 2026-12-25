@@ -258,6 +258,9 @@ impl Target {
     }
 }
 
+const UNCHANGED: &str = " Nothing was changed.";
+const UNCHANGED_VI: &str = " Chưa có gì thay đổi.";
+
 impl Draft {
     pub(crate) fn authored_name(&self) -> &str {
         self.workflow.name()
@@ -2282,6 +2285,17 @@ impl Draft {
         Ok(())
     }
 
+    /// Why an edit would be refused. Nothing was tried yet, so nothing is told
+    /// of what stayed as it was.
+    pub(super) fn refusal_before(&self, error: DraftEditError, locale: Locale) -> String {
+        let words = self.step_edit_message(error, locale);
+        [UNCHANGED, UNCHANGED_VI]
+            .iter()
+            .find_map(|end| words.strip_suffix(end))
+            .unwrap_or(&words)
+            .to_owned()
+    }
+
     pub(super) fn step_edit_message(&self, error: DraftEditError, locale: Locale) -> String {
         let (node, variable) = match error {
             DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
@@ -2321,11 +2335,9 @@ impl Draft {
             .map(|node| self.localized_title(node, locale))
             .unwrap_or(node.as_str());
         if locale == Locale::Vi {
-            format!(
-                "Bước «{consumer}» cần «{variable}» từ một bước ở trước nó. Chưa có gì thay đổi."
-            )
+            format!("Bước «{consumer}» cần «{variable}» từ một bước ở trước nó.{UNCHANGED_VI}")
         } else {
-            format!("“{consumer}” needs “{variable}” from a step before it. Nothing was changed.")
+            format!("“{consumer}” needs “{variable}” from a step before it.{UNCHANGED}")
         }
     }
 

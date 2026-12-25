@@ -517,3 +517,29 @@ fn copies_can_read_another_value_than_the_steps_did() {
     let copy = wire(&draft)["body"][1]["else"][1].clone();
     assert_eq!(copy["inputs"]["text"]["id"], "c");
 }
+
+#[test]
+fn a_tried_edit_answers_like_the_edit_and_changes_nothing() {
+    use lensweft_editor::Branch::{Else, Then};
+    let mut draft = branches();
+    let mut answers = [0, 0];
+    for name in arms(&draft).concat() {
+        for (arm, left) in [(Then, "two"), (Else, "other")] {
+            let slot = inside(&draft, arm, Some(left), None);
+            let nodes = vec![id(&name)];
+            let edit = Command::MoveSteps { slot, nodes };
+            let before = draft.to_bytes().unwrap();
+            let depth = draft.editor().undo_depth();
+            let tried = draft.would_take(edit.clone());
+            assert_eq!(draft.to_bytes().unwrap(), before);
+            assert_eq!(draft.editor().undo_depth(), depth);
+            let done = draft.dispatch_step_edit(edit);
+            assert_eq!(tried, done, "{name}");
+            answers[usize::from(tried.is_ok())] += 1;
+            if draft.editor().undo_depth() > depth {
+                draft.dispatch(Command::Undo).unwrap();
+            }
+        }
+    }
+    assert!(answers.iter().all(|count| *count > 0), "{answers:?}");
+}

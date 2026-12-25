@@ -171,8 +171,8 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
     (
         CutSteps,
         "edit.cut",
-        Msg::Source("Cut", "Cắt"),
-        "cut step cắt bước",
+        super::paste_places::MOVE,
+        "cut move step cắt chuyển bước",
     ),
     (
         PasteSteps,
