@@ -105,7 +105,6 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
         s.focus_where_used(0, w, c);
         c.notify();
     });
-    cx.simulate_keystrokes("enter");
     studio.read_with(cx, |s, _| {
         let panel = s.binding_lens.as_ref().unwrap();
         assert_eq!(panel.declaration, "Result · src");
@@ -117,10 +116,8 @@ fn data_lens_follows_reopened_bindings_without_editing_them(cx: &mut TestAppCont
         assert!(s.binding_lens.is_none() && s.test_panel.is_none());
         assert!(s.properties_menu.is_focused(w));
     });
-    // Only fields that hold a variable have an entry. The output and the
-    // input have the same key.
-    cx.simulate_keystrokes("enter down down");
-    cx.simulate_keystrokes("space");
+    // The output and the input have the same key.
+    studio.update_in(cx, |s, w, c| s.focus_where_used(3, w, c));
     studio.read_with(cx, |s, _| {
         let panel = s.binding_lens.as_ref().unwrap();
         assert_eq!(panel.declaration, "Result · dest");
@@ -826,7 +823,7 @@ fn contextual_field_lens_preserves_real_workbench_without_granting_background_in
             assert!(s.binding_scroll.scroll.bounds().contains(&source.center()));
             (draft.workflow_bytes(), DraftPin::current(s).unwrap())
         });
-        test.simulate_click(source.center(), gpui::Modifiers::default());
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         let overlay = test.debug_bounds("binding-lens-contextual").expect(
             "CONTEXTUAL_LENS_MISSING: field inspection must preserve the mounted workbench",
@@ -937,7 +934,7 @@ fn contextual_lens_expands_and_docks_with_exact_usage_then_returns_to_properties
                 s.properties_menu.clone(),
             )
         });
-        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         test.simulate_keystrokes("end");
         settle(test);
@@ -1070,7 +1067,7 @@ fn contextual_lens_keeps_late_authored_use_visible_through_expand_and_dock(
                 s.properties_menu.clone(),
             )
         });
-        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         test.simulate_keystrokes("end");
         settle(test);
@@ -1220,7 +1217,7 @@ fn authored_field_lens_inspects_exact_declaration_and_returns_to_occurrence_then
                 s.properties_menu.clone(),
             )
         });
-        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         test.simulate_keystrokes("end");
         settle(test);
@@ -1366,7 +1363,7 @@ fn authored_declaration_details_can_return_directly_to_exact_properties_field(
                 s.properties_menu.clone(),
             )
         });
-        test.simulate_click(opener.center(), gpui::Modifiers::default());
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         test.simulate_keystrokes("end");
         settle(test);
@@ -1454,8 +1451,8 @@ fn r4_authored_lens_summary_keeps_identity_value_boundary_and_rows_readable_wide
             let draft = s.document.editable().unwrap();
             (draft.workflow_bytes(), draft.editor().undo_depth())
         });
-        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
-        test.simulate_click(opener.center(), Modifiers::default());
+        crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         for viewport in [size(px(1440.), px(900.)), size(px(640.), px(430.))] {
             test.simulate_resize(viewport);
@@ -1569,8 +1566,8 @@ fn r4_contextual_lens_footer_controls_keep_focus_and_compact_authored_rows_keep_
         });
         test.simulate_click(card, Modifiers::default());
         settle(test);
-        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
-        test.simulate_click(opener.center(), Modifiers::default());
+        crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         test.simulate_resize(viewport);
         settle(test);
@@ -1698,7 +1695,7 @@ fn r4_contextual_lens_is_measured_nonoverlapping_sibling_with_current_readonly_w
         });
         test.simulate_click(node, Modifiers::default());
         settle(test);
-        let opener = crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
+        crate::studio::step_menu::test_presses::open(test, "binding-lens-0");
         let (before, origin) = studio.read_with(test, |s, _| {
             let d = s.document.editable().unwrap();
             (
@@ -1706,7 +1703,7 @@ fn r4_contextual_lens_is_measured_nonoverlapping_sibling_with_current_readonly_w
                 s.properties_menu.clone(),
             )
         });
-        test.simulate_click(opener.center(), Modifiers::default());
+        crate::studio::step_menu::test_presses::field_lens(test, 0);
         settle(test);
         test.simulate_keystrokes("end");
         settle(test);

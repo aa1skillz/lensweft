@@ -65,6 +65,13 @@ pub(super) enum Command {
     Later,
     Delete,
     Duplicate,
+    EditStep,
+    RenameStep,
+    ShowData,
+    CopySteps,
+    CutSteps,
+    PasteSteps,
+    SelectAll,
     Undo,
     RedoIfEdit,
     Open,
@@ -131,6 +138,48 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.duplicate",
         Msg::Source("Duplicate step", "Nhân bản bước"),
         "duplicate action nhân bản hành động",
+    ),
+    (
+        EditStep,
+        "edit.step",
+        Msg::Source("Edit step", "Sửa bước"),
+        "edit change form open sửa đổi mở biểu mẫu",
+    ),
+    (
+        RenameStep,
+        "edit.rename",
+        Msg::Source("Rename", "Đổi tên"),
+        "name label step tên nhãn bước",
+    ),
+    (
+        ShowData,
+        "edit.show-data",
+        Msg::Source("Show data", "Xem dữ liệu"),
+        "result table rows output kết quả bảng hàng",
+    ),
+    (
+        CopySteps,
+        "edit.copy",
+        Msg::Source("Copy", "Sao chép"),
+        "copy step sao chép bước",
+    ),
+    (
+        CutSteps,
+        "edit.cut",
+        Msg::Source("Cut", "Cắt"),
+        "cut step cắt bước",
+    ),
+    (
+        PasteSteps,
+        "edit.paste",
+        Msg::Source("Paste", "Dán"),
+        "paste step dán bước",
+    ),
+    (
+        SelectAll,
+        "edit.select-all",
+        Msg::Source("Select all steps", "Chọn tất cả các bước"),
+        "choose every step chọn hết bước",
     ),
     (Undo, "edit.undo", Msg::Undo, "ctrl+z"),
     (
@@ -462,6 +511,12 @@ impl Command {
             Later => "Alt+Down",
             Delete => "Delete",
             Duplicate => "Ctrl+D",
+            EditStep => "Enter",
+            RenameStep => "F2",
+            CopySteps => "Ctrl+C",
+            CutSteps => "Ctrl+X",
+            PasteSteps => "Ctrl+V",
+            SelectAll => "Ctrl+A",
             Undo => "Ctrl+Z",
             RedoIfEdit => "Ctrl+Shift+Z",
             New => "Ctrl+N",
@@ -669,6 +724,10 @@ impl Studio {
                 Earlier | Later | Delete | Duplicate => {
                     command.available_for(palette.action.as_ref())
                 }
+                CopySteps | CutSteps | PasteSteps => self.group_reason(*command).is_none(),
+                EditStep | RenameStep => self.can_edit_step(),
+                ShowData => self.step_with_data().is_some(),
+                SelectAll => draft.is_some_and(|d| !d.root().nodes.is_empty()),
                 Fold | Unfold | FoldOthers | UnfoldAll => {
                     draft.is_some_and(|d| d.fold_commands().any(|useful| useful == *command))
                 }
@@ -819,6 +878,9 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.finish_step_name(command != Undo, window, cx) && command == Undo {
+            return;
+        }
         // Undo in an open field must not reach past it into the document.
         if self.editing_inline() && (command == Undo || !self.leave_inline(window, cx)) {
             return;
@@ -911,6 +973,12 @@ impl Studio {
             // keyboard branch return has its separate focused-card handler.
             EnterThen | EnterElse | ReturnBranchCaller | ReturnCameraPose => {}
             Earlier | Later | Delete | Duplicate => self.edit_action(command, window, cx),
+            CopySteps | CutSteps => self.group_command(command, window, cx),
+            PasteSteps => self.paste_copied(None, window, cx),
+            SelectAll => self.choose_all(window, cx),
+            EditStep => self.edit_step(window, cx),
+            RenameStep => self.start_step_name(window, cx),
+            ShowData => self.show_step_data(window, cx),
             Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
             AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),

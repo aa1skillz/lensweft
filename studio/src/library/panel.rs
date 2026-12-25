@@ -1,5 +1,6 @@
 //! The Actions panel: one search field, one filter menu and one list.
 use super::*;
+use crate::ui::parts::{Density, Parts};
 
 /// One row of the list. A pinned family name lies over the first of them.
 const ROW: f32 = metrics::ROW_COMFORTABLE;
@@ -767,6 +768,28 @@ impl Studio {
                         view.child(self.library_pinned_family(headings, theme))
                     }),
             )
+            .when(!blocked, |panel| {
+                let all = Parts::new(theme, Density::Compact)
+                    .check(
+                        "library-show-all",
+                        locale.label(SHOW_ALL),
+                        self.library_show_all,
+                    )
+                    .debug_selector(|| "library-show-all".into())
+                    .justify_start()
+                    .key_context("ActivateChoice")
+                    .on_click(cx.listener(|s, _, _, c| s.turn_every_action(c)))
+                    .on_action(cx.listener(|s, _: &ActivateChoice, _, c| s.turn_every_action(c)));
+                panel.child(
+                    div()
+                        .flex_none()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(rgb(theme.border))
+                        .child(all),
+                )
+            })
             .when(hint, |panel| {
                 panel.child(
                     div()

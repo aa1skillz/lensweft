@@ -526,7 +526,7 @@ impl Studio {
         {
             self.property = None;
             self.set_notice(Msg::FormStale, true);
-            window.focus(&self.properties_trigger, cx);
+            window.focus(self.trigger(crate::workbench::Side::Right, window), cx);
             cx.notify();
             return;
         }
@@ -611,7 +611,7 @@ impl Studio {
                 &self.message_focus
             }
         } else {
-            &self.properties_trigger
+            self.trigger(crate::workbench::Side::Right, window)
         };
         window.focus(focus, cx);
         cx.notify();

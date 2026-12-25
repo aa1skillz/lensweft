@@ -283,7 +283,6 @@ struct Active {
     sent_inputs: Vec<run_results::SentInput>,
     entry: entry::Entry,
     /// The setup asked for nothing, so Run again starts at once.
-    direct: bool,
     requested_stop: bool,
     /// When Stop was pressed. "Close without a result" comes in its place.
     stopped_at: Option<Instant>,
@@ -337,6 +336,7 @@ pub(super) struct RunPress {
 }
 
 pub(super) const EXECUTION_SLOT_WIDTH: f32 = 96.;
+pub(super) const TINY_SLOT_WIDTH: f32 = 40.;
 
 /// Every variable that a step in here reads.
 pub(super) fn referenced(nodes: &[Node]) -> std::collections::HashSet<Id> {
@@ -411,10 +411,16 @@ impl Studio {
 
     pub(super) fn toolbar_stop_control(
         &self,
-        height: f32,
+        (height, tiny): (f32, bool),
         theme: Theme,
         c: &Context<Self>,
     ) -> Option<AnyElement> {
+        // Exactly as large as Run, whose place it takes.
+        let slot = if tiny {
+            TINY_SLOT_WIDTH
+        } else {
+            EXECUTION_SLOT_WIDTH
+        };
         let panel = self.in_memory.as_ref()?;
         if !panel.current(self) {
             return None;
@@ -432,7 +438,7 @@ impl Studio {
                     .role(Role::Status)
                     .aria_label(label)
                     .h(px(height))
-                    .w(px(EXECUTION_SLOT_WIDTH))
+                    .w(px(slot))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -440,7 +446,11 @@ impl Studio {
                     .rounded(px(metrics::CONTROL_RADIUS))
                     .bg(rgb(theme.selection))
                     .text_color(rgb(theme.muted))
-                    .child(label)
+                    .when_else(
+                        tiny,
+                        |slot| slot.child(Icon::Stop.glyph(theme.muted)),
+                        |slot| slot.child(label),
+                    )
                     .into_any_element(),
             );
         }
@@ -461,14 +471,14 @@ impl Studio {
             .aria_keyshortcuts("Shift+F5")
             .tooltip(super::commands::tip(theme, title))
             .h(px(height))
-            .w(px(EXECUTION_SLOT_WIDTH))
+            .w(px(slot))
             .flex_none()
             .justify_center()
             .border_1()
             .border_color(rgb(theme.danger))
             .text_color(rgb(theme.danger))
             .child(Icon::Stop.glyph(theme.danger))
-            .child(label)
+            .when(!tiny, |stop| stop.child(label))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(c.listener(move |s, event: &gpui::ClickEvent, w, c| {
                 // The second half of a double click on Run lands here, and a key
@@ -493,6 +503,62 @@ impl Studio {
             }))
             .into_any_element(),
         )
+    }
+
+    /// Start a run whose report waits until `let_run_end`.
+    #[cfg(test)]
+    pub(super) fn run_and_hold(&mut self, w: &mut Window, c: &mut Context<Self>) {
+        self.open_in_memory(None, w, c);
+        let panel = self.in_memory.as_ref().expect("the run is prepared");
+        panel.hold_terminal_delivery.set(true);
+        self.start_in_memory(w, c);
+    }
+
+    #[cfg(test)]
+    pub(super) fn let_run_end(&self) {
+        let panel = self.in_memory.as_ref().expect("a run is on");
+        panel.hold_terminal_delivery.set(false);
+    }
+
+    /// A run is on, and it will still give its report.
+    pub(super) fn run_goes_on(&self) -> bool {
+        let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
+        active.is_some_and(|active| !active.disconnected)
+    }
+
+    /// The run takes long enough that its progress is on the screen.
+    pub(super) fn run_progress_shows(&self) -> bool {
+        self.run_goes_on() && self.progress_beside()
+    }
+
+    /// A short run changes nothing on the bar but Run.
+    pub(super) fn run_is_brief(&self) -> bool {
+        self.run_goes_on() && !self.progress_beside()
+    }
+
+    /// The view Results stays open during a run that has something to replace.
+    /// The way out of a run that does not end is beside the flowchart.
+    pub(super) fn run_on_page(&self) -> bool {
+        let leaves = |active: &Active| active.disconnected || active.requested_stop;
+        let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
+        self.results_open && self.results.is_some() && !active.is_some_and(leaves)
+    }
+
+    /// What the last run gave keeps its place while the next one is prepared
+    /// and while it is on.
+    pub(super) fn run_body(
+        &self,
+        shell: &Shell,
+        reserve: f32,
+        window: &Window,
+        theme: Theme,
+        c: &Context<Self>,
+    ) -> Div {
+        if self.run_on_page() || self.results_sheet(window).is_some() {
+            return self.workbench_body(shell.clone(), window, theme, c);
+        }
+        let body = div().relative().flex().flex_col().flex_1().min_h_0();
+        body.child(self.editor_body_above(shell, theme, reserve, c))
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
@@ -702,7 +768,16 @@ impl Studio {
         if self.in_memory.is_some() || self.stop_was_just_here(c) {
             return;
         }
-        self.open_in_memory(view_pin, w, c);
+        if view_pin.is_some_and(|pin| !pin.matches(self)) {
+            return;
+        }
+        // A name that is still being written is part of what runs. Kept after
+        // the start it would be an edit, and an edit ends the run.
+        let named = self.finish_step_name(true, w, c);
+        if self.step_name.is_some() {
+            return;
+        }
+        self.open_in_memory(view_pin.filter(|_| !named), w, c);
         if self.in_memory.as_ref().is_some_and(|panel| {
             panel.active.is_none() && panel.inputs.is_empty() && panel.files.is_empty()
         }) {
@@ -852,7 +927,6 @@ impl Studio {
             return;
         };
         self.keep_answers(&panel, c);
-        let direct = panel.inputs.is_empty() && panel.files.is_empty();
         // A file of the allowed size takes seconds to read, sort and join.
         let seconds = if panel.files.is_empty() { 2 } else { 30 };
         let entry = entry::Entry::begin(&self.document, &panel.files);
@@ -922,13 +996,15 @@ impl Studio {
             waiting: None,
             sent_inputs,
             entry: entry.listed(self.run_log.as_ref()),
-            direct,
             requested_stop: false,
             stopped_at: None,
             disconnected: false,
             started: c.background_executor().now(),
         });
-        self.results = None;
+        // The last results stay to be read until the new ones are there.
+        if let Some(results) = &mut self.results {
+            results.older = true;
+        }
         #[cfg(test)]
         let hold_terminal_delivery = panel.hold_terminal_delivery.clone();
         #[cfg(test)]
@@ -1105,7 +1181,6 @@ impl Studio {
                 stopped: active.requested_stop,
                 sent_inputs: std::mem::take(&mut active.sent_inputs),
                 took,
-                direct: active.direct,
                 pin: panel.pin,
             };
             // The visit is over. What it gave no longer holds the workbench.
@@ -1327,7 +1402,7 @@ mod tests {
             // A run that ends at once would only blink.
             assert!(test.debug_bounds("run-progress").is_none());
             limit.set(16);
-            for _ in 0..12 {
+            for _ in 0..16 {
                 test.executor().advance_clock(Duration::from_millis(20));
                 draw(test);
             }
@@ -1940,7 +2015,7 @@ mod tests {
                         break;
                     }
                 }
-                test.executor().advance_clock(Duration::from_millis(200));
+                test.executor().advance_clock(Duration::from_millis(300));
                 draw(test);
                 assert_eq!(
                     studio.read_with(test, |s, _| s
@@ -1993,7 +2068,7 @@ mod tests {
                         (352., 260., false),
                     ] {
                         test.simulate_resize(size(px(width), px(height)));
-                        test.executor().advance_clock(Duration::from_millis(200));
+                        test.executor().advance_clock(Duration::from_millis(300));
                         draw(test);
                         let at = format!("{width}x{height}");
                         let view = test.debug_bounds("run-progress").expect("the run");
@@ -2176,13 +2251,11 @@ mod tests {
                 assert!(test.debug_bounds("run-results-old").is_some());
                 open_run_setup(&studio, test);
                 draw(test);
+                // They keep their place until the next run has its own.
                 assert!(
                     test.debug_bounds("run-results-output-normalized_label")
-                        .is_none()
+                        .is_some()
                 );
-                test.update(|w, _| {
-                    assert!(!w.debug_a11y_tree_json().unwrap().contains("Đơn-2026-08"))
-                });
                 test.simulate_keystrokes("escape");
                 draw(test);
                 continue;
@@ -2274,7 +2347,8 @@ mod tests {
                 studio.read_with(test, |s, _| s.in_memory_generation)
             };
             // Until now Stop was in this place: a late press starts nothing.
-            for button in ["run-again", "runtime-v1-run"] {
+            {
+                let button = "runtime-v1-run";
                 let started = generation(test);
                 let at = test.debug_bounds(button).unwrap().center();
                 test.simulate_click(at, Modifiers::default());

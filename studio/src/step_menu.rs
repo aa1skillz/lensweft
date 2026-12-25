@@ -15,7 +15,10 @@ impl Studio {
         else {
             return None;
         };
-        if action.id() == LOG.id || !draft.additional_steps.is_empty() {
+        if action.id() == LOG.id
+            || table_form::holds_read(action)
+            || !draft.additional_steps.is_empty()
+        {
             return None;
         }
         binding_entry(action).or_else(|| file_form::all_fields_entry(draft))
@@ -177,6 +180,16 @@ pub(super) mod test_presses {
         draw(cx);
     }
 
+    /// The view of one variable, from the open menu of the step.
+    pub(in crate::studio) fn field_lens(cx: &mut VisualTestContext, field: usize) {
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        cx.update(|w, c| {
+            let studio = w.root::<Studio>().flatten().expect("the window of Studio");
+            studio.update(c, |s, c| s.focus_where_used(field, w, c));
+        });
+    }
+
     pub(in crate::studio) fn offers_all_fields(cx: &mut VisualTestContext) -> bool {
         let offered = cx.update(|w, c| {
             let studio = w.root::<Studio>().flatten().expect("the window of Studio");
@@ -209,7 +222,8 @@ pub(super) mod test_presses {
             window: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            self.focus_step_menu_entry(Cmd::WhereUsed(field), window, cx);
+            window.focus(&self.properties_menu.clone(), cx);
+            self.show_field_lens(field, window, cx);
         }
 
         pub(in crate::studio) fn focus_all_fields(
@@ -336,7 +350,7 @@ mod tests {
             assert!(!s.show_panel(Panel::Properties, w));
             assert!(s.menu.is_none());
             assert!(
-                s.trigger(Side::Right).is_focused(w),
+                s.trigger(Side::Right, w).is_focused(w),
                 "the keyboard works on"
             );
         });

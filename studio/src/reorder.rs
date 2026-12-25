@@ -270,11 +270,28 @@ impl Studio {
             return;
         };
         // Keep selection unchanged until a real drop, including when dragging an unselected node.
+        // A card of the chosen group takes the whole group along.
+        if d.step_selected(&drag.0) && !d.additional_steps.is_empty() {
+            let steps = d.additional_steps.len() + 1;
+            let before = d.document().revision();
+            let done = d.move_chosen(slot);
+            if done.is_ok() && d.document().revision() == before {
+                return;
+            }
+            let says = match self.locale {
+                Locale::En => format!("{steps} steps moved · Ctrl+Z to undo"),
+                Locale::Vi => format!("Đã chuyển {steps} bước · Ctrl+Z để hoàn tác"),
+            };
+            self.end_group_edit(done, says, w, c);
+            return;
+        }
         d.selected = Some(press.source.node_id.clone());
         if let Err(error) = d.move_action(&press.source, slot) {
             d.selected = press.selection;
             self.report_step_edit_refusal(error);
         } else {
+            // Only the step that moved is chosen now, not a group beside it.
+            d.additional_steps.clear();
             self.focus_selection(w, c);
             self.set_notice(Msg::ActionMoved, false);
         }

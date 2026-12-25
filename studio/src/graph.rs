@@ -109,7 +109,7 @@ impl<'a> Graph<'a> {
     /// From a card to the middle of the place after it.
     pub const MIDDLE: f32 = Self::GAP / 2.;
     const LAST_LEAD: f32 = 12.;
-    const LAST_WORDS: f32 = 112.;
+    pub(super) const LAST_WORDS: f32 = 112.;
     const PAD: f32 = 24.;
 
     pub fn new(root: Sequence<'a>, orientation: Orientation) -> Self {

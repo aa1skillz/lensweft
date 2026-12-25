@@ -101,11 +101,12 @@ fn compressed_docked_splitter_keys_reclaim_canvas_before_collapse_and_restore(
         let closed = s.measure_shell(w, c.text_scale_factor()).layout;
         assert_eq!(closed.panel(Side::Left).mode, Mode::Closed);
         assert_eq!(closed.panel(Side::Right), layout.panel(Side::Right));
-        // R4 keeps a 32 DIP named edge strip where the closed panel was.
-        assert_eq!(closed.side_strip_width(Side::Left), 32);
-        assert_eq!(closed.canvas.w, 624 - 32);
+        // Only the ground around the sheets is left of the canvas.
+        let ground = crate::workbench::m::GUTTER;
+        assert_eq!(closed.side_strip_width(Side::Left), ground);
+        assert_eq!(closed.canvas.w, 624 - ground);
         assert!(s.scroll.bounds().size.width > shrunken_aperture);
-        assert!(s.library_trigger.is_focused(w));
+        assert!(s.trigger(Side::Left, w).is_focused(w));
     });
     test.simulate_keystrokes("enter");
     draw(test);

@@ -344,10 +344,11 @@ impl Studio {
     }
 
     /// The saved step in a popup of its own, from Properties.
-    fn reopen_compose_form(
+    pub(in crate::studio) fn reopen_compose_form(
         &mut self,
         pin: &DraftPin,
         step: &Id,
+        restore: FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -371,7 +372,7 @@ impl Studio {
                 node_id: step.clone(),
             };
         let after = draft.target_after_selection();
-        self.open_picker(after, Some(self.edit_all_focus.clone()), true, window, cx);
+        self.open_picker(after, Some(restore), true, window, cx);
         if let Some(picker) = self.picker.as_mut() {
             picker.saved_table = Some(target);
             self.open_compose_form(Some(&node), window, cx);
@@ -811,14 +812,13 @@ impl Studio {
         let result = node.bindings().outputs.get("text");
         let result = variables.iter().find(|one| Some(&one.id) == result);
         let result = result.map_or(locale.label(GONE), |one| one.name.trim());
-        let label = say("Edit text", "Sửa văn bản");
         let parts = Parts::new(theme, Density::Compact);
         let open = Rc::new(
             move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                studio.reopen_compose_form(&pin, &step, window, cx);
+                let restore = studio.edit_all_focus.clone();
+                studio.reopen_compose_form(&pin, &step, restore, window, cx);
             },
         );
-        let key = open.clone();
         let panel = div()
             .flex()
             .flex_col()
@@ -843,22 +843,7 @@ impl Studio {
                     .caption(format!("{} {result}", say("Result:", "Kết quả:")))
                     .whitespace_normal(),
             )
-            .child(
-                button(theme, "saved-text-edit")
-                    .debug_selector(|| "saved-text-edit".into())
-                    .track_focus(&self.edit_all_focus)
-                    .key_context("ActivateChoice")
-                    .aria_label(label)
-                    .px_2()
-                    .justify_center()
-                    .bg(rgb(theme.workspace))
-                    .border_color(rgb(theme.control_outline))
-                    .child(label)
-                    .on_click(cx.listener(move |studio, _, window, cx| open(studio, window, cx)))
-                    .on_action(cx.listener(move |studio, _: &ActivateChoice, window, cx| {
-                        key(studio, window, cx);
-                    })),
-            );
+            .child(self.edit_step_button("saved-text-edit", open, theme, cx));
         Some(panel.into_any_element())
     }
 

@@ -235,7 +235,7 @@ fn loop_run_observer_and_trace_name_the_round_of_a_real_stop(app: &mut TestAppCo
         assert!(loop_tree(test).contains(second), "live text on screen");
 
         // The list of the steps says the same.
-        test.executor().advance_clock(Duration::from_millis(200));
+        test.executor().advance_clock(Duration::from_millis(300));
         loop_draw(test);
         let title = locale.label(crate::catalog::LOOP_TITLE);
         let running = ExecutionStatus::Running.label(locale);

@@ -200,7 +200,8 @@ mod review7 {
                     .unwrap()
                     .caption()
             });
-            assert!(!caption.contains("orders.csv"), "the path stays private");
+            assert!(caption.contains("orders.csv"), "the file is known by its name");
+            assert!(!caption.contains("lensweft-missing"), "its folder is not told");
             assert!(
                 !caption.contains(chosen),
                 "the card says {caption:?} while Run setup says {not_chosen:?}"

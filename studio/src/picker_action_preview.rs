@@ -289,7 +289,7 @@ impl Studio {
         self.close_picker(window, cx);
         if collapsed && !self.blocked(cx) {
             self.workbench.drawer = Some(Side::Left);
-            window.focus(&self.library_trigger, cx);
+            window.focus(self.trigger(Side::Left, window), cx);
             cx.on_next_frame(window, move |s, w, c| {
                 s.finish_library_fields_reflow_return(offer, focus, true, w, c);
             });
@@ -306,7 +306,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !window.is_window_active()
-            || !self.library_trigger.is_focused(window)
+            || !self.trigger(Side::Left, window).is_focused(window)
             || self.blocked(cx)
             || self.variables.is_some()
             || self.binding_lens.is_some()
@@ -618,15 +618,15 @@ mod tests {
                 s.apply_theme(locale == Locale::Vi, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             cx.simulate_accessibility_activation();
             settle(cx);
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                press(cx, "enter");
+                press(cx, "ctrl-b");
             }
-            press(cx, "enter");
+            press(cx, "ctrl-b");
             cx.simulate_input("text.trim");
             cx.simulate_keystrokes("home shift-right");
             settle(cx);
@@ -755,15 +755,15 @@ mod tests {
                 s.apply_theme(locale == Locale::Vi, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             cx.simulate_accessibility_activation();
             settle(cx);
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                press(cx, "enter");
+                press(cx, "ctrl-b");
             }
-            press(cx, "enter");
+            press(cx, "ctrl-b");
             cx.simulate_input("text.trim");
             cx.simulate_keystrokes("home shift-right");
             settle(cx);
@@ -956,15 +956,15 @@ mod tests {
                 s.apply_theme(locale == Locale::Vi, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             cx.simulate_accessibility_activation();
             settle(cx);
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                press(cx, "enter");
+                press(cx, "ctrl-b");
             }
-            press(cx, "enter");
+            press(cx, "ctrl-b");
             cx.simulate_input("text");
             press(cx, "home");
             press(cx, "shift-right");
@@ -1115,7 +1115,7 @@ mod tests {
                 w.activate_window();
                 w.focus(
                     if library {
-                        &s.library_trigger
+                        s.trigger(Side::Left, w)
                     } else {
                         &s.focus
                     },
@@ -1134,9 +1134,9 @@ mod tests {
             };
             if library {
                 if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                    press(cx, "enter");
+                    press(cx, "ctrl-b");
                 }
-                press(cx, "enter");
+                press(cx, "ctrl-b");
                 cx.simulate_input("text.replace");
                 settle(cx);
                 click(cx, "library-query-fields");
@@ -1290,14 +1290,14 @@ mod tests {
                 s.apply_theme(compact, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             settle(cx);
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                press(cx, "enter");
+                press(cx, "ctrl-b");
             }
-            press(cx, "enter");
+            press(cx, "ctrl-b");
             assert!(cx.debug_bounds("library-query-fields").is_none());
             cx.simulate_input("text.replace");
             settle(cx);
@@ -1408,14 +1408,14 @@ mod tests {
                 s.apply_theme(compact, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             settle(cx);
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                press(cx, "enter");
+                press(cx, "ctrl-b");
             }
-            press(cx, "enter");
+            press(cx, "ctrl-b");
             cx.simulate_input("text.");
             settle(cx);
             let (search, selection, first, before, target) = cx.update(|w, c| {
@@ -1555,14 +1555,14 @@ mod tests {
                 s.apply_theme(compact, c);
                 s.replace_document(Document::Editable(Box::new(Draft::new(workflow))), "", w, c);
                 w.activate_window();
-                w.focus(&s.library_trigger, c);
+                w.focus(s.trigger(Side::Left, w), c);
                 c.notify();
             });
             settle(cx);
             if cx.update(|w, c| studio.read(c).show_panel(Panel::Actions, w)) {
-                press(cx, "enter");
+                press(cx, "ctrl-b");
             }
-            press(cx, "enter");
+            press(cx, "ctrl-b");
             cx.simulate_input(query);
             settle(cx);
             // Lookup cannot run yet. The list says so and offers it.

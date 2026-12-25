@@ -1,13 +1,19 @@
 //! Authored output destinations on native Flowchart cards (R4-03).
-//! No evaluation, provider authority or data values are consulted.
+//! No evaluation or provider authority is consulted, and no value of a run.
 use super::*;
 use crate::style::Family;
 
 /// The kind of value typed into a step, never the value itself. A path is only
-/// a request: "chosen" is kept for the file a user confirms in Run setup.
-fn literal_source(input: &lensweft_editor::Input) -> Option<Msg> {
+/// a request: "chosen" is kept for the file a user confirms in Run setup. It is
+/// told by the name of its file, never by the folders before it.
+fn literal_source(input: &lensweft_editor::Input, locale: Locale) -> Option<String> {
     use lensweft_editor::Input;
-    Some(match input {
+    if let Input::FilePath(path) = input
+        && let Some(name) = file_name(path.as_ref())
+    {
+        return Some(name.to_owned());
+    }
+    let kind = match input {
         Input::Variable(_) => return None,
         Input::Text(text) if text.is_empty() => return None,
         Input::Text(_) => Msg::Source("Typed text", "Văn bản đã nhập"),
@@ -16,12 +22,23 @@ fn literal_source(input: &lensweft_editor::Input) -> Option<Msg> {
         Input::FolderPath(_) => Msg::Source("Folder path", "Đường dẫn thư mục"),
         Input::Date(_) => Msg::Source("Chosen date", "Ngày đã chọn"),
         _ => Msg::Source("Typed value", "Giá trị đã nhập"),
-    })
+    };
+    Some(locale.label(kind).to_owned())
+}
+
+/// The name at the end of a path of Windows or of this program.
+pub(super) fn file_name(path: &str) -> Option<&str> {
+    let name = path.rsplit(['/', '\\']).next()?.trim();
+    (!name.is_empty()).then_some(name)
 }
 
 /// What a step uses and the results it names.
 pub(super) struct Named {
     pub(super) sources: Option<String>,
+    /// What the step does with them, when it says so.
+    pub(super) what: Option<String>,
+    /// The step reads another table than the one that the step before it gives.
+    pub(super) from_afar: bool,
     pub(super) results: Vec<(String, lensweft_editor::Scalar)>,
 }
 
@@ -29,9 +46,29 @@ impl Named {
     pub(super) fn caption(&self) -> String {
         let results: Vec<_> = self.results.iter().map(|(name, _)| name.as_str()).collect();
         let results = results.join(" · ");
-        match &self.sources {
+        match self.goes_in() {
             Some(sources) => format!("{sources} → {results}"),
             None => results,
+        }
+    }
+
+    /// The tables and what is done with them, for a place with room for both.
+    pub(super) fn goes_in(&self) -> Option<String> {
+        match (&self.sources, &self.what) {
+            (Some(sources), Some(what)) => Some(format!("{sources} · {what}")),
+            (Some(one), None) | (None, Some(one)) => Some(one.clone()),
+            (None, None) => None,
+        }
+    }
+
+    /// The line on a card. The lines between the cards name the tables, so a
+    /// step that says what it does names its table only when it is not the one
+    /// that comes in from above.
+    pub(super) fn line(&self) -> String {
+        match &self.what {
+            Some(what) if !self.from_afar => what.clone(),
+            Some(_) => self.goes_in().unwrap_or_default(),
+            None => self.caption(),
         }
     }
 }
@@ -48,12 +85,19 @@ pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named>
     let variables = draft.document().variables();
     let counts = file_form::name_counts(variables);
     let Some(entry) = crate::catalog::binding_entry(action) else {
-        return table_step(bindings, |id| {
+        let named = |id: &lensweft_editor::Id| {
             let mut matches = variables.iter().filter(|v| &v.id == id);
             let v = matches.next()?;
-            (matches.next().is_none() && v.ty == lensweft_editor::Scalar::DataTable)
-                .then(|| file_form::variable_label(v, &counts))
-        });
+            (matches.next().is_none()).then(|| (v.ty, file_form::variable_label(v, &counts)))
+        };
+        let table = |id: &lensweft_editor::Id| {
+            let (ty, name) = named(id)?;
+            (ty == lensweft_editor::Scalar::DataTable).then_some(name)
+        };
+        let mut step_named = table_step(bindings, table)?;
+        step_named.what = table_form::in_words(step, |id| Some(named(id)?.1), locale);
+        step_named.from_afar = !reads_what_comes_in(draft, node);
+        return Some(step_named);
     };
     let mut destinations = Vec::new();
     for field in entry
@@ -105,11 +149,13 @@ pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named>
             .fields()
             .filter(|field| field.role == lensweft_catalog::Role::Input)
             .find_map(|field| bindings.inputs.get(field.key))
-            .and_then(literal_source);
-        sources.extend(first.map(|kind| locale.label(kind).to_owned()));
+            .and_then(|input| literal_source(input, locale));
+        sources.extend(first);
     }
     Some(Named {
         sources: (!sources.is_empty()).then(|| sources.join(" · ")),
+        what: None,
+        from_afar: false,
         results: destinations,
     })
 }
@@ -134,8 +180,34 @@ fn table_step(
         .collect();
     (!sources.is_empty() && !results.is_empty()).then(|| Named {
         sources: Some(sources.join(" · ")),
+        what: None,
+        from_afar: false,
         results,
     })
+}
+
+/// Whether the one table of a step is the first one that the step right before
+/// it gives. A step with two tables names them in what it does.
+fn reads_what_comes_in(draft: &Draft, node: &Node) -> bool {
+    let table = |node: &Node, key: &str| match node {
+        Node::Action {
+            action: Action::Catalog(step),
+            ..
+        } => match step.bindings().inputs.get(key) {
+            Some(lensweft_editor::Input::Variable(id)) => Some(id.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(source) = table(node, "table") else {
+        return true;
+    };
+    let before = draft
+        .root()
+        .locate(node.id())
+        .and_then(|(sequence, at)| sequence.nodes.get(at.checked_sub(1)?));
+    matches!(before, Some(Node::Action { action: Action::Catalog(step), .. })
+        if step.bindings().outputs.get("table") == Some(&source))
 }
 
 /// What flows along the lines of one draft: the kind of value the step they

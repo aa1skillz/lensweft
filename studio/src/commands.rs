@@ -17,7 +17,7 @@ impl Menu {
     fn entries(self, editable: bool) -> &'static [Cmd] {
         use Cmd::*;
         match self {
-            Self::Node => &[Earlier, Later, Delete, Undo],
+            Self::Node => &[],
             Self::File if editable => &[
                 Home,
                 New,
@@ -56,8 +56,8 @@ impl Menu {
                 LayoutPreview,
             ],
             Self::Layout => &[Vertical, Horizontal],
-            // The step itself says what it offers.
-            Self::Step => &[],
+            // The step or the place itself says what it offers.
+            Self::Step | Self::Place => &[],
             Self::Zoom => &[Fit, FitSelection, FitBlock, ActualSize],
         }
     }
@@ -97,29 +97,14 @@ impl Studio {
         if menu == Menu::Step {
             return draft.map(Self::step_menu_entries).unwrap_or_default();
         }
-        let entries: &[Cmd] = if menu == Menu::Node
-            && matches!(
-                draft.and_then(Draft::selected_node),
-                Some(Node::IfV2 { .. })
-            ) {
-            &[
-                Cmd::Earlier,
-                Cmd::Later,
-                Cmd::Delete,
-                Cmd::Undo,
-                Cmd::Duplicate,
-            ]
-        } else {
-            menu.entries(draft.is_some())
-        };
-        let folds = draft
-            .filter(|_| menu == Menu::Node)
-            .map(Draft::fold_commands);
-        entries
-            .iter()
-            .copied()
-            .chain(folds.into_iter().flatten())
-            .collect()
+        if menu == Menu::Node {
+            return self.node_menu_entries();
+        }
+        if menu == Menu::Place {
+            return self.place_menu_entries();
+        }
+        let entries = menu.entries(draft.is_some());
+        entries.to_vec()
     }
 
     /// Bring the chosen step into sight and leave the keyboard where it is. The
@@ -192,10 +177,16 @@ impl Studio {
             (id.clone(), Bounds::new(position, Default::default()))
         } else {
             let id = match controls
-                .values()
-                .find(|control| control.focus.is_focused(w))
+                .iter()
+                .find(|(_, control)| control.focus.is_focused(w))
             {
-                Some(control) => control.node.clone(),
+                Some((place, control)) if control.target.is_some() => {
+                    let place = place.clone();
+                    drop(controls);
+                    self.open_gap_menu(&place, None, w, c);
+                    return;
+                }
+                Some((_, control)) => control.node.clone(),
                 None => draft.selected.clone(),
             };
             let Some(id) = id else { return };
@@ -205,9 +196,10 @@ impl Studio {
             (id, control.bounds.get())
         };
         drop(controls);
-        let previous = draft.selected.replace(node);
+        let previous = (draft.selected.clone(), draft.additional_steps.clone());
+        draft.choose_for_menu(&node);
         let Some(target) = draft.action_target() else {
-            draft.selected = previous;
+            (draft.selected, draft.additional_steps) = previous;
             return;
         };
         self.retire_branch_caller();
@@ -250,12 +242,13 @@ impl Studio {
     pub(super) fn action_shortcut(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
         // Tab moves focus independently. Never edit a different selected node
         // while a gap or another node owns keyboard focus.
-        let selected = self.document.editable().and_then(|d| d.selected.as_ref());
+        let draft = self.document.editable();
+        let chosen = |id: &lensweft_editor::Id| draft.is_some_and(|d| d.step_selected(id));
         let controls = self.canvas_controls.borrow();
         let focused = controls
             .values()
             .find(|control| control.focus.is_focused(w));
-        if focused.is_some_and(|control| control.node.as_ref() != selected)
+        if focused.is_some_and(|control| !control.node.as_ref().is_some_and(chosen))
             || (cmd == Cmd::Duplicate && focused.is_none() && !self.focus.is_focused(w))
         {
             return;
@@ -265,6 +258,10 @@ impl Studio {
     }
 
     pub(super) fn edit_action(&mut self, cmd: Cmd, w: &mut Window, c: &mut Context<Self>) {
+        if self.has_step_group() {
+            self.group_command(cmd, w, c);
+            return;
+        }
         let delete_edit_point = (cmd == Cmd::Delete)
             .then(|| self.capture_delete_edit_point(w))
             .flatten();
@@ -379,7 +376,7 @@ impl Studio {
             Menu::Node => usize::from(
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
-            Menu::File | Menu::Zoom | Menu::Step => 0,
+            Menu::File | Menu::Zoom | Menu::Step | Menu::Place => 0,
             Menu::Layout => usize::from(
                 self.document
                     .editable()
@@ -427,6 +424,25 @@ impl Studio {
             )
         {
             return Some(self.locale.label(Msg::WorkflowReadOnly));
+        }
+        let on_group = matches!(
+            cmd,
+            Cmd::Earlier | Cmd::Later | Cmd::Delete | Cmd::Duplicate
+        ) && self.has_step_group();
+        if on_group || matches!(cmd, Cmd::CopySteps | Cmd::CutSteps | Cmd::PasteSteps) {
+            return self.group_reason(cmd);
+        }
+        if matches!(cmd, Cmd::EditStep | Cmd::RenameStep) && !self.can_edit_step() {
+            return Some(self.locale.label(Msg::Source(
+                "This step has nothing to edit.",
+                "Bước này không có gì để sửa.",
+            )));
+        }
+        if cmd == Cmd::ShowData && self.step_with_data().is_none() {
+            return Some(self.locale.label(Msg::Source(
+                "Run the workflow to see the data of this step.",
+                "Hãy chạy quy trình để xem dữ liệu của bước này.",
+            )));
         }
         if !cmd.available_for(self.node_menu.as_ref().map(|(target, _)| target)) {
             return Some(self.locale.label(Msg::SequenceUnavailable));
@@ -507,7 +523,7 @@ impl Studio {
             self.close_menu(w, c);
             return;
         }
-        if self.reason(cmd).is_some() {
+        if self.reason(cmd).is_some() || self.choose_in_gap(cmd, w, c) {
             return;
         }
         if matches!(
@@ -551,6 +567,7 @@ impl Studio {
             Menu::Layout => ("canvas-layout-menu", "CanvasLayoutMenu"),
             Menu::Zoom => ("canvas-zoom-menu", "CanvasZoomMenu"),
             Menu::Step => ("step-menu", "StepMenu"),
+            Menu::Place => ("place-menu", "PlaceMenu"),
         };
         let entries = self.menu_entries(menu);
         let n = entries.len();
@@ -565,6 +582,7 @@ impl Studio {
                 Menu::Layout => self.locale.label(Msg::Layout),
                 Menu::Zoom => self.locale.label(super::camera::ZOOM),
                 Menu::Step => self.locale.label(Msg::Source("More for this step", "Thêm cho bước này")),
+                Menu::Place => self.locale.label(Msg::Source("This place", "Vị trí này")),
             })
             .key_context(context)
             .w(px(shell.menu_width).min(shell.menu_max_size.width))
@@ -609,7 +627,8 @@ impl Studio {
                 c.notify();
             }))
             .children(entries.iter().enumerate().map(|(i, &cmd)| {
-                let label = self.step_menu_words(cmd).unwrap_or_else(|| {
+                let place = self.place_menu_words(cmd).map(SharedString::from);
+                let label = place.or_else(|| self.step_menu_words(cmd)).unwrap_or_else(|| {
                     let name = menu_label(menu, cmd);
                     name.map_or_else(|| cmd.label(self.locale), |name| self.locale.label(name))
                         .into()
@@ -620,7 +639,11 @@ impl Studio {
                     Menu::File => {
                         matches!(cmd, Cmd::Save | Cmd::Actions | Cmd::ExecutionSettings)
                     }
-                    Menu::Node => i > 0 && is_fold(cmd) && !is_fold(entries[i - 1]),
+                    Menu::Node => {
+                        matches!(cmd, Cmd::CopySteps | Cmd::Earlier | Cmd::Delete)
+                            || i > 0 && is_fold(cmd) && !is_fold(entries[i - 1])
+                    }
+                    Menu::Place => cmd == Cmd::SelectAll,
                     _ => false,
                 };
                 let active = match cmd {
@@ -675,7 +698,7 @@ impl Studio {
                     ElementId::from(("menu-command", i))
                 };
                 let item = button_base(theme, item_id)
-                    .when(menu == Menu::Zoom || cmd == Cmd::LayoutPreview, |d| {
+                    .when(matches!(menu, Menu::Zoom | Menu::Node | Menu::Place) || cmd == Cmd::LayoutPreview, |d| {
                         d.debug_selector(move || cmd.id().into())
                     })
                     .when(menu == Menu::Step, |d| {
@@ -782,6 +805,7 @@ impl Studio {
         let below = match menu {
             Menu::Node => self.node_menu.as_ref().map(|(_, anchor)| *anchor),
             Menu::Step => self.properties_menu_bounds.get(),
+            Menu::Place => self.place_menu.as_ref().map(|menu| menu.at),
             _ => None,
         };
         let surface = if let Some(anchor) = below {
@@ -1065,15 +1089,14 @@ mod tests {
             });
             let tab = cx.debug_bounds("active-document").unwrap();
             let title = cx.debug_bounds("active-document-title").unwrap();
-            let dirty = cx.debug_bounds("active-document-dirty").unwrap();
-            eprintln!(
-                "DV21-A2 {locale:?} dark={dark} {width}x{height} compact={compact}: tab={tab:?} title={title:?} dirty={dirty:?}"
-            );
             assert!(tab.left() >= px(0.) && tab.right() <= px(width));
             assert!(tab.size.width <= px(280.));
-            assert_eq!(dirty.size, size(px(6.), px(6.)));
-            assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
-            if compact {
+            let dirty = cx.debug_bounds("active-document-dirty");
+            // Save on the bar says it where it has room.
+            assert_eq!(dirty.is_some(), compact);
+            if let Some(dirty) = dirty {
+                assert_eq!(dirty.size, size(px(6.), px(6.)));
+                assert!(title.right() <= dirty.left() && dirty.right() <= tab.right());
                 compact_geometry = Some((tab, title, dirty));
             } else {
                 assert_eq!(
@@ -1193,7 +1216,8 @@ mod tests {
                 assert!(test.debug_bounds(gone).is_none(), "{gone}");
             }
             assert!(test.debug_bounds(Cmd::Actions.id()).is_none());
-            assert!(test.debug_bounds("toggle-actions").is_some());
+            // Ctrl+B and Search open the panels here.
+            assert!(test.debug_bounds("toggle-actions").is_none());
             let titlebar = test.debug_bounds("studio-document-titlebar").unwrap();
             for kept in [
                 Cmd::Test.id(),
@@ -1779,12 +1803,14 @@ mod tests {
                 }));
             });
             let toolbar = cx.debug_bounds("studio-document-titlebar").unwrap();
-            // R4: each side panel owns its toggle, in its header or edge strip.
+            // The bar has a button for each panel, except in the narrowest windows.
             for id in ["toggle-actions", "toggle-properties"] {
-                let edge = cx.debug_bounds(id).expect("panel-owned toggle");
-                assert!(edge.top() >= toolbar.bottom());
-                assert!(edge.left() >= px(0.) && edge.right() <= px(width));
-                assert!(edge.size.width >= px(24.) && edge.size.height >= px(24.));
+                let button = cx.debug_bounds(id);
+                assert_eq!(button.is_some(), mode == "full", "{id}");
+                if let Some(button) = button {
+                    assert!(toolbar.contains(&button.center()));
+                    assert!(button.size.width >= px(24.) && button.size.height >= px(24.));
+                }
             }
             let controls = [
                 "file-trigger",
@@ -1863,6 +1889,16 @@ mod tests {
             && matches!(s.camera, Camera::Actual)));
     }
 
+    /// The menu of the chosen step, with the keyboard alone.
+    fn choose_in_step_menu(studio: &Entity<Studio>, cx: &mut gpui::VisualTestContext, cmd: Cmd) {
+        cx.simulate_keystrokes("shift-f10 home");
+        let entries = studio.read_with(cx, |s, _| s.node_menu_entries());
+        for _ in 0..entries.iter().position(|one| *one == cmd).unwrap() {
+            cx.simulate_keystrokes("down");
+        }
+        cx.simulate_keystrokes("enter");
+    }
+
     #[gpui::test]
     fn structural_keyboard_menu_palette_and_focus(cx: &mut TestAppContext) {
         cx.update(bind_keys);
@@ -1881,7 +1917,8 @@ mod tests {
             );
             assert!(!s.document.editable().unwrap().is_dirty());
         });
-        cx.simulate_keystrokes("alt-3 shift-f10 home down enter");
+        cx.simulate_keystrokes("alt-3");
+        choose_in_step_menu(&studio, cx, Cmd::Later);
         cx.update(|w, c| {
             let s = studio.read(c);
             let d = s.document.editable().unwrap();

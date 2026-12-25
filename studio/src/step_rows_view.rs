@@ -1,7 +1,7 @@
 //! The first rows that a step gave in the last run, in its Properties. The run
 //! keeps them; nothing is read again for this.
 use super::*;
-use crate::catalog::Msg;
+use crate::{catalog::Msg, ui::rows};
 use lensweft_runtime::runtime_v1::{RunReport, ShortText, StepRows};
 
 /// The room beside the form is narrow, and Results has the whole table.
@@ -14,7 +14,7 @@ fn shown(cell: &ShortText) -> String {
 }
 
 impl Studio {
-    pub(super) fn step_rows(&self, step: &Id, theme: Theme, height: f32) -> Div {
+    pub(in crate::studio) fn step_rows(&self, step: &Id, theme: Theme, height: f32) -> Div {
         let locale = self.locale;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let title = say("Rows in the last run", "Các hàng ở lượt chạy vừa rồi");
@@ -62,7 +62,7 @@ impl Studio {
             about += say(", before your last change", ", trước lần sửa vừa rồi");
         }
         root.child(words(about))
-            .children(rows.map(|rows| table(rows, title, theme, height)))
+            .children(rows.map(|rows| table(rows, title, locale, theme, height)))
     }
 }
 
@@ -88,6 +88,7 @@ fn widths(names: &[String], rows: &[Vec<String>]) -> Vec<f32> {
 fn table(
     rows: &StepRows,
     title: &'static str,
+    locale: Locale,
     theme: Theme,
     height: f32,
 ) -> impl IntoElement + use<> {
@@ -96,6 +97,7 @@ fn table(
     let cells = cells.map(|row| row.iter().take(COLUMNS).map(shown).collect());
     let cells: Vec<Vec<String>> = cells.collect();
     let widths = widths(&names, &cells);
+    let numbers = rows::number_columns(names.len(), cells.iter().map(Vec::as_slice));
     let line = |index: usize, values: &[String]| {
         let header = index == 0;
         let number = if header {
@@ -132,12 +134,16 @@ fn table(
                 } else {
                     Role::Cell
                 })
-                .aria_label(value.clone())
+                .aria_label(rows::cell_words(value, locale))
                 .w(px(*width))
                 .flex_none()
                 .px_2()
-                .truncate()
-                .child(value.clone())
+                .overflow_hidden()
+                .child(rows::cell_text(
+                    value,
+                    numbers[at],
+                    rgb(theme.warning).into(),
+                ))
         }))
     };
     div()

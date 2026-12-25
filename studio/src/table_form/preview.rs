@@ -472,6 +472,14 @@ impl Kind {
 
     /// The rows as the user sees them. Until the settings are `set`, those are
     /// the rows that come in.
+    /// Which table each column is from, where two tables come in.
+    fn origins(&self) -> Option<join::Origins> {
+        match self {
+            Self::Join(join) => Some(join.origins()),
+            _ => None,
+        }
+    }
+
     fn shown(&self, made: Made, set: bool, locale: Locale, view: View<'_>) -> Shown {
         match self {
             Self::Filter(_) => filter_rows(made, locale, view),
@@ -1139,8 +1147,13 @@ impl Studio {
             }
             Ending::Made(made) => {
                 let set = form.kind.config(locale, cx).is_ok();
+                let origins = form.kind.origins();
                 let mut view = |table: &Arc<DataTable>, rows: Option<Vec<usize>>| {
-                    RowsView::new(table.clone(), rows, locale, window, cx)
+                    let rows = RowsView::new(table.clone(), rows, locale, window, cx);
+                    match &origins {
+                        Some(origins) => rows.with_tables(|name| origins.table_of(name), cx),
+                        None => rows,
+                    }
                 };
                 let rounds = made.rounds;
                 let mut shown = form.kind.shown(made, set, locale, &mut view);

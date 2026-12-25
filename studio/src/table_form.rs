@@ -28,6 +28,8 @@ mod compose;
 mod filter;
 #[path = "table_form/group.rs"]
 mod group;
+#[path = "table_form/in_words.rs"]
+mod in_words;
 #[path = "table_form/join.rs"]
 mod join;
 #[path = "table_form/one_table.rs"]
@@ -57,11 +59,13 @@ mod waiting;
 use compose::Compose;
 use filter::Filter;
 use group::Group;
+pub(super) use in_words::in_words;
 use join::Join;
 pub(super) use join::PairPart;
 use one_table::OneTable;
 use preview::Preview;
 use read::Read;
+pub(super) use read::holds_read;
 use rules::{Column, ValueField};
 pub(super) use rules::{Part, operator_words};
 use shape::Shape;
@@ -159,6 +163,8 @@ struct Gives {
 }
 
 pub(super) struct TableForm {
+    /// Where the canvas was. Closing without changes goes back there.
+    pub(super) canvas_before: Point<Pixels>,
     place: Place,
     kind: Kind,
     /// The tables that can take a result in place of a new one.
@@ -505,6 +511,7 @@ impl Studio {
             _ => Vec::new(),
         };
         let form = TableForm {
+            canvas_before: self.scroll.offset(),
             sources,
             source,
             wanted: None,
@@ -533,6 +540,7 @@ impl Studio {
         };
         picker.error = None;
         picker.table_form = Some(form);
+        self.show_chosen_step(window, cx);
         self.refresh_preview(cx);
         cx.notify();
     }
@@ -878,6 +886,7 @@ impl Studio {
         }
         if node_id.is_some() {
             draft.selected = node_id;
+            draft.additional_steps.clear();
         }
         self.table_published();
         self.close_picker(window, cx);

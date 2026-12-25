@@ -372,7 +372,7 @@ impl Studio {
             }
             None => locale
                 .label(Msg::Source(
-                    "No clear separator. Check the Delimiter setting.",
+                    "No clear separator. Check the Separator setting.",
                     "Chưa xác định được dấu phân cách. Hãy kiểm tra mục Dấu phân cách.",
                 ))
                 .to_owned(),

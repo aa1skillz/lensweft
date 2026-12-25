@@ -424,12 +424,12 @@ impl Studio {
                         && focus.is_focused(w)
                         && !focus.is_rendered(w)
                     {
-                        w.focus(&this.properties_trigger, c);
+                        w.focus(this.trigger(crate::workbench::Side::Right, w), c);
                     }
                 });
             });
         } else {
-            w.focus(&self.properties_trigger, c);
+            w.focus(self.trigger(crate::workbench::Side::Right, w), c);
         }
         c.notify();
     }

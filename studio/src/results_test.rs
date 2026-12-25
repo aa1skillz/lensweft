@@ -106,6 +106,16 @@ pub(in crate::studio) fn give(
     cx: &mut VisualTestContext,
     outputs: Vec<(&str, Value)>,
 ) {
+    end(studio, cx, None, outputs);
+}
+
+/// The same, with another end than the last run had.
+fn end(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    terminal: Option<Terminal>,
+    outputs: Vec<(&str, Value)>,
+) {
     studio.update_in(cx, |s, w, c| {
         let old = s.last_report().unwrap();
         let outputs = outputs.into_iter().map(|(key, value)| (id(key), value));
@@ -114,7 +124,7 @@ pub(in crate::studio) fn give(
             workflow_id: old.workflow_id.clone(),
             revision: old.revision,
             generation: old.generation,
-            terminal: old.terminal,
+            terminal: terminal.unwrap_or(old.terminal),
             rejected_node: None,
             refused_file: None,
             refused_column: None,
@@ -250,6 +260,58 @@ fn undo_and_run_work_in_the_view_and_the_rest_leaves_it(app: &mut TestAppContext
     assert!(cx.debug_bounds("run-results-old").is_none());
 }
 
+/// While it runs again, what the last run gave stays where it was, and Stop is
+/// exactly where Run was. A run that gives nothing leaves the old results.
+#[gpui::test]
+fn a_second_run_moves_nothing_and_a_failed_one_keeps_the_old_results(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    for page in [false, true] {
+        if page {
+            studio.update_in(cx, |s, w, c| s.open_results(w, c));
+            settle(cx);
+        }
+        let place = if page {
+            "results-page"
+        } else {
+            "results-sheet"
+        };
+        let parts = [place, "result-rows", "search-commands"];
+        let before = parts.map(|part| cx.debug_bounds(part).expect(part));
+        let run = cx.debug_bounds("runtime-v1-run").unwrap();
+        cx.executor().advance_clock(RUN_AFTER_STOP);
+        studio.update_in(cx, |s, w, c| s.run_and_hold(w, c));
+        settle(cx);
+        let now = |cx: &mut VisualTestContext| parts.map(|part| cx.debug_bounds(part).expect(part));
+        assert_eq!(now(cx), before);
+        assert_eq!(cx.debug_bounds("runtime-v1-toolbar-stop"), Some(run));
+        assert!(cx.debug_bounds("run-results-running").is_some());
+        assert!(cx.debug_bounds("run-results-spinner").is_none());
+        studio.update(cx, |s, c| s.copy_open_result(c));
+        assert!(cx.read_from_clipboard().is_none(), "nothing to take yet");
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            settle(cx);
+        }
+        assert!(cx.debug_bounds("run-results-spinner").is_some());
+        assert_eq!(now(cx), before);
+        studio.read_with(cx, |s, _| s.let_run_end());
+        for _ in 0..20 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            settle(cx);
+        }
+        assert!(cx.debug_bounds("run-results-running").is_none());
+        give(&studio, cx, vec![("first", table(3, 2))]);
+    }
+    let failed = Terminal::Failed(lensweft_runtime::runtime_v1::Failure::Limit);
+    end(&studio, cx, Some(failed), vec![]);
+    assert_eq!(item(&studio, cx), Some(Item::Problem));
+    click(cx, "result-previous-first");
+    assert!(cx.debug_bounds("result-rows").is_some());
+    assert!(says(cx, "Previous run, 3 rows"));
+    assert!(cx.debug_bounds("run-export-save").is_none());
+}
+
 /// Two presses, one after the other, are one run: its results stay.
 #[gpui::test]
 fn a_second_press_right_after_a_run_does_not_run_again(app: &mut TestAppContext) {
@@ -261,7 +323,7 @@ fn a_second_press_right_after_a_run_does_not_run_again(app: &mut TestAppContext)
         cx.simulate_keystrokes("ctrl-f5");
         settle(cx);
     }
-    studio.update_in(cx, |s, w, c| s.run_again(w, c));
+    studio.update_in(cx, |s, w, c| s.run_in_memory(None, w, c));
     settle(cx);
     studio.read_with(cx, |s, _| {
         assert_eq!(s.in_memory_generation, before);
@@ -416,6 +478,11 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
     use lensweft_runtime::runtime_v1::StepTable;
     let (studio, cx) = ran(app, (1440., 900.));
     studio.update_in(cx, |s, w, c| {
+        // The run before it gave nothing that could stay.
+        let mut empty = s.results.take().unwrap();
+        let report = Arc::get_mut(&mut empty.report).expect("one owner");
+        (report.outputs, report.tables) = Default::default();
+        s.results = Some(empty);
         let old = s.last_report().unwrap();
         let report = RunReport {
             caught: Vec::new(),

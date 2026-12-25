@@ -155,6 +155,41 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
     assert!(cx.debug_bounds("step-rows-table").is_some());
     assert!(says(cx, "6 rows") && says(cx, "Phạm Dung"));
 
+    // The cards say what the steps do, and the lines what goes along them.
+    let card = |at: usize| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            let node = &draft.document().body()[at];
+            let named = flowchart_node_output::named(draft, node, Locale::En).unwrap();
+            named.line()
+        })
+    };
+    assert_eq!(card(0), "orders.csv → Orders");
+    assert_eq!(card(2), "Order = For order");
+    assert_eq!(
+        card(3),
+        "Rows with no match · Amount is at least 1.000.000",
+        "not the first result of the step above"
+    );
+    let step = wire["body"][2]["id"].as_str().unwrap();
+    assert!(
+        cx.debug_bounds(Box::leak(
+            format!("flowchart-tables-{step}").into_boxed_str()
+        ))
+        .is_some()
+    );
+
+    // The table of the last step is not under "Add a step".
+    let step = wire["body"][3]["id"].as_str().unwrap();
+    let table = cx.debug_bounds(Box::leak(
+        format!("flowchart-tables-{step}").into_boxed_str(),
+    ));
+    let words = studio.read_with(cx, |s, _| {
+        let last = s.document.editable().unwrap().root().target(4).key();
+        s.canvas_controls.borrow()[&last].bounds.get()
+    });
+    assert!(table.unwrap().left() >= words.right(), "{words:?}");
+
     // Every table step counts as a use of the tables that it reads and writes.
     studio.read_with(cx, |s, _| {
         let draft = s.document.editable().unwrap();

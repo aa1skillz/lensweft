@@ -1,24 +1,48 @@
 use super::*;
 use gpui::TestAppContext;
 
-// The review step is the only action in its branch. A click in the first
-// (disabled) row stays in the menu, whereas a backdrop click dismisses it.
-fn first_row_above(bottom: Pixels) -> Pixels {
-    let rows = Menu::Node.entries(true).len() as f32;
-    bottom - px((rows - 0.5) * metrics::BUTTON)
+/// The Steps list with a chosen row so low that its menu has to open upward.
+fn low_row(cx: &mut TestAppContext) -> (Entity<Studio>, &mut gpui::VisualTestContext, Id) {
+    cx.update(bind_keys);
+    let (studio, cx) = cx.add_window_view(Studio::new);
+    cx.simulate_resize(size(px(640.), px(700.)));
+    cx.simulate_keystrokes("alt-3");
+    for _ in 0..12 {
+        cx.simulate_keystrokes("ctrl-d");
+        cx.run_until_parked();
+    }
+    let id = studio.read_with(cx, |s, _| {
+        let d = s.document.editable().unwrap();
+        assert_eq!(d.editor().undo_depth(), 12);
+        d.selected.clone().unwrap()
+    });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, c| {
+            w.refresh();
+            w.draw(c).clear(c);
+            w.simulate_next_frame(c);
+        });
+    }
+    (studio, cx, id)
+}
+
+fn row(studio: &Entity<Studio>, cx: &gpui::VisualTestContext, id: &Id) -> CanvasControl {
+    studio.read_with(cx, |s, _| {
+        s.canvas_controls.borrow()[&format!("node-{}", id.as_str())].clone()
+    })
+}
+
+/// Nothing is copied yet, so Paste cannot be used.
+fn press_the_disabled_entry(cx: &mut gpui::VisualTestContext) {
+    let entry = cx.debug_bounds(Cmd::PasteSteps.id()).expect("Paste");
+    cx.simulate_click(entry.center(), Default::default());
 }
 
 #[gpui::test]
 fn keyboard_menu_flips_above_step_and_restores_focus(cx: &mut TestAppContext) {
-    cx.update(bind_keys);
-    let (studio, cx) = cx.add_window_view(Studio::new);
-    cx.simulate_resize(size(px(640.), px(430.)));
-    cx.simulate_keystrokes("alt-3 alt-down alt-up");
-    let (document, history) = studio.read_with(cx, |s, _| {
-        let d = s.document.editable().unwrap();
-        assert_eq!(d.editor().undo_depth(), 2);
-        (d.document().clone(), d.editor().history_state())
-    });
+    let (studio, cx, id) = low_row(cx);
+    let document = studio.read_with(cx, |s, _| s.document.editable().unwrap().document().clone());
     for (locale, comfortable) in [(Locale::En, false), (Locale::Vi, true)] {
         studio.update(cx, |s, c| {
             s.locale = locale;
@@ -26,55 +50,48 @@ fn keyboard_menu_flips_above_step_and_restores_focus(cx: &mut TestAppContext) {
             c.notify();
         });
         cx.run_until_parked();
-        let step = studio.read_with(cx, |s, _| s.canvas_controls.borrow()["node-review"].clone());
+        let step = row(&studio, cx, &id);
         cx.update(|w, c| w.focus(&step.focus, c));
         cx.simulate_keystrokes("shift-f10");
-        let row = step.bounds.get();
-        assert!(row.bottom() <= px(430.), "{row:?}");
-        let pos = point(row.left() + px(24.), first_row_above(row.top()));
-        cx.simulate_click(pos, Default::default());
+        cx.run_until_parked();
+        let (row, menu) = (step.bounds.get(), cx.debug_bounds("node-menu").unwrap());
+        assert!(menu.bottom() <= row.top() + px(1.), "{menu:?} {row:?}");
+        press_the_disabled_entry(cx);
         assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
         cx.simulate_keystrokes("end up");
-        cx.update(|w, c| assert!(studio.read(c).menu_items[2].is_focused(w)));
+        cx.update(|w, c| {
+            let s = studio.read(c);
+            assert!(s.menu_items[s.node_menu_entries().len() - 2].is_focused(w));
+        });
         cx.simulate_keystrokes("escape");
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(s.menu.is_none() && step.focus.is_focused(w));
             let d = s.document.editable().unwrap();
             assert_eq!(d.document(), &document);
-            assert_eq!(d.editor().history_state(), history);
-            assert_eq!(d.editor().undo_depth(), 2);
+            assert_eq!(d.editor().undo_depth(), 12);
         });
     }
 }
 
 #[gpui::test]
 fn pointer_menu_flips_away_from_click_at_window_edge(cx: &mut TestAppContext) {
-    cx.update(bind_keys);
-    let (studio, cx) = cx.add_window_view(Studio::new);
-    cx.simulate_resize(size(px(640.), px(430.)));
-    cx.simulate_keystrokes("alt-3");
-    let pos = studio.read_with(cx, |s, _| {
-        let row = s.canvas_controls.borrow()["node-review"].bounds.get();
-        point(row.right() - px(12.), row.center().y)
-    });
+    let (studio, cx, id) = low_row(cx);
+    let step = row(&studio, cx, &id);
+    let row = step.bounds.get();
+    let pos = point(row.right() - px(12.), row.center().y);
     cx.simulate_mouse_down(pos, MouseButton::Right, Default::default());
     cx.simulate_mouse_up(pos, MouseButton::Right, Default::default());
-    let inside = point(pos.x - px(24.), first_row_above(pos.y));
-    cx.simulate_click(inside, Default::default());
+    cx.run_until_parked();
+    press_the_disabled_entry(cx);
     assert!(studio.read_with(cx, |s, _| s.menu == Some(Menu::Node)));
     cx.simulate_click(pos, Default::default());
     cx.update(|w, c| {
         let s = studio.read(c);
-        assert!(
-            s.menu.is_none()
-                && s.canvas_controls.borrow()["node-review"]
-                    .focus
-                    .is_focused(w)
-        );
+        assert!(s.menu.is_none() && step.focus.is_focused(w));
         let d = s.document.editable().unwrap();
-        assert_eq!(d.document(), Draft::sample().document());
-        assert!(!d.is_dirty() && !d.editor().can_undo());
+        assert_eq!(d.editor().undo_depth(), 12);
+        assert_eq!(d.selected.as_ref(), Some(&id));
     });
 }
 

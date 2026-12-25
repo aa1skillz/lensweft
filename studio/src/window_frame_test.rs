@@ -323,6 +323,10 @@ fn trouble_with_the_file_never_takes_the_room_of_the_name(app: &mut TestAppConte
                 assert!(name.right() <= state.left(), "{at}: {name:?} {state:?}");
                 assert!(state.right() <= views.left(), "{at}: {state:?} {views:?}");
                 assert_eq!(cx.debug_bounds("file.save").is_some(), changed, "{at}");
+                if width == 1920 {
+                    let middle = views.center().x;
+                    assert!((middle - px(960.)).abs() <= px(1.), "{at}: {middle:?}");
+                }
                 let run = bounds(cx, "runtime-v1-run");
                 assert!(run.right() < bounds(cx, "window-separator").left(), "{at}");
             }
@@ -389,8 +393,7 @@ fn a_docked_data_lens_lies_below_the_one_bar(app: &mut TestAppContext) {
             "window-buttons",
         ];
         let before = BAR.map(|id| cx.debug_bounds(id));
-        let field = bounds(cx, "binding-lens-0");
-        cx.simulate_click(field.center(), Default::default());
+        crate::studio::step_menu::test_presses::field_lens(cx, 0);
         // Not one frame with a second row.
         for _ in 0..3 {
             cx.update(|w, c| {

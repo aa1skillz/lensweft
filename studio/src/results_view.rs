@@ -1,17 +1,19 @@
 //! How the results of a run look: the sheet over the flowchart and the view
 //! Results. Both show the same list and the same viewer.
 use super::*;
-use crate::ui::parts::{Button, Density, Parts};
+use crate::ui::parts::{Button, Density, Parts, State};
 use gpui::{ClickEvent, Modifiers};
 use run_rows::disc;
 
+const PREVIOUS: (&str, &str) = ("Previous run", "Lần chạy trước");
+
 const LIST: f32 = 248.;
+/// What an earlier run gave, while the next one is on.
+const DIMMED: f32 = 0.55;
 const LIST_NARROW: f32 = 168.;
 const ITEM: f32 = 44.;
 /// The list and the viewer stand beside each other from here on.
 const WIDE: f32 = 900.;
-/// The sheet has room for every button beside the outcome from here on.
-const SHEET_WIDE: f32 = 620.;
 
 fn count(locale: Locale, total: usize, [one, many, vi]: [&'static str; 3]) -> String {
     let word = match (locale, total) {
@@ -113,13 +115,20 @@ fn kind_words(value: &Value, locale: Locale) -> String {
 fn value_icon(value: &Value) -> Icon {
     match value {
         Value::Table(_) => Icon::Table,
-        _ => Icon::Log,
+        Value::Text(_) => Icon::FormatText,
+        Value::FilePath(_) => Icon::File,
+        Value::FolderPath(_) => Icon::Resources,
+        Value::Boolean(_) => Icon::Toggle,
+        Value::Integer(_) => Icon::Hash,
+        Value::Date(_) => Icon::Calendar,
+        Value::Json(_) => Icon::Json,
+        Value::ListText(_) | Value::Record(_) => Icon::List,
     }
 }
 
 impl Results {
     /// "Succeeded, 0.4 s".
-    fn heading(&self, locale: Locale) -> String {
+    pub(in crate::studio) fn heading(&self, locale: Locale) -> String {
         let status = self.status().label(locale);
         format!("{status}, {}", took_words(self.took, locale))
     }
@@ -143,6 +152,28 @@ impl Results {
             Item::Output(at) => {
                 let (id, value) = &self.report.outputs[at];
                 (value_icon(value), self.name(id), kind_words(value, locale))
+            }
+            Item::Previous(at) => {
+                let old = self.previous.as_ref().expect("its items are listed");
+                let (id, value) = &old.report.outputs[at];
+                let name = old.names.get(id).cloned();
+                (
+                    value_icon(value),
+                    name.unwrap_or_else(|| id.as_str().to_owned()),
+                    format!(
+                        "{}, {}",
+                        say(PREVIOUS.0, PREVIOUS.1),
+                        kind_words(value, locale)
+                    ),
+                )
+            }
+            Item::Rows(at) => {
+                let table = &self.report.tables[at];
+                let shown = { &self.report.first_rows }
+                    .get(&table.node, &table.output)
+                    .map_or(0, |few| few.rows.len());
+                let words = first_rows_words(shown, table.rows, locale);
+                (Icon::Table, self.name(&table.output), words)
             }
             Item::Log => (
                 Icon::Log,
@@ -171,19 +202,58 @@ impl Studio {
     fn run_outcome(&self, results: &Results, theme: Theme) -> Div {
         let locale = self.locale;
         let status = results.status();
+        if self.run_goes_on() {
+            let heading = locale.label(Msg::Source("Running again…", "Đang chạy lại…"));
+            let mark = if self.run_progress_shows() {
+                div()
+                    .debug_selector(|| "run-results-spinner".into())
+                    .size(px(24.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Parts::new(theme, Density::Compact).spinner())
+            } else {
+                disc(Icon::Hourglass, theme.muted)
+            };
+            return div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(10.))
+                .child(mark)
+                .child(
+                    div()
+                        .id("run-results-running")
+                        .debug_selector(|| "run-results-running".into())
+                        .role(Role::Status)
+                        .aria_label(heading)
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(metrics::TITLE))
+                        .line_height(px(metrics::TITLE_LINE))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(heading),
+                );
+        }
         let mut heading = results.heading(locale);
         let went_on = results.went_on() && status == ExecutionStatus::Succeeded;
         if went_on {
             let (en, vi) = run_results::WENT_ON;
             heading = format!("{heading}, {}", locale.label(Msg::Source(en, vi)));
         }
-        let old = !results.pin.same_steps(self);
-        let old = old.then(|| {
-            locale.label(Msg::Source(
-                "From before your last change",
-                "Từ trước lần sửa gần nhất của bạn",
-            ))
-        });
+        let old = if results.older && self.in_memory.is_none() {
+            // The one after it ended without a report.
+            Some(locale.label(Msg::Source(PREVIOUS.0, PREVIOUS.1)))
+        } else {
+            (!results.pin.same_steps(self)).then(|| {
+                locale.label(Msg::Source(
+                    "From before your last change",
+                    "Từ trước lần sửa gần nhất của bạn",
+                ))
+            })
+        };
         let spoken = match old {
             Some(old) => format!("{heading}. {old}"),
             None => heading.clone(),
@@ -228,27 +298,10 @@ impl Studio {
             )
     }
 
-    fn again_button(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
-        let words = self.locale.label(if results.direct {
-            Msg::Source("Run again", "Chạy lại")
-        } else {
-            Msg::Source("Run again…", "Chạy lại…")
-        });
-        Parts::new(theme, Density::Compact)
-            .button("run-again", Button::Secondary, words, Some(Icon::Start))
-            .debug_selector(|| "run-again".into())
-            .flex_none()
-            .key_context("ActivateChoice")
-            .track_focus(&results.focus.again)
-            .on_action(cx.listener(|s, _: &ActivateChoice, w, c| s.run_again(w, c)))
-            .on_click(cx.listener(|s, _, w, c| s.run_again(w, c)))
-    }
-
     /// Over the lower part of the flowchart, after a run from there.
     pub(in crate::studio) fn results_sheet_view(
         &self,
         results: &Results,
-        width: f32,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -286,10 +339,6 @@ impl Studio {
                     .border_b_1()
                     .border_color(rgb(theme.border))
                     .child(self.run_outcome(results, theme))
-                    // Run on the bar is as near where the outcome needs the room.
-                    .when(width >= SHEET_WIDE, |head| {
-                        head.child(self.again_button(results, theme, cx))
-                    })
                     .child(
                         parts
                             .button("results-open", Button::Secondary, open, None)
@@ -316,7 +365,10 @@ impl Studio {
                             .on_click(cx.listener(|s, _, w, c| s.close_results_sheet(w, c))),
                     ),
             )
-            .child(self.results_and_viewer(results, list, LIST_NARROW, theme, cx))
+            .child(
+                self.results_and_viewer(results, list, LIST_NARROW, theme, cx)
+                    .when(self.run_goes_on(), |body| body.opacity(DIMMED)),
+            )
     }
 
     /// The view Results, over the whole width.
@@ -380,13 +432,18 @@ impl Studio {
                 .border_b_1()
                 .border_color(rgb(theme.border))
                 .child(self.run_outcome(results, theme).min_w(px(230.)))
-                .child(self.results_pages(results, theme, cx))
-                // Run on the bar is as near in a narrow window.
-                .when(wide, |head| {
-                    head.child(self.again_button(results, theme, cx))
-                }),
+                .child(self.results_pages(results, theme, cx)),
         )
-        .child(body)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .when(self.run_goes_on(), |body| body.opacity(DIMMED))
+                .child(body),
+        )
     }
 
     fn results_pages(&self, results: &Results, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
@@ -484,6 +541,13 @@ impl Studio {
                     let id = results.report.outputs[at].0.as_str();
                     format!("run-results-output-{id}").into()
                 }
+                Item::Rows(at) => {
+                    format!("run-step-rows-{}", results.report.tables[at].node.as_str()).into()
+                }
+                Item::Previous(at) => {
+                    let old = results.previous.as_ref().expect("its items are listed");
+                    format!("result-previous-{}", old.report.outputs[at].0.as_str()).into()
+                }
                 Item::Log => "result-log".into(),
                 Item::Answers => "result-answers".into(),
             };
@@ -503,16 +567,24 @@ impl Studio {
                 .w_full()
                 .flex_none()
                 .px_2()
+                .py_1()
                 .gap(px(10.))
                 .child(icon.glyph(tone).flex_none())
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
                         .child(
                             div()
-                                .truncate()
+                                .whitespace_normal()
+                                .line_clamp(2)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .whitespace_normal()
+                                .line_clamp(2)
                                 .text_size(px(metrics::CAPTION))
                                 .line_height(px(metrics::CAPTION_LINE))
                                 .text_color(rgb(theme.muted))
@@ -582,13 +654,13 @@ impl Studio {
         let body = match item {
             Item::Problem => self.problem_body(results, theme, cx).into_any_element(),
             Item::Caught => self.caught_body(results, theme, cx).into_any_element(),
-            Item::Output(_) => match &results.rows {
+            Item::Output(_) | Item::Previous(_) | Item::Rows(_) => match &results.rows {
                 Some(rows) => div()
                     .debug_selector(|| "result-rows".into())
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
-                    .child(rows.view(&name))
+                    .child(rows.view(&name, cx))
                     .into_any_element(),
                 None => {
                     let text = results.text.clone();
@@ -619,7 +691,7 @@ impl Studio {
                 ))
                 .into_any_element(),
         };
-        let output = matches!(item, Item::Output(_));
+        let output = matches!(item, Item::Output(_) | Item::Previous(_) | Item::Rows(_));
         div()
             .id("result-viewer")
             .debug_selector(|| "result-viewer".into())
@@ -655,6 +727,15 @@ impl Studio {
         };
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
+        let running = self.in_memory.is_some();
+        let parts = if running {
+            parts.state(State::Disabled(say(
+                "Wait for the new results",
+                "Chờ kết quả mới",
+            )))
+        } else {
+            parts
+        };
         let table = results.open_table();
         let saving = self.result_export.active.is_some();
         let note =
@@ -678,16 +759,21 @@ impl Studio {
                 .flex_none()
                 .key_context("ActivateChoice")
                 .track_focus(&results.focus.save)
-                .tooltip(rail::status_tip(
-                    theme,
-                    say(
-                        "Save the whole table. Spreadsheet apps may run formula-like values.",
-                        "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
-                    ),
-                ))
+                .when(!running, |save| {
+                    save.tooltip(rail::status_tip(
+                        theme,
+                        say(
+                            "Save the whole table. Spreadsheet apps may run formula-like values.",
+                            "Lưu toàn bộ bảng. Ứng dụng bảng tính có thể chạy giá trị giống công thức.",
+                        ),
+                    ))
+                })
                 .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| act(s, w, c)))
                 .on_click(cx.listener(move |s, _, w, c| act(s, w, c)))
         });
+        // Only the first rows are there, and a copy would look like all of them.
+        // What a run before gave is there to look at, not to take for new.
+        let few = matches!(item, Item::Rows(_) | Item::Previous(_));
         let copy = if table.is_some() {
             say("Copy table", "Sao chép bảng")
         } else {
@@ -731,20 +817,25 @@ impl Studio {
                             ),
                     )
                     .child(
-                        div().flex().flex_none().gap_2().children(save).child(
-                            parts
-                                .button("run-export-copy", Button::Secondary, copy, None)
-                                .debug_selector(|| "run-export-copy".into())
-                                .flex_none()
-                                .key_context("ActivateChoice")
-                                .track_focus(&results.focus.copy)
-                                .on_action(
-                                    cx.listener(|s, _: &ActivateChoice, _, c| {
-                                        s.copy_open_result(c)
-                                    }),
+                        div()
+                            .flex()
+                            .flex_none()
+                            .gap_2()
+                            .children(save)
+                            .when(!few, |bar| {
+                                bar.child(
+                                    parts
+                                        .button("run-export-copy", Button::Secondary, copy, None)
+                                        .debug_selector(|| "run-export-copy".into())
+                                        .flex_none()
+                                        .key_context("ActivateChoice")
+                                        .track_focus(&results.focus.copy)
+                                        .on_action(cx.listener(|s, _: &ActivateChoice, _, c| {
+                                            s.copy_open_result(c)
+                                        }))
+                                        .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
                                 )
-                                .on_click(cx.listener(|s, _, _, c| s.copy_open_result(c))),
-                        ),
+                            }),
                     ),
             )
             .when_some(note, |bar, (text, error)| {
@@ -1088,7 +1179,7 @@ impl Studio {
                         .child(
                             div()
                                 .h(px(metrics::ROW_COMPACT * 6. + 2.))
-                                .child(rows.view(name)),
+                                .child(rows.view(name, cx)),
                         )
                 }))
         });

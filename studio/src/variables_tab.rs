@@ -701,14 +701,13 @@ mod tests {
             cx.update(|w, c| {
                 assert!(!studio.read(c).variables_tab_open() && tab.is_focused(w));
             });
-            press(cx, "tab"); // Variables, then the collapse button.
-            press(cx, "tab");
-            cx.update(|w, c| assert!(studio.read(c).properties_trigger.is_focused(w)));
-            press(cx, "enter");
+            press(cx, "ctrl-alt-b");
             cx.update(|w, c| {
                 let s = studio.read(c);
                 assert!(!s.show_panel(Panel::Properties, w));
-                assert!(s.properties_trigger.is_focused(w) && s.properties_trigger.is_rendered(w));
+                assert!(
+                    s.trigger(Side::Right, w).is_focused(w) && s.properties_trigger.is_rendered(w)
+                );
             });
             press(cx, "enter");
             cx.update(|w, c| {
@@ -771,7 +770,7 @@ mod tests {
         cx.update(|w, c| {
             let s = studio.read(c);
             assert!(!s.show_panel(Panel::Properties, w));
-            assert!(s.properties_trigger.is_focused(w) && s.properties_trigger.is_rendered(w));
+            assert!(s.trigger(Side::Right, w).is_focused(w) && s.properties_trigger.is_rendered(w));
         });
         press(cx, "enter");
         cx.update(|w, c| {

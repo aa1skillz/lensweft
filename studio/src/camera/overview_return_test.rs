@@ -736,8 +736,8 @@ fn the_button_of_the_map_stays_when_a_docked_map_closes_in_a_low_canvas(cx: &mut
     let map = "flowchart-overview-map";
     let toggle = "flowchart-overview-toggle";
     let mut low = 0;
-    for height in (300..=480).step_by(20) {
-        test.simulate_resize(size(px(480.), px(height as f32)));
+    for height in (260..=480).step_by(20) {
+        test.simulate_resize(size(px(400.), px(height as f32)));
         draw(test);
         draw(test);
         if test.debug_bounds(toggle).is_none() {

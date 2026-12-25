@@ -8,7 +8,10 @@ use crate::{
 };
 use file_form::CsvReadOption;
 use gpui::PathPromptOptions;
-use lensweft_editor::{Input, workflow::DraftEditError};
+use lensweft_editor::{
+    Input,
+    workflow::{DraftEditError, typed_table::RuleValue},
+};
 use lensweft_runtime::{
     ReadError,
     csv::{CsvPreview, EncodingReason, check_selected},
@@ -49,6 +52,14 @@ const TOO_LARGE: Msg = Msg::Source(
     "Quy trình sẽ quá lớn để lưu. Hãy bớt vài bước trước.",
 );
 const OPTIONS: [CsvReadOption; 2] = [CsvReadOption::Delimiter, CsvReadOption::Encoding];
+const FILE: Msg = Msg::Source("File", "Tệp");
+
+fn option_label(option: CsvReadOption) -> Msg {
+    match option {
+        CsvReadOption::Delimiter => Msg::Source("Separator", "Dấu phân cách"),
+        CsvReadOption::Encoding => Msg::Source("Encoding", "Bảng mã"),
+    }
+}
 
 /// A look at the start of the file, to find out how it is written.
 struct Look {
@@ -73,10 +84,58 @@ pub(super) struct Read {
     options: [usize; 2],
     /// The user set it, so the look at the file does not.
     by_user: [bool; 2],
+    /// Settings of a saved step are those of its file, not of the next one.
+    of_file: Option<String>,
     option_focus: [FocusHandle; 2],
     look: Option<Look>,
     /// The name of the table as the form made it from the file.
     made: String,
+}
+
+/// The settings of a saved step, when the form can hold all of them.
+struct Saved {
+    path: RuleValue,
+    /// None where the step leaves it to the runtime.
+    options: [Option<usize>; 2],
+}
+
+impl Saved {
+    fn of(action: &Action) -> Option<(&CatalogAction, Self)> {
+        let Action::Catalog(node) = action else {
+            return None;
+        };
+        if (action.id(), action.version()) != (ID, 1) {
+            return None;
+        }
+        let bindings = node.bindings();
+        let known =
+            |name: &String| name == "path" || OPTIONS.iter().any(|option| option.key() == name);
+        if !bindings.inputs.keys().all(known) || !bindings.outputs.contains_key("table") {
+            return None;
+        }
+        let path = match bindings.inputs.get("path")? {
+            Input::FilePath(path) => RuleValue::Literal(path.to_string()),
+            Input::Variable(id) => RuleValue::Variable(id.clone()),
+            _ => return None,
+        };
+        let mut options = [None; 2];
+        for (at, option) in OPTIONS.into_iter().enumerate() {
+            options[at] = match bindings.inputs.get(option.key()) {
+                None => None,
+                Some(Input::Text(id)) => {
+                    let known = option.ids().iter().position(|one| *one == id.as_str());
+                    Some(known?)
+                }
+                Some(_) => return None,
+            };
+        }
+        Some((node, Self { path, options }))
+    }
+}
+
+/// Whether the form of Read CSV can change this saved step.
+pub(in crate::studio) fn holds_read(action: &Action) -> bool {
+    Saved::of(action).is_some()
 }
 
 /// "orders_december.csv" gives "Orders december".
@@ -92,7 +151,7 @@ fn table_name(path: &str) -> Option<String> {
 }
 
 impl Read {
-    fn new(locale: Locale, name: String, cx: &mut Context<Studio>) -> Self {
+    fn new(locale: Locale, name: String, saved: Option<Saved>, cx: &mut Context<Studio>) -> Self {
         let stop = || cx.focus_handle().tab_stop(true);
         let (browse, first, second) = (stop(), stop(), stop());
         let hint = locale.label(Msg::Source(
@@ -101,10 +160,21 @@ impl Read {
         ));
         let label = locale.label(Msg::Source("File", "Tệp"));
         Self {
-            path: ValueField::new(None, hint, label, cx),
+            of_file: match &saved {
+                Some(Saved {
+                    path: RuleValue::Literal(path),
+                    ..
+                }) => Some(path.clone()),
+                _ => None,
+            },
+            options: saved
+                .as_ref()
+                .map_or([0; 2], |saved| saved.options.map(Option::unwrap_or_default)),
+            by_user: saved.as_ref().map_or([false; 2], |saved| {
+                saved.options.map(|option| option.is_some())
+            }),
+            path: ValueField::new(saved.map(|saved| saved.path), hint, label, cx),
             browse,
-            options: [0; 2],
-            by_user: [false; 2],
             option_focus: [first, second],
             look: None,
             made: name,
@@ -216,9 +286,11 @@ impl Read {
 }
 
 impl Studio {
-    /// Open the form for a new step at the place of the popup.
+    /// Open the form for a new step at the place of the popup, or for the saved
+    /// step that the popup was opened for.
     pub(in crate::studio) fn open_read_form(
         &mut self,
+        saved: Option<&Action>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -236,8 +308,126 @@ impl Studio {
             known: None,
         };
         let name = draft.free_name(place.locale.label(GIVES[0].name), &[]);
-        let read = Read::new(place.locale, name, cx);
-        self.show_table_form(place, Kind::Read(Box::new(read)), None, window, cx);
+        let (node, saved) = match saved.map(Saved::of) {
+            Some(Some((node, saved))) => (Some(node), Some(saved)),
+            Some(None) => return,
+            None => (None, None),
+        };
+        let read = Read::new(place.locale, name, saved, cx);
+        self.show_table_form(place, Kind::Read(Box::new(read)), node, window, cx);
+        self.look_at_read_file(cx);
+    }
+
+    /// The form of the chosen step. The keyboard goes back to `restore`.
+    pub(in crate::studio) fn reopen_read_form(
+        &mut self,
+        pin: &DraftPin,
+        step: &Id,
+        restore: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.blocked(cx) || !window.is_window_active() || !pin.matches(self) {
+            return;
+        }
+        let Some(draft) = self.document.editable() else {
+            return;
+        };
+        let selected = draft.selected.as_ref() == Some(step) && draft.additional_steps.is_empty();
+        let Some(Node::Action { action, .. }) = draft.selected_node().filter(|_| selected) else {
+            return;
+        };
+        let action = action.clone();
+        if !holds_read(&action) {
+            return;
+        }
+        let target =
+            lensweft_editor::workflow::column_identity::authoring_provider::SavedTableTarget {
+                workflow: draft.document().id().clone(),
+                revision: draft.document().revision(),
+                node_id: step.clone(),
+            };
+        let after = draft.target_after_selection();
+        self.open_picker(after, Some(restore), true, window, cx);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.saved_table = Some(target);
+            self.open_read_form(Some(&action), window, cx);
+        }
+    }
+
+    /// The file, how it is written and the table, and the way to the form.
+    pub(in crate::studio) fn saved_read_properties(
+        &self,
+        draft: &Draft,
+        action: &Action,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (node, saved) = Saved::of(action)?;
+        let locale = self.locale;
+        let pin = DraftPin::current(self)?;
+        let step = draft.selected.clone()?;
+        let variables = draft.document().variables();
+        let names = file_form::name_counts(variables);
+        let named = |id: &Id, gone: Msg| {
+            let variable = variables.iter().find(|one| one.id == *id);
+            variable.map_or_else(
+                || locale.label(gone).to_owned(),
+                |one| file_form::variable_label(one, &names),
+            )
+        };
+        let row = |label, value: String, icon, tip: Option<String>| step_summary::Row {
+            label,
+            value: value.into(),
+            icon,
+            tip: tip.map(SharedString::from),
+        };
+        let mut rows = vec![match saved.path {
+            RuleValue::Literal(path) => {
+                let name = flowchart_node_output::file_name(&path).unwrap_or(&path);
+                row(FILE, name.to_owned(), None, Some(path.clone()))
+            }
+            RuleValue::Variable(id) => row(
+                FILE,
+                named(
+                    &id,
+                    Msg::Source("Variable not found", "Không tìm thấy biến"),
+                ),
+                Some(Icon::Variable),
+                None,
+            ),
+        }];
+        for (at, option) in OPTIONS.into_iter().enumerate() {
+            let words = option.choice_label(saved.options[at].unwrap_or_default() + 1, locale);
+            rows.push(row(option_label(option), words.to_owned(), None, None));
+        }
+        let table = node.bindings().outputs.get("table")?;
+        let table = named(table, Msg::Source("Table not found", "Không tìm thấy bảng"));
+        let result = Msg::Source("Result", "Kết quả");
+        rows.push(row(result, table, Some(Icon::Table), None));
+        let of = step.clone();
+        let open = Rc::new(
+            move |studio: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let restore = studio.edit_all_focus.clone();
+                studio.reopen_read_form(&pin, &of, restore, window, cx);
+            },
+        );
+        let panel = div()
+            .id("saved-read")
+            .debug_selector(|| "saved-read".into())
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap_3()
+            .child(step_summary::rows(rows, locale, theme))
+            .child(self.edit_step_button("saved-read-edit", open, theme, cx))
+            .child(self.step_rows(&step, theme, self.row_height()));
+        // The one step of the shipped sample, which only tests can still try.
+        #[cfg(all(test, target_os = "linux"))]
+        let panel = panel.when(super::super::csv_step::eligible(draft), |panel| {
+            panel.child(self.step_controls(draft, theme, cx))
+        });
+        Some(panel.into_any_element())
     }
 
     fn read_form(&mut self) -> Option<(&mut Read, &mut ValueField, Locale)> {
@@ -321,6 +511,9 @@ impl Studio {
             return;
         };
         read.path.variable = None;
+        if read.of_file.take_if(|saved| *saved != path).is_some() {
+            read.by_user = [false; 2];
+        }
         // The same file can be another one by now, or one that opens.
         read.look = None;
         let input = read.path.input.clone();
@@ -450,7 +643,21 @@ impl Studio {
             (slot.scope, slot.left, slot.right) = (Vec::new(), None, None);
         }
         slot.revision = copy.editor().document().revision();
+        let saved = self.picker.as_ref();
+        let saved = saved.is_some_and(|picker| picker.saved_table.is_some());
         let command = match table {
+            // The step is there: only its settings are other ones.
+            None if saved && !alone => {
+                let Action::Catalog(node) = action else {
+                    return None;
+                };
+                Command::SetBinding {
+                    workflow: copy.editor().document().id().clone(),
+                    revision: slot.revision,
+                    node_id,
+                    binding: lensweft_editor::Binding::Catalog(node),
+                }
+            }
             Some(variable) => Command::InsertActionWithLocal {
                 slot,
                 node_id,
@@ -528,6 +735,22 @@ impl Studio {
         let (tables, declare) = self.table_form_results(form, cx)?;
         let (action, table) = read_action(inputs, &tables, declare).ok_or_else(stale)?;
         let target = picker.target.clone();
+        if picker.saved_table.is_some() {
+            let (Action::Catalog(node), None) = (action, table) else {
+                return Err(stale());
+            };
+            let draft = self.document.editable_mut().ok_or_else(stale)?;
+            let step = draft.binding_target().ok_or_else(stale)?;
+            let saved = draft.selected.clone();
+            draft
+                .set_saved_step(&step, lensweft_editor::Binding::Catalog(node))
+                .map_err(|words| Problem::form(words, locale))?;
+            self.close_picker(window, cx);
+            if let Some(step) = saved {
+                self.learn_file_columns(&step, None, cx);
+            }
+            return Ok(());
+        }
         let anchor = self.capture_insert_edit_point(&target, window);
         let draft = self.document.editable_mut().ok_or_else(stale)?;
         match table {
@@ -618,9 +841,10 @@ impl Studio {
         let mut blocks = vec![file.flex_none().into_any_element()];
         let found = read.found(cx);
         for (at, option) in OPTIONS.into_iter().enumerate() {
-            let (id, label) = match option {
-                CsvReadOption::Delimiter => ("read-separator", say("Separator", "Dấu phân cách")),
-                CsvReadOption::Encoding => ("read-encoding", say("Encoding", "Bảng mã")),
+            let label = locale.label(option_label(option));
+            let id = match option {
+                CsvReadOption::Delimiter => "read-separator",
+                CsvReadOption::Encoding => "read-encoding",
             };
             // The first entry of the option is "Default", which the list
             // here does not need.
@@ -637,6 +861,7 @@ impl Studio {
                 if let Kind::Read(read) = &mut form.kind {
                     read.options[at] = choice;
                     read.by_user[at] = true;
+                    read.of_file = None;
                 }
             });
             let list = self.choice(form, choices, &read.option_focus[at], parts, pick, cx);

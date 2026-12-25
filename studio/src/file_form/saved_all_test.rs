@@ -597,7 +597,8 @@ fn only_a_step_the_form_can_hold_in_full_offers_edit_all(app: &mut TestAppContex
             "csv.read",
             json!({"path":path()}),
             json!({"table":"table_a"}),
-            true,
+            // It has a form of its own.
+            false,
         ),
     ] {
         let mut wire = workflow(action, 1, &inputs, &outputs);

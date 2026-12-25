@@ -412,7 +412,7 @@ impl Studio {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.editor_body_above(&shell, theme, 0., c))
+                    .child(self.run_body(&shell, 0., window, theme, c))
                     .child(
                         div()
                             .id("runtime-v1-readonly-designer-scrim")
@@ -423,7 +423,8 @@ impl Studio {
                             .flex_col()
                             .items_center()
                             .p(px(margin))
-                            .bg(gpui::Hsla::from(rgb(theme.ground)).opacity(0.7))
+                            // No veil: laid over the whole window and taken
+                            // away again it would be a flash.
                             .on_mouse_down(MouseButton::Left, still)
                             .on_mouse_down(MouseButton::Right, still)
                             .child(TabPlace::Below.wrap(dialog)),

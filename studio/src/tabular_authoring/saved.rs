@@ -351,7 +351,7 @@ impl Studio {
         )
     }
 
-    /// Whether Properties shows "Edit table step" for this step.
+    /// Whether the table form can open for this step.
     pub(in crate::studio) fn offers_table_edit(&self, action: &Action) -> bool {
         table_sources(action).is_some_and(|(node, sources)| {
             sources.iter().all(|key| {
@@ -359,6 +359,63 @@ impl Studio {
                     Some(Input::Variable(table)) if self.table_is_known(table))
             })
         })
+    }
+
+    /// The form of the chosen table step. False when it cannot open: the step is
+    /// another one, or its tables have no known columns yet.
+    pub(in crate::studio) fn edit_saved_table(
+        &mut self,
+        restore: FocusHandle,
+        w: &mut Window,
+        c: &mut Context<Self>,
+    ) -> bool {
+        let Some(draft) = self
+            .document
+            .editable()
+            .filter(|draft| draft.additional_steps.is_empty())
+        else {
+            return false;
+        };
+        let Some(Node::Action { id, action, .. }) = draft.selected_node() else {
+            return false;
+        };
+        let (id, action) = (id.clone(), action.clone());
+        let Some((node, sources)) = table_sources(&action) else {
+            return false;
+        };
+        let tables: Option<Vec<_>> = { sources.iter() }
+            .map(|key| match node.bindings().inputs.get(*key) {
+                Some(Input::Variable(table)) if self.table_is_known(table) => Some(table.clone()),
+                _ => None,
+            })
+            .collect();
+        let Some(tables) = tables else {
+            return false;
+        };
+        let target = SavedTableTarget {
+            workflow: draft.document().id().clone(),
+            revision: draft.document().revision(),
+            node_id: id.clone(),
+        };
+        let after = draft.target_after_selection();
+        for table in &tables {
+            self.recall_columns(table, Some(&id));
+        }
+        self.open_picker(after, Some(restore), true, w, c);
+        let Some(picker) = self.picker.as_mut() else {
+            return false;
+        };
+        picker.saved_table = Some(target);
+        match action.id() {
+            "data.join" => self.reopen_join(node, w, c),
+            "data.deduplicate" => self.reopen_grouping(node, w, c),
+            _ => self.reopen_predicate(action.id(), node, w, c),
+        }
+        if { self.picker.as_ref() }.is_some_and(|p| !p.authorizing_tabular_insert()) {
+            self.close_picker(w, c);
+            self.set_notice(DEFINE, true);
+        }
+        true
     }
 
     pub(in crate::studio) fn saved_table_properties(
@@ -374,11 +431,6 @@ impl Studio {
         };
         let pin = DraftPin::current(self)?;
         let selected = draft.selected.clone()?;
-        let label = self.locale.label(if action.id() == "data.filter" {
-            Msg::Source("Edit rules", "Sửa quy tắc")
-        } else {
-            Msg::Source("Edit table step", "Sửa bước bảng")
-        });
         let told = summary.is_some();
         let notice = (keeps_names(node) == Some(false)).then(|| {
             div()
@@ -416,7 +468,6 @@ impl Studio {
                 .map(|a| a.lease.clone())
         };
         let receipt = live(self);
-        let bounds = self.edit_all_bounds.clone();
         let open = Rc::new(
             move |s: &mut Studio, w: &mut Window, c: &mut Context<Studio>| {
                 if s.blocked(c)
@@ -431,70 +482,15 @@ impl Studio {
                 {
                     return;
                 }
-                let Some(draft) = s.document.editable().filter(|d| {
+                let chosen = s.document.editable().is_some_and(|d| {
                     d.selected.as_ref() == Some(&selected) && d.additional_steps.is_empty()
-                }) else {
-                    return;
-                };
-                let Some(Node::Action { action, .. }) = draft.selected_node() else {
-                    return;
-                };
-                let action = action.clone();
-                let target = SavedTableTarget {
-                    workflow: draft.document().id().clone(),
-                    revision: pin.revision,
-                    node_id: selected.clone(),
-                };
-                let after = draft.target_after_selection();
-                for table in &tables {
-                    s.recall_columns(table, Some(&selected));
-                }
-                s.open_picker(after, Some(s.edit_all_focus.clone()), true, w, c);
-                let Some(picker) = s.picker.as_mut() else {
-                    return;
-                };
-                picker.saved_table = Some(target);
-                let Action::Catalog(node) = &action else {
-                    unreachable!()
-                };
-                match action.id() {
-                    "data.join" => s.reopen_join(node, w, c),
-                    "data.deduplicate" => s.reopen_grouping(node, w, c),
-                    _ => s.reopen_predicate(action.id(), node, w, c),
-                }
-                if s.picker
-                    .as_ref()
-                    .is_some_and(|p| !p.authorizing_tabular_insert())
-                {
-                    s.close_picker(w, c);
-                    s.set_notice(DEFINE, true);
+                });
+                if chosen {
+                    s.edit_saved_table(s.edit_all_focus.clone(), w, c);
                 }
             },
         );
-        let key = open.clone();
-        panel = panel.child(
-            button(theme, "saved-table-edit")
-                .debug_selector(|| "saved-table-edit".into())
-                .track_focus(&self.edit_all_focus)
-                .key_context("ActivateChoice")
-                .relative()
-                .child(
-                    canvas(
-                        move |current, _, _| bounds.set(Some(current.dilate(px(1.)))),
-                        |_, (), _, _| {},
-                    )
-                    .absolute()
-                    .inset_0(),
-                )
-                .aria_label(label)
-                .px_2()
-                .justify_center()
-                .bg(rgb(theme.workspace))
-                .border_color(rgb(theme.control_outline))
-                .child(label)
-                .on_click(cx.listener(move |s, _, w, c| open(s, w, c)))
-                .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key(s, w, c))),
-        );
+        panel = panel.child(self.edit_step_button("saved-table-edit", open, theme, cx));
         // Below the button, which must stay in reach in a small window.
         Some(panel.children(notice).children(origin).into_any_element())
     }

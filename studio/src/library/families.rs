@@ -233,6 +233,14 @@ impl Studio {
         true
     }
 
+    /// The list starts at its top again, with or without the actions that
+    /// cannot run yet.
+    pub(super) fn turn_every_action(&mut self, cx: &mut Context<Self>) {
+        self.library_show_all = !self.library_show_all;
+        self.library_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     /// One menu for what the list leaves out: every family but one, and the
     /// actions that cannot run yet.
     pub(super) fn library_filter(
@@ -298,7 +306,7 @@ impl Studio {
                     }
                     match family {
                         Some(group) => studio.library_families.only = group,
-                        None => studio.library_show_all = !studio.library_show_all,
+                        None => studio.turn_every_action(cx),
                     }
                     studio.library_families.menu_open = false;
                     studio.library_scroll.set_offset(point(px(0.), px(0.)));
