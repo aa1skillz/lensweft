@@ -624,6 +624,14 @@ fn with_file<'a>(
     app: &'a mut TestAppContext,
     path: &std::path::Path,
 ) -> (Entity<Studio>, &'a mut VisualTestContext) {
+    with_file_and(app, path, None)
+}
+
+fn with_file_and<'a>(
+    app: &'a mut TestAppContext,
+    path: &std::path::Path,
+    more: Option<Value>,
+) -> (Entity<Studio>, &'a mut VisualTestContext) {
     app.update(crate::ui::init_studio_kit);
     let (studio, cx) = fixture(app, Locale::En);
     exit(cx);
@@ -632,6 +640,7 @@ fn with_file<'a>(
     wire["variables"] = json!([
         {"id":"source","name":"Orders","type":"DataTable","scope":"local"},
     ]);
+    wire["variables"].as_array_mut().unwrap().extend(more);
     wire["body"] = json!([{"id":"read","kind":"action","action":"csv.read","version":1,
         "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":path}}},
         "outputs":{"table":"source"}}]);
@@ -790,6 +799,27 @@ fn the_rows_beside_the_form_follow_the_rules_and_the_file(cx: &mut TestAppContex
 
 /// A path that came with the workflow is only a wish. Nothing opens the file
 /// until the user says so.
+/// Only the settings with the rule use the value, and a run takes no other.
+#[gpui::test]
+fn the_rows_follow_a_rule_that_uses_a_saved_value(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orders.csv");
+    std::fs::write(&path, "Order,Amount\nA-1,1500\nA-2,20\nA-3,none\n").unwrap();
+    let one = json!({"id":"one","name":"One order","type":"Text","scope":"input",
+        "default":{"type":"Text","value":"A-2"}});
+    let (studio, cx) = with_file_and(cx, &path, Some(one));
+    picker(cx);
+    click(cx, "picker-filter-authorized");
+    choose(&studio, cx, part(0, Part::Column), 0);
+    choose(&studio, cx, part(0, Part::Value(0)), 0);
+    wait(cx);
+    assert!(form(&studio, cx, |form, _| {
+        form.filter().unwrap().rules[0].values[0].variable.is_some()
+    }));
+    assert_eq!(count(&studio, cx), [Some(3), Some(1), Some(2), None]);
+    assert_eq!(first_row(&studio, cx), ["A-2", "20"]);
+}
+
 #[gpui::test]
 fn a_file_that_nobody_chose_is_asked_for(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();

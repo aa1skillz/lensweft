@@ -217,7 +217,8 @@ impl WorkflowDocument {
             variables,
             callees,
             true,
-        )
+        )?
+        .with_saved_values(self.variables.saved.clone())
     }
 
     pub(crate) fn signature(&self, id: &Id) -> Option<&Signature> {

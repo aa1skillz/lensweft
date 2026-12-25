@@ -207,6 +207,9 @@ impl Studio {
         self.fill_data(window, cx);
         if let Some(id) = id.filter(|_| stay) {
             self.choose_data(&id, window, cx);
+            if !renamed {
+                self.focus_saved_field(window, cx);
+            }
         }
         cx.notify();
     }
@@ -317,7 +320,11 @@ impl Studio {
             .state(state)
             .check(
                 "data-name-asks",
-                say(locale, "Ask for it on each run", "Hỏi mỗi lần chạy"),
+                say(
+                    locale,
+                    "I give it, no step does",
+                    "Tôi nhập, không do bước điền",
+                ),
                 naming.asked,
             )
             .debug_selector(|| "data-name-asks".into())

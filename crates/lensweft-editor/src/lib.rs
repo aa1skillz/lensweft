@@ -15,6 +15,7 @@ mod if_v2;
 mod loop_edit;
 mod prior_text;
 mod saved_local;
+mod saved_value;
 mod subflow;
 mod up_to;
 pub use action::{
@@ -40,6 +41,7 @@ pub mod script;
 
 pub use prior_text::{PriorSourceAdvisory, PriorSourceAvailability, PriorTextTarget};
 pub use saved_local::saved_local_output_type;
+pub use saved_value::SavedValue;
 pub use subflow::{Signature, Subflow, MAX_SUBFLOWS};
 pub mod workflow;
 
@@ -535,6 +537,13 @@ pub enum Command {
         variable: Id,
         name: String,
     },
+    /// Keep a value for an input in the file, or none: then each run is asked.
+    SetSavedValue {
+        workflow: Id,
+        revision: u64,
+        variable: Id,
+        value: Option<SavedValue>,
+    },
     /// Move earlier or later within slot.scope. Both anchors refer to the
     /// sequence before removal. Either gap touching the source is a no-op.
     MoveAction {
@@ -676,6 +685,7 @@ impl Command {
             | Self::SetSubflows { revision, .. }
             | Self::SetForEachItems { revision, .. }
             | Self::RenameVariable { revision, .. }
+            | Self::SetSavedValue { revision, .. }
             | Self::RenameForEachItem { revision, .. } => *revision = current,
             Self::WriteStep { revision, slot, .. } => {
                 *revision = current;
@@ -734,6 +744,8 @@ impl EditError {
 struct Variables {
     ordered: Vec<Variable>,
     by_id: HashMap<Id, usize>,
+    /// What the file keeps for its inputs.
+    saved: BTreeMap<Id, SavedValue>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -804,6 +816,7 @@ impl WorkflowDocument {
         let variables = Box::new(Variables {
             ordered: variables,
             by_id,
+            saved: BTreeMap::new(),
         });
         let (subflows, callable) = match callees {
             Callees::Own(subflows) => {
@@ -941,6 +954,10 @@ enum UndoEntry {
     VariableName {
         index: usize,
         previous: String,
+    },
+    SavedValue {
+        variable: Id,
+        previous: Option<SavedValue>,
     },
     Insertion {
         scope: Vec<BranchStep>,
@@ -1129,6 +1146,7 @@ impl EditorSession {
             | Command::DuplicateIfV2 { .. }
             | Command::RenameStep { .. }
             | Command::RenameVariable { .. }
+            | Command::SetSavedValue { .. }
             | Command::SetBlock { .. } => true,
             command if command.is_of_steps() => true,
             // This edit publishes a declaration and a binding atomically.
@@ -1740,6 +1758,15 @@ impl EditorSession {
                 self.check_target(&workflow, revision)?;
                 self.rename_variable(&variable, name)
             }
+            Command::SetSavedValue {
+                workflow,
+                revision,
+                variable,
+                value,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.set_saved_value(variable, value)
+            }
             Command::MoveAction { slot, node_id } => {
                 self.move_in_sequence(slot, node_id, action_index)
             }
@@ -2262,6 +2289,9 @@ impl EditorSession {
                     .ok_or(EditError::InvalidScope)?
                     .name
                     .clone_from(previous);
+            }
+            UndoEntry::SavedValue { variable, previous } => {
+                self.document.variables.keep(variable, previous.clone());
             }
             UndoEntry::Binding { node_id, previous } => {
                 action_mut(&mut self.document.body, node_id)?.clone_from(previous);

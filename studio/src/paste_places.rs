@@ -18,7 +18,7 @@ pub(super) const PILL: f32 = 150.;
 /// What the line with the keys covers at the bottom of the canvas.
 const DOCK: f32 = 64.;
 /// A canvas from this width has room for the keys beside the words.
-const WITH_KEYS: f32 = 620.;
+const WITH_KEYS: f32 = 880.;
 /// And from this one also beside the reason of a refusal.
 const WIDE: f32 = 960.;
 /// Farther than this to the side is another branch.
