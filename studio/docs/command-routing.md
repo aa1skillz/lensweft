@@ -8,7 +8,7 @@ For #2 / #13, File, View, edit and Layout commands share the typed Studio dispat
 | View → Appearance | Staged Settings | Apply or Cancel returns to View |
 | View → Actions, Properties, Focus | `view.actions`, `view.inspector`, `view.focus` | View or Ctrl+K |
 | Flowchart, Steps | `view.flowchart`, `view.steps` | Alt+3 for Steps |
-| Layout → Vertical, Horizontal | `view.vertical`, `view.horizontal` | Alt+1, Alt+2 |
+| Layout → Down, Rows, One line | `view.vertical`, `view.horizontal`, `view.one_line` | Alt+1, Alt+2, Alt+4 |
 | Fit workflow | `view.fit` | F in Flowchart |
 | Zoom out, Zoom in | Session actions `ZoomOut`, `ZoomIn` | Tab then Enter or Space |
 | Open | `Open` | Ctrl+O |

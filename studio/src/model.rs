@@ -37,6 +37,13 @@ pub enum View {
     Steps,
 }
 
+/// "For each item" when it goes over the rows of a table.
+pub(crate) const ROWS_TITLE: Msg = Msg::Source("For each row", "Lặp từng hàng");
+pub(crate) const STEP_ADDED: Msg = Msg::Source(
+    "Step added · Ctrl+Z to undo",
+    "Đã thêm bước · Ctrl+Z để hoàn tác",
+);
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActionTarget {
     pub node_id: Id,
@@ -50,7 +57,8 @@ impl ActionTarget {
     pub fn accepts_gap(&self, slot: &InsertionSlot) -> bool {
         self.after.workflow == slot.workflow
             && self.after.revision == slot.revision
-            && self.after.scope == slot.scope
+            // Any branch, but none inside the step itself.
+            && slot.scope.iter().all(|step| step.parent != self.node_id)
             && slot.left.as_ref() != Some(&self.node_id)
             && slot.right.as_ref() != Some(&self.node_id)
     }
@@ -454,7 +462,13 @@ impl Draft {
         }
         match node {
             Node::Action { .. } => Msg::Source(LOG_NAME, LOG_VI),
-            Node::ForEach { .. } => crate::catalog::LOOP_TITLE,
+            Node::ForEach { items, .. } => {
+                let mut variables = self.document().variables().iter();
+                match variables.any(|one| one.id == *items && one.ty == Scalar::DataTable) {
+                    true => ROWS_TITLE,
+                    false => crate::catalog::LOOP_TITLE,
+                }
+            }
             Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
@@ -515,26 +529,27 @@ impl Draft {
             })
     }
 
-    /// Write a Run JavaScript step with the variables that it makes: a new one at
-    /// the slot, or the saved one.
-    pub(super) fn write_script(
+    /// Write a script or a formula step with the variables that it makes: a new
+    /// one at the slot, or the saved one.
+    pub(super) fn write_step(
         &mut self,
+        step: (&'static str, u32),
         slot: Option<&InsertionSlot>,
-        step: Option<Id>,
+        saved: Option<Id>,
         bindings: Bindings,
         variables: Vec<Variable>,
     ) -> Result<(), DraftEditError> {
         let revision = self.document().revision();
-        let node_id = step.unwrap_or_else(|| self.fresh_authored_id("read", revision));
-        self.workflow
-            .dispatch_with_diagnostic(Command::WriteScript {
-                workflow: self.document().id().clone(),
-                revision,
-                slot: slot.cloned(),
-                node_id: node_id.clone(),
-                bindings,
-                variables,
-            })?;
+        let node_id = saved.unwrap_or_else(|| self.fresh_authored_id("read", revision));
+        self.workflow.dispatch_with_diagnostic(Command::WriteStep {
+            step,
+            workflow: self.document().id().clone(),
+            revision,
+            slot: slot.cloned(),
+            node_id: node_id.clone(),
+            bindings,
+            variables,
+        })?;
         self.additional_steps.clear();
         self.selected = Some(node_id);
         Ok(())
@@ -2445,6 +2460,10 @@ impl Draft {
         self.check_action(target)?;
         let (node_id, slot) = (target.node_id.clone(), slot.clone());
         let command = match self.selected_node() {
+            _ if target.after.scope != slot.scope => Command::MoveSteps {
+                slot,
+                nodes: vec![node_id],
+            },
             Some(Node::ForEach { .. }) => Command::MoveForEach { slot, node_id },
             Some(Node::IfV2 { .. }) => Command::MoveIfV2 { slot, node_id },
             Some(Node::Try { .. }) => Command::MoveTry { slot, node_id },
@@ -2757,7 +2776,7 @@ pub fn node_detail(node: &Node) -> &str {
     }
 }
 
-pub(crate) const TRY_ARM: Msg = Msg::Source("Steps to try", "Các bước cần thử");
+pub(crate) const TRY_ARM: Msg = Msg::Source("Try", "Thử");
 pub(crate) const CATCH_ARM: Msg = Msg::Source("If it fails", "Nếu bị lỗi");
 
 /// How often a Try runs its steps, in words.
@@ -3403,8 +3422,17 @@ mod tests {
         d.selected = Some(id("accepted"));
         assert!(d.delete_action(&target).is_err());
         assert!(d.move_action(&target, later).is_err());
-        let branch = d.action_target().unwrap();
-        assert!(d.move_action(&branch, later).is_err());
+        // A step leaves its branch for the place that is named, in one edit.
+        let mut other = Draft::sample();
+        other.selected = Some(id("accepted"));
+        let branch = other.action_target().unwrap();
+        other.move_action(&branch, later).unwrap();
+        assert_eq!(
+            other.document().body().last().unwrap().id(),
+            &branch.node_id
+        );
+        other.undo().unwrap();
+        assert_eq!(other.document().body(), initial.body());
         d.selected = Some(id("intake"));
         d.move_action(&target, later).unwrap();
         assert_eq!(d.document().body()[1].id(), &target.node_id);

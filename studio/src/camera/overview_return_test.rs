@@ -41,6 +41,7 @@ fn mount<'a>(
     studio.update_in(test, |s, w, c| {
         s.locale = locale;
         s.apply_theme(locale == Locale::Vi, c);
+        s.choices.one_line = true;
         s.replace_document(
             Document::Editable(Box::new(Draft::new(workflow))),
             "Fixture",
@@ -79,7 +80,7 @@ fn overview_back_restores_exact_original_position_and_card_in_both_orientations(
         bind_keys(c);
         crate::input::bind_keys(c);
     });
-    for (locale, orientation) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-2")] {
+    for (locale, orientation) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-4")] {
         let (studio, test) = mount(cx, locale, orientation);
         let (pose, wire, history, focus) = test.update(|w, c| {
             let s = studio.read(c);
@@ -216,7 +217,7 @@ fn cancel_command_search_from_overview_keeps_the_exact_exploration_and_back_targ
         bind_keys(c);
         crate::input::bind_keys(c);
     });
-    for (locale, orientation) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-2")] {
+    for (locale, orientation) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-4")] {
         let (studio, test) = mount(cx, locale, orientation);
         let (opening, focus, wire, history) = test.update(|w, c| {
             let s = studio.read(c);
@@ -350,7 +351,7 @@ fn offscreen_overview_reveal_returns_keyboard_to_the_exact_visible_authoring_car
         crate::input::bind_keys(c);
     });
     for (locale, orientation, keyboard) in
-        [(Locale::En, "alt-1", false), (Locale::Vi, "alt-2", true)]
+        [(Locale::En, "alt-1", false), (Locale::Vi, "alt-4", true)]
     {
         let (studio, test) = mount(cx, locale, orientation);
         let (wire, history, focus, camera) = test.update(|w, c| {
@@ -473,7 +474,7 @@ fn open_overview_retargets_a_different_authored_branch_card_without_restoring_ol
         crate::input::bind_keys(c);
     });
     for (locale, orientation, keyboard) in
-        [(Locale::En, "alt-1", false), (Locale::Vi, "alt-2", true)]
+        [(Locale::En, "alt-1", false), (Locale::Vi, "alt-4", true)]
     {
         let (studio, test) = mount(cx, locale, orientation);
         let (wire, history, initial) = test.update(|w, c| {
@@ -616,7 +617,7 @@ fn open_overview_retargets_a_different_authored_branch_card_without_restoring_ol
 #[gpui::test]
 fn overview_without_caller_focuses_visible_selected_card_without_repan(cx: &mut TestAppContext) {
     cx.update(bind_keys);
-    for (locale, mode) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-2")] {
+    for (locale, mode) in [(Locale::En, "alt-1"), (Locale::Vi, "alt-4")] {
         let (studio, test) = mount(cx, locale, mode);
         open_overview(test);
         test.simulate_keystrokes("home escape");

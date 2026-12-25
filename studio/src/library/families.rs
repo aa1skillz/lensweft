@@ -613,8 +613,9 @@ mod tests {
             });
             press(cx, "enter");
             press(cx, "end");
+            press(cx, "up"); // Flow control, then Data.
             press(cx, "up");
-            press(cx, "enter"); // Data is the last family with something that runs.
+            press(cx, "enter");
             // Let the stock menu finish its exit before the next pointer press.
             cx.executor()
                 .advance_clock(std::time::Duration::from_millis(200));

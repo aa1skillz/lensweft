@@ -8626,13 +8626,13 @@ mod search_tests {
                     ],
                     (true, false) => [
                         "Điều kiện trong bản nháp: Sai",
-                        "Nhánh đúng · Bước trực tiếp: 2",
-                        "Nhánh sai · Bước trực tiếp: 1 · Khớp điều kiện",
+                        "Nhánh Có · Bước trực tiếp: 2",
+                        "Nhánh Không · Bước trực tiếp: 1 · Khớp điều kiện",
                     ],
                     (true, true) => [
                         "Điều kiện trong bản nháp: Đúng",
-                        "Nhánh đúng · Bước trực tiếp: 0 · Khớp điều kiện",
-                        "Nhánh sai · Bước trực tiếp: 1",
+                        "Nhánh Có · Bước trực tiếp: 0 · Khớp điều kiện",
+                        "Nhánh Không · Bước trực tiếp: 1",
                     ],
                 };
                 for label in expected {
@@ -9048,7 +9048,11 @@ mod search_tests {
             } else {
                 "Previous result"
             };
-            let branch = if compact { "Nhánh sai" } else { "No branch" };
+            let branch = if compact {
+                "Nhánh Không"
+            } else {
+                "No branch"
+            };
             assert!(
                 nodes
                     .values()

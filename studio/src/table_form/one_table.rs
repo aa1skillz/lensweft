@@ -168,7 +168,7 @@ impl Studio {
         let form = self.picker.as_mut().and_then(|p| p.table_form.as_mut());
         let Some((wanted, every)) = form.and_then(|form| {
             let wanted = form.wanted.take()?;
-            Some((wanted, matches!(form.kind, Kind::Shape(_))))
+            Some((wanted, matches!(form.kind, Kind::Shape(_) | Kind::Rows(_))))
         }) else {
             return;
         };
@@ -211,7 +211,13 @@ impl Studio {
             Kind::Sort(sort) => sort.take_table(table, locale),
             Kind::Group(group) => group.take_table(table, locale),
             Kind::Shape(shape) => shape.take_table(table, locale, cx),
-            Kind::Join(_) | Kind::Read(_) | Kind::Compose(_) | Kind::Script(_) => {}
+            Kind::Rows(rows) => rows.take_table(table, locale, cx),
+            Kind::Join(_)
+            | Kind::Read(_)
+            | Kind::Compose(_)
+            | Kind::Formula(_)
+            | Kind::Script(_)
+            | Kind::If(_) => {}
         }
     }
 

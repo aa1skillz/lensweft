@@ -348,7 +348,7 @@ fn name<'a>(id: &'a Id, variables: &'a [Variable]) -> &'a str {
     variable.map_or(id.as_str(), |variable| &variable.name)
 }
 
-/// The rules of an If in words. The form for them does not exist yet.
+/// The rules of an If in words.
 pub(in crate::studio) fn if_rules_lines(
     rules: &IfRules,
     variables: &[Variable],
@@ -370,7 +370,6 @@ pub(in crate::studio) fn if_rules_lines(
         )
     }));
     lines.push(locale.label(WRONG_VALUES_IF).into());
-    lines.push(locale.label(READ_ONLY).into());
     lines
 }
 

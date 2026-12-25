@@ -1,5 +1,5 @@
-//! Several steps of one sequence at once: remove, move and put copies of them
-//! somewhere. Each is one edit with one Undo, or none at all.
+//! Several steps at once, also from different branches: remove, move and put
+//! copies of them somewhere. Each is one edit with one Undo, or none at all.
 use super::{
     all_nodes, body_at, loop_edit, Action, EditError, EditorSession, Id, InsertionSlot, Node,
     Scalar, Scope, UndoEntry, Variable, WorkflowDocument,
@@ -46,6 +46,22 @@ impl CopiedSteps {
 
     pub fn workflow(&self) -> &Id {
         &self.workflow
+    }
+
+    /// The same steps, reading `to` where they read `from`: for a copy in a
+    /// branch that has another table before it. What the steps make themselves
+    /// stays what it is.
+    pub fn reading(&self, from: &Id, to: &Id) -> Result<Self, EditError> {
+        if all_nodes(&self.nodes).any(|node| node.written().any(|made| made == from)) {
+            return Err(EditError::InvalidBinding);
+        }
+        let same: HashMap<_, _> = self.ids().map(|id| (id, id)).collect();
+        let other = HashMap::from([(from, to)]);
+        let mut steps = self.clone();
+        for node in &mut steps.nodes {
+            loop_edit::rename_copy(node, &same, &other, true)?;
+        }
+        Ok(steps)
     }
 
     /// The variables that a copy at this time needs anew: what its loops declare,
@@ -117,20 +133,55 @@ impl Node {
     }
 }
 
-/// The places of these steps in one sequence, in its order.
-fn places(body: &[Node], nodes: &[Id]) -> Result<Vec<usize>, EditError> {
-    let wanted: HashSet<_> = nodes.iter().collect();
-    let found = body.iter().enumerate();
-    let found = found.filter(|(_, node)| wanted.contains(node.id()));
-    let found: Vec<_> = found.map(|(at, _)| at).collect();
-    if nodes.is_empty() || found.len() != nodes.len() || nodes.len() > MAX_STEPS_AT_ONCE {
-        return Err(EditError::InvalidScope);
+/// These steps wherever they stand in `body`, in its order. A step inside
+/// another one of them goes with that one and is not named again.
+fn topmost<'a>(body: &'a [Node], nodes: &[Id]) -> Result<Vec<&'a Node>, EditError> {
+    fn visit<'a>(body: &'a [Node], wanted: &mut HashSet<&Id>, top: &mut Vec<&'a Node>) {
+        for node in body {
+            if wanted.contains(node.id()) {
+                for inside in all_nodes(std::slice::from_ref(node)) {
+                    wanted.remove(inside.id());
+                }
+                top.push(node);
+            } else {
+                for (_, nodes) in node.arms() {
+                    visit(nodes, wanted, top);
+                }
+            }
+        }
     }
-    Ok(found)
+    let mut wanted: HashSet<_> = nodes.iter().collect();
+    let distinct = wanted.len() == nodes.len();
+    let mut top = Vec::new();
+    if distinct && !nodes.is_empty() && nodes.len() <= MAX_STEPS_AT_ONCE {
+        visit(body, &mut wanted, &mut top);
+        if wanted.is_empty() {
+            return Ok(top);
+        }
+    }
+    Err(EditError::InvalidScope)
+}
+
+/// Take these steps out of `body` and of all branches in it, in their order.
+fn take(body: &mut Vec<Node>, top: &HashSet<Id>, taken: &mut Vec<Node>) {
+    let mut at = 0;
+    while at < body.len() {
+        if top.contains(body[at].id()) {
+            taken.push(body.remove(at));
+            continue;
+        }
+        for branch in super::Branch::ALL {
+            if let Some(inside) = body[at].branch_mut(branch) {
+                take(inside, top, taken);
+            }
+        }
+        at += 1;
+    }
 }
 
 impl EditorSession {
-    /// These steps of one sequence, to put copies of them somewhere.
+    /// These steps, to put copies of them somewhere. They stand in `scope` or
+    /// in a branch inside it.
     pub(crate) fn copy_steps(
         &self,
         scope: &[super::BranchStep],
@@ -139,10 +190,7 @@ impl EditorSession {
     ) -> Result<CopiedSteps, EditError> {
         let document = self.document();
         let body = super::if_structure::sequence_at(document.body(), scope)?;
-        let nodes: Vec<_> = places(body, nodes)?
-            .into_iter()
-            .map(|at| body[at].clone())
-            .collect();
+        let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
         let known: HashSet<_> = all_nodes(&nodes)
             .flat_map(|node| node.loop_locals().chain(node.written()))
             .collect();
@@ -163,8 +211,8 @@ impl EditorSession {
         nodes: &[Id],
     ) -> Result<Vec<Id>, EditError> {
         let body = super::if_structure::sequence_at(self.document().body(), scope)?;
-        let steps = places(body, nodes)?;
-        let all = steps.iter().flat_map(|at| all_nodes(&body[*at..=*at]));
+        let steps = topmost(body, nodes)?.into_iter();
+        let all = steps.flat_map(|step| all_nodes(std::slice::from_ref(step)));
         Ok(all.map(|node| node.id().clone()).collect())
     }
 
@@ -175,15 +223,18 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         self.edit_steps(|document| {
             let body = body_at(&mut document.body, scope)?;
-            let places = places(body, nodes)?;
-            let gone: Vec<_> = places.iter().rev().map(|at| body.remove(*at)).collect();
+            let top = topmost(body, nodes)?.into_iter();
+            let top = top.map(|node| node.id().clone()).collect();
+            let mut gone = Vec::new();
+            take(body, &top, &mut gone);
             let locals = all_nodes(&gone).flat_map(|node| node.loop_locals());
             document.variables.remove(&locals.collect());
             Ok(())
         })
     }
 
-    /// The steps come together at the gap, in the order they have now.
+    /// The steps come together at the gap, in the order they have now, from
+    /// wherever they are. None goes into itself.
     pub(super) fn move_steps(
         &mut self,
         slot: InsertionSlot,
@@ -191,13 +242,19 @@ impl EditorSession {
     ) -> Result<(), EditError> {
         self.check_target(&slot.workflow, slot.revision)?;
         self.edit_steps(|document| {
+            let top = topmost(&document.body, nodes)?.into_iter();
+            let top: HashSet<_> = top.map(|node| node.id().clone()).collect();
+            // In a branch of a step that moves, there is no place to go to.
+            if slot.scope.iter().any(|step| top.contains(&step.parent)) {
+                return Err(EditError::InvalidScope);
+            }
             let body = body_at(&mut document.body, &slot.scope)?;
             let gap = slot.index_in(body)?;
-            let places = places(body, nodes)?;
-            let before = places.iter().filter(|at| **at < gap).count();
-            let mut taken: Vec<_> = places.iter().rev().map(|at| body.remove(*at)).collect();
-            taken.reverse();
-            let at = gap - before;
+            let before = body[..gap].iter();
+            let at = gap - before.filter(|node| top.contains(node.id())).count();
+            let mut taken = Vec::new();
+            take(&mut document.body, &top, &mut taken);
+            let body = body_at(&mut document.body, &slot.scope)?;
             body.splice(at..at, taken);
             Ok(())
         })

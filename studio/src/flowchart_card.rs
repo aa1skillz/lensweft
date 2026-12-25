@@ -184,9 +184,9 @@ pub(super) fn condition_words(
 
 pub(super) fn always(value: bool) -> Msg {
     if value {
-        Msg::Source("Always true", "Luôn đúng")
+        Msg::Source("Always yes", "Luôn đúng")
     } else {
-        Msg::Source("Always false", "Luôn sai")
+        Msg::Source("Always no", "Luôn sai")
     }
 }
 

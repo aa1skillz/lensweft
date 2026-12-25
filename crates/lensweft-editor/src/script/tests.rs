@@ -204,7 +204,7 @@ fn the_form_offers_what_a_script_can_get() {
             revision,
             node: &node,
         };
-        let found = editor.script_sources(target).unwrap();
+        let found = editor.sources_of_step(SCRIPT_STEP, target).unwrap();
         found
             .into_iter()
             .map(|id| id.as_str().to_owned())
@@ -240,7 +240,8 @@ fn a_new_script_and_its_new_variables_are_one_edit() {
                 left: document.body().last().map(|node| node.id().clone()),
                 right: None,
             };
-            Command::WriteScript {
+            Command::WriteStep {
+                step: SCRIPT_STEP,
                 workflow: document.id().clone(),
                 revision: document.revision(),
                 slot: new.then_some(slot),

@@ -39,7 +39,7 @@ impl Studio {
                 Some(Branch::Else) => Msg::FlowElse,
                 Some(Branch::Try) => Msg::Source("Try", "Thử"),
                 Some(Branch::Catch) => Msg::Source("On error", "Khi lỗi"),
-                _ => Msg::Source("Each item", "Từng mục"),
+                _ => crate::graph::LOOP_CAPTION,
             });
         let summary = branch_summary(self.locale, sequence.nodes.len());
         let not_run = self.locale.label(Msg::Source("Not run", "Không chạy"));

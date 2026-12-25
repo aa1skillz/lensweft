@@ -3,9 +3,10 @@
 //!
 //! The list of functions is closed. A name is here only if it gives what Excel
 //! gives for the same whole numbers, texts and days; one that would differ is
-//! left out instead (TRIM also takes spaces from the middle there, MOD has
-//! another sign, ROUND needs decimals). `Function::work` says which action of the
-//! catalog does the work, so a formula and a step can never disagree.
+//! left out instead (MOD has another sign, ROUND needs decimals). Where a step
+//! of the catalog does the same, `Function::work` names it, so a formula and a
+//! step can never disagree. TRIM is no such step: it also takes the spaces that
+//! are too many in the middle.
 //!
 //! A formula is saved as a tree with the IDs of its variables. The text is only
 //! what a person types and reads.
@@ -36,6 +37,10 @@ pub enum Function {
     Repeat,
     Substitute,
     Exact,
+    Trim,
+    Left,
+    Right,
+    Middle,
     Join,
     /// A day as a text, in one of the ways to write it.
     DateText(DateStyle),
@@ -52,6 +57,9 @@ pub enum Function {
     Year,
     Month,
     Day,
+    /// The day of a year, a month and a day, which may run over.
+    MakeDate,
+    Weekday,
     Equal,
     NotEqual,
     Less,
@@ -97,13 +105,17 @@ const fn work(
 }
 
 impl Function {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 39] = [
         F::Upper,
         F::Lower,
         F::Length,
         F::Repeat,
         F::Substitute,
         F::Exact,
+        F::Trim,
+        F::Left,
+        F::Right,
+        F::Middle,
         F::Join,
         F::DateText(DateStyle::YearFirst),
         F::DateText(DateStyle::DayFirst),
@@ -121,6 +133,8 @@ impl Function {
         F::Year,
         F::Month,
         F::Day,
+        F::MakeDate,
+        F::Weekday,
         F::Equal,
         F::NotEqual,
         F::Less,
@@ -152,6 +166,10 @@ impl Function {
             F::Repeat => "REPT",
             F::Substitute => "SUBSTITUTE",
             F::Exact => "EXACT",
+            F::Trim => "TRIM",
+            F::Left => "LEFT",
+            F::Right => "RIGHT",
+            F::Middle => "MID",
             F::Join => "&",
             F::DateText(_) => "TEXT",
             F::Add => "+",
@@ -167,6 +185,8 @@ impl Function {
             F::Year => "YEAR",
             F::Month => "MONTH",
             F::Day => "DAY",
+            F::MakeDate => "DATE",
+            F::Weekday => "WEEKDAY",
             F::Equal => "=",
             F::NotEqual => "<>",
             F::Less => "<",
@@ -215,6 +235,9 @@ impl Function {
             (F::Repeat, [Text, Integer]) => Text,
             (F::Substitute, [Text, Text, Text]) => Text,
             (F::Exact, [Text, Text]) => Boolean,
+            (F::Trim | F::Left | F::Right, [Text]) => Text,
+            (F::Left | F::Right, [Text, Integer]) => Text,
+            (F::Middle, [Text, Integer, Integer]) => Text,
             // A day has no usual way to be written, so TEXT has to say it.
             (F::Join, [_, _, ..]) if inputs.iter().all(|ty| matches!(ty, Text | Integer)) => Text,
             (F::DateText(_), [Date]) => Text,
@@ -224,7 +247,9 @@ impl Function {
             (F::Negate | F::Absolute, [Integer]) => Integer,
             (F::Least | F::Most, [_, ..]) if inputs.iter().all(|ty| *ty == Integer) => Integer,
             (F::Today, []) => Date,
-            (F::Year | F::Month | F::Day, [Date]) => Integer,
+            (F::Year | F::Month | F::Day | F::Weekday, [Date]) => Integer,
+            (F::Weekday, [Date, Integer]) => Integer,
+            (F::MakeDate, [Integer, Integer, Integer]) => Date,
             (F::Equal | F::NotEqual, [Text, Text]) => Boolean,
             (
                 F::Equal | F::NotEqual | F::Less | F::AtMost | F::Greater | F::AtLeast,
@@ -238,8 +263,8 @@ impl Function {
     }
 
     /// The step that does the work for inputs of these types. `Least` and `Most`
-    /// go through theirs two at a time. None for what only chooses or puts
-    /// together: `Join`, `DateText`, `If`, `And`, `Or` and `Not`.
+    /// go through theirs two at a time. None for what no step does, or not
+    /// just as Excel does.
     pub fn work(self, inputs: &[Scalar]) -> Option<Work> {
         const PAIR: &[&str] = &["left", "right"];
 
@@ -298,6 +323,7 @@ impl Function {
             F::AtMost => compare("le"),
             F::Greater => compare("gt"),
             F::AtLeast => compare("ge"),
+            F::Trim | F::Left | F::Right | F::Middle | F::MakeDate | F::Weekday => None,
             F::Join | F::DateText(_) | F::If | F::And | F::Or | F::Not => None,
         }
     }
@@ -408,7 +434,9 @@ impl Part {
     }
 }
 
-const VARIABLE_TYPES: [Scalar; 4] = [Scalar::Text, Scalar::Integer, Scalar::Boolean, Scalar::Date];
+/// What a formula takes and gives.
+pub const VARIABLE_TYPES: [Scalar; 4] =
+    [Scalar::Text, Scalar::Integer, Scalar::Boolean, Scalar::Date];
 
 fn type_tag(ty: Scalar) -> &'static str {
     match ty {

@@ -50,13 +50,14 @@ impl Menu {
             Self::Layout if editable => &[
                 Vertical,
                 Horizontal,
+                OneLine,
                 RevealSelected,
                 FocusSelected,
                 FocusCameraNavigation,
                 LayoutPreview,
                 StepNumbers,
             ],
-            Self::Layout => &[Vertical, Horizontal],
+            Self::Layout => &[Vertical, Horizontal, OneLine],
             // The step or the place itself says what it offers.
             Self::Step | Self::Place => &[],
             Self::Zoom => &[Fit, FitSelection, FitBlock, ActualSize],
@@ -66,6 +67,24 @@ impl Menu {
 
 /// The longest menu has a stop for the keyboard at every entry.
 pub(super) const MENU_ROOM: usize = 16;
+
+/// How the steps lie, drawn small.
+fn shape_picture(cmd: Cmd, active: bool, theme: Theme) -> gpui::Div {
+    let ink = rgb(if active { theme.accent } else { theme.muted });
+    let step = || div().flex_none().w(px(12.)).h(px(6.)).rounded_sm().bg(ink);
+    let row = |count: usize| div().flex().gap_1().children((0..count).map(|_| step()));
+    let steps = div().flex().flex_col().items_center().gap_1();
+    div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.))
+        .child(match cmd {
+            Cmd::OneLine => steps.child(row(4)),
+            Cmd::Horizontal => steps.child(row(3)).child(row(3)).child(row(3)),
+            _ => steps.child(row(1)).child(row(1)).child(row(1)),
+        })
+}
 
 fn is_fold(cmd: Cmd) -> bool {
     matches!(
@@ -108,7 +127,7 @@ impl Studio {
         entries.to_vec()
     }
 
-    /// Bring the chosen step into sight and leave the keyboard where it is. The
+    /// Bring the chosen step into sight, clear of a message, and leave the keyboard where it is. The
     /// step may have to be drawn first.
     pub(super) fn show_chosen_step(&self, w: &mut Window, c: &mut Context<Self>) {
         c.on_next_frame(w, |_, w, c| {
@@ -122,8 +141,10 @@ impl Studio {
                 let bounds = control.map(|control| control.bounds.get());
                 drop(controls);
                 if !s.reveal_indexed_steps_row(&step, w)
-                    && let Some(bounds) = bounds
+                    && let Some(mut bounds) = bounds
                 {
+                    // News of the change stands over the foot of the canvas.
+                    bounds.size.height += px(shell_bar::NOTICE_ROOM);
                     s.reveal(bounds, w);
                 }
                 c.notify();
@@ -378,11 +399,11 @@ impl Studio {
                 self.reason(Cmd::Earlier).is_some() && self.reason(Cmd::Later).is_none(),
             ),
             Menu::File | Menu::Zoom | Menu::Step | Menu::Place => 0,
-            Menu::Layout => usize::from(
-                self.document
-                    .editable()
-                    .is_some_and(|d| d.editor().orientation() == Orientation::Horizontal),
-            ),
+            Menu::Layout => match self.flow_shape() {
+                Some(Cmd::Horizontal) => 1,
+                Some(Cmd::OneLine) => 2,
+                _ => 0,
+            },
         };
         window.focus(&self.menu_items[selected], cx);
         self.reveal_menu_focus(window);
@@ -573,6 +594,7 @@ impl Studio {
         let entries = self.menu_entries(menu);
         let n = entries.len();
         let height = metrics::BUTTON.max(shell.line + 4.);
+        let at_shapes = menu == Menu::Layout;
         let content = div()
             .id(id)
             .debug_selector(move || id.into())
@@ -618,6 +640,9 @@ impl Studio {
                 let next = match e.keystroke.key.as_str() {
                     "up" => (current + n - 1) % n,
                     "down" => (current + 1) % n,
+                    // The shapes stand side by side.
+                    "left" if menu == Menu::Layout && (1..3).contains(&current) => current - 1,
+                    "right" if menu == Menu::Layout && current < 2 => current + 1,
                     "home" => 0,
                     "end" => n - 1,
                     _ => return,
@@ -627,7 +652,8 @@ impl Studio {
                 this.reveal_menu_focus(w);
                 c.notify();
             }))
-            .children(entries.iter().enumerate().map(|(i, &cmd)| {
+            .map(|list| {
+                let mut entries: Vec<_> = entries.iter().enumerate().map(|(i, &cmd)| {
                 let place = self.place_menu_words(cmd).map(SharedString::from);
                 let label = place.or_else(|| self.step_menu_words(cmd)).unwrap_or_else(|| {
                     let name = menu_label(menu, cmd);
@@ -645,6 +671,7 @@ impl Studio {
                             || i > 0 && is_fold(cmd) && !is_fold(entries[i - 1])
                     }
                     Menu::Place => cmd == Cmd::SelectAll,
+                    Menu::Layout => matches!(cmd, Cmd::RevealSelected | Cmd::LayoutPreview),
                     _ => false,
                 };
                 let active = match cmd {
@@ -660,16 +687,16 @@ impl Studio {
                             .mode,
                         Mode::Docked | Mode::Overlay
                     ),
-                    Cmd::Vertical | Cmd::Horizontal => self.document.editable().is_some_and(|d| {
-                        (d.editor().orientation() == Orientation::Horizontal)
-                            == (cmd == Cmd::Horizontal)
-                    }),
+                    Cmd::Vertical | Cmd::Horizontal | Cmd::OneLine => {
+                        self.flow_shape() == Some(cmd)
+                    }
                     Cmd::StepNumbers => self.choices.numbers,
                     Cmd::Fit => menu == Menu::Zoom && self.camera == Camera::Fit,
                     Cmd::ActualSize => self.shows_actual_size(),
                     Cmd::AboutStep => self.step_details_open(),
                     _ => false,
                 };
+                let shape = at_shapes && i < 3;
                 let shortcut = cmd.shortcut();
                 let reveal = matches!(
                     cmd,
@@ -747,6 +774,7 @@ impl Studio {
                     .min_h(px(height))
                     .py_1()
                     .px_2()
+                    .when(shape, |d| d.w_full().flex_col().gap_1().py_2())
                     .aria_label(label.clone())
                     .when(active, |d| {
                         d.bg(rgb(theme.selection)).aria_toggled(Toggled::True)
@@ -765,14 +793,24 @@ impl Studio {
                                 }
                             }))
                     })
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(16.))
-                            .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
-                    )
-                    .child(div().flex_1().min_w_0().line_clamp(2).child(label))
-                    .when(!shortcut.is_empty(), |d| {
+                    .when(shape, |d| {
+                        let tip_words = format!("{label} · {shortcut}");
+                        d.debug_selector(move || cmd.id().into())
+                            .aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
+                            .when(reason.is_none(), |d| d.tooltip(tip(theme, &tip_words)))
+                            .child(shape_picture(cmd, active, theme))
+                            .child(div().whitespace_nowrap().child(label.clone()))
+                    })
+                    .when(!shape, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .w(px(16.))
+                                .when(active, |d| d.child(Icon::Check.glyph(theme.accent))),
+                        )
+                        .child(div().flex_1().min_w_0().line_clamp(2).child(label))
+                    })
+                    .when(!shape && !shortcut.is_empty(), |d| {
                         d.when(reason.is_none(), |d| {
                             d.aria_keyshortcuts(shortcut.replace("Ctrl+", "Control+"))
                         })
@@ -791,8 +829,17 @@ impl Studio {
                     .when(starts_group, |row| {
                         row.child(div().h(px(1.)).mx_2().my_1().bg(rgb(theme.border)))
                     })
+                    .when(shape, |place| place.flex_1().min_w_0())
                     .child(item)
-            }))
+                }).collect();
+                if at_shapes {
+                    let rest = entries.split_off(3);
+                    list.child(div().flex().flex_none().gap_1().children(entries))
+                        .children(rest)
+                } else {
+                    list.children(entries)
+                }
+            })
             .when(
                 self.document.editable().is_none(),
                 |d| {
@@ -1434,6 +1481,18 @@ mod tests {
         }
     }
 
+    /// The Flowchart goes up to the edge of its panel. The Steps start below
+    /// the buttons that open a closed panel.
+    fn first_row_top(s: &Studio, w: &Window) -> Pixels {
+        let layout = s.measure_shell(w, 1.).layout;
+        let steps = s.document.editable().unwrap().view == View::Steps;
+        let head = match steps && adaptive::has_closed_panel(&layout) {
+            true => adaptive::PANEL_HEAD,
+            false => 0.,
+        };
+        px(layout.canvas.y as f32 + head)
+    }
+
     #[cfg(debug_assertions)]
     #[gpui::test]
     fn canvas_view_tabs_support_enter_and_space_without_editing(cx: &mut TestAppContext) {
@@ -1482,10 +1541,7 @@ mod tests {
                         s.document.editable().unwrap().view == expected,
                         "CANVAS_VIEW_TAB_KEY_NOT_ACTIVATED: {keyboard}"
                     );
-                    assert_eq!(
-                        s.scroll.bounds().top(),
-                        px(s.measure_shell(w, 1.).layout.canvas.y as f32)
-                    );
+                    assert_eq!(s.scroll.bounds().top(), first_row_top(s, w));
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
                 });
@@ -1748,10 +1804,7 @@ mod tests {
                 test.update(|w, app| {
                     let s = studio.read(app);
                     assert!(s.document.editable().unwrap().view == view);
-                    assert_eq!(
-                        s.scroll.bounds().top(),
-                        px(s.measure_shell(w, 1.).layout.canvas.y as f32)
-                    );
+                    assert_eq!(s.scroll.bounds().top(), first_row_top(s, w));
                     assert!(s.scroll.bounds().bottom() <= w.viewport_size().height);
                     assert_eq!(snapshot(s, app), before);
                 });

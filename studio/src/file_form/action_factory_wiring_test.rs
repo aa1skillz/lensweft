@@ -31777,19 +31777,13 @@ fn typed_pure_add_compare_if_run_and_undo(cx: &mut TestAppContext) {
         assert_eq!(compared.1, 2);
         assert_eq!(compared.0["body"][1]["inputs"]["left"]["id"], "sum");
         open(cx, "if");
-        if dark {
-            cx.simulate_keystrokes("enter space");
-            frame(cx);
-        } else {
-            click(cx, "picker-if-condition");
-        }
+        cx.simulate_keystrokes("enter");
+        frame(cx);
+        // "sum" and "equal", then the two answers that never change.
+        crate::studio::table_form::presses::choose_subject(&studio, cx, 1);
         assert_eq!(snapshot(&studio, cx), compared);
-        if dark {
-            cx.simulate_keystrokes("tab enter");
-            frame(cx);
-        } else {
-            click(cx, "picker-if-add");
-        }
+        click(cx, "table-form-apply");
+        frame(cx);
         let branched = snapshot(&studio, cx);
         assert_eq!(branched.1, 3);
         studio.read_with(cx,|s,_|{

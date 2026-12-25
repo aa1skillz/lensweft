@@ -11,40 +11,35 @@ const BOTTOM_STRIP_HEIGHT: f32 = 128.;
 const BOTTOM_MAP_WIDTH: f32 = 155.;
 const BOTTOM_MAP_HEIGHT: f32 = 116.;
 const BOTTOM_MIN_GRAPH: f32 = 64.;
-const FLOAT_WIDTH: f32 = 188.;
+/// The map over a canvas: its size on a narrow one, and the room it may take
+/// on a wide one, where it has the shape of the workflow.
+const FLOAT: (f32, f32) = (188., 120.);
 const FLOAT_MAX_CANVAS: f32 = 820.;
-const SIDE_COLUMN_WIDTH: f32 = 222.;
+const FLOAT_LOW_CANVAS: f32 = 420.;
+const FLOAT_LEAST: (f32, f32) = (216., 56.);
+const FLOAT_MOST: (f32, f32) = (288., 176.);
+const FLOAT_LONG: f32 = 640.;
+/// A short workflow stays a small drawing.
+const FLOAT_SCALE: f32 = 0.24;
+/// The line over the map with the selected step.
+const HEAD: f32 = 34.;
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum OverviewPlacement {
     Bottom,
     Floating,
-    Side,
 }
 impl OverviewPlacement {
     fn for_width(width: f32) -> Self {
         if width <= BOTTOM_MAX_CANVAS {
             Self::Bottom
-        } else if width <= FLOAT_MAX_CANVAS {
-            Self::Floating
         } else {
-            Self::Side
-        }
-    }
-    fn reserved(self) -> (f32, f32) {
-        match self {
-            Self::Bottom => (0., BOTTOM_STRIP_HEIGHT),
-            Self::Floating => (0., 0.),
-            Self::Side => (SIDE_COLUMN_WIDTH, 0.),
+            Self::Floating
         }
     }
 }
 const MIN_HEIGHT: f32 = 230.;
-const WIDTH: f32 = 192.;
-const HEIGHT: f32 = 120.;
 const PAD: f32 = 6.;
-/// One leading edge for the side column's caption, controls and map.
-const SIDE_INSET: f32 = 15.;
-const MAX_MARKERS: usize = 256;
+const MAX_MARKERS: usize = 2048;
 const OUTLINE_DRAG_THRESHOLD: f32 = 4.;
 
 #[derive(Default)]
@@ -99,9 +94,6 @@ pub(in crate::studio) struct OverviewSearchReturn {
 impl OverviewSearchReturn {
     pub(in crate::studio) fn reserves_bottom_strip(&self) -> bool {
         self.visit.placement == OverviewPlacement::Bottom
-    }
-    pub(in crate::studio) fn reserves_side_column(&self) -> bool {
-        self.visit.placement == OverviewPlacement::Side
     }
 }
 
@@ -220,6 +212,25 @@ fn overview_world(point: (f32, f32), graph: (f32, f32), area: (f32, f32)) -> Opt
     .then_some(world)
 }
 
+/// The map over the canvas. On a wide one it has the shape of the workflow, so
+/// a long line is a low strip and no room is empty.
+fn float_size(extent: (f32, f32), canvas: (f32, f32)) -> (f32, f32) {
+    if canvas.0 <= FLOAT_MAX_CANVAS || canvas.1 < FLOAT_LOW_CANVAS {
+        return FLOAT;
+    }
+    // One long line gets up to half the canvas, or its steps are only dots.
+    let width = (canvas.0 * 0.5).clamp(FLOAT_MOST.0, FLOAT_LONG);
+    let inside = (width - 2. * PAD, FLOAT_MOST.1 - 2. * PAD);
+    let Some((scale, _)) = overview_projection(extent, inside) else {
+        return FLOAT;
+    };
+    let scale = scale.min(FLOAT_SCALE);
+    (
+        (extent.0 * scale + 2. * PAD).max(FLOAT_LEAST.0),
+        (extent.1 * scale + 2. * PAD).max(FLOAT_LEAST.1),
+    )
+}
+
 /// Move along the graph's layout axis; an overview key never changes the
 /// orthogonal coordinate or replaces the coordinate chosen by pointer panning.
 fn overview_page_target(
@@ -322,11 +333,9 @@ fn inset_with_selection(
         placement,
     } = geometry;
     let bottom_strip = placement == OverviewPlacement::Bottom;
-    let side_column = placement == OverviewPlacement::Side;
     div()
         .id(match placement {
             OverviewPlacement::Bottom => "flowchart-overview-bottom-strip",
-            OverviewPlacement::Side => "flowchart-overview-side-column",
             OverviewPlacement::Floating => "flowchart-overview-inset",
         })
         .when(bottom_strip, |strip| {
@@ -355,38 +364,41 @@ fn inset_with_selection(
                         .child(label),
                 )
         })
-        .when(side_column, |column| {
-            column
-                .debug_selector(|| "flowchart-overview-side-column".into())
-                .relative()
-                .flex_none()
-                .flex()
-                .flex_col()
-                .items_start()
-                .pl(px(SIDE_INSET))
-                .w(px(SIDE_COLUMN_WIDTH))
-                .h_full()
-                .pt(px(68.))
-                .border_l_1()
-                .border_color(rgb(theme.border))
-                .bg(rgb(theme.panel))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(SIDE_INSET))
-                        .top(px(8.))
-                        .text_size(px(metrics::BODY))
-                        .text_color(rgb(theme.ink))
-                        .child(label),
-                )
-        })
         .when(placement == OverviewPlacement::Floating, |inset| {
             inset
+                .debug_selector(|| "flowchart-overview-inset".into())
                 .absolute()
                 .right_0()
                 .bottom(bar_height + px(10.))
-                .w(px(map_width))
-                .h(px(map_height))
+                .w(px(map_width + 2.))
+                .h(px(HEAD + map_height + 2.))
+                .flex()
+                .flex_col()
+                .justify_end()
+                .occlude()
+                .rounded(px(metrics::CONTROL_RADIUS))
+                .border_1()
+                .border_color(rgb(theme.border))
+                .bg(rgb(theme.panel))
+                .shadow_lg()
+                .when(reveal.is_none(), |inset| {
+                    inset.child(
+                        div()
+                            .absolute()
+                            .top_2()
+                            // The way back stands on the left.
+                            .map(|words| {
+                                if back.is_some() {
+                                    words.right_2()
+                                } else {
+                                    words.left(px(10.))
+                                }
+                            })
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(rgb(theme.muted))
+                            .child(label),
+                    )
+                })
         })
         .child(map)
         .when_some(reveal, |inset, reveal| inset.child(reveal))
@@ -402,26 +414,14 @@ fn overview_continuation_button(
     glyph: Icon,
     geometry: OverviewGeometry,
 ) -> Stateful<Div> {
-    let OverviewGeometry {
-        placement,
-        map_height,
-        ..
-    } = geometry;
+    let placement = geometry.placement;
     let bottom_strip = placement == OverviewPlacement::Bottom;
     button(theme, id)
         .debug_selector(move || selector.into())
         .absolute()
         .when(bottom_strip, |control| control.left(px(8.)).top(px(70.)))
-        .when(placement == OverviewPlacement::Side, |control| {
-            control.left(px(SIDE_INSET)).top(px(30.))
-        })
         .when(placement == OverviewPlacement::Floating, |control| {
-            control
-                .left_0()
-                .bottom(px(map_height + 4.))
-                .bg(rgb(theme.panel))
-                .border_1()
-                .border_color(rgb(theme.border))
+            control.left(px(1.)).top(px(1.))
         })
         .h(px(32.))
         .w(px(32.))
@@ -492,68 +492,9 @@ impl Studio {
         }
     }
 
-    pub(in crate::studio) fn overview_side_width(&self, shell: &Shell) -> f32 {
-        let (width, height) = shell.graph_viewport();
-        if width <= FLOAT_MAX_CANVAS
-            || height < MIN_HEIGHT
-            || self
-                .document
-                .editable()
-                .is_none_or(|draft| draft.view != View::Flowchart)
-        {
-            return 0.;
-        }
-        let active = self
-            .navigation
-            .overview
-            .current
-            .borrow()
-            .as_ref()
-            .is_some_and(|visit| {
-                visit.placement == OverviewPlacement::Side
-                    && visit.draft.matches(self)
-                    && visit.watches(&self.navigation.fit_visit)
-            });
-        let reserved = self
-            .palette
-            .as_ref()
-            .is_some_and(|palette| palette.reserves_side_overview());
-        if active || reserved {
-            SIDE_COLUMN_WIDTH
-        } else {
-            0.
-        }
-    }
-
     pub(in crate::studio) fn graph_viewport_with_overview(&self, shell: &Shell) -> (f32, f32) {
         let (width, height) = shell.graph_viewport();
-        (
-            (width - self.overview_side_width(shell)).max(0.),
-            (height - self.overview_bottom_height(shell)).max(0.),
-        )
-    }
-
-    pub(in crate::studio) fn overview_side_column(
-        &self,
-        theme: Theme,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        let visit = self.navigation.overview.current.borrow().clone()?;
-        let label = self
-            .locale
-            .label(Msg::Source("Flowchart overview", "Tổng quan lưu đồ"));
-        self.overview_inset(
-            visit,
-            label,
-            OverviewGeometry {
-                bar_height: px(0.),
-                map_width: WIDTH,
-                map_height: HEIGHT,
-                placement: OverviewPlacement::Side,
-            },
-            theme,
-            cx,
-        )
+        (width, (height - self.overview_bottom_height(shell)).max(0.))
     }
 
     pub(in crate::studio) fn overview_bottom_strip(
@@ -628,7 +569,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         let available = self.overview_available(cx)
-            || ((receipt.reserves_bottom_strip() || receipt.reserves_side_column())
+            || (receipt.reserves_bottom_strip()
                 && self.camera_local_fit_available(cx)
                 && self.navigation.pinch.is_none()
                 && self.flow_bounds() == Some(receipt.viewport));
@@ -1090,10 +1031,15 @@ impl Studio {
             || selected.id != caller.selection.id
             || !Rc::ptr_eq(&selected.epoch, &caller.selection.epoch)
             || (p.viewport != caller.viewport && {
-                let (width, height) = p.visit.placement.reserved();
+                // Only the strip under a narrow canvas takes room from it.
+                let strip = if p.visit.placement == OverviewPlacement::Bottom {
+                    BOTTOM_STRIP_HEIGHT
+                } else {
+                    0.
+                };
                 caller.viewport.origin != p.viewport.origin
-                    || caller.viewport.size.width != p.viewport.size.width + px(width)
-                    || caller.viewport.size.height != p.viewport.size.height + px(height)
+                    || caller.viewport.size.width != p.viewport.size.width
+                    || caller.viewport.size.height != p.viewport.size.height + px(strip)
             })
             || p.extent != caller.extent
             || self.camera != caller.pose.camera
@@ -1286,12 +1232,13 @@ impl Studio {
                     })));
                     window.focus(&focus, cx);
                 }
-                if placement != OverviewPlacement::Floating {
+                if placement == OverviewPlacement::Bottom {
                     cx.on_next_frame(window, |_, _, c| c.notify());
                 }
                 cx.notify();
             }));
-        let inset = if placement != OverviewPlacement::Floating {
+        let (map_width, map_height) = float_size(self.navigation.extent.get(), (width, height));
+        let inset = if placement == OverviewPlacement::Bottom {
             None
         } else {
             current.and_then(|v| {
@@ -1300,8 +1247,8 @@ impl Studio {
                     label,
                     OverviewGeometry {
                         bar_height,
-                        map_width: FLOAT_WIDTH,
-                        map_height: HEIGHT,
+                        map_width,
+                        map_height,
                         placement: OverviewPlacement::Floating,
                     },
                     theme,
@@ -1331,7 +1278,7 @@ impl Studio {
         let viewport = self.flow_bounds()?;
         let origin = self.world_to_screen((0., 0.))?;
         let extent = self.navigation.extent.get();
-        let graph = Graph::new(draft.root(), draft.editor().orientation());
+        let graph = self.flow_graph(draft);
         if graph.size != extent {
             return None;
         }
@@ -1446,17 +1393,11 @@ impl Studio {
                         .right(px(BOTTOM_MAP_WIDTH + 12.))
                         .top(px(30.))
                 })
-                .when(placement == OverviewPlacement::Side, |control| {
-                    control.right(px(SIDE_INSET - 1.)).top(px(30.))
-                })
                 .when(placement == OverviewPlacement::Floating, |control| {
-                    // Floats over cards, so it carries its own surface.
                     control
-                        .right_0()
-                        .bottom(px(map_height + 4.))
-                        .bg(rgb(theme.panel))
-                        .border_1()
-                        .border_color(rgb(theme.border))
+                        .top(px(1.))
+                        .right(px(1.))
+                        .left(px(if can_continue { 36. } else { 1. }))
                 })
                 .h(px(32.))
                 .px(px(if placement == OverviewPlacement::Floating {
@@ -1469,15 +1410,6 @@ impl Studio {
                 .aria_label(full_label)
                 .aria_description(shortcut)
                 .tooltip(commands::tip(theme, &tooltip))
-                .when(!bottom_strip, |d| {
-                    // The identity can be long, so it never outgrows the map.
-                    d.max_w(px(if can_continue {
-                        map_width - 36.
-                    } else {
-                        map_width
-                    }))
-                    .min_w_0()
-                })
                 .child(div().min_w_0().truncate().child(visible_label))
                 .capture_any_mouse_down(|event, window, _| {
                     if event.button == MouseButton::Left {
@@ -1602,12 +1534,63 @@ impl Studio {
             hint.push_str(" · ");
             hint.push_str(full);
         }
+        let passed = self.passed_arms(&graph.arms);
+        let is_passed = |arm: Option<usize>| arm.is_some_and(|arm| passed[arm]);
         let marker_count = graph
             .items
             .iter()
             .filter(|item| matches!(item.kind, Kind::Node(..)))
             .count();
         let stride = marker_count.div_ceil(MAX_MARKERS).max(1);
+        let place = move |at: (f32, f32), size: (f32, f32), least: f32| {
+            Bounds::new(
+                point(px(left + at.0 * scale), px(top + at.1 * scale)),
+                gpui::size(
+                    px((size.0 * scale).max(least)),
+                    px((size.1 * scale).max(least)),
+                ),
+            )
+        };
+        let faded = |color: u32, by: f32| gpui::Hsla::from(rgb(color)).opacity(by);
+        let shade = |arm| if is_passed(arm) { 0.35 } else { 1. };
+        let lines = graph.segments.iter().take(2 * MAX_MARKERS).map(|line| {
+            let ((x1, y1), (x2, y2)) = (line.from, line.to);
+            let at = (x1.min(x2), y1.min(y2));
+            let size = ((x2 - x1).abs(), (y2 - y1).abs());
+            let ink = faded(theme.control_outline, shade(line.arm));
+            (place(at, size, 1.), ink, 0.)
+        });
+        // The colours of the tiles in the cards, so a kind of step is found here too.
+        let steps = graph
+            .items
+            .iter()
+            .filter_map(|item| match item.kind {
+                Kind::Node(node, _) => Some((item, node)),
+                _ => None,
+            })
+            .step_by(stride)
+            .map(|(item, node)| {
+                let ink = theme.wire(crate::studio::node_family(node));
+                let ink = faded(ink, shade(item.arm));
+                (place(item.origin, item.size, 2.), ink, 2.)
+            });
+        let mut quads: Vec<_> = lines.chain(steps).collect();
+        // What the canvas does not show now lies under a veil.
+        let (view_x, view_y) = (left + x * scale, top + y * scale);
+        let (view_w, view_h) = (visible_w * scale, visible_h * scale);
+        let whole = visible_w >= extent.0 - 1. && visible_h >= extent.1 - 1.;
+        if !whole {
+            let veil = faded(theme.ground, 0.72);
+            let mut cover = |x: f32, y: f32, right: f32, bottom: f32| {
+                let size = gpui::size(px((right - x).max(0.)), px((bottom - y).max(0.)));
+                quads.push((Bounds::new(point(px(x), px(y)), size), veil, 0.));
+            };
+            let (right, bottom) = (view_x + view_w, view_y + view_h);
+            cover(0., 0., map_width, view_y);
+            cover(0., bottom, map_width, map_height);
+            cover(0., view_y, view_x, bottom);
+            cover(right, view_y, map_width, bottom);
+        }
         let id = overview_element("flowchart-overview-map", |digest| {
             ElementId::from(&visit.focus).hash(digest);
             Rc::as_ptr(&paint.epoch).hash(digest);
@@ -1637,8 +1620,10 @@ impl Studio {
                 .occlude()
                 .overflow_hidden()
                 .bg(rgb(theme.workspace))
-                .rounded(px(metrics::DIALOG_RADIUS))
-                .shadow_lg()
+                .rounded_b(px(metrics::CONTROL_RADIUS))
+                .when(!bottom_strip, |map| {
+                    map.border_t_1().border_color(rgb(theme.border))
+                })
                 .focusable()
                 .track_focus(&visit.focus)
                 .tab_stop(true)
@@ -1670,22 +1655,18 @@ impl Studio {
                     .absolute()
                     .inset_0(),
                 )
-                .children(
-                    graph
-                        .items
-                        .into_iter()
-                        .filter(|item| matches!(item.kind, Kind::Node(..)))
-                        .step_by(stride)
-                        .take(MAX_MARKERS)
-                        .map(|item| {
-                            div()
-                                .absolute()
-                                .left(px(left + item.origin.0 * scale))
-                                .top(px(top + item.origin.1 * scale))
-                                .w(px((item.size.0 * scale).max(1.)))
-                                .h(px((item.size.1 * scale).max(1.)))
-                                .bg(rgb(theme.muted))
-                        }),
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, _| {
+                            for (at, ink, radius) in quads {
+                                let at = Bounds::new(bounds.origin + at.origin, at.size);
+                                window.paint_quad(gpui::fill(at, ink).corner_radii(px(radius)));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
                 .when_some(selected_marker, |map, (_, origin, size)| {
                     // Independent of marker stride: always draw the current
@@ -1699,9 +1680,8 @@ impl Studio {
                             .top(px(top + origin.1 * scale))
                             .w(px((size.0 * scale).max(2.)))
                             .h(px((size.1 * scale).max(2.)))
+                            .rounded_sm()
                             .bg(rgb(theme.accent))
-                            .border_1()
-                            .border_color(rgb(theme.ink))
                             .when_some(selected_identity.as_ref(), |marker, (_, full)| {
                                 marker.role(Role::Label).aria_label(full.clone())
                             }),
@@ -1711,11 +1691,12 @@ impl Studio {
                     div()
                         .absolute()
                         .debug_selector(|| "flowchart-overview-aperture".into())
-                        .left(px(left + x * scale))
-                        .top(px(top + y * scale))
-                        .w(px((visible_w * scale).max(1.)))
-                        .h(px((visible_h * scale).max(1.)))
-                        .border_1()
+                        .left(px(view_x))
+                        .top(px(view_y))
+                        .w(px(view_w.max(1.)))
+                        .h(px(view_h.max(1.)))
+                        .rounded_sm()
+                        .border_2()
                         .border_color(rgb(theme.accent))
                         .child(
                             canvas(
@@ -1840,7 +1821,7 @@ mod selected_overview_tests {
         });
         draw(cx);
         const SELECTED: &str = "overview_reveal_34";
-        for (keys, keyboard) in [("alt-1 end ctrl-0", false), ("alt-2 end ctrl-0", true)] {
+        for (keys, keyboard) in [("alt-1 end ctrl-0", false), ("alt-4 end ctrl-0", true)] {
             studio.update(cx, |s, c| {
                 s.locale = if keyboard { Locale::Vi } else { Locale::En };
                 s.apply_theme(keyboard, c);
@@ -1947,3 +1928,18 @@ mod return_tests;
 #[cfg(all(test, target_os = "linux", debug_assertions))]
 #[path = "overview_identity_test.rs"]
 mod identity_tests;
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[std::prelude::v1::test]
+    fn a_long_line_gets_a_wide_map_and_a_small_canvas_a_fixed_one() {
+        let canvas = (1300., 1000.);
+        let long = float_size((4000., 300.), canvas);
+        assert!(long.0 > 600. && long.1 < 80., "{long:?}");
+        let tall = float_size((400., 3000.), canvas);
+        assert_eq!(tall, (FLOAT_LEAST.0, FLOAT_MOST.1));
+        assert_eq!(float_size((4000., 300.), (700., 640.)), FLOAT);
+    }
+}

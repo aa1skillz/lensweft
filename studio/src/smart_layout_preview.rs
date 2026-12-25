@@ -1121,7 +1121,7 @@ impl Studio {
                     let segments = group
                         .iter()
                         .flat_map(|e| e.points.windows(2))
-                        .map(|p| ((coord(p[0]), coord(p[1])), ink))
+                        .map(|p| ((coord(p[0]), coord(p[1])), ink.into()))
                         .collect();
                     let arrows = group
                         .iter()
@@ -1129,7 +1129,7 @@ impl Studio {
                         .filter_map(|e| {
                             let a = terminal_arrow(e, 5., 3.)?;
                             let corners = [a.tip, a.base_left, a.base_right].map(coord);
-                            Some((corners, ink))
+                            Some((corners, ink.into()))
                         })
                         .collect();
                     Self::flowchart_paths(segments, arrows)

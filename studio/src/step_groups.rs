@@ -4,33 +4,15 @@
 use super::*;
 use crate::catalog::Msg;
 use lensweft_editor::{
-    BranchStep, CopiedSteps, EditError, InsertionSlot, Variable, workflow::DraftEditError,
+    BranchStep, CopiedSteps, EditError, InsertionSlot, Scalar, Variable, workflow::DraftEditError,
 };
 use palette::Command as Cmd;
 
 /// Why the chosen steps cannot be taken as one group.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Apart {
-    /// Some are inside another step, or in another branch.
-    Places,
-    /// One of them is of a kind that this version only shows.
-    Fixed,
-}
-
-impl Apart {
-    pub(super) fn words(self) -> Msg {
-        match self {
-            Self::Places => Msg::Source(
-                "These steps are in different branches. Choose steps that follow each other in one branch.",
-                "Các bước này nằm ở những nhánh khác nhau. Hãy chọn các bước trong cùng một nhánh.",
-            ),
-            Self::Fixed => Msg::Source(
-                "One of these steps can only be viewed in this version.",
-                "Một trong các bước này chỉ xem được ở phiên bản này.",
-            ),
-        }
-    }
-}
+const FIXED: Msg = Msg::Source(
+    "One of these steps can only be viewed in this version.",
+    "Một trong các bước này chỉ xem được ở phiên bản này.",
+);
 
 const NOT_FROM_HERE: Msg = Msg::Source(
     "The copied steps are from another workflow and cannot be pasted here.",
@@ -45,32 +27,43 @@ fn steps_word(count: usize, locale: Locale) -> String {
     }
 }
 
-/// The sequence that the steps are in, and the steps in its order.
+/// The sequence around all of the steps, and the steps in the order of the
+/// workflow. They can stand in different branches inside it.
 type Chosen = (Vec<BranchStep>, Vec<Id>);
 
 impl Draft {
-    /// The chosen steps in the order of their one sequence. What is chosen
-    /// inside a chosen loop or If goes with it.
-    pub(super) fn chosen_steps(&self) -> Option<Result<Chosen, Apart>> {
-        let ids = self.selected.iter().chain(&self.additional_steps);
-        let places = ids.map(|id| Some(self.root().locate(id)?.0));
-        let places: Vec<_> = places.collect::<Option<_>>()?;
-        let inside = |scope: &[BranchStep]| {
-            let mut around = scope.iter();
-            around.any(|step| self.step_selected(&step.parent))
-        };
-        let own = places.iter().filter(|place| !inside(&place.scope));
-        let (sequence, own) = (own.clone().next()?, own.count());
-        let nodes = sequence.nodes.iter();
-        let chosen: Vec<_> = nodes.filter(|node| self.step_selected(node.id())).collect();
-        if chosen.len() != own {
-            return Some(Err(Apart::Places));
+    /// The chosen steps. What is chosen inside a chosen loop or If goes with it.
+    pub(super) fn chosen_steps(&self) -> Option<Result<Chosen, Msg>> {
+        fn visit<'a>(draft: &Draft, sequence: &Sequence<'a>, found: &mut Vec<Found<'a>>) {
+            for node in sequence.nodes {
+                if draft.step_selected(node.id()) {
+                    found.push((sequence.scope.clone(), node));
+                    continue;
+                }
+                for (arm, nodes) in node.arms() {
+                    visit(draft, &sequence.branch(node.id(), arm, nodes), found);
+                }
+            }
         }
-        if !chosen.iter().all(|node| Self::supports_step_edits(node)) {
-            return Some(Err(Apart::Fixed));
+        type Found<'a> = (Vec<BranchStep>, &'a Node);
+        let mut found = Vec::new();
+        visit(self, &self.root(), &mut found);
+        let mut around = found.first()?.0.clone();
+        for (scope, _) in &found {
+            let same = around.iter().zip(scope).take_while(|(a, b)| a == b);
+            around.truncate(same.count());
         }
-        let ids = chosen.iter().map(|node| node.id().clone()).collect();
-        Some(Ok((sequence.scope.clone(), ids)))
+        if !(found.iter()).all(|(_, node)| Self::supports_step_edits(node)) {
+            return Some(Err(FIXED));
+        }
+        let ids = found.iter().map(|(_, node)| node.id().clone()).collect();
+        Some(Ok((around, ids)))
+    }
+
+    /// Whether this place is in a branch of one of the chosen steps.
+    pub(super) fn goes_into_chosen(&self, slot: &InsertionSlot) -> bool {
+        let mut around = slot.scope.iter();
+        around.any(|step| self.step_selected(&step.parent))
     }
 
     fn chosen(&self) -> Result<Chosen, DraftEditError> {
@@ -86,20 +79,18 @@ impl Draft {
     }
 
     /// The step to choose when these are gone.
-    fn beside(&self, scope: &[BranchStep], ids: &[Id]) -> Option<Id> {
+    fn beside(&self, ids: &[Id]) -> Option<Id> {
         let (sequence, last) = self.root().locate(ids.last()?)?;
-        let (_, first) = self.root().locate(ids.first()?)?;
-        let near = sequence
-            .nodes
-            .get(last + 1)
-            .or_else(|| sequence.nodes.get(first.checked_sub(1)?));
-        near.map(|node| node.id().clone())
-            .or_else(|| scope.last().map(|step| step.parent.clone()))
+        let (before, after) = sequence.nodes.split_at(last);
+        let mut near = after.iter().chain(before.iter().rev());
+        near.find(|node| !ids.contains(node.id()))
+            .map(|node| node.id().clone())
+            .or_else(|| sequence.scope.last().map(|step| step.parent.clone()))
     }
 
     pub(super) fn delete_chosen(&mut self) -> Result<(), DraftEditError> {
         let (scope, nodes) = self.chosen()?;
-        let survivor = self.beside(&scope, &nodes);
+        let survivor = self.beside(&nodes);
         let command = lensweft_editor::Command::DeleteSteps {
             workflow: self.document().id().clone(),
             revision: self.document().revision(),
@@ -116,7 +107,12 @@ impl Draft {
     pub(super) fn next_to_chosen(&self, later: bool) -> Option<InsertionSlot> {
         let (_, ids) = self.chosen().ok()?;
         let (sequence, first) = self.root().locate(ids.first()?)?;
-        let (_, last) = self.root().locate(ids.last()?)?;
+        let (end, last) = self.root().locate(ids.last()?)?;
+        // One place earlier or later says nothing for steps of several branches.
+        let direct = sequence.nodes.iter().map(Node::id);
+        if end.scope != sequence.scope || direct.filter(|id| ids.contains(id)).count() < ids.len() {
+            return None;
+        }
         let at = if later {
             (last + 1 < sequence.nodes.len()).then_some(last + 2)?
         } else {
@@ -126,18 +122,43 @@ impl Draft {
     }
 
     pub(super) fn move_chosen(&mut self, slot: &InsertionSlot) -> Result<(), DraftEditError> {
-        let (scope, nodes) = self.chosen()?;
-        if scope != slot.scope {
-            return Err(DraftEditError::Edit(EditError::InvalidScope));
-        }
+        let (_, nodes) = self.chosen()?;
         self.edit_steps(lensweft_editor::Command::MoveSteps {
             slot: slot.clone(),
             nodes,
         })
     }
 
-    /// Copies go in with results of their own, and are chosen after that.
+    /// Copies go in with results of their own, and are chosen after that. In
+    /// another branch the table that they read may not be there. Then they read
+    /// the one made last before this place; its name comes back to be told.
     pub(super) fn paste_steps(
+        &mut self,
+        steps: &CopiedSteps,
+        slot: InsertionSlot,
+    ) -> Result<Option<String>, DraftEditError> {
+        let refused = match self.paste_as_they_are(steps, slot.clone()) {
+            Ok(()) => return Ok(None),
+            Err(error) => error,
+        };
+        let DraftEditError::Edit(EditError::UnavailableBinding { variable, .. }) = &refused else {
+            return Err(refused);
+        };
+        let near = self.editor().prior_tables(&slot).unwrap_or_default();
+        let is_table = |one: &&Variable| one.id == *variable && one.ty == Scalar::DataTable;
+        let table = self.document().variables().iter().any(|one| is_table(&one));
+        let Some(near) = near.first().filter(|_| table).map(|id| (*id).clone()) else {
+            return Err(refused);
+        };
+        let other = steps.reading(variable, &near);
+        if other.is_ok_and(|steps| self.paste_as_they_are(&steps, slot).is_ok()) {
+            return Ok(self.variable_name(&near).map(str::to_owned));
+        }
+        // What was wrong with the steps as they were copied says more.
+        Err(refused)
+    }
+
+    fn paste_as_they_are(
         &mut self,
         steps: &CopiedSteps,
         slot: InsertionSlot,
@@ -173,7 +194,15 @@ impl Draft {
             nodes: ids.clone(),
             locals,
         };
-        self.edit_steps(command)?;
+        self.edit_steps(command).map_err(|error| match error {
+            // The step that was copied has a name to tell, the copy has none.
+            DraftEditError::Edit(EditError::UnavailableBinding { node, variable }) => {
+                let from = ids.iter().find(|(_, fresh)| *fresh == node);
+                let node = from.map_or(node, |(old, _)| old.clone());
+                DraftEditError::Edit(EditError::UnavailableBinding { node, variable })
+            }
+            error => error,
+        })?;
         // Those at the top of the group, not the ones inside them.
         let first = &ids[0].1;
         let (sequence, at) = self.root().locate(first).expect("the copies are there");
@@ -237,7 +266,7 @@ impl Studio {
         }
         let chosen = match draft.chosen_steps() {
             Some(Ok(_)) => None,
-            Some(Err(apart)) => Some(apart.words()),
+            Some(Err(words)) => Some(words),
             None => Some(Msg::Source(
                 "Choose a step first.",
                 "Hãy chọn một bước trước.",
@@ -289,7 +318,7 @@ impl Studio {
                     return;
                 };
                 let slot = draft.after_chosen();
-                let done = draft.paste_steps(&copied, slot);
+                let done = draft.paste_steps(&copied, slot).map(|_| ());
                 let says = match locale {
                     Locale::En => format!("{steps} duplicated · {undo}"),
                     Locale::Vi => format!("Đã nhân bản {steps} · {undo}"),
@@ -338,11 +367,18 @@ impl Studio {
         let slot = slot.unwrap_or_else(|| draft.after_chosen());
         let done = draft.paste_steps(&copied, slot);
         let steps = steps_word(copied.len(), locale);
-        let says = match locale {
-            Locale::En => format!("{steps} pasted · Ctrl+Z to undo"),
-            Locale::Vi => format!("Đã dán {steps} · Ctrl+Z để hoàn tác"),
+        let table = done.as_ref().ok().cloned().flatten();
+        let says = match (locale, table) {
+            (Locale::En, None) => format!("{steps} pasted · Ctrl+Z to undo"),
+            (Locale::Vi, None) => format!("Đã dán {steps} · Ctrl+Z để hoàn tác"),
+            (Locale::En, Some(table)) => {
+                format!("{steps} pasted, now working on “{table}” · Ctrl+Z to undo")
+            }
+            (Locale::Vi, Some(table)) => {
+                format!("Đã dán {steps}, giờ làm việc trên «{table}» · Ctrl+Z để hoàn tác")
+            }
         };
-        self.end_group_edit(done, says, w, c);
+        self.end_group_edit(done.map(|_| ()), says, w, c);
     }
 
     pub(super) fn end_group_edit(

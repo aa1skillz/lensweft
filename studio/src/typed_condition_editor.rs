@@ -466,14 +466,24 @@ impl Studio {
         let summary = caption(draft, condition, self.locale);
         // The editor below knows Boolean conditions only.
         if matches!(condition, IfV2Condition::Rules(_)) {
-            return div()
+            let words = div()
                 .id("if-rules-summary")
                 .debug_selector(|| "if-rules-summary".into())
                 .role(Role::Note)
                 .aria_label(summary.clone())
                 .min_w_0()
                 .whitespace_normal()
-                .child(summary)
+                .child(summary);
+            let open = Rc::new(|studio: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+                studio.edit_step(w, c);
+            });
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .min_w_0()
+                .child(words)
+                .child(self.edit_step_button("if-rules-edit", open, theme, cx))
                 .into_any_element();
         }
         let Some(target) = draft.binding_target() else {

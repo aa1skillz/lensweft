@@ -48,6 +48,15 @@ pub(in crate::studio) fn choose(
     assert_eq!(form(studio, cx, |form, _| form.open), None);
 }
 
+/// Choose what the first rule asks about.
+pub(in crate::studio) fn choose_subject(
+    studio: &Entity<Studio>,
+    cx: &mut VisualTestContext,
+    row: usize,
+) {
+    choose(studio, cx, Open::Rule(0, Part::Column), row);
+}
+
 /// Type a value in place of what a rule has there.
 pub(in crate::studio) fn write(
     studio: &Entity<Studio>,
@@ -57,9 +66,11 @@ pub(in crate::studio) fn write(
     text: &str,
 ) {
     let input = form(studio, cx, |form, c| {
-        form.filter().unwrap().rules[rule].values[value]
-            .input
-            .focus_handle(c)
+        let rules = match &form.kind {
+            Kind::If(condition) => condition.rule_values(rule),
+            _ => &form.filter().unwrap().rules[rule].values,
+        };
+        rules[value].input.focus_handle(c)
     });
     cx.update(|w, c| w.focus(&input, c));
     settle(cx);
@@ -92,7 +103,12 @@ pub(in crate::studio) fn columns(
         live.or(missing.clone()).unwrap_or_default()
     };
     form(studio, cx, |form, _| match &form.kind {
-        Kind::Read(_) | Kind::Compose(_) | Kind::Script(_) => Vec::new(),
+        Kind::Read(_)
+        | Kind::Compose(_)
+        | Kind::Formula(_)
+        | Kind::Script(_)
+        | Kind::If(_)
+        | Kind::Rows(_) => Vec::new(),
         Kind::Filter(filter) => {
             let rules = filter.rules.iter();
             let names = rules.map(|rule| {

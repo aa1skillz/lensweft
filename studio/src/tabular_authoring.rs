@@ -87,7 +87,7 @@ impl Studio {
 
     /// Whether the columns of this table are known, or the steps of this
     /// workflow name at least one of them.
-    fn table_is_known(&self, table: &Id) -> bool {
+    pub(super) fn table_is_known(&self, table: &Id) -> bool {
         self.table_is_defined(table) || self.table_is_named(table) || self.columns_were_given(table)
     }
 

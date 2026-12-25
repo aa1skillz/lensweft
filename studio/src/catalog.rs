@@ -36,6 +36,7 @@ pub enum Group {
     Pdf,
     Text,
     Data,
+    Flow,
     Clipboard,
 }
 
@@ -50,6 +51,10 @@ impl Group {
                     .expect("R3 lookup")
                     .group
                     .title;
+                Msg::Source(titles.en, titles.vi)
+            }
+            Self::Flow => {
+                let titles = &resolve(IF_ID, None).expect("R3 If").group.title;
                 Msg::Source(titles.en, titles.vi)
             }
             Self::Clipboard => Msg::Source("Clipboard", "Clipboard"),
@@ -89,7 +94,8 @@ impl Filter {
             Some(Group::Excel) => Some(Group::Pdf),
             Some(Group::Pdf) => Some(Group::Text),
             Some(Group::Text) => Some(Group::Data),
-            Some(Group::Data) => Some(Group::Clipboard),
+            Some(Group::Data) => Some(Group::Flow),
+            Some(Group::Flow) => Some(Group::Clipboard),
             Some(Group::Clipboard) => None,
         }
     }
@@ -155,16 +161,36 @@ pub const LOG: Entry = Entry {
 
 pub(crate) const LOOP_ID: &str = "control.for_each";
 pub(crate) const LOOP_TITLE: Msg = Msg::Source("For each item", "Lặp từng phần tử");
-/// A loop is a control, not an action: it has no fields and its own form.
-pub(crate) const LOOP: Entry = Entry {
-    id: LOOP_ID,
-    version: 1,
-    binding_form: false,
-    title: LOOP_TITLE,
-    group: Group::Data,
-    terms: &["for_each foreach loop repeat iterate list vòng lặp lặp lại danh sách"],
-    path: "Logic & data flow Data",
-};
+/// The rows of the flow group are controls, not actions: they have no fields
+/// and their own forms.
+const fn control(id: &'static str, title: Msg, terms: &'static [&'static str]) -> Entry {
+    Entry {
+        id,
+        version: 1,
+        binding_form: false,
+        title,
+        group: Group::Flow,
+        terms,
+        path: "Logic & data flow control",
+    }
+}
+pub(crate) const LOOP: Entry = control(
+    LOOP_ID,
+    LOOP_TITLE,
+    &["for_each foreach loop repeat iterate list vòng lặp lặp lại danh sách"],
+);
+pub(crate) const IF_ID: &str = "control.if";
+const IF: Entry = control(
+    IF_ID,
+    Msg::Source("If / Else", "Nếu / Ngược lại"),
+    &["if else condition branch decision when điều kiện rẽ nhánh nếu"],
+);
+pub(crate) const TRY_ID: &str = "control.try";
+const TRY: Entry = control(
+    TRY_ID,
+    Msg::Source("Try, and catch errors", "Thử, và bắt lỗi"),
+    &["try catch error exception retry again fail thử lại bắt lỗi"],
+);
 
 const WAIT_HINT: &str = "Wait for an explicit supported condition within one shared action deadline. Chờ điều kiện được hỗ trợ trong ngân sách thời gian chung của hành động.";
 const NAVIGATION: Entry = Entry {
@@ -190,6 +216,8 @@ pub(crate) const SYSTEM_SESSION_ID: &str = "system.session";
 pub(crate) const FORMAT_ID: &str = "text.format";
 /// Version 2 of it, which has a form of its own.
 pub(crate) const COMPOSE_NAME: Msg = Msg::Source("Put text together", "Ghép văn bản");
+/// Version 3 of Set variable, which has a form of its own.
+pub(crate) const CALCULATE_NAME: Msg = Msg::Source("Calculate a value", "Tính một giá trị");
 pub(crate) const REGEX_ID: &str = "text.regex";
 pub(crate) const PDF_EXTRACT_ID: &str = "pdf.extract_pages";
 pub(crate) const PDF_SPLIT_ID: &str = "pdf.split";
@@ -345,7 +373,7 @@ pub(crate) use lensweft_editor::{
     file_list_authoring_fields, file_mkdir_authoring_fields, file_unzip_authoring_fields,
 };
 
-static ENTRIES: std::sync::LazyLock<[Entry; 93]> = std::sync::LazyLock::new(|| {
+static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
     [
         LOG,
         form_entry(BUSINESS_ID, Group::System, true),
@@ -470,6 +498,24 @@ static ENTRIES: std::sync::LazyLock<[Entry; 93]> = std::sync::LazyLock::new(|| {
                 "Đặt biến · Text, Boolean hoặc Integer",
             ),
         ),
+        Entry {
+            title: CALCULATE_NAME,
+            terms: &[
+                "formula",
+                "fx",
+                "ƒx",
+                "Excel",
+                "expression",
+                "công thức",
+                "hàm",
+                "tính",
+            ],
+            ..pure::version(
+                SET_VARIABLE_ID,
+                lensweft_catalog::SET_VARIABLE_FORMULA_VERSION,
+                Group::Data,
+            )
+        },
         form_entry("boolean.and", Group::Data, true),
         form_entry("boolean.not", Group::Data, true),
         form_entry("boolean.or", Group::Data, true),
@@ -489,7 +535,6 @@ static ENTRIES: std::sync::LazyLock<[Entry; 93]> = std::sync::LazyLock::new(|| {
         form_entry("list.contains", Group::Data, true),
         form_entry("list.slice", Group::Data, true),
         form_entry("list.reverse", Group::Data, true),
-        LOOP,
         pure::version(
             lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
             lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION,
@@ -506,6 +551,9 @@ static ENTRIES: std::sync::LazyLock<[Entry; 93]> = std::sync::LazyLock::new(|| {
                 "Trích xuất JSON · Con trỏ JSON",
             ),
         ),
+        IF,
+        LOOP,
+        TRY,
         form_entry(CLIPBOARD_READ_ID, Group::Clipboard, true),
         form_entry(CLIPBOARD_WRITE_ID, Group::Clipboard, true),
     ]
@@ -2228,7 +2276,7 @@ impl Entry {
     }
 
     pub fn uses_binding_form(&self) -> bool {
-        if self.runs_script() {
+        if self.runs_script() || self.calculates_value() {
             return true;
         }
         if self.typed_pure_form() {
@@ -2348,14 +2396,14 @@ impl Entry {
         ) && fields.next().is_none()
     }
 
-    /// The For each row, which opens the loop form.
-    pub(crate) fn is_loop(&self) -> bool {
-        (self.id, self.version) == (LOOP_ID, 1)
+    /// A row of the flow group, which holds steps and opens a form of its own.
+    pub(crate) fn is_control(&self) -> bool {
+        self.group == Group::Flow
     }
 
     pub fn can_insert(&self) -> bool {
         self.uses_binding_form()
-            || self.is_loop()
+            || self.is_control()
             || ((self.id, self.version) == (LOG_ID, LOG_VERSION) && Self::log_fields(self.fields()))
     }
 
@@ -2616,6 +2664,9 @@ mod tests {
             );
             assert!(lookup[0].can_insert());
             filter.next_group();
+            assert_eq!(filter.group, Some(Group::Flow));
+            assert_eq!(filter.results("for each")[0].id, LOOP_ID);
+            filter.next_group();
             assert_eq!(filter.group, Some(Group::Clipboard));
             let clipboard = filter.results("clipboard.write@1");
             assert_eq!(
@@ -2843,6 +2894,7 @@ mod tests {
             "date.components",
             SET_VARIABLE_ID,
             SET_VARIABLE_ID,
+            SET_VARIABLE_ID,
             "boolean.and",
             "boolean.not",
             "boolean.or",
@@ -2862,20 +2914,22 @@ mod tests {
             "list.contains",
             "list.slice",
             "list.reverse",
-            LOOP_ID,
             lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
             "data.map_columns",
             "data.lookup",
             "data.parse_json",
             EXTRACT_JSON_ID,
             EXTRACT_JSON_ID,
+            IF_ID,
+            LOOP_ID,
+            TRY_ID,
             CLIPBOARD_READ_ID,
             CLIPBOARD_WRITE_ID,
         ];
         assert_eq!(ENTRIES.each_ref().map(|entry| entry.id), ids);
         for entry in ENTRIES.iter() {
-            if entry.is_loop() {
-                // The only container row: the contract lists it as control flow, not as an action.
+            if entry.is_control() {
+                // A container row: the contract lists it as control flow, not as an action.
                 let control = resolve(entry.id, None).unwrap();
                 assert_eq!(control.id, entry.id);
                 assert!(!matches!(control.kind, Kind::Action(_)));
@@ -2893,6 +2947,7 @@ mod tests {
                 SYSTEM_WAIT_ID => SYSTEM_WAIT_MILLISECONDS_VERSION,
                 FILE_RENAME_ID => FILE_RENAME_AUTHORING_VERSION,
                 EXTRACT_JSON_ID | SET_VARIABLE_ID if entry.version == 2 => 2,
+                SET_VARIABLE_ID if entry.version == 3 => 3,
                 FORMAT_ID if entry.version == 2 => 2,
                 lensweft_catalog::DATE_NOW_ID => 2,
                 lensweft_catalog::SCRIPT_JAVASCRIPT_ID => {
@@ -3079,6 +3134,7 @@ mod tests {
                 "data.map_columns" => &[Input("table"), Input("mapping"), Output("table")],
                 "data.lookup" => &[Input("table"), Input("key"), Output("record")],
                 "data.parse_json" => &[Input("text"), Output("value")],
+                SET_VARIABLE_ID if entry.version == 3 => &[Input("formula"), Output("value")],
                 SET_VARIABLE_ID => &[Input("value"), Output("value")],
                 CLIPBOARD_READ_ID => &[Output("text")],
                 CLIPBOARD_WRITE_ID => &[Input("text")],

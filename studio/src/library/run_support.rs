@@ -27,8 +27,10 @@ impl RunSupport {
     }
 
     pub(in crate::studio) fn of(entry: &Entry) -> Self {
-        if entry.is_loop() {
-            return Self::when(runtime_v1::is_supported_control(entry.id));
+        if entry.is_control() {
+            // The steps in a Try are judged one by one.
+            let is_try = entry.id == crate::catalog::TRY_ID;
+            return Self::when(is_try || runtime_v1::is_supported_control(entry.id));
         }
         Self::when(runs_action(entry.id, entry.version))
     }

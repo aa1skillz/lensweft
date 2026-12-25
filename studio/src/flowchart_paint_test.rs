@@ -1,4 +1,4 @@
-use super::{Camera, Document, Draft, Graph, Kind, Locale, Studio, View, ZoomOut, bind_keys};
+use super::{Camera, Document, Draft, Kind, Locale, Studio, View, ZoomOut, bind_keys};
 use gpui::{TestAppContext, VisualTestContext, point, px, size};
 use lensweft_editor::{
     Action, EditorSession, Id, Node, Orientation, WorkflowDocument, workflow::WorkflowDraft,
@@ -74,7 +74,7 @@ fn flowchart_merge_port_stays_readable_and_centered_at_minimum_zoom(cx: &mut Tes
                 assert_eq!(d.editor().orientation(), orientation);
                 assert!(d.view == View::Flowchart);
                 assert_eq!(d.selected.as_ref(), Some(&node_id));
-                let graph = Graph::new(d.root(), orientation);
+                let graph = s.flow_graph(d);
                 let center = |origin: (f32, f32), extent: (f32, f32)| {
                     point(
                         px((origin.0 + extent.0 / 2.) * scale),
@@ -541,7 +541,7 @@ fn branch_names_stay_clear_of_every_wire_card_and_insertion_control(cx: &mut Tes
                 let s = studio.read(c);
                 let d = s.document.editable().unwrap();
                 assert_eq!(d.editor().orientation(), orientation);
-                let graph = Graph::new(d.root(), orientation);
+                let graph = s.flow_graph(d);
                 let accepted = Id::new("accepted").unwrap();
                 let card = graph
                     .items
@@ -616,7 +616,7 @@ fn dots_stay_with_the_steps_and_plus_buttons_stay_clear_of_the_cards(cx: &mut Te
                 let at = format!("{orientation:?} {width} {zoom} {scroll:?}");
                 test.update(|_, c| {
                     let s = studio.read(c);
-                    let graph = Graph::new(s.document.editable().unwrap().root(), orientation);
+                    let graph = s.flow_graph(s.document.editable().unwrap());
                     let controls = s.canvas_controls.borrow();
                     let intake = Id::new("intake").unwrap();
                     let card = graph

@@ -97,7 +97,7 @@ fn a_mistake_is_shown_where_it_is() {
         ("1 + [Nobody]", 4, UnknownVariable),
         ("Customer", 0, Unexpected),
         // Its result is another one in Excel.
-        ("TRIM([Customer])", 0, UnknownFunction),
+        ("PROPER([Customer])", 0, UnknownFunction),
         ("MOD(1,2)", 0, UnknownFunction),
         ("LEN(5)", 0, Inputs(Function::Length)),
         ("LEN()", 0, Inputs(Function::Length)),
@@ -208,7 +208,20 @@ fn each_function_stands_on_an_action_of_the_catalog() {
             }
             worked = true;
             let Some(work) = function.work(inputs) else {
-                let own = [F::Join, F::If, F::And, F::Or, F::Not].contains(&function);
+                let own = [
+                    F::Join,
+                    F::If,
+                    F::And,
+                    F::Or,
+                    F::Not,
+                    F::Trim,
+                    F::Left,
+                    F::Right,
+                    F::Middle,
+                    F::MakeDate,
+                    F::Weekday,
+                ]
+                .contains(&function);
                 assert!(own || matches!(function, F::DateText(_)), "{function:?}");
                 continue;
             };
@@ -238,4 +251,88 @@ fn each_function_stands_on_an_action_of_the_catalog() {
         }
         assert!(worked, "{function:?}");
     }
+}
+
+/// A new formula step and its new variable are one edit, and nothing but the two
+/// steps that the forms write goes this way.
+#[test]
+fn a_new_formula_and_its_new_variable_are_one_edit() {
+    use crate::{
+        workflow::{decode, OpenedWorkflow},
+        Bindings, Command, Input, InsertionSlot, PriorTextTarget, Scope, Variable,
+    };
+
+    let wire = serde_json::json!({
+        "schema_version":1,"workflow_id":"demo","name":"Formula","revision":3,
+        "variables":[
+            {"id":"v1","name":"Customer","type":"Text","scope":"input"},
+            {"id":"v2","name":"Số lượng","type":"Integer","scope":"input"},
+            {"id":"v5","name":"Rows","type":"DataTable","scope":"input"},
+            {"id":"late","name":"Late","type":"Text","scope":"local"}
+        ],
+        "resources":[],"subflows":[],"layout":{"positions":{}},"body":[]
+    });
+    let OpenedWorkflow::Editable(mut draft) = decode(wire.to_string().as_bytes()).unwrap() else {
+        panic!("the workflow opens");
+    };
+    let before = draft.to_bytes().unwrap();
+    let id = |name: &str| Id::new(name).unwrap();
+    let formula = read("LEFT([Customer], [Số lượng])").unwrap();
+    let new = |ty| Variable {
+        id: id("short"),
+        name: "Short".into(),
+        ty,
+        scope: Scope::Local,
+    };
+    let document = draft.editor().document();
+    let slot = InsertionSlot {
+        workflow: document.id().clone(),
+        revision: document.revision(),
+        scope: Vec::new(),
+        left: None,
+        right: None,
+    };
+    let offered = draft
+        .editor()
+        .sources_of_step(FORMULA_STEP, PriorTextTarget::Insert(&slot))
+        .unwrap();
+    // No table, and no variable that nothing made yet.
+    assert_eq!(offered, [&id("v1"), &id("v2")]);
+
+    let write = |step, to: &str, variables| Command::WriteStep {
+        step,
+        workflow: slot.workflow.clone(),
+        revision: slot.revision,
+        slot: Some(slot.clone()),
+        node_id: id("fresh"),
+        bindings: Bindings {
+            inputs: [(
+                "formula".to_owned(),
+                Input::Json(formula.setting().unwrap()),
+            )]
+            .into(),
+            outputs: [("value".to_owned(), id(to))].into(),
+        },
+        variables,
+    };
+    for refused in [
+        write(("var.set", 2), "short", vec![new(Scalar::Text)]),
+        write(FORMULA_STEP, "short", vec![new(Scalar::Integer)]),
+        write(FORMULA_STEP, "short", vec![new(Scalar::DataTable)]),
+        write(FORMULA_STEP, "short", vec![]),
+        write(FORMULA_STEP, "v1", vec![]),
+    ] {
+        assert!(draft.dispatch(refused).is_err());
+        assert_eq!(draft.to_bytes().unwrap(), before);
+    }
+    let depth = draft.editor().undo_depth();
+    draft
+        .dispatch(write(FORMULA_STEP, "short", vec![new(Scalar::Text)]))
+        .unwrap();
+    assert_eq!(draft.editor().undo_depth(), depth + 1);
+    assert_eq!(draft.editor().document().variables().len(), 5);
+    assert!(matches!(
+        decode(&draft.to_bytes().unwrap()),
+        Ok(OpenedWorkflow::Editable(_))
+    ));
 }

@@ -656,7 +656,7 @@ fn a_loop_is_entered_and_folded_in_steps(app: &mut TestAppContext) {
 #[gpui::test]
 fn loop_flowchart_draws_its_body_between_card_and_return(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, &nested(), Locale::En, SIZES[0], View::Flowchart);
-    for view in ["alt-1", "alt-2"] {
+    for view in ["alt-1", "alt-4"] {
         keys(cx, view);
         assert!(cx.debug_bounds("flowchart-loop-body").is_some());
         studio.read_with(cx, |s, _| {

@@ -418,11 +418,7 @@ impl<'a> Parts<'a> {
                             .child(div().min_w_0().child(reason.to_owned())),
                     )
                 },
-                |item| {
-                    item.when_some(help, |item, text| {
-                        item.child(self.caption(text).whitespace_normal())
-                    })
-                },
+                |item| item.when_some(help, |item, text| item.child(self.note(text))),
             )
     }
 
@@ -430,6 +426,18 @@ impl<'a> Parts<'a> {
         div()
             .min_w_0()
             .truncate()
+            .text_size(px(metrics::CAPTION))
+            .line_height(px(metrics::CAPTION_LINE))
+            .text_color(rgb(self.theme.muted))
+            .child(text.into())
+    }
+
+    /// The same small words over as many lines as they need. `caption` is cut
+    /// at the end of its line, also with a normal white space.
+    pub fn note(self, text: impl Into<SharedString>) -> Div {
+        div()
+            .min_w_0()
+            .whitespace_normal()
             .text_size(px(metrics::CAPTION))
             .line_height(px(metrics::CAPTION_LINE))
             .text_color(rgb(self.theme.muted))

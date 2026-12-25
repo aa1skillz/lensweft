@@ -120,15 +120,11 @@ fn a_drop_reaches_over_the_rows_beside_its_place(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(moved, MouseButton::Left, Default::default());
     draw(cx);
     assert_eq!(drawn(cx), 0, "only where the drop would land");
-    // A branch takes no step from outside, so its places stay thin.
-    let foreign = control(&studio, cx, "insert/intake_valid/then/~");
-    assert_eq!(foreign.bounds.get().size.height, px(THIN - 2.));
-    cx.simulate_mouse_move(
-        foreign.bounds.get().center(),
-        MouseButton::Left,
-        Default::default(),
-    );
-    assert_eq!(drawn(cx), 0);
+    // A branch takes a step from outside as well.
+    let branch = control(&studio, cx, "insert/intake_valid/then/~");
+    let over = branch.bounds.get().center();
+    cx.simulate_mouse_move(over, MouseButton::Left, Default::default());
+    assert_eq!(drawn(cx), 1);
     let end = control(&studio, cx, END).bounds.get().center();
     cx.simulate_mouse_move(end, MouseButton::Left, Default::default());
     draw(cx);

@@ -2,7 +2,6 @@ use super::*;
 use crate::catalog::Msg;
 use crate::model::ActionTarget;
 use lensweft_editor::{Id, InsertionSlot};
-use std::collections::HashSet;
 
 pub(super) struct Press {
     pub(super) source: ActionTarget,
@@ -13,37 +12,6 @@ pub(super) struct Press {
 struct StepsHold {
     pin: DraftPin,
     started: bool,
-    sequence: String,
-    nodes: HashSet<Id>,
-    gaps: Vec<String>,
-}
-
-impl StepsHold {
-    fn capture(draft: &Draft, pin: DraftPin, source: &ActionTarget) -> Option<Self> {
-        if draft.view != View::Steps {
-            return None;
-        }
-        // Either neighbor gives the canonical sequence. An action with no
-        // siblings has nowhere to move, so it never arms edge scrolling.
-        let old = source.earlier.as_ref().or(source.later.as_ref())?;
-        let rows = old.scope.iter().try_fold(draft.root(), |rows, step| {
-            let parent = rows.nodes.iter().find(|node| node.id() == &step.parent)?;
-            Some(rows.branch(&step.parent, step.branch, parent.branch(step.branch)?))
-        })?;
-        let gaps: Vec<_> = (0..=rows.nodes.len())
-            .map(|gap| rows.target(gap))
-            .filter(|target| source.accepts_gap(&target.slot))
-            .map(|target| target.key())
-            .collect();
-        let sequence = gaps.first()?.rsplit_once('/')?.0.to_owned();
-        Some(Self {
-            pin,
-            started: false,
-            sequence,
-            nodes: rows.nodes.iter().map(|node| node.id().clone()).collect(),
-            gaps,
-        })
-    }
 }
 
 impl Press {
@@ -119,8 +87,13 @@ impl Studio {
                         && let Some(d) = s.document.editable()
                     {
                         s.reorder = d.action_target_for(&id).map(|source| {
-                            let steps = DraftPin::current(s)
-                                .and_then(|pin| StepsHold::capture(d, pin, &source));
+                            let steps =
+                                DraftPin::current(s)
+                                    .filter(|_| d.view == View::Steps)
+                                    .map(|pin| StepsHold {
+                                        pin,
+                                        started: false,
+                                    });
                             Press {
                                 source,
                                 selection: d.selected.clone(),
@@ -163,7 +136,6 @@ impl Studio {
 
     pub(super) fn steps_reorder_edge(
         &self,
-        p: Point<Pixels>,
         viewport: Bounds<Pixels>,
         delta: Pixels,
     ) -> Option<Pixels> {
@@ -173,29 +145,14 @@ impl Studio {
             return None;
         }
         let controls = self.canvas_controls.borrow();
-        // Never activate over a painted step or insertion gap in another
-        // sequence. The canonical drop validation still owns all mutation.
-        if controls.iter().any(|(key, control)| {
-            control.drawn
-                && control.bounds.get().contains(&p)
-                && match &control.node {
-                    Some(id) => !hold.nodes.contains(id),
-                    None => {
-                        key.starts_with("insert/")
-                            && key
-                                .rsplit_once('/')
-                                .is_some_and(|(sequence, _)| sequence != hold.sequence)
-                    }
-                }
-        }) {
-            return None;
-        }
-        // Stop at the last eligible gap, even if another arm makes the full
-        // document taller. Bounds already account for scroll and row layout.
-        let remaining = hold
-            .gaps
-            .iter()
-            .filter_map(|key| controls.get(key).filter(|control| control.drawn))
+        // Stop at the last place that takes the step. Bounds already account
+        // for scroll and row layout.
+        let remaining = controls
+            .values()
+            .filter(|control| {
+                let target = control.target.as_ref();
+                control.drawn && target.is_some_and(|t| press.source.accepts_gap(&t.slot))
+            })
             .map(|control| {
                 let gap = control.bounds.get();
                 if delta < px(0.) {
@@ -215,6 +172,7 @@ impl Studio {
                     && p.source.accepts_gap(slot)
                     && self.document.editable().is_some_and(|d| {
                         d.selected == p.selection
+                            && !(d.step_selected(&drag.0) && d.goes_into_chosen(slot))
                             && d.document().revision() == slot.revision
                             && d.document().id() == &slot.workflow
                     })
@@ -407,7 +365,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reorder_unselected_source_rejects_cross_scope_and_stale_gaps(cx: &mut TestAppContext) {
+    fn reorder_unselected_source_takes_a_branch_and_rejects_stale_gaps(cx: &mut TestAppContext) {
         let (studio, cx) = cx.add_window_view(Studio::new);
         cx.update(|w, c| {
             studio.update(c, |s, c| {
@@ -421,7 +379,7 @@ mod tests {
                     steps: None,
                 });
                 let branch = d.target_after_selection().slot;
-                assert!(!s.valid_reorder(&drag, &branch, c));
+                assert!(s.valid_reorder(&drag, &branch, c));
                 s.file_busy = true;
                 assert!(!s.valid_reorder(&drag, &slot, c));
                 s.file_busy = false;

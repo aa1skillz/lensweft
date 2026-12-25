@@ -157,7 +157,7 @@ A formula is written as in Excel, with a variable in brackets: `IF([Amount] >= 1
 
 - **What is saved.** The checked tree with the IDs of its variables, never the text. A renamed variable stays the same one, and the names in the text are those of today. Every part has a type (Text, whole number, Boolean or Date) that is known before a run.
 - **The work.** `runtime_v1/formula.rs` sends each function through the action that does the same, so a formula and a workflow made of steps give the same result and have the same limits. `IF` works out only the way it takes; `AND` and `OR` look at all their parts.
-- **The step.** `var.set@3` gives a Local or Output variable of the same type the value of its formula. It has no effect outside the run. A formula with `TODAY()` needs the day from the host. The variables in it follow the rules of every other read: they must be given before. `evaluate_formula` gives a form the value without a run. Studio has no form for it yet.
+- **The step.** `var.set@3` gives a Local or Output variable of the same type the value of its formula. It has no effect outside the run. A formula with `TODAY()` needs the day from the host. The variables in it follow the rules of every other read: they must be given before. `evaluate_formula` gives a form the value without a run. In Studio it is "Calculate a value" (`studio/src/table_form/formula.rs`): one line with suggestions for names and functions, and the result for example values that are never saved.
 
 ## Tables as file bytes
 

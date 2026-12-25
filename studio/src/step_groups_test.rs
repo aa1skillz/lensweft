@@ -482,3 +482,135 @@ fn a_run_keeps_the_name_that_is_being_written_first(app: &mut TestAppContext) {
         assert_eq!(s.document.editable().unwrap().editor().undo_depth(), 1);
     });
 }
+
+/// open -> gate { yes: [first -> then_last], no: [] } -> tail, on tables.
+fn open_branches(app: &mut TestAppContext) -> (Entity<Studio>, &mut VisualTestContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    let trim = |id: &str, made: &str| {
+        json!({"id":id,"kind":"action","action":"text.trim","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":" a "}}},
+            "outputs":{"text":made}})
+    };
+    let read = |id: &str, made: &str| {
+        json!({"id":id,"kind":"action","action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"a.csv"}}},
+            "outputs":{"table":made}})
+    };
+    let tagged = |value: &str| json!({"type":"Text","value":value});
+    let save = |id: &str, table: &str, made: &str| {
+        let column = json!({"type":"Record","value":{
+            "table_id":tagged(table),"provider_id":tagged("synthetic"),
+            "schema_id":tagged("orders_schema"),"schema_revision":tagged("schema_1"),
+            "column_id":tagged("column_synthetic_0000000000000001:Order number")}});
+        let key = json!({"type":"Record","value":{"column":column,"direction":tagged("asc")}});
+        json!({"id":id,"kind":"action","action":"data.sort","version":1,
+            "inputs":{"table":{"kind":"variable","id":table},
+                "columns":{"kind":"literal","value":{"type":"List","value":[key]}}},
+            "outputs":{"table":made}})
+    };
+    let made = |id: &str, ty: &str| json!({"id":id,"name":id,"type":ty,"scope":"local"});
+    let wire = json!({
+        "schema_version":1,"workflow_id":"steps","name":"Steps","revision":1,
+        "resources":[],"subflows":[],"layout":{"positions":{}},
+        "variables":[made("Orders","DataTable"),made("Shops","DataTable"),
+            made("n","DataTable"),made("t","Text"),made("u","Text")],
+        "body":[{"kind":"if","version":2,"id":"gate",
+            "condition":{"kind":"literal","value":{"type":"Boolean","value":true}},
+            "then":[read("orders","Orders"),save("save","Orders","n"),trim("x","t")],
+            "else":[read("shops","Shops")]},trim("tail","u")]
+    });
+    // From a file: only that way are the columns of a Sort known.
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("steps.lwflow");
+    std::fs::write(&file, serde_json::to_vec(&wire).unwrap()).unwrap();
+    studio.update_in(cx, |s, w, c| {
+        s.load_file(file, w, c);
+        assert!(s.document.editable().is_some());
+        w.focus(&s.focus, c);
+        c.notify();
+    });
+    settle(cx);
+    (studio, cx)
+}
+
+/// How many steps the workflow, Then and Else have, and the last of Else.
+fn arms(studio: &Entity<Studio>, cx: &VisualTestContext) -> ([usize; 3], serde_json::Value) {
+    studio.read_with(cx, |s, _| {
+        let bytes = s.document.editable().unwrap().workflow_bytes();
+        let wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let count = |steps: &serde_json::Value| steps.as_array().unwrap().len();
+        let gate = wire["body"].as_array().unwrap().iter();
+        let gate = gate.clone().find(|one| one["id"] == "gate").unwrap();
+        let last = gate["else"].as_array().unwrap().last();
+        (
+            [
+                count(&wire["body"]),
+                count(&gate["then"]),
+                count(&gate["else"]),
+            ],
+            last.cloned().unwrap_or_default(),
+        )
+    })
+}
+
+#[gpui::test]
+fn steps_are_copied_from_one_branch_to_the_other_and_out(app: &mut TestAppContext) {
+    let (studio, cx) = open_branches(app);
+    press(&studio, cx, "save", Modifiers::default());
+    keys(cx, "ctrl-c");
+    press(&studio, cx, "shops", Modifiers::default());
+    keys(cx, "ctrl-v");
+    let (counts, copy) = arms(&studio, cx);
+    assert_eq!(counts, [2, 3, 2], "{:?}", status(&studio, cx));
+    // The table of the other branch is not here; the words tell which one is.
+    assert_eq!(copy["inputs"]["table"]["id"], "Shops");
+    let (words, error) = status(&studio, cx);
+    assert!(!error && words.contains("Shops"), "{words}");
+    keys(cx, "ctrl-z");
+
+    // From several branches at once, to after the If.
+    press(&studio, cx, "x", Modifiers::default());
+    press(&studio, cx, "shops", Modifiers::control());
+    keys(cx, "ctrl-c");
+    press(&studio, cx, "tail", Modifiers::default());
+    keys(cx, "ctrl-v");
+    assert_eq!(arms(&studio, cx).0, [4, 3, 1], "{:?}", status(&studio, cx));
+    keys(cx, "ctrl-z");
+    assert_eq!(arms(&studio, cx).0, [2, 3, 1]);
+
+    // Nothing made a table before the If, so nothing is guessed.
+    press(&studio, cx, "save", Modifiers::default());
+    keys(cx, "ctrl-c");
+    press(&studio, cx, "tail", Modifiers::default());
+    let before = undos(&studio, cx);
+    keys(cx, "ctrl-v");
+    assert_eq!(undos(&studio, cx), before);
+    let (words, error) = status(&studio, cx);
+    assert!(error && words.contains("Orders"), "{words}");
+}
+
+#[gpui::test]
+fn a_card_is_dragged_into_another_branch_and_not_into_itself(app: &mut TestAppContext) {
+    let (studio, cx) = open_branches(app);
+    let gap = |studio: &Entity<Studio>, cx: &VisualTestContext, left: &str| {
+        studio.read_with(cx, |s, _| {
+            let controls = s.canvas_controls.borrow();
+            let mut controls = controls.values();
+            let gap = controls.find(|one| {
+                let slot = one.target.as_ref().map(|target| &target.slot);
+                slot.is_some_and(|slot| slot.left.as_ref().is_some_and(|id| id.as_str() == left))
+            });
+            gap.unwrap().bounds.get().center()
+        })
+    };
+    let mut drop = |id: &str, left: &str| {
+        let (from, to) = (card(&studio, cx, id), gap(&studio, cx, left));
+        drag(cx, from, to, Modifiers::default());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        settle(cx);
+        (arms(&studio, cx).0, undos(&studio, cx))
+    };
+    assert_eq!(drop("x", "shops"), ([2, 2, 2], 1));
+    assert_eq!(drop("tail", "orders"), ([1, 3, 2], 2));
+    assert_eq!(drop("gate", "orders"), ([1, 3, 2], 2), "not into itself");
+}

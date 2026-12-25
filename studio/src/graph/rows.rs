@@ -1,0 +1,490 @@
+//! A flowchart that goes left to right and starts a new row at the edge of the
+//! canvas, the way text does. The main line runs along the top of a row; what
+//! happens otherwise stands under it. A line leaves a row downwards and comes
+//! into the next one from above, so it is never longer than the way between.
+
+use super::*;
+use std::collections::HashMap;
+
+/// Where one sequence ended, and how far it reaches.
+struct End<'a> {
+    p: f32,
+    c: f32,
+    bottom: f32,
+    /// The end of the widest row.
+    reach: f32,
+    leave: Leave<'a>,
+}
+
+/// Where a line to the next row starts.
+#[derive(Clone, Copy)]
+enum Leave<'a> {
+    /// Under the last card.
+    Card,
+    /// Right of a loop, clear of its line back.
+    Loop,
+    /// Where the lanes of an If meet. The upper lane then comes down to the
+    /// lower one: its way there, the dot, and what the lane belongs to.
+    Fork {
+        way: usize,
+        dot: usize,
+        low: f32,
+        source: Option<&'a Node>,
+        arm: Option<usize>,
+    },
+}
+
+type Lengths = HashMap<*const Node, f32>;
+
+const CARD: f32 = 216.;
+const HALF: f32 = 30.;
+/// Between two rows: half above the line across, half under it. The
+/// name of a first lane has its room in the lower half at any zoom.
+const BETWEEN: f32 = 72.;
+/// Between the lanes of an If.
+const LANES: f32 = 28.;
+/// Wide enough for the name of the first lane before its corner at any zoom.
+const FORK: f32 = 64.;
+const TAIL: f32 = 8.;
+/// The line back of a loop, under its lowest step.
+const BACK: f32 = 14.;
+/// From a loop to the line that leaves it downwards.
+const ASIDE: f32 = 20.;
+
+impl<'a> Graph<'a> {
+    /// `width` is the canvas at 100 %. Zooming keeps every step in its row.
+    pub fn rows(root: Sequence<'a>, width: f32) -> Self {
+        if root.nodes.is_empty() {
+            return Self::new(root, Orientation::Horizontal);
+        }
+        let mut graph = Self::empty(Orientation::Horizontal);
+        let mut lengths = Lengths::new();
+        graph.natural(root.nodes, &mut lengths);
+        let (long, high) = graph.terminal_size();
+        let left = Self::PAD;
+        let right = width - Self::PAD;
+        // In the middle over the first card, as every line into a row comes.
+        let down = left + CARD / 2.;
+        let top = Self::PAD + high / 2.;
+        graph.push(down - long / 2., top, long, high, Kind::Start);
+        let start = Self::PAD + high;
+        let c = start + Self::GAP + HALF;
+        graph.line(down, start, down, start + Self::GAP);
+        graph.push(
+            down - Self::PLACE / 2.,
+            start + Self::MIDDLE,
+            Self::PLACE,
+            Self::PLACE,
+            Kind::Slot(root.target(0)),
+        );
+        graph.down(down, start + Self::GAP);
+        let mut end = graph.row_steps(&root, None, (left, right), c, &lengths);
+        let slot = root.target(root.nodes.len());
+        let words = Self::LAST_LEAD_ACROSS + Self::LAST_WORDS + 16.;
+        if end.p + words + long > right {
+            let (x, _) = graph.leave(&mut end, left);
+            let from = end.bottom + BETWEEN / 2.;
+            let place = from + Self::LAST_LEAD_ACROSS + Self::PLACE / 2.;
+            let last = place + Self::PLACE / 2. + 16.;
+            graph.line(x, from, x, last);
+            let (across, tall) = (Self::LAST_WORDS, Self::PLACE);
+            graph.push(x - across / 2., place, across, tall, Kind::Slot(slot));
+            graph.down(x, last);
+            graph.push(x - long / 2., last + high / 2., long, high, Kind::End);
+            end.bottom = last + high;
+        } else {
+            let after = graph.gap(slot, end.p, end.c);
+            let after = graph.last_gap(after, end.c);
+            graph.arrow(after, end.c);
+            graph.push(after, end.c, long, high, Kind::End);
+            end.reach = end.reach.max(after + long);
+        }
+        let reach = end.reach;
+        // A line needs less room at the edge than a card, so a full row does
+        // not ask for a bar.
+        let wide = (reach + Self::PAD).min(width.max(reach + TAIL));
+        graph.size = (wide, end.bottom + Self::PAD);
+        graph
+    }
+
+    /// Lays the steps from `left`. A branch comes in along a line from `from`;
+    /// the first step of the workflow has its line from above.
+    /// The place after the last step is left to the caller.
+    fn row_steps(
+        &mut self,
+        steps: &Sequence<'a>,
+        from: Option<f32>,
+        (left, right): (f32, f32),
+        c: f32,
+        lengths: &Lengths,
+    ) -> End<'a> {
+        let mut at = End {
+            p: from.unwrap_or(left),
+            c,
+            bottom: c + HALF,
+            reach: from.unwrap_or(left),
+            leave: Leave::Card,
+        };
+        for (index, node) in steps.nodes.iter().enumerate() {
+            if index > 0 || from.is_some() {
+                let first = index == 0;
+                let long = lengths.get(&std::ptr::from_ref(node)).copied();
+                let long = long.unwrap_or(CARD);
+                if !first && at.p + Self::GAP + long > right {
+                    self.turn(&mut at, left, steps.target(index));
+                } else {
+                    at.p = self.gap(steps.target(index), at.p, at.c);
+                    self.arrow(at.p, at.c);
+                }
+            }
+            let card = at.p;
+            self.push(card, at.c, CARD, 2. * HALF, Kind::Node(node, steps.name()));
+            at.p += CARD;
+            at.leave = Leave::Card;
+            self.source = Some(node);
+            if let Some((id, first, second)) = fork(node) {
+                let lanes = [
+                    steps.branch(id, first.branch, first.nodes),
+                    steps.branch(id, second.branch, second.nodes),
+                ];
+                let fork = at.p + FORK;
+                self.line(at.p, at.c, fork, at.c);
+                let outer = self.arm;
+                let one_arm = self.enter(steps.branch(id, first.branch, first.nodes));
+                self.branch_label(fork, at.c, first.label);
+                let limit = right - Self::GAP - TAIL;
+                let one = self.lane(&lanes[0], fork, limit, at.c, lengths);
+                let one_source = self.source.replace(node);
+                let low = one.bottom + LANES + HALF;
+                self.arm = outer;
+                self.enter(steps.branch(id, second.branch, second.nodes));
+                self.line(fork, at.c, fork, low);
+                self.branch_label(fork, low, second.label);
+                let two = self.lane(&lanes[1], fork, limit, low, lengths);
+                let join = one.reach.max(two.reach) + TAIL;
+                self.line(two.p, two.c, join, two.c);
+                self.source = Some(node);
+                let way = self.segments.len();
+                self.line(join, one.c, join, two.c);
+                self.arm = Some(one_arm);
+                self.source = one_source;
+                self.line(one.p, one.c, join, one.c);
+                let leave = Leave::Fork {
+                    way,
+                    dot: self.items.len(),
+                    low: two.c,
+                    source: one_source,
+                    arm: Some(one_arm),
+                };
+                self.source = Some(node);
+                self.arm = outer;
+                self.push(join - 4., one.c, 8., 8., Kind::Join);
+                at = End {
+                    p: join,
+                    c: one.c,
+                    bottom: at.bottom.max(two.bottom),
+                    reach: at.reach.max(join),
+                    leave,
+                };
+            } else if let Node::ForEach { id, body, .. } = node {
+                let body = steps.branch(id, Branch::Body, body);
+                let start = at.p + self.loop_lead();
+                self.line(at.p, at.c, start, at.c);
+                let outer = self.arm;
+                self.enter(steps.branch(id, Branch::Body, body.nodes));
+                self.branch_label(start, at.c, LOOP_CAPTION);
+                let top = at.c + HALF;
+                let inner = self.lane(&body, start, right - Self::GAP - TAIL, at.c, lengths);
+                let turn = inner.reach + TAIL;
+                let back = inner.bottom + BACK;
+                self.line(inner.p, inner.c, turn, inner.c);
+                self.source = Some(node);
+                // Back under the body, and up into the card of the loop.
+                let middle = card + CARD / 2.;
+                self.line(turn, inner.c, turn, back);
+                self.line(middle, back, turn, back);
+                self.line(middle, top, middle, back);
+                self.rises.push(Arrow {
+                    tip: self.xy(middle, top + 1.),
+                    source: self.source,
+                    arm: self.arm,
+                });
+                self.arm = outer;
+                self.push(turn - 4., inner.c, 8., 8., Kind::Join);
+                at = End {
+                    p: turn,
+                    c: inner.c,
+                    bottom: at.bottom.max(back),
+                    reach: at.reach.max(turn),
+                    leave: Leave::Loop,
+                };
+            }
+            at.reach = at.reach.max(at.p);
+        }
+        at
+    }
+
+    /// The steps of a branch or a loop, with the place after the last one.
+    fn lane(
+        &mut self,
+        steps: &Sequence<'a>,
+        from: f32,
+        right: f32,
+        c: f32,
+        lengths: &Lengths,
+    ) -> End<'a> {
+        let left = from + Self::GAP;
+        let mut end = self.row_steps(steps, Some(from), (left, right), c, lengths);
+        end.p = self.gap(steps.target(steps.nodes.len()), end.p, end.c);
+        end.reach = end.reach.max(end.p);
+        end
+    }
+
+    /// Down from the end of a row and into the top of the first card under it.
+    fn turn(&mut self, at: &mut End<'a>, left: f32, slot: Target) {
+        let (x, start) = self.leave(at, left);
+        let from = at.bottom + BETWEEN / 2.;
+        let top = at.bottom + BETWEEN;
+        // On the way down, in the middle of it when that is all of the way.
+        let straight = at.p - CARD / 2. == x && matches!(at.leave, Leave::Card);
+        let (beside, place) = if straight {
+            (x, start + (top - start) / 2.)
+        } else {
+            (self.leaves_at(at), start + Self::MIDDLE)
+        };
+        self.push(
+            beside - Self::PLACE / 2.,
+            place,
+            Self::PLACE,
+            Self::PLACE,
+            Kind::Slot(slot),
+        );
+        self.line(x, from, x, top);
+        self.down(x, top);
+        *at = End {
+            p: left,
+            c: top + HALF,
+            bottom: top + 2. * HALF,
+            reach: at.reach,
+            leave: Leave::Card,
+        };
+    }
+
+    fn leaves_at(&self, at: &End<'a>) -> f32 {
+        match at.leave {
+            Leave::Card => at.p - CARD / 2.,
+            Leave::Loop => at.p + ASIDE,
+            Leave::Fork { .. } => at.p,
+        }
+    }
+
+    /// Down from the last step and across to the middle of the first card of
+    /// the next row. Gives that middle, and the height where the way starts.
+    fn leave(&mut self, at: &mut End<'a>, left: f32) -> (f32, f32) {
+        let x = self.leaves_at(at);
+        let start = match at.leave {
+            Leave::Card => at.c + HALF,
+            Leave::Loop => {
+                self.line(at.p, at.c, x, at.c);
+                at.c
+            }
+            Leave::Fork {
+                way,
+                dot,
+                low,
+                source,
+                arm,
+            } => {
+                if let Some(way) = self.segments.get_mut(way) {
+                    (way.source, way.arm) = (source, arm);
+                }
+                if let Some(dot) = self.items.get_mut(dot) {
+                    dot.origin.1 = low - 4.;
+                }
+                low
+            }
+        };
+        let between = at.bottom + BETWEEN / 2.;
+        let middle = left + CARD / 2.;
+        self.line(x, start, x, between);
+        if x != middle {
+            self.line(x, between, middle, between);
+        }
+        at.reach = at.reach.max(x + Self::PLACE / 2.);
+        (middle, start)
+    }
+
+    /// The tip of a line that comes from above.
+    fn down(&mut self, x: f32, y: f32) {
+        self.returns.push(Arrow {
+            tip: self.xy(x, y - 1.),
+            source: self.source,
+            arm: self.arm,
+        });
+    }
+
+    /// How long each step is with everything in it on one row.
+    fn natural(&self, nodes: &[Node], lengths: &mut Lengths) -> f32 {
+        let mut whole = Self::GAP;
+        for node in nodes {
+            let long = CARD
+                + if let Some((_, first, second)) = fork(node) {
+                    let first = self.natural(first.nodes, lengths);
+                    FORK + first.max(self.natural(second.nodes, lengths)) + TAIL
+                } else if let Node::ForEach { body, .. } = node {
+                    self.loop_lead() + self.natural(body, lengths) + TAIL
+                } else {
+                    0.
+                };
+            lengths.insert(std::ptr::from_ref(node), long);
+            whole += Self::GAP + long;
+        }
+        whole
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Draft;
+    use lensweft_editor::{Action, EditorSession, Id, WorkflowDocument, workflow::WorkflowDraft};
+
+    fn logs(name: &str, count: usize) -> Vec<Node> {
+        (0..count)
+            .map(|at| Node::Action {
+                id: Id::new(&format!("{name}-{at}")).unwrap(),
+                action: Action::Log {
+                    message: "ok".into(),
+                },
+            })
+            .collect()
+    }
+
+    fn check(name: &str, then_body: Vec<Node>, else_body: Vec<Node>) -> Node {
+        Node::If {
+            id: Id::new(name).unwrap(),
+            condition: true,
+            then_body,
+            else_body,
+        }
+    }
+
+    fn draft(body: Vec<Node>) -> Draft {
+        let doc = WorkflowDocument::new(Id::new("rows").unwrap(), 0, body).unwrap();
+        Draft::new(WorkflowDraft::new("Rows", EditorSession::new(doc)))
+    }
+
+    fn order(graph: &Graph) -> (Vec<String>, Vec<String>) {
+        let mut slots = Vec::new();
+        let mut steps = Vec::new();
+        for item in &graph.items {
+            match &item.kind {
+                Kind::Slot(target) => slots.push(format!("{:?}", target.slot)),
+                Kind::Node(node, _) => steps.push(node.id().as_str().to_owned()),
+                _ => {}
+            }
+        }
+        slots.sort();
+        (slots, steps)
+    }
+
+    /// Nothing covers a card, and no line goes through one.
+    fn assert_clear(name: &str, graph: &Graph) {
+        let boxes = |cards: bool| {
+            graph.items.iter().filter_map(move |item| {
+                let card = matches!(item.kind, Kind::Node(..) | Kind::Start | Kind::End);
+                (card == cards && !matches!(item.kind, Kind::Join))
+                    .then_some((item.origin, item.size))
+            })
+        };
+        let cards: Vec<_> = boxes(true).collect();
+        for (at, (a, size)) in cards.iter().enumerate() {
+            let covered = |b: &Coordinate, other: &Coordinate| {
+                a.0 < b.0 + other.0
+                    && b.0 < a.0 + size.0
+                    && a.1 < b.1 + other.1
+                    && b.1 < a.1 + size.1
+            };
+            for (b, other) in &cards[at + 1..] {
+                assert!(!covered(b, other), "{name}: {a:?} covers {b:?}");
+            }
+            for (b, other) in boxes(false) {
+                assert!(!covered(&b, &other), "{name}: {b:?} is on the card {a:?}");
+            }
+            for line in &graph.segments {
+                let (x, y) = (line.from.0.min(line.to.0), line.from.1.min(line.to.1));
+                let (right, below) = (line.from.0.max(line.to.0), line.from.1.max(line.to.1));
+                let through = x < a.0 + size.0 - 1.
+                    && right > a.0 + 1.
+                    && y < a.1 + size.1 - 1.
+                    && below > a.1 + 1.;
+                assert!(!through, "{name}: a line goes through {a:?}");
+            }
+            assert!(a.0 >= 0. && a.1 >= 0. && a.0 + size.0 <= graph.size.0);
+            assert!(a.1 + size.1 <= graph.size.1, "{name}: {a:?} is below");
+        }
+    }
+
+    #[test]
+    fn rows_hold_every_step_and_place_without_covering_any() {
+        let nested = check(
+            "outer",
+            [
+                logs("a", 5),
+                vec![check("inner", logs("b", 6), logs("c", 2))],
+            ]
+            .concat(),
+            logs("d", 7),
+        );
+        let cases = [
+            ("one", logs("s", 1)),
+            ("long", logs("s", 30)),
+            ("branches", vec![check("only", logs("y", 9), logs("n", 4))]),
+            ("empty", vec![check("none", vec![], vec![])]),
+            ("mixed", [logs("s", 3), vec![nested], logs("t", 9)].concat()),
+        ];
+        for (name, body) in cases {
+            let draft = draft(body);
+            for width in [640., 1000., 1500.] {
+                let rows = Graph::rows(draft.root(), width);
+                let line = Graph::new(draft.root(), Orientation::Horizontal);
+                assert_eq!(order(&rows), order(&line), "{name} {width}");
+                assert_clear(name, &rows);
+            }
+        }
+        let sample = Draft::sample();
+        assert_clear("sample", &Graph::rows(sample.root(), 1200.));
+    }
+
+    #[test]
+    fn a_line_to_the_next_row_takes_the_short_way() {
+        // One card in a row: straight down, with no line beside the cards.
+        let draft = draft(logs("s", 6));
+        let rows = Graph::rows(draft.root(), 300.);
+        let middle = Graph::PAD + CARD / 2.;
+        let cards = rows
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, Kind::Node(..)));
+        assert!(cards.map(|card| card.origin.0).all(|x| x == Graph::PAD));
+        for line in &rows.segments {
+            assert_eq!((line.from.0, line.to.0), (middle, middle));
+        }
+        // More of them: never past the last card of a row.
+        let rows = Graph::rows(draft.root(), 800.);
+        let edge = |x: f32, card: &Item| x.max(card.origin.0 + card.size.0);
+        let edge = rows.items.iter().fold(0., edge);
+        assert!((rows.segments.iter()).all(|line| line.from.0.max(line.to.0) <= edge));
+    }
+
+    #[test]
+    fn plain_steps_never_go_past_the_canvas() {
+        let draft = draft(logs("s", 30));
+        for width in [640., 1000., 1500.] {
+            let rows = Graph::rows(draft.root(), width);
+            assert!(rows.size.0 <= width, "{} in {width}", rows.size.0);
+            let line = Graph::new(draft.root(), Orientation::Horizontal);
+            assert!(rows.size.1 > line.size.1);
+        }
+    }
+}

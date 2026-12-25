@@ -92,7 +92,7 @@ fn search_enters_exact_then_or_else_without_supposing_conditions_or_editing(
         choose(
             test,
             if locale == Locale::Vi {
-                "Đến bước đầu nhánh Nếu sai"
+                "Đến bước đầu nhánh Không"
             } else {
                 "Go to first No step"
             },
@@ -122,7 +122,7 @@ fn search_enters_exact_then_or_else_without_supposing_conditions_or_editing(
         choose(
             test,
             if locale == Locale::Vi {
-                "Đến bước đầu nhánh Nếu đúng"
+                "Đến bước đầu nhánh Có"
             } else {
                 "Go to first Yes step"
             },

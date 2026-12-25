@@ -60,15 +60,13 @@ pub(in crate::studio) fn listed(
         return entries;
     }
     let named = |entry: &Entry| {
-        let title = fold_search(locale.label(entry.title));
-        match title.find(&words) {
-            Some(0) => 0,
-            Some(_) => 1,
-            None => 2,
-        }
+        // An English word finds its action in a Vietnamese window too.
+        let titles = [locale, Locale::En].map(|of| fold_search(of.label(entry.title)));
+        let places = titles.iter().filter_map(|title| title.find(&words));
+        places.min().map_or(2, |at| u8::from(at > 0))
     };
     // A family stays in one piece, at the place of its best match.
-    let mut best = [2; 9];
+    let mut best = [2; Group::Clipboard as usize + 1];
     for entry in &entries {
         let family = &mut best[entry.group as usize];
         *family = named(entry).min(*family);
@@ -87,11 +85,12 @@ pub(in crate::studio) fn browse_rank(entry: &Entry) -> (u8, u8) {
         Group::File => 1,
         Group::Text => 2,
         Group::Data => 3,
-        _ => 4 + entry.group as u8,
+        Group::Flow => 4,
+        _ => 5 + entry.group as u8,
     };
     let priority = match entry.id {
-        "text.trim" | "file.read_text" | "csv.read" | crate::catalog::LOOP_ID => 0,
-        "text.replace" | "file.list" | "number.add" => 1,
+        "text.trim" | "file.read_text" | "csv.read" | crate::catalog::IF_ID => 0,
+        "text.replace" | "file.list" | "number.add" | crate::catalog::LOOP_ID => 1,
         "text.split" => 2,
         _ => 3,
     };

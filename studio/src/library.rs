@@ -40,9 +40,6 @@ pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
 /// Library, search, Steps, Flowchart and Properties all resolve here. R3 owns
 /// the semantic name; neither a title nor workflow data is an asset path.
 pub(super) fn library_icon(entry: &Entry) -> Icon {
-    if entry.is_loop() {
-        return Icon::Refresh;
-    }
     if let Some(icon) = icons::glyph(entry.id) {
         return icon;
     }
@@ -854,15 +851,15 @@ impl Studio {
         self.open_picker(
             target,
             window.focused(cx),
-            entry.uses_binding_form() || entry.is_loop(),
+            entry.uses_binding_form() || entry.is_control(),
             window,
             cx,
         );
         if entry.uses_binding_form() {
             self.configure_bindings(entry, file_form::FormMode::Insert, window, cx);
             self.retain_refused_library_action(entry, cx);
-        } else if entry.is_loop() {
-            self.configure_loop(window, cx);
+        } else if entry.is_control() {
+            self.configure_control(entry, window, cx);
         }
     }
 
@@ -1100,7 +1097,10 @@ mod tests {
         let mut checked = 0;
         for row in Filter::default().results("") {
             let path = super::library_icon(row).asset();
-            if row.is_loop() {
+            if row.id == crate::catalog::TRY_ID {
+                // R3 has no entry of its own for a Try.
+                assert_eq!(path, super::icons::glyph(row.id).unwrap().asset());
+            } else if row.id == crate::catalog::LOOP_ID {
                 assert_eq!(path, "refresh.svg");
             } else if let Some(own) = super::icons::glyph(row.id) {
                 // The catalog names "validate" for sums, lists and comparisons.
@@ -1119,7 +1119,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 93); // 87 insertable and 6 view-only.
+        assert_eq!(checked, 96); // 90 insertable and 6 view-only.
     }
 
     #[test]
@@ -1244,13 +1244,14 @@ mod tests {
                     (Group::Pdf, 3),
                     (Group::Text, 25),
                     (Group::Data, 28),
+                    (Group::Flow, 3),
                     (Group::Clipboard, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                93
+                96
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1288,6 +1289,7 @@ mod tests {
                 [
                     (crate::catalog::SET_VARIABLE_ID, 1),
                     (crate::catalog::SET_VARIABLE_ID, 2),
+                    (crate::catalog::SET_VARIABLE_ID, 3),
                     ("boolean.and", 1),
                     ("boolean.not", 1),
                     ("boolean.or", 1),
@@ -1307,7 +1309,6 @@ mod tests {
                     ("list.contains", 1),
                     ("list.slice", 1),
                     ("list.reverse", 1),
-                    (crate::catalog::LOOP_ID, 1),
                     (
                         lensweft_catalog::SCRIPT_JAVASCRIPT_ID,
                         lensweft_catalog::SCRIPT_JAVASCRIPT_PURE_VERSION
@@ -1331,7 +1332,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 87);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 90);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }
@@ -2475,6 +2476,7 @@ mod family_navigation_view_tests {
             Group::Pdf => "library-pinned-family-Pdf",
             Group::Text => "library-pinned-family-Text",
             Group::Data => "library-pinned-family-Data",
+            Group::Flow => "library-pinned-family-Flow",
             Group::Clipboard => "library-pinned-family-Clipboard",
         };
         // A heading in view is not repeated above the list.

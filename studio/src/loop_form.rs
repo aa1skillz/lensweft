@@ -392,7 +392,12 @@ impl Studio {
         match result {
             Ok(changed) => {
                 if changed {
-                    self.set_notice(Msg::ActionUpdated, false);
+                    let said = if form.editing() {
+                        Msg::ActionUpdated
+                    } else {
+                        crate::model::STEP_ADDED
+                    };
+                    self.set_notice(said, false);
                 }
                 self.close_picker(window, cx);
                 if let Some(anchor) = edit_point {
@@ -585,13 +590,29 @@ impl Studio {
             fields = fields.child(div().font_weight(FontWeight::MEDIUM).child(label));
             // The form knows lists only. It must not turn rows into a list.
             if row == 0 && over_rows {
-                fields = fields.child(
-                    div()
-                        .debug_selector(|| "loop-table".into())
-                        .px_2()
-                        .truncate()
-                        .child(value),
-                );
+                let open = {
+                    let (id, pin, focus) = (id.clone(), pin.clone(), focus.clone());
+                    move |s: &mut Self, w: &mut Window, c: &mut Context<Self>| {
+                        if !s.reopen_row_loop_form(&pin, &id, focus.clone(), w, c) {
+                            s.set_notice(tabular_authoring::saved::DEFINE, true);
+                            c.notify();
+                        }
+                    }
+                };
+                let key_open = open.clone();
+                let control = file_form::field_anatomy::named_property_control(theme, "loop-table")
+                    .debug_selector(|| "loop-table".into())
+                    .track_focus(&focus)
+                    .key_context("ActivateChoice")
+                    .aria_label(format!("{label} · {value}"))
+                    .min_h(px(34.))
+                    .min_w_0()
+                    .px_2()
+                    .child(div().flex_1().min_w_0().truncate().child(value))
+                    .child(file_form::field_anatomy::value_mark(true, theme))
+                    .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| key_open(s, w, c)))
+                    .on_click(cx.listener(move |s, _, w, c| open(s, w, c)));
+                fields = fields.child(control);
                 continue;
             }
             if let Some(editor) = self.loop_inline_editor(row, label, theme, cx) {

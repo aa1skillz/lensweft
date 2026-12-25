@@ -46,14 +46,6 @@ impl EditorSession {
         let (cursor, self_id) = match target {
             IfV2Target::Insert(slot) => {
                 self.check_target(&slot.workflow, slot.revision)?;
-                if !slot.scope.is_empty()
-                    && !slot
-                        .scope
-                        .iter()
-                        .any(|step| !matches!(step.branch, Branch::Then | Branch::Else))
-                {
-                    return Err(EditError::InvalidScope);
-                }
                 (slot_cursor(document, slot)?, None)
             }
             IfV2Target::Saved {

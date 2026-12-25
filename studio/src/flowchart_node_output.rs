@@ -13,6 +13,12 @@ fn literal_source(input: &lensweft_editor::Input, locale: Locale) -> Option<Stri
     {
         return Some(name.to_owned());
     }
+    literal_kind(input, locale)
+}
+
+/// The kind of value alone, for a screen reader: it says no name of a file.
+fn literal_kind(input: &lensweft_editor::Input, locale: Locale) -> Option<String> {
+    use lensweft_editor::Input;
     let kind = match input {
         Input::Variable(_) => return None,
         Input::Text(text) if text.is_empty() => return None,
@@ -160,6 +166,37 @@ pub(super) fn named(draft: &Draft, node: &Node, locale: Locale) -> Option<Named>
     })
 }
 
+/// What goes into a step that names no result, such as Log message: the names
+/// it uses, or the kind of value typed into it. First as shown on the card,
+/// then as said aloud, which leaves out the name of a file.
+pub(super) fn uses(draft: &Draft, node: &Node, locale: Locale) -> Option<(String, String)> {
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = node
+    else {
+        return None;
+    };
+    let variables = draft.document().variables();
+    let counts = file_form::name_counts(variables);
+    let inputs = || step.bindings().inputs.values();
+    let names: Vec<_> = inputs()
+        .filter_map(|input| {
+            let lensweft_editor::Input::Variable(id) = input else {
+                return None;
+            };
+            let variable = variables.iter().find(|variable| variable.id == *id)?;
+            Some(file_form::variable_label(variable, &counts))
+        })
+        .collect();
+    if names.is_empty() {
+        return inputs()
+            .find_map(|input| literal_source(input, locale).zip(literal_kind(input, locale)));
+    }
+    let names = names.join(" · ");
+    Some((names.clone(), names))
+}
+
 /// A step with a form of its own, such as Filter: the tables it reads and those
 /// it gives, in the order of the form.
 fn table_step(
@@ -291,6 +328,38 @@ mod tests {
         workflow::{OpenedWorkflow, decode},
     };
     use std::time::Duration;
+
+    #[test]
+    fn a_step_without_a_result_says_what_it_uses() {
+        let wire = serde_json::json!({"schema_version":1,"workflow_id":"uses","name":"Synthetic",
+            "revision":1,"resources":[],"subflows":[],"layout":{"positions":{}},
+            "variables":[{"id":"who","name":"Customer","type":"Text","scope":"input"}],
+            "body":[
+                {"id":"named","kind":"action","action":"system.log","version":1,
+                    "inputs":{"message":{"kind":"variable","id":"who"}},"outputs":{}},
+                {"id":"typed","kind":"action","action":"system.log","version":1,
+                    "inputs":{"message":{"kind":"literal",
+                        "value":{"type":"Text","value":"private words"}}},"outputs":{}}]});
+        let Ok(OpenedWorkflow::Editable(workflow)) = decode(&serde_json::to_vec(&wire).unwrap())
+        else {
+            panic!("synthetic workflow")
+        };
+        let draft = Draft::new(workflow);
+        let said: Vec<_> = (draft.root().nodes.iter())
+            .map(|node| uses(&draft, node, Locale::En))
+            .collect();
+        assert!(matches!(&said[0], Some((shown, aloud)) if shown == "Customer" && aloud == shown));
+        assert!((said[1].as_ref()).is_none_or(|(shown, _)| shown == "Typed text"));
+        let path = lensweft_editor::Input::FilePath("C:\\Private\\orders.xlsx".into());
+        assert_eq!(
+            literal_source(&path, Locale::En).as_deref(),
+            Some("orders.xlsx")
+        );
+        assert_eq!(
+            literal_kind(&path, Locale::En).as_deref(),
+            Some("File path")
+        );
+    }
 
     #[test]
     fn a_line_carries_what_the_step_it_leaves_puts_out() {

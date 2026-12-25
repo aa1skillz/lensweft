@@ -74,13 +74,7 @@ impl Filter {
 
     pub(super) fn part_focus(&self, key: usize, part: Part) -> Option<FocusHandle> {
         let rule = self.rules.iter().find(|rule| rule.key == key)?;
-        Some(match part {
-            Part::Column => rule.focus[0].clone(),
-            Part::Reading => rule.focus[1].clone(),
-            Part::Operator => rule.focus[2].clone(),
-            Part::Decimals => return None,
-            Part::Value(at) => rule.values.get(at)?.focus.clone(),
-        })
+        rule.part_focus(part)
     }
 
     /// The column first; with a column it is the value that is wrong.
@@ -92,8 +86,17 @@ impl Filter {
         }
     }
 
-    fn rule_mut(&mut self, key: usize) -> Option<&mut RuleRow> {
+    pub(super) fn rule_mut(&mut self, key: usize) -> Option<&mut RuleRow> {
         self.rules.iter_mut().find(|rule| rule.key == key)
+    }
+
+    /// Take the rule out, and say where the keyboard goes.
+    pub(super) fn remove_rule(&mut self, key: usize) -> Option<FocusHandle> {
+        let at = self.rules.iter().position(|rule| rule.key == key)?;
+        self.rules.remove(at);
+        // To the rule that took its place, or the one before.
+        let next = self.rules.get(at).or(self.rules.last());
+        Some(next.map_or(&self.focus[2], |rule| &rule.focus[3]).clone())
     }
 
     fn add_rule(&mut self, locale: Locale, cx: &mut Context<Studio>) -> FocusHandle {
@@ -132,7 +135,10 @@ impl Filter {
 
     pub(super) fn refused(&self, issue: TypedTableApplyIssue, locale: Locale) -> Problem {
         match issue {
-            TypedTableApplyIssue::Config(error) => config_problem(error, &self.rules, locale),
+            TypedTableApplyIssue::Config(error) => {
+                let rule = error.at.and_then(|at| self.rules.get(at));
+                config_problem(error, rule.map(|rule| rule.compare), locale)
+            }
             _ => Problem::form(STALE, locale),
         }
     }
@@ -214,13 +220,14 @@ fn saved_condition(node: &CatalogAction, table: &Id) -> Option<TypedCondition> {
 }
 
 /// What the program found, in words that say what to do.
-fn config_problem(error: TypedTableError, rules: &[RuleRow], locale: Locale) -> Problem {
+/// `compare` is how the rule that is wrong reads.
+pub(super) fn config_problem(
+    error: TypedTableError,
+    compare: Option<CellCompare>,
+    locale: Locale,
+) -> Problem {
     use TypedTableIssue as E;
 
-    let compare = error
-        .at
-        .and_then(|at| rules.get(at))
-        .map(|rule| rule.compare);
     let words = match error.issue {
         E::Value => match compare {
             Some(CellCompare::Number(_)) => Msg::Source(
@@ -263,6 +270,17 @@ fn config_problem(error: TypedTableError, rules: &[RuleRow], locale: Locale) -> 
         at,
         words: locale.label(words),
     }
+}
+
+/// What a rule card shows around the question itself.
+pub(super) struct RuleCard {
+    /// The field with what the rule is about.
+    pub(super) subject: Div,
+    /// The ways to read it, when there is a choice.
+    pub(super) readings: Option<Vec<CellCompare>>,
+    /// Whether there is something to compare.
+    pub(super) compares: bool,
+    pub(super) removes: bool,
 }
 
 impl Studio {
@@ -395,7 +413,7 @@ impl Studio {
             parts.theme,
         );
         let cards = filter.rules.iter().enumerate().map(|(at, rule)| {
-            self.rule_card(form, filter, at, rule, parts, cx)
+            self.filter_rule(form, filter, at, rule, parts, cx)
                 .into_any_element()
         });
         let more = self.add_button(
@@ -442,7 +460,7 @@ impl Studio {
         blocks
     }
 
-    fn rule_card(
+    fn filter_rule(
         &self,
         form: &TableForm,
         filter: &Filter,
@@ -452,21 +470,9 @@ impl Studio {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let locale = form.place.locale;
-        let theme = parts.theme;
         let key = rule.key;
         let say = |en, vi| locale.label(Msg::Source(en, vi));
         let name = format!("{} {}", say("Rule", "Quy tắc"), at + 1);
-        let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(at));
-        let named = |part: &str| SharedString::from(format!("{name}, {part}"));
-        let id = |part: &str| SharedString::from(format!("rule-{key}-{part}"));
-
-        let [
-            column_focus,
-            reading_focus,
-            operator_focus,
-            remove_focus,
-            more_focus,
-        ] = &rule.focus;
         let choose_column: Pick = Rc::new(move |form, at, _, cx| {
             let locale = form.place.locale;
             let Some(Filter { table, rules, .. }) = form.filter_mut() else {
@@ -482,9 +488,9 @@ impl Studio {
             (&filter.table, &rule.chosen, |_| true),
             ItemField {
                 place: Open::Rule(key, Part::Column),
-                id: id("column"),
-                label: named(say("column", "cột")),
-                focus: column_focus,
+                id: format!("rule-{key}-column").into(),
+                label: format!("{name}, {}", say("column", "cột")).into(),
+                focus: &rule.focus[0],
             },
             parts,
             choose_column,
@@ -492,24 +498,55 @@ impl Studio {
         );
         let chosen = Column::find(&filter.table.columns, rule.chosen.column.as_ref());
         let kind = chosen.map_or(Scalar::Text, |at| filter.table.columns[at].kind);
-        let reading = self.reading_field(
-            form,
-            (readings(kind), rule.compare),
-            ItemField {
-                place: Open::Rule(key, Part::Reading),
-                id: id("reading"),
-                label: named(say("how to read the cells", "cách đọc ô")),
-                focus: reading_focus,
-            },
-            parts,
-            move |form, way, cx| {
-                let locale = form.place.locale;
-                if let Some(rule) = form.filter_mut().and_then(|filter| filter.rule_mut(key)) {
-                    rule.read(way, locale, cx);
-                }
-            },
-            cx,
-        );
+        let card = RuleCard {
+            subject: column,
+            readings: Some(readings(kind)),
+            compares: true,
+            removes: true,
+        };
+        self.rule_card(form, at, rule, card, parts, cx)
+    }
+
+    /// One rule, of a filter or of an If.
+    pub(super) fn rule_card(
+        &self,
+        form: &TableForm,
+        at: usize,
+        rule: &RuleRow,
+        card: RuleCard,
+        parts: Parts<'static>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locale = form.place.locale;
+        let theme = parts.theme;
+        let key = rule.key;
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let name = format!("{} {}", say("Rule", "Quy tắc"), at + 1);
+        let problem = form.problem.as_ref().filter(|p| p.at == Spot::Item(at));
+        let named = |part: &str| SharedString::from(format!("{name}, {part}"));
+        let id = |part: &str| SharedString::from(format!("rule-{key}-{part}"));
+
+        let [_, reading_focus, operator_focus, remove_focus, more_focus] = &rule.focus;
+        let reading = card.readings.map(|ways| {
+            self.reading_field(
+                form,
+                (ways, rule.compare),
+                ItemField {
+                    place: Open::Rule(key, Part::Reading),
+                    id: id("reading"),
+                    label: named(say("how to read the cells", "cách đọc ô")),
+                    focus: reading_focus,
+                },
+                parts,
+                move |form, way, cx| {
+                    let locale = form.place.locale;
+                    if let Some(rule) = form.rule_mut(key) {
+                        rule.read(way, locale, cx);
+                    }
+                },
+                cx,
+            )
+        });
 
         let questions = rules::operators(rule.compare, rule.operator);
         let compare = rule.compare;
@@ -524,40 +561,32 @@ impl Studio {
         };
         let choose_operator: Pick = Rc::new(move |form, at, _, cx| {
             let locale = form.place.locale;
-            if let Some((rule, operator)) = form
-                .filter_mut()
-                .and_then(|filter| filter.rule_mut(key))
-                .zip(questions.get(at))
-            {
+            if let Some((rule, operator)) = form.rule_mut(key).zip(questions.get(at)) {
                 rule.ask(*operator, locale, cx);
             }
         });
 
         let list = |choices, focus, pick| self.choice(form, choices, focus, parts, pick, cx);
-        let remove = self.item_button(
-            format!("rule-{key}-remove"),
-            format!("{} {name}", say("Remove", "Bỏ")),
-            Icon::Close.glyph(theme.ink),
-            remove_focus,
-            move |form, window, cx| {
-                let Some(filter) = form.filter_mut() else {
-                    return;
-                };
-                let Some(at) = filter.rules.iter().position(|rule| rule.key == key) else {
-                    return;
-                };
-                filter.rules.remove(at);
-                // To the rule that took its place, or the one before.
-                let next = filter.rules.get(at).or(filter.rules.last());
-                let next = next.map_or(&filter.focus[2], |rule| &rule.focus[3]);
-                window.focus(next, cx);
-            },
-            cx,
-        );
+        let remove = card.removes.then(|| {
+            self.item_button(
+                format!("rule-{key}-remove"),
+                format!("{} {name}", say("Remove", "Bỏ")),
+                Icon::Close.glyph(theme.ink),
+                remove_focus,
+                move |form, window, cx| {
+                    if let Some(next) = form.remove_rule(key) {
+                        window.focus(&next, cx);
+                    }
+                },
+                cx,
+            )
+        });
+        let compares = card.compares;
         let mut values = rule
             .values
             .iter()
             .enumerate()
+            .filter(|_| compares)
             .map(|(value, _)| self.value_field(form, at, rule, value, parts, cx));
         let several = rule.values.len() > 1;
         let beside = (!several).then(|| values.next()).flatten();
@@ -573,11 +602,11 @@ impl Studio {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(column)
-                .child(reading)
-                .child(remove),
+                .child(card.subject)
+                .children(reading)
+                .children(remove),
         )
-        .child(
+        .children(compares.then(|| {
             div()
                 .flex()
                 .items_center()
@@ -590,10 +619,10 @@ impl Studio {
                         })
                         .child(list(operator, operator_focus, choose_operator)),
                 )
-                .children(beside.map(|value| div().flex_1().min_w_0().child(value))),
-        )
+                .children(beside.map(|value| div().flex_1().min_w_0().child(value)))
+        }))
         .children(below)
-        .when(rule.takes_more_values(), |card| {
+        .when(compares && rule.takes_more_values(), |card| {
             let words = say("Add a value", "Thêm giá trị");
             card.child(
                 div().flex().child(
@@ -604,9 +633,7 @@ impl Studio {
                         .on_click(cx.listener(move |studio, _, window, cx| {
                             studio.change_table_form(window, cx, |form, window, cx| {
                                 let locale = form.place.locale;
-                                let Some(rule) =
-                                    form.filter_mut().and_then(|filter| filter.rule_mut(key))
-                                else {
+                                let Some(rule) = form.rule_mut(key) else {
                                     return;
                                 };
                                 if rule.add_value(locale, cx)
@@ -658,9 +685,12 @@ impl Studio {
                 icon: Icon::Variable,
                 type_again: Some(say("Type a value", "Nhập giá trị")),
                 kind: rule.compare.variable_type(),
-                items: self.variables_of(rule.compare.variable_type()),
+                items: match &form.kind {
+                    Kind::If(condition) => condition.values_of(rule.compare.variable_type()),
+                    _ => self.variables_of(rule.compare.variable_type()),
+                },
             },
-            move |form| form.filter_mut()?.rule_mut(key)?.values.get_mut(value),
+            move |form| form.rule_mut(key)?.values.get_mut(value),
             parts,
             cx,
         )

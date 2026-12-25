@@ -236,7 +236,7 @@ fn if_copy_keeps_external_condition_and_remaps_conditions_in_both_copied_arms() 
 }
 
 #[test]
-fn if_and_loop_refuse_moves_into_their_own_branches_and_other_scopes() {
+fn if_and_loop_refuse_moves_into_their_own_branches_only() {
     let raw = wire(
         json!([list("parts", "Parts"), text("item", "Item")]),
         json!([
@@ -281,15 +281,9 @@ fn if_and_loop_refuse_moves_into_their_own_branches_and_other_scopes() {
         loop_node.branch(Branch::Body).unwrap(),
     );
     let own_branch = loop_scope.branch(&typed, Branch::Then, &[]).target(0).slot;
-    let legacy_branch = loop_scope.branch(&legacy, Branch::Then, &[]).target(0).slot;
     let root_slot = root.target(0).slot;
 
-    for (id, slot) in [
-        (&repeat, &own_branch),
-        (&typed, &own_branch),
-        (&typed, &legacy_branch),
-        (&typed, &root_slot),
-    ] {
+    for (id, slot) in [(&repeat, &own_branch), (&typed, &own_branch)] {
         draft.selected = Some(id.clone());
         let target = draft.action_target().unwrap();
         assert!(!target.accepts_gap(slot));
@@ -299,6 +293,13 @@ fn if_and_loop_refuse_moves_into_their_own_branches_and_other_scopes() {
         assert_eq!(draft.editor().undo_depth(), 0);
     }
     assert!(draft.action_target_for(&legacy).is_none());
+
+    // Out of the loop it goes, with one Undo.
+    let target = draft.action_target().unwrap();
+    assert!(target.accepts_gap(&root_slot));
+    draft.move_action(&target, &root_slot).unwrap();
+    assert_eq!(draft.document().body()[0].id(), &typed);
+    assert_eq!(draft.editor().undo_depth(), 1);
 }
 
 #[gpui::test]

@@ -168,6 +168,11 @@ impl Worker<'_, '_> {
         match function {
             Function::Join => return join(inputs),
             Function::DateText(style) => return date_text(style, &inputs),
+            Function::Trim | Function::Left | Function::Right | Function::Middle => {
+                return piece(function, &inputs)
+            }
+            Function::MakeDate => return make_date(&inputs),
+            Function::Weekday => return weekday(&inputs),
             // Their steps refuse these typed values without saying why.
             Function::Quotient if matches!(inputs[..], [_, Value::Integer(0)]) => {
                 return Err(Failure::ZeroDivisor)
@@ -280,4 +285,88 @@ fn date_text(style: DateStyle, inputs: &[Value]) -> Result<Value, Failure> {
         [Value::Date(date)] => Ok(Value::Text(style.write(*date))),
         _ => Err(Failure::InvalidBinding),
     }
+}
+
+/// A part of a text. The characters are counted as LEN counts them.
+fn piece(function: Function, inputs: &[Value]) -> Result<Value, Failure> {
+    let (text, numbers) = match inputs {
+        [Value::Text(text), numbers @ ..] => (text, numbers),
+        _ => return Err(Failure::InvalidBinding),
+    };
+    if function == Function::Trim {
+        let words = text.split(' ').filter(|word| !word.is_empty());
+        return Ok(Value::Text(words.collect::<Vec<_>>().join(" ")));
+    }
+    let count = |number: i64| usize::try_from(number).map_err(|_| Failure::OutOfRange);
+    let (skipped, taken) = match (function, numbers) {
+        (Function::Middle, [Value::Integer(from), Value::Integer(taken)]) => {
+            (count(from.saturating_sub(1))?, count(*taken)?)
+        }
+        (Function::Left, []) => (0, 1),
+        (Function::Left, [Value::Integer(taken)]) => (0, count(*taken)?),
+        (Function::Right, []) => (text.chars().count().saturating_sub(1), 1),
+        (Function::Right, [Value::Integer(taken)]) => {
+            let taken = count(*taken)?;
+            (text.chars().count().saturating_sub(taken), taken)
+        }
+        _ => return Err(Failure::InvalidBinding),
+    };
+    Ok(Value::Text(
+        text.chars().skip(skipped).take(taken).collect(),
+    ))
+}
+
+/// Excel has a 29th of February 1900, so before this day it counts otherwise.
+fn excel_counts_right(day: Date) -> bool {
+    day.components() >= (1900, 3, 1)
+}
+
+/// Months and days that are too many, or below one, move on to the next or the
+/// earlier ones. Excel adds 1900 to a year before that, which nobody means.
+fn make_date(inputs: &[Value]) -> Result<Value, Failure> {
+    let [Value::Integer(year), Value::Integer(month), Value::Integer(day)] = inputs else {
+        return Err(Failure::InvalidBinding);
+    };
+    // Excel takes no month or day outside these.
+    let taken = -32767..=32767;
+    if !taken.contains(month) || !taken.contains(day) {
+        return Err(Failure::OutOfRange);
+    }
+    let first = || {
+        let year = Some(*year).filter(|year| (1900..=9999).contains(year))?;
+        let months = month.checked_sub(1)?.checked_add(year * 12)?;
+        let year = u16::try_from(months.div_euclid(12)).ok()?;
+        Date::new(year, u8::try_from(months.rem_euclid(12)).ok()? + 1, 1)
+    };
+    let first = first().ok_or(Failure::OutOfRange)?;
+    let away = day.checked_sub(1).ok_or(Failure::OutOfRange)?;
+    let date = first.checked_add_days(away).ok_or(Failure::OutOfRange)?;
+    // Over that day in February, the two would give neighbouring days.
+    let same = excel_counts_right(first) == excel_counts_right(date);
+    if !same || first.components().0 < 1900 || date.components().0 < 1900 {
+        return Err(Failure::OutOfRange);
+    }
+    Ok(Value::Date(date))
+}
+
+/// The number of a day in its week. The second value says which day is first.
+fn weekday(inputs: &[Value]) -> Result<Value, Failure> {
+    let (date, way) = match inputs {
+        [Value::Date(date)] => (date, 1),
+        [Value::Date(date), Value::Integer(way)] => (date, *way),
+        _ => return Err(Failure::InvalidBinding),
+    };
+    if !excel_counts_right(*date) {
+        return Err(Failure::OutOfRange);
+    }
+    // The first day of the week, from Monday as 0, and the number it gets.
+    let (first, number) = match way {
+        1 => (6, 1),
+        2 => (0, 1),
+        3 => (0, 0),
+        11..=17 => (way - 11, 1),
+        _ => return Err(Failure::OutOfRange),
+    };
+    let day = date.iso_weekday() - 1;
+    Ok(Value::Integer((day - first).rem_euclid(7) + number))
 }
