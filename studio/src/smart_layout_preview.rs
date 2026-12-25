@@ -2650,8 +2650,8 @@ mod tests {
                 s.scroll.offset(),
             )
         });
-        // Its menu holds the preview as the last choice.
-        visual.simulate_keystrokes("enter end enter");
+        // Its menu holds the preview above the last choice, the step numbers.
+        visual.simulate_keystrokes("enter end up enter");
         draw(visual);
         studio.update_in(visual, |s, w, _| {
             assert!(s.smart_layout_preview.as_ref().unwrap().focus.is_focused(w));
@@ -2805,7 +2805,7 @@ mod tests {
         let disabled = preview_row(visual);
         visual.simulate_click(disabled, Default::default());
         draw(visual);
-        visual.simulate_keystrokes("end enter");
+        visual.simulate_keystrokes("end up enter");
         draw(visual);
         studio.update_in(visual, |s, _, _| {
             assert!(s.smart_layout_preview.is_none());

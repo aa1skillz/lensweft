@@ -185,13 +185,14 @@ struct ExportStats {
 
 fn save(
     table: &DataTable,
+    delimiter: Delimiter,
     destination: &Destination,
     cancel: &Cancellation,
 ) -> Result<ExportStats, SaveError> {
     save_with(
         destination,
         cancel,
-        |stage| write_csv(table, BufWriter::new(stage), cancel),
+        |stage| write_csv(table, delimiter, BufWriter::new(stage), cancel),
         publish,
     )
 }
@@ -240,8 +241,13 @@ fn save_with(
     Ok(stats)
 }
 
-fn write_csv(table: &DataTable, mut out: impl Write, cancel: &Cancellation) -> io::Result<usize> {
-    table_file::write_csv(table, Delimiter::Comma, &mut out, &|| cancel.check())
+fn write_csv(
+    table: &DataTable,
+    delimiter: Delimiter,
+    mut out: impl Write,
+    cancel: &Cancellation,
+) -> io::Result<usize> {
+    table_file::write_csv(table, delimiter, &mut out, &|| cancel.check())
 }
 
 #[derive(Default)]
@@ -264,19 +270,25 @@ impl Write for ClipboardBytes {
     }
 }
 
+/// Counted first, so that a large table is not written for nothing. It stops at
+/// the limit. Text in quotes can still be too long after this.
+pub(super) fn too_large_to_copy(table: &DataTable) -> bool {
+    // One more for what stands after each value.
+    let mut bytes = table
+        .columns()
+        .map(|column| column.name.len() + 1)
+        .sum::<usize>();
+    table.rows().iter().any(|row| {
+        bytes += row.cells().iter().map(|cell| cell.len() + 1).sum::<usize>();
+        bytes > COPY_LIMIT
+    })
+}
+
 /// The whole table as text that a spreadsheet takes.
 fn copy_text(table: &DataTable) -> io::Result<(String, usize)> {
     let mut out = ClipboardBytes::default();
-    // Counted first, so that a large table is not written for nothing.
-    let mut bytes = table
-        .columns()
-        .map(|column| column.name.len())
-        .sum::<usize>();
-    for row in table.rows() {
-        bytes += row.cells().iter().map(String::len).sum::<usize>();
-        if bytes > COPY_LIMIT {
-            return Err(io::Error::from(io::ErrorKind::FileTooLarge));
-        }
+    if too_large_to_copy(table) {
+        return Err(io::Error::from(io::ErrorKind::FileTooLarge));
     }
     let names = table.columns().map(|column| column.name);
     let mut formulas = write_record(names, Delimiter::Tab, &mut out, &|| Ok(()))?;
@@ -417,6 +429,7 @@ impl Studio {
             return;
         }
         let output = source.1;
+        let delimiter = self.choices.separator.delimiter();
         let directory = self
             .document
             .path()
@@ -477,7 +490,7 @@ impl Studio {
                         let Value::Table(table) = &report.outputs[output].1 else {
                             return Err(SaveError::Cancelled);
                         };
-                        let stats = save(table, &destination, &worker_cancel)?;
+                        let stats = save(table, delimiter, &destination, &worker_cancel)?;
                         Ok((destination.displayed, stats))
                     })
                     .await

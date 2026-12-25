@@ -108,7 +108,9 @@ impl<'a> Graph<'a> {
     const PLACE: f32 = 28.;
     /// From a card to the middle of the place after it.
     pub const MIDDLE: f32 = Self::GAP / 2.;
-    const LAST_LEAD: f32 = 12.;
+    /// The tables of the last step stand above the words of the place after it.
+    const LAST_LEAD: f32 = 34.;
+    const LAST_LEAD_ACROSS: f32 = 12.;
     pub(super) const LAST_WORDS: f32 = 112.;
     const PAD: f32 = 24.;
 
@@ -237,16 +239,16 @@ impl<'a> Graph<'a> {
 
     /// The gap before End says "Add a step", so it needs room for the words.
     fn last_gap(&mut self, end: f32, c: f32) -> f32 {
-        let (length, width) = match self.orientation {
-            Orientation::Vertical => (Self::PLACE, Self::LAST_WORDS),
-            Orientation::Horizontal => (Self::LAST_WORDS, Self::PLACE),
+        let (lead, length, width) = match self.orientation {
+            Orientation::Vertical => (Self::LAST_LEAD, Self::PLACE, Self::LAST_WORDS),
+            Orientation::Horizontal => (Self::LAST_LEAD_ACROSS, Self::LAST_WORDS, Self::PLACE),
         };
         let start = end - Self::GAP;
         let Some(slot) = self.items.pop() else {
             return end;
         };
-        self.push(start + Self::LAST_LEAD, c, length, width, slot.kind);
-        let end = start + Self::LAST_LEAD + length + 16.;
+        self.push(start + lead, c, length, width, slot.kind);
+        let end = start + lead + length + 16.;
         self.segments.pop();
         self.line(start, c, end, c);
         end
@@ -290,11 +292,10 @@ impl<'a> Graph<'a> {
 
     /// From the last card to the middle of the last place.
     pub fn last_middle(orientation: Orientation) -> f32 {
-        let length = match orientation {
-            Orientation::Vertical => Self::PLACE,
-            Orientation::Horizontal => Self::LAST_WORDS,
-        };
-        Self::LAST_LEAD + length / 2.
+        match orientation {
+            Orientation::Vertical => Self::LAST_LEAD + Self::PLACE / 2.,
+            Orientation::Horizontal => Self::LAST_LEAD_ACROSS + Self::LAST_WORDS / 2.,
+        }
     }
 
     fn branch_label(&mut self, p: f32, c: f32, label: Msg) {

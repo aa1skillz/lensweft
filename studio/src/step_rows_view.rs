@@ -6,6 +6,8 @@ use lensweft_runtime::runtime_v1::{RunReport, ShortText, StepRows};
 
 /// The room beside the form is narrow, and Results has the whole table.
 const COLUMNS: usize = 6;
+/// The run can hold more. The results under the workflow show them all.
+const ROWS: usize = 5;
 const INDEX_WIDTH: f32 = 32.;
 
 fn shown(cell: &ShortText) -> String {
@@ -53,7 +55,7 @@ impl Studio {
             return root.child(words(none.to_owned()));
         };
         let rows = kept(&report, step, &size.output);
-        let count = rows.map_or(0, |rows| rows.rows.len());
+        let count = rows.map_or(0, |rows| rows.rows.len().min(ROWS));
         let mut about = match count {
             0 => results::row_words(size.rows, locale),
             count => results::first_rows_words(count, size.rows, locale),
@@ -74,9 +76,14 @@ fn kept<'a>(report: &'a RunReport, step: &Id, output: &Id) -> Option<&'a StepRow
 fn widths(names: &[String], rows: &[Vec<String>]) -> Vec<f32> {
     let wide = |text: &String| {
         let units = text.chars().take(24).fold(0., |width, ch| {
-            width + if ch.is_ascii() { 8. } else { metrics::BODY }
+            width
+                + match ch {
+                    'A'..='Z' | 'm' | 'w' | '@' | '%' => 11.,
+                    _ if ch.is_ascii() => 8.,
+                    _ => metrics::BODY,
+                }
         });
-        (16. + units).clamp(64., 208.)
+        (20. + units).clamp(64., 240.)
     };
     let of = |(at, name): (usize, &String)| {
         let cells = rows.iter().filter_map(|row| row.get(at));
@@ -93,7 +100,7 @@ fn table(
     height: f32,
 ) -> impl IntoElement + use<> {
     let names: Vec<_> = rows.columns.iter().take(COLUMNS).map(shown).collect();
-    let cells = rows.rows.iter();
+    let cells = rows.rows.iter().take(ROWS);
     let cells = cells.map(|row| row.iter().take(COLUMNS).map(shown).collect());
     let cells: Vec<Vec<String>> = cells.collect();
     let widths = widths(&names, &cells);
@@ -173,5 +180,6 @@ fn columns_are_as_wide_as_their_text_within_bounds() {
     let names = ["id".to_owned(), "city".to_owned()];
     assert_eq!(widths(&names, &[]), [64., 64.]);
     let rows = [vec!["007".to_owned(), "x".repeat(64)]];
-    assert_eq!(widths(&names, &rows), [64., 208.]);
+    assert!(widths(&["DH-001".to_owned()], &[])[0] >= 74.);
+    assert_eq!(widths(&names, &rows), [64., 212.]);
 }

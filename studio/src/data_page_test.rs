@@ -112,7 +112,7 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     for words in [
         "Tables",
         "Asked when it runs",
-        "Values",
+        "Variables",
         "Orders, Table",
         "Note, Text",
     ] {
@@ -151,6 +151,9 @@ fn a_column_says_what_is_in_it(app: &mut TestAppContext) {
     settle(cx);
     assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
     assert!(says(cx, "3 rows, 4 columns, from the last run"));
+    // The rows come first; what each column holds is one click away.
+    assert!(cx.debug_bounds("data-column-0").is_none());
+    click(cx, "data-columns");
     assert!(says(cx, "Order. Text, All filled in, 3 different"));
     assert!(says(
         cx,
@@ -233,7 +236,7 @@ fn the_page_follows_the_language(app: &mut TestAppContext) {
         c.notify();
     });
     settle(cx);
-    assert!(says(cx, "Tìm bảng hoặc giá trị") && !says(cx, "Find a table"));
+    assert!(says(cx, "Tìm bảng hoặc biến") && !says(cx, "Find a table"));
     cx.simulate_input("ers");
     settle(cx);
     let find = |s: &Studio, c: &App| {
@@ -259,6 +262,7 @@ fn a_wide_table_lists_its_first_columns(app: &mut TestAppContext) {
     click(cx, "view.data");
     settle(cx);
     assert!(says(cx, "1 row, 120 columns, from the last run"));
+    click(cx, "data-columns");
     assert!(says(
         cx,
         "The first 100 of 120 columns. Rows has all of them."
@@ -341,11 +345,12 @@ fn a_table_that_a_later_step_used_says_what_is_kept(app: &mut TestAppContext) {
     }
     click(cx, "view.data");
     assert!(says(cx, "30 rows, 35 columns, from the last run"));
-    assert!(says(
-        cx,
-        "Only the first rows and the first 20 of 35 columns of this table are kept."
-    ));
-    assert!(cx.debug_bounds("data-column-19").is_some());
+    assert!(says(cx, "First 20 of 35 columns"));
+    // All its rows are there, so nothing is said about them.
+    assert!(!says(cx, " · First 20 of 35 columns"));
+    // Nothing can be counted from a part, so there are only its rows.
+    assert!(cx.debug_bounds("data-columns").is_none());
+    assert!(cx.debug_bounds("data-column-0").is_none());
     // Thirty rounds made this table thirty times. The run kept the last one.
     assert!(says(cx, "Again, 30 rows, last round"));
     click(cx, "data-item-again");
@@ -425,7 +430,7 @@ fn the_page_fits_every_window_and_a_narrow_one_shows_one_part(app: &mut TestAppC
     assert!(cx.debug_bounds("data-main").is_none(), "one at a time");
     click(cx, "data-item-orders");
     assert!(cx.debug_bounds("data-list").is_none());
-    assert!(cx.debug_bounds("data-column-0").is_some());
+    assert!(cx.debug_bounds("data-main").is_some());
     // "All data" has the keyboard. Held down, it goes back once, and the key
     // that goes up opens nothing in the list.
     let keystroke = gpui::Keystroke::parse("enter").unwrap();

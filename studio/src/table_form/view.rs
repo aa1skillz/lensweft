@@ -46,16 +46,19 @@ impl Studio {
     fn table_form_bounds(window: &Window) -> Bounds<Pixels> {
         let viewport = window_frame::dialog_size(window);
         let edge = px(metrics::SPACE_8);
-        let height = (viewport.height - edge * 2.).max(px(0.));
+        let compact = Self::compact(window);
+        // Beside the canvas it is one more sheet and starts where they start.
+        let top = if compact { edge } else { px(0.) };
+        let height = (viewport.height - edge - top).max(px(0.));
         let room = (viewport.width - edge * 2.).max(px(0.));
-        let width = if Self::compact(window) {
+        let width = if compact {
             room
         } else {
             let share = viewport.width * SHARE;
             room.min(share.max(px(WIDTH + LEAST_ROWS)))
         };
         Bounds::new(
-            point(viewport.width - edge - width, edge),
+            point(viewport.width - edge - width, top),
             size(width, height),
         )
     }

@@ -713,11 +713,13 @@ fn a_press_on_the_map_closes_the_menu_over_it(cx: &mut TestAppContext) {
         assert!(visit.placement == OverviewPlacement::Floating);
         visit.focus.clone()
     });
+    // The edge of the map, which no row of either menu covers.
+    let at = map.origin + point(px(6.), px(6.));
     for menu in [Menu::File, Menu::Layout] {
         studio.update_in(test, |s, w, c| s.open_menu(menu, w, c));
         draw(test);
         assert_eq!(test.debug_bounds("flowchart-overview-map"), Some(map));
-        test.simulate_click(map.center(), Default::default());
+        test.simulate_click(at, Default::default());
         test.update(|w, c| {
             assert!(studio.read(c).menu.is_none());
             assert!(!focus.is_focused(w), "the menu was asked, not the map");

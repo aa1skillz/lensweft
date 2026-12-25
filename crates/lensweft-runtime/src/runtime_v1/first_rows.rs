@@ -4,7 +4,10 @@
 use crate::csv::DataTable;
 use lensweft_editor::Id;
 
-const ROWS: usize = 5;
+/// A screen of rows to look through, while the run has used little of its room.
+const ROWS: usize = 50;
+/// After that only enough to know the table, so that every step still has some.
+const FEW_ROWS: usize = 5;
 const COLUMNS: usize = 20;
 const CHARACTERS: usize = 100;
 
@@ -52,13 +55,13 @@ pub struct StepRows {
 }
 
 impl StepRows {
-    fn new(node: &Id, output: &Id, table: &DataTable) -> Self {
+    fn new(node: &Id, output: &Id, table: &DataTable, most: usize) -> Self {
         let short = |cells: &[String]| -> Vec<ShortText> {
             let cells = cells.iter().take(COLUMNS);
             cells.map(|cell| ShortText::new(cell)).collect()
         };
         let columns = short(&table.columns);
-        let rows = table.rows.iter().take(ROWS);
+        let rows = table.rows.iter().take(most);
         let rows: Vec<_> = rows.map(|row| short(&row.cells)).collect();
         let line = |cells: &Vec<ShortText>| {
             size_of::<Vec<ShortText>>() + cells.iter().map(ShortText::bytes).sum::<usize>()
@@ -88,9 +91,16 @@ impl FirstRows {
     }
 
     pub(super) fn add(&mut self, node: &Id, output: &Id, table: &DataTable) {
-        let step = StepRows::new(node, output, table);
-        if self.bytes() + step.bytes <= MAX_FIRST_ROWS_BYTES {
-            self.0.push(step);
+        let used = self.bytes();
+        for (most, room) in [
+            (ROWS, MAX_FIRST_ROWS_BYTES / 2),
+            (FEW_ROWS, MAX_FIRST_ROWS_BYTES),
+        ] {
+            let step = StepRows::new(node, output, table, most);
+            if used + step.bytes <= room {
+                self.0.push(step);
+                return;
+            }
         }
     }
 
@@ -134,14 +144,14 @@ mod tests {
     fn only_the_start_of_a_table_is_kept() {
         let mut kept = FirstRows::default();
         let exact = "đ".repeat(CHARACTERS);
-        kept.add(&id("a"), &id("t"), &table(21, 6, &format!("{exact}x")));
+        kept.add(&id("a"), &id("t"), &table(21, 51, &format!("{exact}x")));
         kept.add(&id("b"), &id("t"), &table(2, 1, &exact));
         kept.add(&id("c"), &id("t"), &table(2, 0, ""));
         let step = |node: &str| kept.get(&id(node), &id("t")).unwrap();
         let sizes = |node: &str| (step(node).columns.len(), step(node).rows.len());
         assert_eq!(
             [sizes("a"), sizes("b"), sizes("c")],
-            [(20, 5), (2, 1), (2, 0)]
+            [(20, 50), (2, 1), (2, 0)]
         );
         for (node, cut) in [("a", true), ("b", false)] {
             let cells = step(node).rows.iter().flatten().chain(&step(node).columns);
@@ -153,19 +163,29 @@ mod tests {
     #[test]
     fn a_run_keeps_no_more_than_its_limit() {
         let mut kept = FirstRows::default();
-        let wide = table(20, 5, &"\u{1F426}".repeat(4000));
+        let wide = table(20, 60, &"\u{1F426}".repeat(4000));
         for n in 0..512 {
             kept.add(&id(&format!("n{n}")), &id("t"), &wide);
         }
         let held = kept.len();
-        assert!((50..512).contains(&held), "{held}");
+        // Even the widest cells leave room for this many steps.
+        assert!((40..512).contains(&held), "{held}");
         assert!(kept.bytes() <= MAX_FIRST_ROWS_BYTES);
         assert!(kept.get(&id("n511"), &id("t")).is_none());
-        // A small one still fits, and a new round frees its place.
-        kept.add(&id("small"), &id("t"), &table(1, 1, "x"));
-        assert!(kept.get(&id("small"), &id("t")).is_some());
+        // The first ones have a screen of rows, the later ones a few.
+        assert_eq!(kept.0[0].rows.len(), ROWS);
+        assert_eq!(kept.0[held - 1].rows.len(), FEW_ROWS);
+        // A new round frees its place.
         kept.truncate(held - 1);
         kept.add(&id("again"), &id("t"), &wide);
         assert!(kept.get(&id("again"), &id("t")).is_some());
+        // One that finds no room does not keep a smaller one out.
+        kept.truncate(held - 1);
+        let half = table(10, FEW_ROWS, &"\u{1F426}".repeat(4000));
+        kept.add(&id("half"), &id("t"), &half);
+        kept.add(&id("refused"), &id("t"), &wide);
+        kept.add(&id("small"), &id("t"), &table(1, 1, "x"));
+        assert!(kept.get(&id("refused"), &id("t")).is_none());
+        assert!(kept.get(&id("small"), &id("t")).is_some());
     }
 }

@@ -1,7 +1,7 @@
 // The panel and the contextual picker share the same bounded catalog projection.
 use super::*;
 use crate::catalog::{Msg, fold_search};
-pub(super) use families::{EVERY_ACTION, Families, FilterView, check};
+pub(super) use families::{EVERY_ACTION, Families, FilterView, check, groups};
 use std::hash::{Hash, Hasher};
 
 #[path = "library/families.rs"]

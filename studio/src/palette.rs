@@ -14,6 +14,9 @@ use gpui::{
 use lensweft_editor::{Branch, Orientation};
 use std::rc::Rc;
 
+#[path = "step_finder.rs"]
+mod step_finder;
+
 struct BranchReturnChoice {
     caller: Rc<super::camera::BranchCaller>,
 }
@@ -23,6 +26,8 @@ struct CameraReturnChoice {
 }
 
 pub(super) struct Palette {
+    /// It looks for a step, not for a command.
+    steps: bool,
     input: Entity<TextInput>,
     restore: FocusHandle,
     target: Option<Target>,
@@ -68,6 +73,8 @@ pub(super) enum Command {
     EditStep,
     RenameStep,
     ShowData,
+    FindStep,
+    StepNumbers,
     CopySteps,
     CutSteps,
     PasteSteps,
@@ -180,6 +187,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "edit.select-all",
         Msg::Source("Select all steps", "Chọn tất cả các bước"),
         "choose every step chọn hết bước",
+    ),
+    (
+        FindStep,
+        "edit.find_step",
+        step_finder::TITLE,
+        "find search go to number tìm bước số",
     ),
     (Undo, "edit.undo", Msg::Undo, "ctrl+z"),
     (
@@ -389,6 +402,12 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         "help resources trợ giúp tài nguyên",
     ),
     (
+        StepNumbers,
+        "view.step_numbers",
+        Msg::Source("Step numbers", "Số thứ tự bước"),
+        "show hide number order hiện ẩn số",
+    ),
+    (
         Vertical,
         "view.vertical",
         Msg::Vertical,
@@ -513,6 +532,7 @@ impl Command {
             Duplicate => "Ctrl+D",
             EditStep => "Enter",
             RenameStep => "F2",
+            FindStep => "Ctrl+F",
             CopySteps => "Ctrl+C",
             CutSteps => "Ctrl+X",
             PasteSteps => "Ctrl+V",
@@ -543,6 +563,23 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_search(slot, false, window, cx);
+    }
+
+    fn open_search(
+        &mut self,
+        slot: Option<Target>,
+        steps: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The key of the other list goes there with a new question.
+        if let Some(palette) = &self.palette
+            && palette.steps != steps
+            && !palette.composing(cx)
+        {
+            self.close_palette(window, cx);
+        }
         if self.library_search.is_composing(cx)
             || self.file_busy
             || !self.leave_inline(window, cx)
@@ -575,8 +612,13 @@ impl Studio {
                 .editable()
                 .map(|draft| draft.target_after_selection())
         });
-        let title = self.locale.label(Msg::SearchCommands);
-        let input = cx.new(|cx| TextInput::new(self.theme(), title, title, cx));
+        let (hint, title) = if steps {
+            (step_finder::PLACEHOLDER, step_finder::TITLE)
+        } else {
+            (Msg::SearchCommands, Msg::SearchCommands)
+        };
+        let (hint, title) = (self.locale.label(hint), self.locale.label(title));
+        let input = cx.new(|cx| TextInput::new(self.theme(), hint, title, cx));
         let watch = cx.observe(&input, |this, _, cx| {
             if let Some(palette) = &mut this.palette {
                 palette.selected = 0;
@@ -602,6 +644,7 @@ impl Studio {
         let overview_return = self.suspend_overview_for_search(window, cx);
         window.focus(&input.focus_handle(cx), cx);
         self.palette = Some(Palette {
+            steps,
             input,
             restore,
             target,
@@ -746,7 +789,11 @@ impl Studio {
 
     pub(super) fn move_command(&mut self, back: bool, cx: &mut Context<Self>) {
         let Some(palette) = &self.palette else { return };
-        let count = self.matching_commands(palette, cx).len();
+        let count = if palette.steps {
+            self.matching_steps(palette, cx).len()
+        } else {
+            self.matching_commands(palette, cx).len()
+        };
         if count == 0 || palette.composing(cx) {
             return;
         }
@@ -764,6 +811,10 @@ impl Studio {
     ) {
         let Some(palette) = &self.palette else { return };
         if palette.composing(cx) || self.property.is_some() || self.file_busy {
+            return;
+        }
+        if palette.steps {
+            self.go_to_match(None, window, cx);
             return;
         }
         let results = self.matching_commands(palette, cx);
@@ -892,6 +943,8 @@ impl Studio {
         if !matches!(
             command,
             Undo | RedoIfEdit
+                | FindStep
+                | StepNumbers
                 | Save
                 | SaveAs
                 | New
@@ -979,6 +1032,11 @@ impl Studio {
             EditStep => self.edit_step(window, cx),
             RenameStep => self.start_step_name(window, cx),
             ShowData => self.show_step_data(window, cx),
+            FindStep => self.find_step(window, cx),
+            StepNumbers => {
+                self.choose(|choices| choices.numbers = !choices.numbers);
+                cx.notify();
+            }
             Fold | Unfold | FoldOthers | UnfoldAll => self.fold_command(command, window, cx),
             AllFields | WhereUsed(_) | AboutStep => self.step_command(command, window, cx),
             Undo => self.undo(window, cx),
@@ -1064,9 +1122,21 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let results = self.matching_commands(palette, cx);
-        let title = self.locale.label(Msg::SearchCommands);
-        let count = results.len();
+        let results = if palette.steps {
+            Vec::new()
+        } else {
+            self.matching_commands(palette, cx)
+        };
+        let title = self.locale.label(if palette.steps {
+            step_finder::TITLE
+        } else {
+            Msg::SearchCommands
+        });
+        let count = if palette.steps {
+            self.matching_steps(palette, cx).len()
+        } else {
+            results.len()
+        };
         let navigation = if palette.composing(cx) {
             self.locale.label(Msg::SearchComposing)
         } else {
@@ -1084,9 +1154,9 @@ impl Studio {
             .occlude()
             .flex()
             .flex_col()
-            .w(px(380.))
+            .w(px(440.))
             .max_w_full()
-            .max_h_full()
+            .min_h_0()
             .p_3()
             .gap_2()
             .bg(rgb(theme.workspace))
@@ -1094,13 +1164,18 @@ impl Studio {
             .border_color(rgb(theme.control_outline))
             .rounded(px(metrics::DIALOG_RADIUS))
             .shadow_lg()
+            .when(self.document.editable().is_some(), |body| {
+                body.child(self.search_tabs(palette.steps, theme, cx))
+            })
             .child(
                 div()
                     .debug_selector(|| "command-search".into())
                     .flex_none()
                     .child(palette.input.clone()),
             );
-        let body = if count == 0 {
+        let body = if palette.steps {
+            body.child(self.step_matches(palette, theme, cx))
+        } else if count == 0 {
             body.child(
                 div()
                     .id("command-empty")
@@ -1258,8 +1333,8 @@ impl Studio {
             .inset_0()
             .p_3()
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
             .child(
                 div()
                     .id("command-backdrop")
@@ -1276,6 +1351,8 @@ impl Studio {
                         }),
                     ),
             )
+            // It stays at the same place while the list gets longer or shorter.
+            .child(div().h(gpui::relative(0.1)).min_h_0())
             .child(body)
     }
 }

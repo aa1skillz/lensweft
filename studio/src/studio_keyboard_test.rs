@@ -230,18 +230,9 @@ fn exercise_focus_geometry(studio: &Entity<Studio>, window: &mut Window, cx: &mu
             assert!(studio.read(cx).search_trigger.is_focused(window));
             reach(&trigger, "shift-tab", window, cx);
         }
-        press(
-            window,
-            cx,
-            &[
-                "tab",
-                "tab",
-                "tab",
-                "tab",
-                if dark { "enter" } else { "space" },
-            ],
-        );
-        // Four stops on is the Steps view; it keeps the keyboard there.
+        reach(&steps, "tab", window, cx);
+        press(window, cx, &[if dark { "enter" } else { "space" }]);
+        // The Steps view keeps the keyboard there.
         assert!(studio.read(cx).steps_focus.is_focused(window));
         let canvas = studio.read(cx).focus.clone();
         window.focus(&canvas, cx);

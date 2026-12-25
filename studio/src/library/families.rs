@@ -107,10 +107,16 @@ pub(in crate::studio) fn check(theme: Theme, on: bool) -> AnyElement {
     }
 }
 
+/// Every family with something in it, in the order of the list.
+pub(in crate::studio) fn groups() -> impl Iterator<Item = Group> {
+    choices(Locale::En)
+        .into_iter()
+        .filter_map(|(group, _)| group)
+}
+
 /// The view choices, and one stable focus target for each family heading.
 pub(in crate::studio) struct Families {
     pub(super) only: Option<Group>,
-    folded: Vec<Group>,
     pub(super) menu_open: bool,
     pub(super) filter: FocusHandle,
     headings: Vec<FocusHandle>,
@@ -120,7 +126,6 @@ impl Families {
     pub(in crate::studio) fn new(cx: &mut App) -> Self {
         Self {
             only: None,
-            folded: Vec::new(),
             menu_open: false,
             filter: cx.focus_handle().tab_stop(true),
             headings: choices(Locale::En)
@@ -157,7 +162,7 @@ impl Studio {
     }
 
     pub(super) fn library_folded(&self, group: Group, cx: &App) -> bool {
-        self.library_families.folded.contains(&group) && self.library_can_fold(cx)
+        self.choices.closed.contains(&group) && self.library_can_fold(cx)
     }
 
     pub(super) fn show_all_library_families(&mut self) {
@@ -178,13 +183,62 @@ impl Studio {
             return false;
         }
         if fold {
-            self.library_families.folded.push(group);
+            self.choose(|choices| choices.closed.push(group));
         } else {
-            self.library_families.folded.retain(|open| *open != group);
+            self.choose(|choices| choices.closed.retain(|one| *one != group));
         }
         window.focus(self.library_families.heading(group), cx);
         self.reveal_library_focus(window, cx);
         true
+    }
+
+    /// One button closes every group, and opens them when all are closed.
+    pub(super) fn library_fold_all(
+        &self,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        self.library_can_fold(cx).then(|| {
+            let closed = |s: &Self, cx: &App| {
+                let entries = s.library_results(cx);
+                entries
+                    .iter()
+                    .all(|entry| s.library_folded(entry.group, cx))
+            };
+            let (icon, words) = if closed(self, cx) {
+                (
+                    Icon::UnfoldAll,
+                    Msg::Source("Open all groups", "Mở mọi nhóm"),
+                )
+            } else {
+                (
+                    Icon::FoldAll,
+                    Msg::Source("Close all groups", "Thu gọn mọi nhóm"),
+                )
+            };
+            let words = self.locale.label(words);
+            button(theme, "library-fold-all")
+                .debug_selector(|| "library-fold-all".into())
+                // Tab goes from the search to the list; a heading folds with Left.
+                .tab_stop(false)
+                .aria_label(words)
+                .tooltip(super::super::commands::tip(theme, words))
+                .flex_none()
+                .justify_center()
+                .w(px(metrics::BUTTON))
+                .child(icon.glyph(theme.ink))
+                .on_click(cx.listener(move |s, _, w, c| {
+                    if !s.library_search_navigation_current(w, c) || !s.library_can_fold(c) {
+                        return;
+                    }
+                    let open = closed(s, c);
+                    s.choose(|choices| {
+                        choices.closed = if open { Vec::new() } else { groups().collect() };
+                    });
+                    s.library_scroll.set_offset(point(px(0.), px(0.)));
+                    c.notify();
+                }))
+        })
     }
 
     /// Left folds the family of the focused row. Right opens a folded family.

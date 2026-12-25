@@ -2787,7 +2787,11 @@ impl Studio {
                 .aria_label(if parked.is_some() {
                     format!("{title} · {}", id.as_str())
                 } else {
-                    format!("{title} · {} · Data Lens", id.as_str())
+                    format!(
+                        "{title} · {} · {}",
+                        id.as_str(),
+                        locale.label(super::binding_lens::WHERE_USED)
+                    )
                 })
                 .aria_position_in_set(i)
                 .aria_selected(selected)
@@ -2853,12 +2857,13 @@ impl Studio {
                                             .child(id.as_str().to_owned()),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_color(rgb(theme.accent))
-                                    .child(if parked.is_some() { "" } else { "Data Lens" }),
-                            )
+                            .child(div().flex_none().text_color(rgb(theme.accent)).child(
+                                if parked.is_some() {
+                                    ""
+                                } else {
+                                    locale.label(super::binding_lens::WHERE_USED)
+                                },
+                            ))
                     },
                 )
                 .when_some(schema_table, |row, table| {

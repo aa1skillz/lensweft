@@ -111,7 +111,7 @@ fn review10_an_independent_reader_gets_every_cell_back() {
     for fields in tables {
         let table = read_table(&encode_source(&fields));
         let mut out = Vec::new();
-        write_csv(&table, &mut out, &Cancellation::default()).unwrap();
+        write_csv(&table, Delimiter::Comma, &mut out, &Cancellation::default()).unwrap();
         assert!(oracle(&out) == fields, "oracle differs");
         let back = read_table(&out);
         assert!(back.columns().map(|c| c.name).eq(fields[0].iter()));
@@ -123,7 +123,7 @@ fn review10_an_independent_reader_gets_every_cell_back() {
 fn review10_negative_numbers_are_not_reported_as_formulas() {
     let table = read_table(b"amount\n-5\n-12.50\n-1000\n");
     let mut out = Vec::new();
-    let count = write_csv(&table, &mut out, &Cancellation::default()).unwrap();
+    let count = write_csv(&table, Delimiter::Comma, &mut out, &Cancellation::default()).unwrap();
     assert_eq!(formula_notice(Locale::En, count), "");
 }
 
@@ -163,7 +163,7 @@ fn review10_awkward_targets_are_refused_and_stay_whole() {
         if !gone {
             std::os::unix::fs::symlink(&real, &victim).unwrap();
         }
-        assert!(save(&table, &dest, &cancel).is_err());
+        assert!(save(&table, Delimiter::Comma, &dest, &cancel).is_err());
         assert_eq!(fs::symlink_metadata(&victim).is_err(), gone);
         let _ = fs::remove_file(&victim);
     }
@@ -203,7 +203,7 @@ fn review10_largest_table_cancels_fast_without_a_second_copy() {
     let cancel = Cancellation::default();
     let dest = Destination::inspect(path.clone(), &cancel).unwrap();
     let start = Instant::now();
-    let stats = save(&table, &dest, &cancel).unwrap();
+    let stats = save(&table, Delimiter::Comma, &dest, &cancel).unwrap();
     let took = start.elapsed();
     let grown = status("VmHWM:").saturating_sub(before);
     println!(
@@ -217,7 +217,7 @@ fn review10_largest_table_cancels_fast_without_a_second_copy() {
         let cancel = Cancellation::default();
         let dest = Destination::inspect(path.clone(), &cancel).unwrap();
         std::thread::scope(|scope| {
-            let worker = scope.spawn(|| save(&table, &dest, &cancel));
+            let worker = scope.spawn(|| save(&table, Delimiter::Comma, &dest, &cancel));
             std::thread::sleep(took * percent / 100);
             let accepted = cancel.transition(CANCELLED);
             let asked = Instant::now();

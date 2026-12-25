@@ -179,7 +179,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
         .is_some()
     );
 
-    // The table of the last step is not under "Add a step".
+    // The table of the last step stands above "Add a step".
     let step = wire["body"][3]["id"].as_str().unwrap();
     let table = cx.debug_bounds(Box::leak(
         format!("flowchart-tables-{step}").into_boxed_str(),
@@ -188,7 +188,7 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
         let last = s.document.editable().unwrap().root().target(4).key();
         s.canvas_controls.borrow()[&last].bounds.get()
     });
-    assert!(table.unwrap().left() >= words.right(), "{words:?}");
+    assert!(table.unwrap().bottom() <= words.top(), "{words:?}");
 
     // Every table step counts as a use of the tables that it reads and writes.
     studio.read_with(cx, |s, _| {
@@ -208,4 +208,54 @@ fn the_unpaid_orders_are_found_and_saved(app: &mut TestAppContext) {
         let unmatched = body[2]["outputs"]["unmatched"].as_str().unwrap();
         assert_eq!(used(unmatched), [(3, false, true), (4, true, false)]);
     });
+
+    // The label of a table on the line opens exactly that table, and each table
+    // of the run stands in the list.
+    let unmatched = wire["body"][2]["outputs"]["unmatched"].as_str().unwrap();
+    let label = format!("flowchart-table-{step}-{unmatched}", step = wire["body"][2]["id"].as_str().unwrap());
+    click(cx, Box::leak(label.into_boxed_str()));
+    settle(cx);
+    assert!(says(cx, "Phạm Dung") && !says(cx, "Vũ Hà"), "only what has no match");
+    let chosen = |cx: &mut VisualTestContext, at: usize| {
+        studio.read_with(cx, |s, _| {
+            let draft = s.document.editable().unwrap();
+            assert_eq!(draft.selected.as_ref(), Some(draft.document().body()[at].id()));
+        });
+    };
+    chosen(cx, 2);
+
+    // Ctrl+F looks for a step by its number or its words.
+    let canvas = studio.read_with(cx, |s, _| s.focus.clone());
+    cx.update(|w, c| w.focus(&canvas, c));
+    keys(cx, "ctrl-f");
+    assert!(cx.debug_bounds("step-search-results").is_some());
+    cx.simulate_input("#1");
+    keys(cx, "enter");
+    settle(cx);
+    assert!(cx.debug_bounds("step-search-results").is_none());
+    chosen(cx, 0);
+    keys(cx, "ctrl-f");
+    cx.simulate_input("filter");
+    keys(cx, "enter");
+    settle(cx);
+    chosen(cx, 3);
+    // Each key goes to its own list, and the same place holds both.
+    keys(cx, "ctrl-f");
+    keys(cx, "ctrl-k");
+    assert!(cx.debug_bounds("step-search-results").is_none());
+    assert!(cx.debug_bounds("search-tab-steps").is_some());
+    keys(cx, "escape");
+    assert_eq!(bytes(&studio, cx), made, "looking changes nothing");
+
+    // The number of a step can be off, and that is no change of the workflow.
+    let number = format!("flowchart-number-{}-1", wire["body"][0]["id"].as_str().unwrap());
+    let number: &'static str = Box::leak(number.into_boxed_str());
+    assert!(cx.debug_bounds(number).is_some());
+    studio.update(cx, |s, c| {
+        s.choose(|choices| choices.numbers = false);
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds(number).is_none());
+    assert_eq!(bytes(&studio, cx), made);
 }

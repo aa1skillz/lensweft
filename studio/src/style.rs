@@ -12,6 +12,8 @@ pub mod metrics {
     pub const COMPACT_RAIL: f32 = 48.;
     pub const BUTTON: f32 = 32.;
     pub const CONTROL_RADIUS: f32 = 8.;
+    /// Small marks inside a control or a card: a key cap, a step number.
+    pub const CHIP_RADIUS: f32 = 5.;
     pub const GLYPH: f32 = 16.;
     pub const RAIL_GLYPH: f32 = 20.;
     /// Cards, and the sheets that lie on the ground: panels, Canvas, Results.
@@ -288,6 +290,8 @@ pub enum Icon {
     Right,
     Expanded,
     Collapsed,
+    FoldAll,
+    UnfoldAll,
     Undo,
     Redo,
     Info,
@@ -353,6 +357,7 @@ pub enum Icon {
     List,
     Toggle,
     More,
+    Home,
     MarkBody,
     MarkWing,
     Search,
@@ -390,6 +395,8 @@ impl Icon {
             Self::Right => "arrow-right.svg",
             Self::Expanded => "chevron-down.svg",
             Self::Collapsed => "chevron-right.svg",
+            Self::FoldAll => "fold-all.svg",
+            Self::UnfoldAll => "unfold-all.svg",
             Self::Undo => "undo.svg",
             Self::Redo => "redo.svg",
             Self::Info => "info.svg",
@@ -455,6 +462,7 @@ impl Icon {
             Self::List => "list.svg",
             Self::Toggle => "toggle.svg",
             Self::More => "ellipsis.svg",
+            Self::Home => "home.svg",
             Self::MarkBody => "mark-body.svg",
             Self::MarkWing => "mark-wing.svg",
             // Lucide, from the pinned gpui-kit-assets.
@@ -531,6 +539,8 @@ assets!(
     "arrow-right.svg",
     "chevron-down.svg",
     "chevron-right.svg",
+    "fold-all.svg",
+    "unfold-all.svg",
     "undo.svg",
     "redo.svg",
     "info.svg",
@@ -596,6 +606,7 @@ assets!(
     "list.svg",
     "toggle.svg",
     "ellipsis.svg",
+    "home.svg",
     "mark-body.svg",
     "mark-wing.svg",
     "search.svg",

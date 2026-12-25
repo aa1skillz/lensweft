@@ -257,7 +257,7 @@ impl Studio {
                 Some(Icon::Plus),
             )
             .debug_selector(|| "data-new".into())
-            .aria_label(say(locale, "New table or value", "Thêm bảng hoặc giá trị"))
+            .aria_label(say(locale, "New table or variable", "Thêm bảng hoặc biến"))
             .flex_none()
             .track_focus(&page.new);
         let new = in_memory_run::pressed(new, cx, |s, w, c| s.open_variables(w, c));
@@ -320,8 +320,8 @@ impl Studio {
             .role(Role::List)
             .aria_label(say(
                 locale,
-                "Tables and values of the workflow",
-                "Bảng và giá trị của quy trình",
+                "Tables and variables of the workflow",
+                "Bảng và biến của quy trình",
             ))
             .flex_1()
             .gap(px(2.))
@@ -360,7 +360,7 @@ impl Studio {
                 let words = match part {
                     Part::Tables => say(locale, "Tables", "Bảng"),
                     Part::Asked => say(locale, "Asked when it runs", "Hỏi khi chạy"),
-                    Part::Values => say(locale, "Values", "Giá trị"),
+                    Part::Variables => say(locale, "Variables", "Biến"),
                 };
                 list = list.child(heading(words, theme).px_2().pt_3());
             }
@@ -480,7 +480,8 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let (icon, family) = type_tile(variable.ty);
         let words = self.data_words(page, variable);
-        let table = page.rows.is_some();
+        // The columns have something to say only where the whole table is there.
+        let table = page.rows.is_some() && self.data_is_whole(&variable.id);
         let back = narrow.then(|| {
             let words = say(locale, "All data", "Mọi dữ liệu");
             let back = parts
@@ -548,8 +549,8 @@ impl Studio {
                             parts
                                 .segments("data-tabs", say(locale, "Show", "Hiện"))
                                 .flex_none()
-                                .child(tab(false, "data-columns", say(locale, "Columns", "Cột")))
-                                .child(tab(true, "data-rows", say(locale, "Rows", "Hàng"))),
+                                .child(tab(true, "data-rows", say(locale, "Rows", "Hàng")))
+                                .child(tab(false, "data-columns", say(locale, "Columns", "Cột"))),
                         )
                     }),
             )
@@ -627,6 +628,19 @@ impl Studio {
         size.unwrap_or(kept)
     }
 
+    /// How many rows are kept of a table that is not whole, and how many it had.
+    fn data_rows_kept(&self, id: &Id) -> Option<(usize, usize)> {
+        let (report, _) = self.kept_table(id)?;
+        let table = report.tables.iter().rev().find(|size| size.output == *id)?;
+        let kept = report.first_rows.get(&table.node, id)?;
+        Some((kept.rows.len(), table.rows))
+    }
+
+    /// Only the first rows of a table that a later step went on with stay.
+    fn data_is_whole(&self, id: &Id) -> bool {
+        self.kept_table(id).is_some_and(|(_, at)| at.is_some())
+    }
+
     fn data_body(
         &self,
         page: &Page,
@@ -687,15 +701,13 @@ impl Studio {
                 }
             };
         };
-        // Only the first rows of a table that a later step went on with stay.
-        let whole = self
-            .kept_table(&variable.id)
-            .is_some_and(|(_, at)| at.is_some());
+        let whole = self.data_is_whole(&variable.id);
+        let as_rows = page.cells || !whole;
         let (kept, all) = (page.look.names.len(), page.look.facts.len());
         let count = |count: usize| locale.quantity(count);
         let width = self.data_width(&variable.id, kept);
-        let few = match (whole, kept < width) {
-            (true, _) if all < kept && !page.cells => Some(match locale {
+        let few = match (whole, all < kept) {
+            (true, true) if !as_rows => Some(match locale {
                 Locale::En => format!(
                     "The first {} of {} columns. Rows has all of them.",
                     count(all),
@@ -708,26 +720,17 @@ impl Studio {
                 ),
             }),
             (true, _) => None,
-            (false, false) => Some(
-                say(
-                    locale,
-                    "Only the first rows of this table are kept.",
-                    "Chỉ giữ vài hàng đầu của bảng này.",
-                )
-                .into(),
-            ),
-            (false, true) => Some(match locale {
-                Locale::En => format!(
-                    "Only the first rows and the first {} of {} columns of this table are kept.",
-                    count(kept),
-                    count(width)
-                ),
-                Locale::Vi => format!(
-                    "Chỉ giữ vài hàng đầu và {} cột đầu trong {} cột của bảng này.",
-                    count(kept),
-                    count(width)
-                ),
-            }),
+            (false, _) => {
+                let rows = self.data_rows_kept(&variable.id);
+                let rows = rows.filter(|(kept, all)| kept < all);
+                let rows = rows.map(|(kept, all)| results::first_rows_words(kept, all, locale));
+                let columns = (kept < width).then(|| match locale {
+                    Locale::En => format!("First {} of {} columns", count(kept), count(width)),
+                    Locale::Vi => format!("{} cột đầu trong {} cột", count(kept), count(width)),
+                });
+                let words: Vec<_> = rows.into_iter().chain(columns).collect();
+                (!words.is_empty()).then(|| words.join(" · "))
+            }
         };
         let few = few.map(|words| {
             plain("data-few", words)
@@ -736,7 +739,7 @@ impl Studio {
                 .text_size(px(metrics::CAPTION))
                 .text_color(rgb(theme.muted))
         });
-        if page.cells {
+        if as_rows {
             return div()
                 .flex()
                 .flex_col()
@@ -760,8 +763,8 @@ impl Studio {
             .flex_col()
             .flex_none()
             .children(few)
-            .when(whole, |list| list.child(column_heads(locale, theme)))
-            .children((0..all).map(|at| self.data_column(page, at, whole, theme, cx)))
+            .child(column_heads(locale, theme))
+            .children((0..all).map(|at| self.data_column(page, at, theme, cx)))
             .into_any_element()
     }
 
@@ -780,7 +783,6 @@ impl Studio {
         &self,
         page: &Page,
         at: usize,
-        whole: bool,
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -808,8 +810,7 @@ impl Studio {
                 let all = all.into_iter().filter(|words| !words.is_empty());
                 all.collect::<Vec<_>>().join(", ")
             }
-            None if whole => counting.into(),
-            None => String::new(),
+            None => counting.into(),
         };
         let stop = on || (page.column.is_none() && at == 0);
         let last = look.facts.len();
@@ -865,7 +866,7 @@ impl Studio {
                     .child(line(first, false))
                     .child(line(second, true))
             }))
-            .when(facts.is_none() && whole, |row| {
+            .when(facts.is_none(), |row| {
                 row.child(line(counting.into(), true).flex_1())
             })
             .on_key_down(cx.listener(move |s, event: &KeyDownEvent, w, c| {

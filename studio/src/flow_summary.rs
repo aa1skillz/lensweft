@@ -94,7 +94,7 @@ impl Studio {
             let go: Act = |s, w, c| s.execute(palette::Command::Insert, w, c);
             (
                 say("Add the first step.", "Thêm bước đầu tiên."),
-                Some((say("Add a step", "Thêm bước"), Icon::Actions, go)),
+                Some((say("Add a step", "Thêm bước"), Icon::Plus, go)),
             )
         } else if self.results.is_some() {
             let go: Act = |s, w, c| s.open_results(w, c);

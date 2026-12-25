@@ -129,7 +129,13 @@ fn csv_round_trip_through_runtime_reader_for_generated_hostile_tables() {
         }
         let source = read_table(&encode_source(&fields));
         let mut written = Vec::new();
-        let formulas = write_csv(&source, &mut written, &Cancellation::default()).unwrap();
+        let formulas = write_csv(
+            &source,
+            Delimiter::Comma,
+            &mut written,
+            &Cancellation::default(),
+        )
+        .unwrap();
         assert!(written.starts_with(b"\xef\xbb\xbf"));
         assert!(written.ends_with(b"\r\n"));
         assert_eq!(
@@ -172,7 +178,7 @@ fn exact_csv_and_page_clipboard_limit() {
     let table = read_table(b"a,b,c\n\"\",0007,\"quotes\"\"\r\n\0\"\n=1+2,\"a\tb\",c\n");
     let mut out = Vec::new();
     assert_eq!(
-        write_csv(&table, &mut out, &Cancellation::default()).unwrap(),
+        write_csv(&table, Delimiter::Comma, &mut out, &Cancellation::default()).unwrap(),
         1
     );
     assert_eq!(
@@ -211,7 +217,7 @@ fn staged_save_replaces_only_the_confirmed_file_version() {
     let vacant = Destination::inspect(path.clone(), &cancel).unwrap();
     fs::write(&path, b"existing").unwrap();
     assert!(matches!(
-        save(&table, &vacant, &cancel),
+        save(&table, Delimiter::Comma, &vacant, &cancel),
         Err(SaveError::Conflict)
     ));
     assert_eq!(fs::read(&path).unwrap(), b"existing");
@@ -220,14 +226,19 @@ fn staged_save_replaces_only_the_confirmed_file_version() {
     let occupied = Destination::inspect(path.clone(), &cancel).unwrap();
     fs::write(&path, b"changed").unwrap();
     assert!(matches!(
-        save(&table, &occupied, &cancel),
+        save(&table, Delimiter::Comma, &occupied, &cancel),
         Err(SaveError::Conflict)
     ));
     assert_eq!(fs::read(&path).unwrap(), b"changed");
 
     let cancel = Cancellation::default();
     let occupied = Destination::inspect(path.clone(), &cancel).unwrap();
-    assert_eq!(save(&table, &occupied, &cancel).unwrap().formulas, 0);
+    assert_eq!(
+        save(&table, Delimiter::Comma, &occupied, &cancel)
+            .unwrap()
+            .formulas,
+        0
+    );
     assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfh\r\nx\r\n");
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -261,7 +272,14 @@ fn cancelled_or_failed_stages_leave_existing_file_and_clean_up() {
         let result = save_with(
             &dest,
             &cancel,
-            |file| write_csv(&table, Fault { file, flush_fails }, &cancel),
+            |file| {
+                write_csv(
+                    &table,
+                    Delimiter::Comma,
+                    Fault { file, flush_fails },
+                    &cancel,
+                )
+            },
             |_, _, _| panic!("publish after broken stage"),
         );
         assert!(matches!(result, Err(SaveError::Io(_))));
@@ -286,7 +304,14 @@ fn cancelled_or_failed_stages_leave_existing_file_and_clean_up() {
     let result = save_with(
         &dest,
         &cancel,
-        |file| write_csv(&table, CancelAfterWrite(file, &cancel), &cancel),
+        |file| {
+            write_csv(
+                &table,
+                Delimiter::Comma,
+                CancelAfterWrite(file, &cancel),
+                &cancel,
+            )
+        },
         |_, _, _| panic!("publish after partial write"),
     );
     assert!(
@@ -301,7 +326,7 @@ fn cancelled_or_failed_stages_leave_existing_file_and_clean_up() {
         &dest,
         &cancel,
         |file| {
-            let result = write_csv(&table, file, &cancel);
+            let result = write_csv(&table, Delimiter::Comma, file, &cancel);
             assert!(cancel.transition(CANCELLED));
             result
         },
@@ -319,7 +344,7 @@ fn cancelled_or_failed_stages_leave_existing_file_and_clean_up() {
     let result = save_with(
         &dest,
         &cancel,
-        |file| write_csv(&table, file, &cancel),
+        |file| write_csv(&table, Delimiter::Comma, file, &cancel),
         |_, _, _| {
             Err(PublicationError::BeforePublication(io::Error::other(
                 "injected rename failure",
@@ -354,7 +379,7 @@ fn uncertain_durability_reports_the_visible_path_and_formula_count() {
     let result = save_with(
         &dest,
         &cancel,
-        |file| write_csv(&table, file, &cancel),
+        |file| write_csv(&table, Delimiter::Comma, file, &cancel),
         |file, path, mode| {
             publish(file, path, mode)?;
             Err(PublicationError::VisibleDurabilityUncertain(
@@ -404,6 +429,7 @@ fn csv_streams_a_two_million_cell_table_through_a_small_buffer() {
     let mut out = SmallWrites::default();
     let formulas = write_csv(
         &table,
+        Delimiter::Comma,
         BufWriter::with_capacity(4096, &mut out),
         &Cancellation::default(),
     )
@@ -413,3 +439,22 @@ fn csv_streams_a_two_million_cell_table_through_a_small_buffer() {
 }
 
 include!("review10_export_test.rs");
+
+#[test]
+fn the_chosen_sign_stands_between_the_values() {
+    use crate::studio::choices::Separator;
+    let table = read_table(b"a,b\n\"1,5\",x;y\n");
+    let written = Separator::ALL.map(|one| {
+        let mut out = Vec::new();
+        write_csv(&table, one.delimiter(), &mut out, &Cancellation::default()).unwrap();
+        String::from_utf8(out).unwrap().replace('\u{feff}', "")
+    });
+    assert_eq!(
+        written,
+        [
+            "a,b\r\n\"1,5\",x;y\r\n",
+            "a;b\r\n1,5;\"x;y\"\r\n",
+            "a\tb\r\n1,5\tx;y\r\n"
+        ]
+    );
+}

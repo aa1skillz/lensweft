@@ -312,14 +312,14 @@ pub(super) struct DataPage(Option<Box<Page>>);
 enum Part {
     Tables,
     Asked,
-    Values,
+    Variables,
 }
 
 fn part(variable: &Variable) -> Part {
     match (variable.scope, variable.ty) {
         (Scope::Input, _) => Part::Asked,
         (_, Scalar::DataTable) => Part::Tables,
-        _ => Part::Values,
+        _ => Part::Variables,
     }
 }
 
@@ -340,8 +340,8 @@ fn found<'a>(draft: &'a Draft, find: &Entity<TextInput>, cx: &App) -> Vec<&'a Va
 
 fn search(theme: Theme, locale: Locale, text: &str, cx: &mut Context<Studio>) -> Search {
     let label = locale.label(Msg::Source(
-        "Find a table or a value",
-        "Tìm bảng hoặc giá trị",
+        "Find a table or a variable",
+        "Tìm bảng hoặc biến",
     ));
     let field = cx.new(|cx| {
         TextInput::single_line(theme, "", label, cx)
@@ -447,7 +447,7 @@ impl Studio {
             chosen: None,
             _find: watch,
             find,
-            cells: false,
+            cells: true,
             rows: None,
             look: Look::none(Vec::new()),
             columns: Vec::new(),
