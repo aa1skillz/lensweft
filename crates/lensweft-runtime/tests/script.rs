@@ -60,21 +60,31 @@ const TESTS: [(&str, fn()); 12] = [
 
 fn main() {
     lensweft_script::worker_if_asked();
-    // The other arguments are for a harness.
-    let mut arguments = std::env::args().skip(1).peekable();
+    // What `cargo test` and the CI runner of `ci/v2/run_tests.py` ask of a harness.
+    let mut arguments = std::env::args().skip(1);
     let (mut skipped, mut wanted) = (Vec::new(), Vec::new());
-    let mut lists = false;
+    let (mut lists, mut ignored, mut exact, mut log) = (false, false, false, None);
     while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--skip" => skipped.extend(arguments.next()),
+            "--logfile" => log = arguments.next(),
+            "--format" | "--test-threads" | "--color" => drop(arguments.next()),
             "--list" => lists = true,
+            "--ignored" => ignored = true,
+            "--exact" => exact = true,
             other if !other.starts_with('-') => wanted.push(argument),
             _ => {}
         }
     }
+    let mut passed = String::new();
     for (name, test) in TESTS {
-        let named = |part: &String| name.contains(part.as_str());
-        if skipped.iter().any(named) || !(wanted.is_empty() || wanted.iter().any(named)) {
+        let named = |part: &String| match exact {
+            true => name == part,
+            false => name.contains(part.as_str()),
+        };
+        // No test here is an ignored one.
+        if ignored || skipped.iter().any(named) || !(wanted.is_empty() || wanted.iter().any(named))
+        {
             continue;
         }
         if lists {
@@ -82,8 +92,12 @@ fn main() {
             continue;
         }
         // A test that fails panics, and that ends the program with an error.
-        println!("test {name}");
         test();
+        println!("test {name} ... ok");
+        passed += &format!("ok {name}\n");
+    }
+    if let Some(log) = log {
+        std::fs::write(log, passed).unwrap();
     }
 }
 
