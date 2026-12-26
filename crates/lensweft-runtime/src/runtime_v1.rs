@@ -1290,6 +1290,16 @@ impl Trace<'_> {
         }
     }
 
+    /// A loop jump finishes each enclosing If or Try on its way to the loop.
+    /// Stop and a skipped preview must leave the interrupted path open.
+    fn propagate(&mut self, id: &Id, flow: Flow, budget: &Budget<'_>) -> Result<Flow, Failure> {
+        if matches!(flow, Flow::Jump(Control::Break | Control::Continue)) {
+            budget.check()?;
+            self.completed(id);
+        }
+        Ok(flow)
+    }
+
     /// Whether an If chose this arm, or a loop began its body.
     fn took(&self, container: &Id, arm: Branch) -> bool {
         self.events.iter().any(|event| {
@@ -1598,7 +1608,7 @@ fn execute(
                 trace.emit(id, Phase::Selected(branch));
                 let flow = execute(selected, host, files, values, trace, budget, iteration)?;
                 if flow != Flow::Next {
-                    return Ok(flow);
+                    return trace.propagate(id, flow, budget);
                 }
                 budget.check()?;
                 trace.completed(id);
@@ -1684,7 +1694,7 @@ fn execute(
                     let result = execute(body, host, files, values, trace, budget, iteration);
                     let failure = match result {
                         Ok(Flow::Next) => break false,
-                        Ok(flow) => return Ok(flow),
+                        Ok(flow) => return trace.propagate(id, flow, budget),
                         Err(failure) => failure,
                     };
                     // A run that ends at a step inside shows how that step fails.
@@ -1709,7 +1719,7 @@ fn execute(
                     trace.emit(id, Phase::Selected(Branch::Catch));
                     let flow = execute(catch_steps, host, files, values, trace, budget, iteration)?;
                     if flow != Flow::Next {
-                        return Ok(flow);
+                        return trace.propagate(id, flow, budget);
                     }
                 }
                 budget.check()?;

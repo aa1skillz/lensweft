@@ -480,3 +480,48 @@ fn even_a_file_after_stop_needs_its_grant() {
     );
     assert!(report.events.is_empty());
 }
+
+#[test]
+fn a_loop_jump_closes_if_and_try_before_the_next_step_starts() {
+    for kind in ["break", "continue"] {
+        for catch in [false, true] {
+            let split = step(
+                "split",
+                "text.split",
+                json!({"text":literal("Text",json!("one")),"delimiter":literal("Text",json!(","))}),
+                json!({"parts":"parts"}),
+            );
+            let branch = json!({"id":"choose","kind":"if","version":2,
+                "condition":literal("Boolean",json!(true)),"then":[jump(kind)],"else":[]});
+            let attempt = if catch {
+                tried(
+                    "try",
+                    1,
+                    0,
+                    vec![read("bad", "orders.csv", "orders")],
+                    vec![branch],
+                )
+            } else {
+                tried("try", 1, 0, vec![branch], vec![])
+            };
+            let report = run(
+                vec![
+                    split,
+                    each("loop", "parts", "item", vec![attempt]),
+                    set("after", "1", "count"),
+                ],
+                &fails(&[ReadError::InUse]),
+            );
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            let done: Vec<_> = report
+                .events
+                .iter()
+                .take_while(|event| event.node.as_str() != "after")
+                .filter(|event| event.phase == Phase::Completed)
+                .map(|event| event.node.as_str())
+                .collect();
+            assert_eq!(done, ["split", "jump", "choose", "try", "loop"]);
+            assert_eq!(number(&report, "count"), Some(1));
+        }
+    }
+}
