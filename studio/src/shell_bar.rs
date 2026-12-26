@@ -76,8 +76,8 @@ impl BarWidths {
         let run = in_memory_run::EXECUTION_SLOT_WIDTH;
         let around = 2. * EDGE + 10. * GAP + 2. * 12. + end;
         let name = HOME + GAP + NAME_FRAME;
-        let history = 2. * ICON;
-        let views = text.views + 2. * (CAPTION_ROOM - metrics::GLYPH - 6. + 10.) + 2. + 4.;
+        let history = 2. * ICON + GAP + 1.;
+        let views = text.views + 2. * CAPTION_ROOM + 2. + 4.;
         let exit = text.exit.map_or(0., |label| label + CAPTION_ROOM + GAP);
         let exit_icon = if exit > 0. { ICON + GAP } else { 0. };
         // Search, then Run or Stop.
@@ -309,7 +309,7 @@ impl Studio {
             .ml(px(TOGGLE_INSET))
             .justify_center()
             .aria_label(name)
-            .child(Icon::Home.glyph(theme.ink));
+            .child(bird(metrics::SPACE_24, theme));
         if self.in_memory.is_some() && !self.can_leave_run() {
             let reason = self.locale.label(STOP_FIRST);
             return home
@@ -455,12 +455,14 @@ impl Studio {
             .gap(px(GAP))
             .when(named, |place| place.min_w(px(shell.save_slot)))
             .when(can_save && room > StateRoom::None, |place| {
-                let caption = named.then(|| locale.label(SAVE));
+                let saved = !self.has_unsaved(cx) && trouble.is_none();
+                let caption = named.then(|| locale.label(if saved { SAVED } else { SAVE }));
+                let icon = if saved { Icon::Check } else { Icon::Save };
                 place.child(
-                    self.bar_command((Cmd::Save, Icon::Save, None), shell, theme, cx)
+                    self.bar_command((Cmd::Save, icon, None), shell, theme, cx)
                         .aria_keyshortcuts("Control+S")
                         .when_some(caption, |save, caption| {
-                            save.w_auto().px(px(8.)).child(caption)
+                            save.w(px(shell.save_slot)).gap(px(6.)).child(caption)
                         }),
                 )
             })
@@ -584,14 +586,10 @@ impl Studio {
                     .flex_none()
                     .justify_center()
                     .text_color(rgb(ink))
-                    .when(named, |d| d.px(px(14.)).child(name))
-                    .when(!named, |d| {
-                        d.w(px(ICON)).child(
-                            icon.glyph(ink)
-                                .when(!enabled && !selected && !brief, |glyph| glyph.opacity(0.55)),
-                        )
-                    })
-                    .when(!enabled && !selected && named && !brief, |d| d.opacity(0.7))
+                    .child(icon.glyph(ink))
+                    .when(named, |d| d.px(px(9.)).gap(px(6.)).child(name))
+                    .when(!named, |d| d.w(px(ICON)))
+                    .when(!enabled && !selected && !brief, |d| d.opacity(0.65))
                     .when(selected, |d| {
                         d.bg(rgb(theme.workspace))
                             .shadow_sm()
@@ -892,6 +890,13 @@ impl Studio {
             .child(self.bar_saved(shell, theme, cx))
             .when(detail > Detail::Slim, |left| {
                 left.child(
+                    div()
+                        .flex_none()
+                        .w(px(1.))
+                        .h(px(metrics::RAIL_GLYPH))
+                        .bg(rgb(theme.border)),
+                )
+                .child(
                     self.bar_command((Cmd::Undo, Icon::Undo, None), shell, theme, cx)
                         .aria_keyshortcuts("Control+Z"),
                 )
@@ -942,6 +947,9 @@ impl Studio {
             .when(running, |tools| {
                 tools.child(cover("runtime-v1-toolbar-authoring-scrim"))
             });
+        // The same clock as the run panel. While the workflow is locked
+        // it takes the place of the unavailable authoring commands.
+        let clock = self.toolbar_run_time().filter(|_| detail > Detail::Tiny);
         let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()
             .id("studio-document-titlebar")
@@ -1001,7 +1009,26 @@ impl Studio {
                             .when(shell.layout.focus, |right| {
                                 right.child(self.bar_exit_focus(shell, theme, cx))
                             })
-                            .child(tools)
+                            .map(|right| match clock {
+                                Some(time) => {
+                                    let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
+                                    right.child(
+                                        div()
+                                            .id("toolbar-run-time")
+                                            .debug_selector(|| "toolbar-run-time".into())
+                                            .role(Role::Label)
+                                            .aria_label(format!("{label} {time}"))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .px_1()
+                                            .text_color(rgb(theme.muted))
+                                            .child(Icon::Clock.glyph(theme.muted))
+                                            .child(time),
+                                    )
+                                }
+                                None => right.child(tools),
+                            })
                             // One slot: Run, or Stop while a run is going on.
                             .when(
                                 self.document.editable().is_some() && stop.is_none(),
@@ -1018,6 +1045,7 @@ pub(super) const DATA_HINT: Msg = Msg::Source(
     "Mọi bảng và giá trị của quy trình, đến từ đâu và bước nào dùng. Kết quả cho xem lượt chạy gần nhất.",
 );
 pub(super) const CHECK: Msg = Msg::Source("Check", "Kiểm tra");
+pub(super) const SAVED: Msg = Msg::Source("Saved", "Đã lưu");
 pub(super) const SAVE: Msg = Msg::Source("Save", "Lưu");
 pub(super) const RUN_MENU: Msg = Msg::Source("More ways to run", "Cách chạy khác");
 pub(super) const WORKFLOW_MENU: Msg = Msg::Source("Workflow menu", "Trình đơn quy trình");

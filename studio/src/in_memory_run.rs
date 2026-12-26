@@ -442,6 +442,13 @@ impl Studio {
         self.stop_in_memory(w, c);
     }
 
+    /// Share the progress clock, including its delay for very short runs.
+    pub(super) fn toolbar_run_time(&self) -> Option<String> {
+        let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
+        let active = panel.active.as_ref()?;
+        (active.progress.shown && !active.disconnected).then(|| active.progress.time())
+    }
+
     pub(super) fn toolbar_stop_control(
         &self,
         (height, tiny): (f32, bool),
