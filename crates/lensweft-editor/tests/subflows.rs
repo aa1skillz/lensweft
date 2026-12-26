@@ -831,3 +831,103 @@ fn mixed_call_text_follows_ids_and_counts_each_step_once() {
         assert!(open(&doc).is_none(), "{kind}");
     }
 }
+
+#[test]
+fn copied_call_rebinds_only_its_loop_item_in_every_position() {
+    let split = json!({"id":"split","kind":"action","action":"text.split","version":1,
+        "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}});
+    let mixed = json!({"kind":"text_parts","parts":[
+        {"kind":"text","id":"item"},{"kind":"text","id":"team"},
+        {"kind":"literal","value":"{item}"},{"kind":"text","id":"item"}
+    ]});
+    let inside = call("call", "tidy", json!({"tidy-in":mixed}), json!({}));
+    let each = json!({"id":"each","kind":"for_each","items":"parts","item":"item","body":[inside]});
+    let doc = flow(
+        json!([tidy()]),
+        json!([
+            var("parts", "List", "local"),
+            var("item", "Text", "local"),
+            var("team", "Text", "input")
+        ]),
+        json!([split, each]),
+    );
+    let mut draft = open(&doc).unwrap();
+    draft
+        .dispatch(Command::DuplicateForEach {
+            slot: after(&draft, Some("each")),
+            node_id: id("each"),
+            nodes: vec![(id("each"), id("again")), (id("call"), id("second"))],
+            items: vec![(
+                id("item"),
+                Variable {
+                    id: id("copy"),
+                    name: "Copy".into(),
+                    ty: Scalar::Text,
+                    scope: Scope::Local,
+                },
+            )],
+        })
+        .unwrap();
+    let copy = saved(&draft);
+    let mut expected = mixed;
+    for index in [0, 3] {
+        expected["parts"][index]["id"] = json!("copy");
+    }
+    assert_eq!(copy["body"][2]["body"][0]["inputs"]["tidy-in"], expected);
+    assert_eq!(saved(&open(&copy).unwrap()), copy);
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), content(&open(&doc).unwrap()));
+}
+
+#[test]
+fn parts_need_a_text_port_and_a_bounded_typed_reference() {
+    use lensweft_editor::{Action, Bindings, MessagePart, MAX_MESSAGE_PARTS};
+    let mut doc = good();
+    doc["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(var("team", "Text", "input"));
+    doc["subflows"][0]["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(var("number", "Integer", "input"));
+    let mut draft = open(&doc).unwrap();
+    let set_call = |port: &str, parts| Command::SetCall {
+        workflow: id("flow"),
+        revision: 1,
+        node_id: id("call"),
+        inputs: [(id(port), Input::TextParts(parts))].into(),
+        outputs: [(id("tidy-out"), id("name"))].into(),
+    };
+    let team = MessagePart::Text(id("team"));
+    for bad in [
+        set_call("number", vec![team.clone()]),
+        set_call("tidy-in", vec![MessagePart::Literal("only".into())]),
+        set_call("tidy-in", vec![team.clone(); MAX_MESSAGE_PARTS + 1]),
+        set_call(
+            "tidy-in",
+            vec![team.clone(), MessagePart::Literal("a".repeat(8193))],
+        ),
+        set_call("tidy-in", vec![MessagePart::Boolean(id("team"))]),
+        set_call("tidy-in", vec![MessagePart::Text(id("name"))]),
+    ] {
+        assert!(draft.dispatch(bad).is_err());
+        assert_eq!(saved(&draft), doc);
+    }
+    let parts = vec![MessagePart::Literal("{}".into()), team];
+    let bindings = Bindings {
+        inputs: [("text".into(), Input::TextParts(parts.clone()))].into(),
+        outputs: [("text".into(), id("name"))].into(),
+    };
+    assert_eq!(
+        Action::catalog("text.trim", 1, bindings),
+        Err(EditError::InvalidBinding)
+    );
+    draft.dispatch(set_call("tidy-in", parts)).unwrap();
+    assert_eq!(
+        saved(&draft)["body"][0]["inputs"]["tidy-in"]["kind"],
+        "text_parts"
+    );
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), content(&open(&doc).unwrap()));
+}
