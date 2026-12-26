@@ -1189,12 +1189,10 @@ fn validate_sequence<'a>(
                 inputs,
                 outputs,
             } => {
-                let missing = inputs.values().find_map(|input| match input {
-                    Input::Variable(source) if is_produced(document, source) => {
-                        (!available.contains(source)).then_some(source)
-                    }
-                    _ => None,
-                });
+                let missing = inputs
+                    .values()
+                    .flat_map(Input::call_sources)
+                    .find(|source| is_produced(document, source) && !available.contains(*source));
                 if let Some(source) = missing {
                     return Err(EditError::UnavailableBinding {
                         node: id.clone(),
