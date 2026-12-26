@@ -215,6 +215,13 @@ pub struct Target {
 }
 
 impl Target {
+    pub(crate) fn in_loop(&self) -> bool {
+        self.slot
+            .scope
+            .iter()
+            .any(|step| step.branch == Branch::Body)
+    }
+
     // Key by structural path and left anchor, so focus can return to the same
     // location after an insertion adds a new gap to its right.
     pub fn key(&self) -> String {

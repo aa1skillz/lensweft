@@ -203,7 +203,12 @@ impl Results {
             until,
         } = ended;
         // A stopped run gives nothing, not even by its steps. The log stays.
-        if stopped || report.terminal == Terminal::Stopped {
+        if stopped
+            || matches!(
+                report.terminal,
+                Terminal::Stopped | Terminal::WorkflowStopped
+            )
+        {
             report.outputs.clear();
             report.tables.clear();
             report.first_rows = Default::default();

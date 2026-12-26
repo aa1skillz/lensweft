@@ -68,10 +68,10 @@ impl Studio {
             }
         }
         let keyboard = window.last_input_was_keyboard();
-        let aims = if keyboard {
-            self.library_held.is_some()
+        let aim = if keyboard {
+            self.library_held
         } else {
-            self.library_aim.is_some()
+            self.library_aim
         };
         self.library_goes = match &self.picker {
             // The popup stands beside its place, which keeps its outline.
@@ -79,8 +79,13 @@ impl Studio {
             None => self
                 .document
                 .editable()
-                .filter(|_| shown && aims)
-                .map(|draft| draft.target_after_selection().key()),
+                .filter(|_| shown)
+                .and_then(|draft| {
+                    let (id, version) = aim?;
+                    let entry = crate::catalog::registered_entry(id, version)?;
+                    let target = draft.target_after_selection();
+                    (!entry.needs_loop() || target.in_loop()).then(|| target.key())
+                }),
         };
     }
 
@@ -136,7 +141,15 @@ impl Studio {
         let id = (entry.id, entry.version);
         let revision = draft.document().revision();
         let fields = picker_action_preview::ActionPreview::supports(entry);
-        let help = locale.label(if fields {
+        let outside = entry.needs_loop() && !draft.target_after_selection().in_loop();
+        let place = if outside {
+            locale.label(crate::catalog::CHOOSE_LOOP)
+        } else {
+            place
+        };
+        let help = locale.label(if outside {
+            Msg::Source("Drag to a + inside a loop.", "Kéo đến dấu + bên trong vòng lặp.")
+        } else if fields {
             Msg::Source(
                 "Enter adds it. F1 or Ctrl+Enter: inspect fields; Ctrl+Up: return to Search",
                 "Enter để thêm. F1 hoặc Ctrl+Enter: xem các trường; Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
@@ -150,8 +163,16 @@ impl Studio {
         let support = RunSupport::of(entry);
         // What an action does on a run is worth a word only when it does not run.
         let limit = (!support.runs()).then(|| locale.label(support.sentence()));
-        let description = match limit {
-            Some(limit) => format!("{limit}. {help}"),
+        let detail = if outside {
+            Some(crate::catalog::LOOP_ONLY)
+        } else {
+            limit.map(|_| EDIT_ONLY)
+        };
+        let meaning = entry
+            .control_leaf()
+            .map(|kind| locale.label(crate::catalog::control_description(kind)));
+        let description = match meaning.or(limit) {
+            Some(sentence) => format!("{sentence} {help}"),
             None => help.to_owned(),
         };
         let focus = &self.library_rows[&id];
@@ -219,7 +240,7 @@ impl Studio {
                     s.open_library_row_fields(entry, event, w, c);
                 }))
             })
-            .h(px(if limit.is_some() || self.comfortable {
+            .h(px(if detail.is_some() || self.comfortable {
                 TALL
             } else {
                 ROW
@@ -230,14 +251,10 @@ impl Studio {
             .when(present, |row| row.bg(rgb(theme.selection)))
             .child(action_tile(entry, false, theme))
             .child(
-                row_text(
-                    theme,
-                    title,
-                    limit.is_some().then(|| locale.label(EDIT_ONLY)),
-                )
-                // A narrow panel cuts long names.
-                .id(("library-name", entry.version as usize))
-                .tooltip(super::super::commands::tip(theme, title)),
+                row_text(theme, title, detail.map(|msg| locale.label(msg)))
+                    // A narrow panel cuts long names.
+                    .id(("library-name", entry.version as usize))
+                    .tooltip(super::super::commands::tip(theme, meaning.unwrap_or(title))),
             )
             .child(plus)
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| add(this, w, cx)))

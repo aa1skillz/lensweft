@@ -229,6 +229,49 @@ fn a_wait_after_a_branch_counts_only_paths_that_can_reach_it() {
 }
 
 #[test]
+fn fixed_waits_follow_literal_conditions_inside_tries_and_calls() {
+    let stop = |id: &str| json!({"kind":"stop","version":1,"id":id});
+    let attempt = |id: &str, step: Json, catch: Json| {
+        json!({"kind":"try","version":1,
+        "id":id,"attempts":1,"wait_seconds":0,"body":[step],"catch":[catch]})
+    };
+    for take in [true, false] {
+        let choice = json!({"kind":"if","version":2,"id":"choice",
+            "condition":literal("Boolean",json!(take)),"then":[stop("done")],"else":[]});
+        let inner = attempt("inner", choice, stop("caught"));
+        let expected = if take {
+            vec![]
+        } else {
+            vec![at("day", Failure::WaitsTooLong)]
+        };
+        assert_eq!(found(vec![inner.clone(), wait("day", 24)], &[]), expected);
+        let call = json!({"kind":"call","version":1,"id":"visit","subflow":"child",
+            "inputs":{},"outputs":{}});
+        let outer = attempt("outer", call, stop("failed"));
+        let mut doc: Json =
+            serde_json::from_slice(&wire(&[], vec![outer, wait("day", 24)])).unwrap();
+        doc["subflows"] = json!([{"id":"child","name":"Child","layout":{"positions":{}},
+            "variables":[],"body":[inner]}]);
+        let bytes = serde_json::to_vec(&doc).unwrap();
+        let Ok(OpenedWorkflow::Editable(draft)) = decode_for_run(&bytes) else {
+            panic!("editable workflow")
+        };
+        let issues = check(draft.editor().document(), &[], false);
+        let got: Vec<_> = issues
+            .into_iter()
+            .map(|issue| {
+                (
+                    issue.node.map(|node| node.as_str().to_owned()),
+                    issue.failure,
+                    None,
+                )
+            })
+            .collect();
+        assert_eq!(got, expected);
+    }
+}
+
+#[test]
 fn a_workflow_with_too_many_steps_is_told_as_a_whole() {
     let body = (0..300).map(|n| notify(&format!("n{n}"))).collect();
     let found = found(body, &[]);
