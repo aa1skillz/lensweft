@@ -385,6 +385,12 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Remove an unused Input. Use input_used_by to show which steps need it.
+    RemoveWorkflowInput {
+        workflow: Id,
+        revision: u64,
+        variable: Id,
+    },
     /// Declare what a workflow gives back, or a subflow to its call. A step makes
     /// the value.
     DeclareWorkflowOutput {
@@ -689,6 +695,7 @@ impl Command {
             | Self::MoveIfV2 { slot, .. } => slot.revision = current,
             Self::AddVariable { revision, .. }
             | Self::DeclareWorkflowInput { revision, .. }
+            | Self::RemoveWorkflowInput { revision, .. }
             | Self::DeclareWorkflowOutput { revision, .. }
             | Self::SetBinding { revision, .. }
             | Self::EditFields { revision, .. }
@@ -941,6 +948,11 @@ pub struct EditorSession {
 #[derive(Clone)]
 enum UndoEntry {
     VariableAdded,
+    InputRemoved {
+        index: usize,
+        variable: Variable,
+        saved: Option<SavedValue>,
+    },
     Condition {
         node_id: Id,
         previous: bool,
@@ -1168,6 +1180,7 @@ impl EditorSession {
             | Command::DuplicateIfV2 { .. }
             | Command::RenameStep { .. }
             | Command::RenameVariable { .. }
+            | Command::RemoveWorkflowInput { .. }
             | Command::SetSavedValue { .. }
             | Command::SetBlock { .. } => true,
             command if command.is_of_steps() => true,
@@ -1625,6 +1638,14 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.declare_workflow_input(variable)
+            }
+            Command::RemoveWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.remove_workflow_input(&variable)
             }
             Command::DeclareWorkflowOutput {
                 workflow,
@@ -2255,6 +2276,16 @@ impl EditorSession {
         let (_, entry) = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
         match entry {
+            UndoEntry::InputRemoved {
+                index,
+                variable,
+                saved,
+            } => {
+                let variables = &mut self.document.variables;
+                variables.ordered.insert(*index, variable.clone());
+                variables.reindex();
+                variables.keep(&variable.id, saved.clone());
+            }
             UndoEntry::VariableAdded => {
                 // Later bindings and declarations have already been undone.
                 self.pop_local()?;

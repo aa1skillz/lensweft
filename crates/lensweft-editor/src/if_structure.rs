@@ -110,7 +110,7 @@ impl Variables {
         }
     }
 
-    fn reindex(&mut self) {
+    pub(super) fn reindex(&mut self) {
         self.by_id = self
             .ordered
             .iter()
