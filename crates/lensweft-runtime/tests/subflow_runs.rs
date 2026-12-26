@@ -600,3 +600,49 @@ fn stop_in_a_subflow_ends_the_workflow_without_returning_any_output() {
     assert_eq!(report.events.last().unwrap().node, id("halt"));
     assert_eq!(report.events.last().unwrap().phase, Phase::Completed);
 }
+
+#[test]
+fn only_a_call_that_ran_replaces_the_table_before_a_jump() {
+    for jump in ["break", "continue"] {
+        for (items, expected) in [("a,b", "later.csv"), ("b", "early.csv")] {
+            let split = step(
+                "split",
+                "text.split",
+                json!({"text":literal("Text",json!(items)),"delimiter":literal("Text",json!(","))}),
+                json!({"parts":"parts"}),
+            );
+            let branch = json!({"id":"choose","kind":"if","version":2,
+                "condition":{"kind":"rules","match":"all","rules":[{"source":"item",
+                    "compare":{"kind":"text","ignore_case":false},"op":"eq",
+                    "values":[{"kind":"literal","value":"b"}]}]},
+                "then":[{"kind":jump,"id":"jump","version":1}],"else":[]});
+            let later = call(
+                "later",
+                "month",
+                json!({"path":file("later.csv")}),
+                json!({"orders":"out"}),
+            );
+            let wire = flow(
+                json!([month()]),
+                &[
+                    ("out", "DataTable", "output"),
+                    ("parts", "List", "local"),
+                    ("item", "Text", "local"),
+                ],
+                vec![
+                    read("early", "early.csv", "out"),
+                    split,
+                    each("each", "parts", "item", vec![branch, later]),
+                ],
+            );
+            let report = run(&wire, &Files::default());
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            assert_eq!(output(&report, "out")[1], expected);
+            let early = &report.tables[0];
+            assert_eq!(early.node, id("early"));
+            assert_eq!(early.overwritten_in_loop, expected == "later.csv");
+            let kept = report.first_rows.get(&early.node, &early.output).unwrap();
+            assert_eq!(kept.rows[0][0].text, "early.csv");
+        }
+    }
+}

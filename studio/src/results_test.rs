@@ -757,3 +757,29 @@ fn an_output_from_an_earlier_loop_round_is_not_the_first_writers_result() {
     report.first_rows = Default::default();
     assert_eq!(item_at(&report, 0), None);
 }
+
+#[gpui::test]
+fn an_earlier_loop_round_cannot_supply_local_table_counts(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+        report.tables[0].overwritten_in_loop = true;
+        report.outputs.clear();
+        s.replace_report(report, w, c);
+        assert!(s.kept_table(&id("table")).is_none());
+    });
+}
+
+#[gpui::test]
+fn an_earlier_loop_round_is_not_labelled_as_the_last_round(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+        report.tables[0].node = id("trim");
+        report.tables[0].overwritten_in_loop = true;
+        report.outputs[0].1 = table(3, 2);
+        s.replace_report(report, w, c);
+        assert!(!s.is_of_the_last_round(&id("table")));
+        assert!(s.kept_table(&id("table")).unwrap().1.is_some());
+    });
+}
