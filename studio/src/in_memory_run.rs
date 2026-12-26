@@ -2307,7 +2307,19 @@ mod tests {
                         assert!(view.left() >= px(0.), "{at}");
                         let steps = test.debug_bounds("run-progress-steps");
                         assert_eq!(steps.is_some(), list, "{at}");
-                        assert!(test.debug_bounds("run-progress-time").is_some());
+                        // One visible elapsed time, wherever this width puts it.
+                        let clock = test.debug_bounds("toolbar-run-time");
+                        let local = test.debug_bounds("run-progress-time");
+                        match (clock, local) {
+                            (Some(time), None) => {
+                                assert!(
+                                    bar.contains(&time.center()) && time.right() <= stop.left(),
+                                    "{at}"
+                                );
+                            }
+                            (None, Some(time)) => assert!(view.contains(&time.center()), "{at}"),
+                            _ => panic!("expected exactly one elapsed time at {at}"),
+                        }
                         assert!(test.debug_bounds("runtime-v1-dialog").is_none());
                         if list {
                             let row = test.debug_bounds("run-progress-step-trim_order");
