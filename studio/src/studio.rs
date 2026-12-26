@@ -1565,6 +1565,7 @@ impl Studio {
         self.disk_conflict = None;
         self.document = document;
         self.document_session = Rc::new(());
+        self.copied_steps = None;
         #[cfg(all(test, target_os = "linux"))]
         if let Some(draft) = self.document.editable_mut() {
             csv_step::select_shipped(draft);

@@ -3,6 +3,7 @@
 //! Models ordered root, if/else and loop sequences, with catalog-checked action bindings.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 mod action;
 mod control;
@@ -22,6 +23,7 @@ mod saved_local;
 mod saved_value;
 mod subflow;
 mod up_to;
+mod used_by;
 pub use action::{
     excel_create_file_path_valid, excel_create_file_sheet_valid, excel_create_file_v1_fields,
     excel_read_file_v1_fields, file_copy_authoring_fields, file_list_authoring_fields,
@@ -384,12 +386,24 @@ pub enum Command {
         revision: u64,
         variable: Variable,
     },
+    /// Remove an unused Input. Use input_used_by to show which steps need it.
+    RemoveWorkflowInput {
+        workflow: Id,
+        revision: u64,
+        variable: Id,
+    },
     /// Declare what a workflow gives back, or a subflow to its call. A step makes
     /// the value.
     DeclareWorkflowOutput {
         workflow: Id,
         revision: u64,
         variable: Variable,
+    },
+    /// Withdraw an Output. Keep a produced value as a Local with the same ID.
+    RemoveWorkflowOutput {
+        workflow: Id,
+        revision: u64,
+        variable: Id,
     },
     SetBinding {
         workflow: Id,
@@ -458,8 +472,8 @@ pub enum Command {
         outputs: BTreeMap<Id, Id>,
     },
     /// The subflows of the workflow from now on, in any order: a new one, one
-    /// changed in its own draft, one with another name, or one less. Every call
-    /// loses what its subflow no longer has.
+    /// changed in its own draft, one with another name, or one less. The edit is
+    /// rejected if any Call mapping would become stale.
     SetSubflows {
         workflow: Id,
         revision: u64,
@@ -688,6 +702,8 @@ impl Command {
             | Self::MoveIfV2 { slot, .. } => slot.revision = current,
             Self::AddVariable { revision, .. }
             | Self::DeclareWorkflowInput { revision, .. }
+            | Self::RemoveWorkflowInput { revision, .. }
+            | Self::RemoveWorkflowOutput { revision, .. }
             | Self::DeclareWorkflowOutput { revision, .. }
             | Self::SetBinding { revision, .. }
             | Self::EditFields { revision, .. }
@@ -934,12 +950,26 @@ pub struct EditorSession {
     orientation: Orientation,
     // Undo pops the current state but never rewinds the allocator.
     last_issued: HistoryStateId,
+    // A caller can still bind these IDs until the edited subflow is applied.
+    // Keep reservations out of the wire document and its equality checks.
+    removed_declarations: HashSet<Id>,
+    // Copies can outlive a binding edit. Track caller IDs without changing
+    // the document or history, including when Undo runs on a detached draft.
+    copied_call_variables: Arc<Mutex<HashSet<Id>>>,
     undo: Vec<(HistoryStateId, UndoEntry)>,
 }
 
 #[derive(Clone)]
 enum UndoEntry {
     VariableAdded,
+    OutputMadeLocal {
+        index: usize,
+    },
+    VariableRemoved {
+        index: usize,
+        variable: Variable,
+        saved: Option<SavedValue>,
+    },
     Condition {
         node_id: Id,
         previous: bool,
@@ -1022,6 +1052,8 @@ impl EditorSession {
             document,
             orientation: Orientation::default(),
             last_issued: HistoryStateId::ROOT,
+            removed_declarations: HashSet::new(),
+            copied_call_variables: Default::default(),
             undo: Vec::new(),
         }
     }
@@ -1167,6 +1199,8 @@ impl EditorSession {
             | Command::DuplicateIfV2 { .. }
             | Command::RenameStep { .. }
             | Command::RenameVariable { .. }
+            | Command::RemoveWorkflowInput { .. }
+            | Command::RemoveWorkflowOutput { .. }
             | Command::SetSavedValue { .. }
             | Command::SetBlock { .. } => true,
             command if command.is_of_steps() => true,
@@ -1419,6 +1453,8 @@ impl EditorSession {
             document: self.document.clone(),
             orientation: self.orientation,
             last_issued: self.last_issued,
+            removed_declarations: self.removed_declarations.clone(),
+            copied_call_variables: self.copied_call_variables.clone(),
             undo: Vec::new(),
         }
     }
@@ -1454,6 +1490,7 @@ impl EditorSession {
         if_v2::validate(&candidate.document)?;
         validate_wire(&candidate)?;
         self.document = candidate.document;
+        self.removed_declarations = candidate.removed_declarations;
         self.last_issued = candidate.last_issued;
         self.undo.append(&mut candidate.undo);
         Ok(())
@@ -1624,6 +1661,22 @@ impl EditorSession {
             } => {
                 self.check_target(&workflow, revision)?;
                 self.declare_workflow_input(variable)
+            }
+            Command::RemoveWorkflowInput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.remove_workflow_input(&variable)
+            }
+            Command::RemoveWorkflowOutput {
+                workflow,
+                revision,
+                variable,
+            } => {
+                self.check_target(&workflow, revision)?;
+                self.remove_workflow_output(&variable)
             }
             Command::DeclareWorkflowOutput {
                 workflow,
@@ -1883,6 +1936,14 @@ impl EditorSession {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
+        if self
+            .copied_call_variables
+            .lock()
+            .unwrap()
+            .contains(&variable.id)
+        {
+            self.removed_declarations.insert(variable.id);
+        }
         Ok(())
     }
 
@@ -2131,12 +2192,37 @@ impl EditorSession {
     }
 
     fn set_subflows(&mut self, subflows: Vec<Subflow>) -> Result<(), EditError> {
+        // A retained or externally supplied draft may predate the reservation.
+        // Redo releases only the IDs reserved by Undo of that exact edit.
+        let declared = |flow: Option<&Subflow>, id: &Id| {
+            flow.is_some_and(|one| one.document.variables.by_id.contains_key(id))
+        };
+        for subflow in &subflows {
+            let current = self.document.subflow(subflow.document.id());
+            for variable in subflow.document.variables() {
+                if self.removed_declarations.contains(&variable.id)
+                    && !declared(current, &variable.id)
+                {
+                    return Err(EditError::InvalidId);
+                }
+            }
+        }
         let changed = self.document.with_subflows(subflows)?;
         if changed == self.document {
             return Ok(());
         }
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
+        // Keep retired ports on the parent for both detached previews and
+        // newly opened drafts, even when the child was edited elsewhere.
+        for subflow in self.document.subflows() {
+            let next = changed.subflow(subflow.document.id());
+            for port in subflow.document.variables() {
+                if matches!(port.scope, Scope::Input | Scope::Output) && !declared(next, &port.id) {
+                    self.removed_declarations.insert(port.id.clone());
+                }
+            }
+        }
         let before = std::mem::replace(&mut self.document, changed);
         self.record_edit(revision, state, UndoEntry::Document(Box::new(before)));
         Ok(())
@@ -2235,17 +2321,14 @@ impl EditorSession {
         // Replay only one history entry on a detached candidate, not the
         // existing stack. A refusal must preserve both bytes and history.
         let entry = self.undo.last().ok_or(EditError::NothingToUndo)?.clone();
-        let mut candidate = Self {
-            document: self.document.clone(),
-            orientation: self.orientation,
-            last_issued: self.last_issued,
-            undo: vec![entry],
-        };
+        let mut candidate = self.detached();
+        candidate.undo.push(entry);
         candidate.undo_valid_history_entry()?;
         workflow::excel_session_lifecycle::check_excel_sessions(candidate.document())
             .map_err(EditError::ExcelSession)?;
         workflow::word_session_lifecycle::validate_word_sessions(candidate.document())?;
         self.document = candidate.document;
+        self.removed_declarations = candidate.removed_declarations;
         self.undo.pop();
         Ok(())
     }
@@ -2254,8 +2337,21 @@ impl EditorSession {
         let (_, entry) = self.undo.last().ok_or(EditError::NothingToUndo)?;
         let revision = self.next_revision()?;
         match entry {
+            UndoEntry::OutputMadeLocal { index } => {
+                self.document.variables.ordered[*index].scope = Scope::Output;
+            }
+            UndoEntry::VariableRemoved {
+                index,
+                variable,
+                saved,
+            } => {
+                let variables = &mut self.document.variables;
+                self.removed_declarations.remove(&variable.id);
+                variables.ordered.insert(*index, variable.clone());
+                variables.reindex();
+                variables.keep(&variable.id, saved.clone());
+            }
             UndoEntry::VariableAdded => {
-                // Later bindings and declarations have already been undone.
                 self.pop_local()?;
             }
             UndoEntry::Insertion {
@@ -2301,7 +2397,47 @@ impl EditorSession {
                 now_inputs.clone_from(inputs);
                 now_outputs.clone_from(outputs);
             }
-            UndoEntry::Document(before) => self.document = (**before).clone(),
+            UndoEntry::Document(before) => {
+                // A document edit can retire a declaration inside a subflow
+                // without using the dedicated removal command. Keep its ID
+                // reserved after Undo so a reopened subflow cannot make an old
+                // copied call bind to a distinct declaration with the same ID.
+                let before_ids: HashSet<_> = before
+                    .variables()
+                    .iter()
+                    .chain(
+                        before
+                            .subflows()
+                            .iter()
+                            .flat_map(|subflow| subflow.document.variables().iter()),
+                    )
+                    .map(|variable| &variable.id)
+                    .collect();
+                // Undo restores the original subflow declarations, including
+                // locals reserved by undoing a later Apply.
+                for subflow in before.subflows() {
+                    for variable in subflow.document.variables() {
+                        self.removed_declarations.remove(&variable.id);
+                    }
+                }
+                let copied = self.copied_call_variables.lock().unwrap();
+                let caller = self
+                    .document
+                    .variables()
+                    .iter()
+                    .filter(|variable| copied.contains(&variable.id));
+                for variable in caller.chain(
+                    self.document
+                        .subflows()
+                        .iter()
+                        .flat_map(|subflow| subflow.document.variables().iter()),
+                ) {
+                    if !before_ids.contains(&variable.id) {
+                        self.removed_declarations.insert(variable.id.clone());
+                    }
+                }
+                self.document = (**before).clone();
+            }
             UndoEntry::ForEachItems { node_id, previous } => {
                 loop_edit::for_each_items_mut(&mut self.document.body, node_id)?
                     .clone_from(previous);
@@ -2400,8 +2536,15 @@ impl EditorSession {
         Ok(())
     }
 
+    /// An allocator must also skip declarations removed in this editing session.
+    pub fn can_allocate_declaration_id(&self, id: &Id) -> bool {
+        id != self.document.id()
+            && !self.removed_declarations.contains(id)
+            && !self.document.uses_id(id)
+    }
+
     fn validate_declaration(&self, id: &Id, display_name: &str) -> Result<(), EditError> {
-        if id == &self.document.id || self.document.uses_id(id) {
+        if !self.can_allocate_declaration_id(id) {
             return Err(EditError::InvalidId);
         }
         self.validate_variable_name(display_name, None)

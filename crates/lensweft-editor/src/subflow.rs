@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde_json::{json, Map, Value};
 
 use crate::{
-    all_nodes, if_v2, prior_text, Branch, Callees, EditError, Id, Input, Node, Scalar, Scope,
-    Variable, Variables, WorkflowDocument,
+    all_nodes, if_v2, prior_text, Callees, EditError, Id, Input, Node, Scalar, Scope, Variable,
+    Variables, WorkflowDocument,
 };
 
 /// The most subflows of one workflow.
@@ -196,26 +196,22 @@ impl WorkflowDocument {
                 .position(ready)
                 .ok_or(EditError::SubflowCycle)?;
             let mut subflow = wanted.remove(next);
-            subflow.document = subflow
-                .document
-                .rebuilt(Callees::Before(known.clone()), &known)?;
+            subflow.document = subflow.document.rebuilt(Callees::Before(known.clone()))?;
             subflow.document.revision = Subflow::REVISION;
             known.push(Signature::of(&subflow.document)?);
             arranged.push(subflow);
         }
-        self.rebuilt(Callees::Own(arranged), &known)
+        self.rebuilt(Callees::Own(arranged))
     }
 
-    /// All checks of a document again, after its calls lost what is not in `known`.
-    fn rebuilt(&self, callees: Callees, known: &[Signature]) -> Result<Self, EditError> {
-        let mut body = self.body.clone();
-        fit_calls(&mut body, known);
+    /// All checks of a document again against the resulting callee signatures.
+    fn rebuilt(&self, callees: Callees) -> Result<Self, EditError> {
         let variables = self.variables.ordered.clone();
         // The table forms in it were admitted when it was opened or edited.
         Self::from_projected(
             self.id.clone(),
             self.revision,
-            body,
+            self.body.clone(),
             variables,
             callees,
             true,
@@ -225,35 +221,6 @@ impl WorkflowDocument {
 
     pub(crate) fn signature(&self, id: &Id) -> Option<&Signature> {
         self.callable.iter().find(|one| &one.id == id)
-    }
-}
-
-fn fit_calls(body: &mut [Node], known: &[Signature]) {
-    for node in body {
-        if let Node::Call {
-            subflow,
-            inputs,
-            outputs,
-            ..
-        } = node
-        {
-            let signature = known.iter().find(|one| &one.id == subflow);
-            let wants = |id: &Id| signature?.inputs.iter().find(|wanted| &wanted.id == id);
-            inputs.retain(|id, input| {
-                // The type of a variable is checked with the whole document.
-                let fits =
-                    |ty| matches!(input, Input::Variable(_)) || literal_type(input) == Some(ty);
-                wants(id).is_some_and(|wanted| fits(wanted.ty))
-            });
-            outputs.retain(|id, _| {
-                signature.is_some_and(|one| one.outputs().any(|made| &made.id == id))
-            });
-        }
-        for branch in Branch::ALL {
-            if let Some(body) = node.branch_mut(branch) {
-                fit_calls(body, known);
-            }
-        }
     }
 }
 

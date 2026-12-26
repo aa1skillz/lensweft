@@ -144,6 +144,34 @@ fn a_group_is_copied_cut_pasted_and_removed_with_one_undo_each(app: &mut TestApp
 }
 
 #[gpui::test]
+fn reopening_the_same_workflow_clears_copied_steps(app: &mut TestAppContext) {
+    let (studio, cx) = open(app, View::Flowchart);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steps.lwflow");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".into()));
+    press(&studio, cx, "b", Modifiers::default());
+    keys(cx, "ctrl-c escape");
+
+    studio.update_in(cx, |s, w, c| {
+        let draft = s.document.editable_mut().unwrap();
+        let id = draft.document().id().clone();
+        draft.save_as(&path).unwrap();
+        assert!(!s.load_file_with_outcome(dir.path().join("missing.lwflow"), w, c));
+        assert!(s.group_reason(Cmd::PasteSteps).is_none());
+
+        assert!(s.load_file_with_outcome(path, w, c));
+        assert_eq!(s.document.editable().unwrap().document().id(), &id);
+    });
+    settle(cx);
+    press(&studio, cx, "d", Modifiers::default());
+    keys(cx, "ctrl-v");
+    assert_eq!(body(&studio, cx), ["a", "b", "c", "d"]);
+    assert_eq!(undos(&studio, cx), 0);
+    assert!(studio.read_with(cx, |s, _| s.copied_steps.is_none()));
+    assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "keep");
+}
+
+#[gpui::test]
 fn a_group_moves_as_one_and_a_refusal_changes_nothing(app: &mut TestAppContext) {
     let (studio, cx) = open(app, View::Steps);
     press(&studio, cx, "c", Modifiers::default());
