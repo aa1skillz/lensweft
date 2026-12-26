@@ -446,3 +446,166 @@ fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
         ]
     );
 }
+
+mod invoices {
+    use super::*;
+    use lensweft_connections::{Connection, MemoryStore, Method, Secret, SecretStore};
+    use lensweft_runtime::ReadError;
+    use lensweft_web::Address;
+
+    const PATH: &str = "/api/index.php/invoices?status=unpaid&limit=2";
+    const KEY: &str = "synthetic-only";
+
+    struct Payments;
+
+    impl FileHost for Payments {
+        fn grants(&self, _: &RunKey, claim: FileClaim<'_>) -> bool {
+            claim.path == Some("payments.csv")
+        }
+
+        fn content(
+            &self,
+            read: FileRead<'_>,
+            _: usize,
+            check: &ReadCheck<'_>,
+        ) -> Result<Vec<u8>, ReadError> {
+            check()?;
+            assert_eq!(read.path, "payments.csv");
+            Ok(b"ref,amount\nINV-02,19.00\nINV-03,10.00\n".to_vec())
+        }
+    }
+
+    fn invoices(
+        address: &Address,
+        pair: Option<(&Connection, &Secret)>,
+        limits: Limits,
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Answer, WebError> {
+        assert!(!stopped());
+        assert_eq!(limits.bytes, MAX_ANSWER_BYTES);
+        assert_eq!(address.as_str(), format!("https://api.example.com{PATH}"));
+        let (connection, secret) = pair.unwrap();
+        let header = connection
+            .header(address.as_str(), secret)
+            .map_err(WebError::Refused)?;
+        assert_eq!(header.name, "DOLAPIKEY");
+        assert!(header.value() == KEY);
+        let body = json!([
+            {"ref":"INV-01","paye":"0","total_ttc":"10.00","note":header.value()},
+            {"ref":"INV-02","paye":"0","total_ttc":"19.00"}
+        ]);
+        Ok(Answer {
+            status: 200,
+            content_type: Some("application/json".into()),
+            redirect: None,
+            bytes: connection.hide(secret, body.to_string().into_bytes()),
+        })
+    }
+
+    fn workflow() -> (Vec<u8>, Vec<WebNeed>, Connection) {
+        let wire = wire(
+            &[
+                ("body", "Text", "local"),
+                ("open", "JSON", "output"),
+                ("paid", "DataTable", "output"),
+            ],
+            vec![
+                get(
+                    "get",
+                    text(PATH),
+                    json!({"connection":text("invoices")}),
+                    "body",
+                ),
+                step(
+                    "parse",
+                    "data.parse_json",
+                    json!({"text":from("body")}),
+                    json!({"value":"open"}),
+                ),
+                read("read", "payments.csv", "paid"),
+            ],
+        );
+        let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
+            panic!("invoice workflow must open")
+        };
+        let needs = web_needs(draft.editor().document());
+        let connection = Connection::new(
+            needs[0].connection.clone().unwrap(),
+            needs[0].server.clone(),
+            Method::Header {
+                name: "DOLAPIKEY".into(),
+            },
+        )
+        .unwrap();
+        (wire, needs, connection)
+    }
+
+    fn execute(wire: &[u8], web: &ConfirmedWeb<'_>) -> RunReport {
+        request(wire, None, 20_000, |request| {
+            run_with_waits(
+                request,
+                Host {
+                    web: Some(web),
+                    files: &Payments,
+                    ..Host::default()
+                },
+                &|_| {},
+            )
+        })
+    }
+
+    #[test]
+    fn confirmed_get_and_csv_produce_comparable_invoice_references() {
+        let (wire, needs, connection) = workflow();
+        let store = MemoryStore::default();
+        store
+            .write(&connection, &Secret::new(KEY.to_owned().into()).unwrap())
+            .unwrap();
+        let web = ConfirmedWeb {
+            run: &run_key(&wire),
+            confirmed: &needs,
+            connections: &[connection],
+            store: &store,
+            send: invoices,
+        };
+        let report = execute(&wire, &web);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        let [(_, Value::Json(open)), (_, Value::Table(paid))] = report.outputs.as_slice() else {
+            panic!("expected invoices and payments")
+        };
+        let rows = open.as_value().as_array().unwrap();
+        assert_eq!(rows[0]["note"], "***");
+        // Compare the two typed outputs here. The workflow itself stops at read.
+        let missing: Vec<_> = rows
+            .iter()
+            .map(|row| row["ref"].as_str().unwrap())
+            .filter(|reference| !paid.rows().iter().any(|row| row.cells()[0] == *reference))
+            .collect();
+        assert_eq!(missing, ["INV-01"]);
+    }
+
+    #[test]
+    fn stale_consent_changed_query_and_missing_secret_fail_before_any_step() {
+        let (wire, mut needs, connection) = workflow();
+        let mut key = run_key(&wire);
+        let store = MemoryStore::default();
+        let check = |run: &RunKey, confirmed: &[WebNeed], reason| {
+            let web = ConfirmedWeb {
+                run,
+                confirmed,
+                connections: std::slice::from_ref(&connection),
+                store: &store,
+                send: |_, _, _, _| panic!("no request allowed"),
+            };
+            rejected(
+                &execute(&wire, &web),
+                Failure::Web(WebProblem::Refused(reason)),
+            );
+        };
+        check(&key, &needs, WebRefusal::NoConnection);
+        key.generation += 1;
+        check(&key, &needs, WebRefusal::NotConfirmed);
+        needs[0].path = Some("/api/index.php/invoices".into());
+        check(&run_key(&wire), &needs, WebRefusal::NotConfirmed);
+    }
+}
