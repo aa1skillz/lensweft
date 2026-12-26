@@ -292,8 +292,15 @@ impl From<DraftEditError> for EditError {
 #[derive(Clone, Debug, Default)]
 struct EditHistory {
     applied_edits: Vec<(crate::HistoryStateId, Command)>,
-    redo_edits: Vec<Command>,
+    redo_edits: Vec<RedoEdit>,
     redo_base: Option<crate::HistoryStateId>,
+}
+
+#[derive(Clone, Debug)]
+struct RedoEdit {
+    command: Command,
+    // Only this replay can reclaim IDs retired by its own Undo.
+    reservations: Vec<Id>,
 }
 
 pub struct WorkflowDraft {
@@ -531,6 +538,7 @@ impl WorkflowDraft {
             return Ok(());
         }
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
+        let reserved_before = undo.map(|_| self.editor.removed_declarations.clone());
         let metadata = projected_metadata
             .as_ref()
             .or(copied_metadata.as_ref())
@@ -604,7 +612,7 @@ impl WorkflowDraft {
         if let Some(projected) = copied_metadata.take() {
             self.metadata.adopt_node_fields(projected);
         }
-        if let Some(state) = undo {
+        if let (Some(state), Some(reserved_before)) = (undo, reserved_before) {
             if self
                 .history
                 .applied_edits
@@ -620,7 +628,16 @@ impl WorkflowDraft {
                 if self.history.redo_base != Some(before) {
                     self.history.redo_edits.clear();
                 }
-                self.history.redo_edits.push(command);
+                let reservations = self
+                    .editor
+                    .removed_declarations
+                    .difference(&reserved_before)
+                    .cloned()
+                    .collect();
+                self.history.redo_edits.push(RedoEdit {
+                    command,
+                    reservations,
+                });
                 self.history.redo_base = Some(after);
             } else {
                 self.history.redo_edits.clear();
@@ -671,20 +688,21 @@ impl WorkflowDraft {
         if !self.can_redo() {
             return Err(DraftEditError::Edit(EditError::InvalidScope));
         }
-        let mut command = self
-            .history
-            .redo_edits
-            .last()
-            .expect("available redo")
-            .clone();
-        let current = self.editor.document().revision();
-        command.retarget(current);
         let mut pending = std::mem::take(&mut self.history.redo_edits);
+        let edit = pending.pop().expect("available redo");
+        let mut command = edit.command.clone();
+        command.retarget(self.editor.document().revision());
+        for id in &edit.reservations {
+            self.editor.removed_declarations.remove(id);
+        }
         if let Err(error) = self.dispatch_step_edit(command) {
+            self.editor
+                .removed_declarations
+                .extend(edit.reservations.iter().cloned());
+            pending.push(edit);
             self.history.redo_edits = pending;
             return Err(error);
         }
-        pending.pop();
         self.history.redo_base = Some(self.editor.history_state());
         self.history.redo_edits = pending;
         Ok(())

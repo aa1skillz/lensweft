@@ -1926,11 +1926,11 @@ impl EditorSession {
         variables.ordered.push(variable);
     }
 
-    fn pop_local(&mut self) -> Result<(), EditError> {
+    fn pop_local(&mut self) -> Result<Id, EditError> {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
-        Ok(())
+        Ok(variable.id)
     }
 
     fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
@@ -2313,8 +2313,9 @@ impl EditorSession {
                 variables.keep(&variable.id, saved.clone());
             }
             UndoEntry::VariableAdded => {
-                // Later bindings and declarations have already been undone.
-                self.pop_local()?;
+                // A copied Call may still reference this declaration.
+                let id = self.pop_local()?;
+                self.removed_declarations.insert(id);
             }
             UndoEntry::Insertion {
                 scope,
