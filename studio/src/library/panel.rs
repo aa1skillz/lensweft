@@ -48,14 +48,16 @@ impl Studio {
         // rows do not show their plus and a place on the canvas would be a lie.
         let shown =
             !self.blocked(cx) && !self.is_covered() && self.show_panel(Panel::Actions, window);
-        self.library_held = self
+        let focused = self
             .library_rows
             .iter()
             .find(|(_, row)| shown && row.is_focused(window))
             .map(|(id, _)| *id);
-        if self.library_held.is_some() {
-            self.library_selected = self.library_held;
+        if focused.is_some() {
+            self.library_selected = focused;
         }
+        let keyboard = window.last_input_was_keyboard();
+        self.library_held = focused.filter(|_| keyboard);
         // The plus reports when the pointer leaves it. It cannot once its row
         // is gone, so a row that is not painted aims at nothing.
         if let Some(id) = self.library_aim {
@@ -67,7 +69,6 @@ impl Studio {
                 self.library_aim = None;
             }
         }
-        let keyboard = window.last_input_was_keyboard();
         let aim = if keyboard {
             self.library_held
         } else {
@@ -211,8 +212,10 @@ impl Studio {
                 theme.control_outline
             }))
             .bg(rgb(theme.workspace))
+            // Keep the hit target and the row width steady while the pointer moves.
+            .when(self.library_held != Some(id), |plus| plus.opacity(0.))
             .group_hover(hover.clone(), move |style| {
-                style.border_color(rgb(theme.accent))
+                style.opacity(1.).border_color(rgb(theme.accent))
             })
             .hover(move |style| style.bg(rgb(theme.hover)))
             .child(Icon::Plus.glyph(theme.ink).size(px(14.)))
