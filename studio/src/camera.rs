@@ -3633,6 +3633,8 @@ mod selection_fit_tests {
         enum At {
             Action,
             Button,
+            Data,
+            Results,
             Step,
             Else,
         }
@@ -3660,6 +3662,8 @@ mod selection_fit_tests {
                     (true, ..) => At::Action,
                     (_, true, _) => At::Button,
                     (.., true) => At::Step,
+                    _ if s.sheet.tabs[0].is_focused(w) => At::Data,
+                    _ if s.sheet.tabs[1].is_focused(w) => At::Results,
                     _ => At::Else,
                 };
                 (at, home)
@@ -3673,10 +3677,12 @@ mod selection_fit_tests {
         }
         let first = |at| walk.iter().position(|a| *a == at).unwrap();
         let last = |at| walk.iter().rposition(|a| *a == at).unwrap();
-        // The walk starts at the percentage: plus, Data, Results, the first
-        // place to add a step, the steps with their places, Properties, the
-        // bar, Actions with its switch, Overview, Layout, the three layouts and minus.
-        assert_eq!(first(At::Step), 5, "{walk:?}");
+        // From percentage, visit plus and the insertion point before the
+        // first step. The lower tabs now follow Properties in TabPlace::Below.
+        assert_eq!(first(At::Step), 3, "{walk:?}");
+        assert!(last(At::Step) < first(At::Data), "{walk:?}");
+        assert_eq!(first(At::Data) + 1, first(At::Results), "{walk:?}");
+        assert!(last(At::Results) < first(At::Action), "{walk:?}");
         assert!(last(At::Step) + 3 < first(At::Action), "{walk:?}");
         assert!(walk.len() - last(At::Action) <= 10, "{walk:?}");
     }
@@ -5797,7 +5803,10 @@ mod r3_aperture_producer_witness {
                     true => crate::studio::adaptive::PANEL_HEAD,
                     false => 0.,
                 };
-                assert_eq!(b.size.height, px(shell.layout.canvas.h as f32 - head));
+                assert_eq!(
+                    b.size.height,
+                    px(shell.layout.canvas.h as f32 - head - shell.canvas_bar())
+                );
                 assert!(b.bottom() <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 let rows = s.canvas_controls.borrow();
@@ -5836,11 +5845,13 @@ mod r3_aperture_producer_witness {
                 assert!(matches!(s.camera, Camera::Actual));
                 assert_eq!(s.scroll.offset(), Point::default());
                 let shell = s.measure_shell(w, c.text_scale_factor());
-                let (width, height) = shell.graph_viewport();
+                let width = shell.layout.canvas.w as f32;
+                let footer = s.footer_height(&shell);
+                let height = shell.layout.canvas.h as f32 - footer;
                 let canvas = s.flow_bounds().unwrap();
                 let body_bottom = px((shell.layout.canvas.y + shell.layout.canvas.h) as f32);
                 assert_eq!(canvas.size, size(px(width), px(height)));
-                assert_eq!(body_bottom - canvas.bottom(), px(shell.canvas_bar()));
+                assert_eq!(body_bottom - canvas.bottom(), px(footer));
                 assert!(body_bottom <= w.viewport_size().height);
                 assert!(s.scroll.max_offset().y > px(100.));
                 assert_eq!(snapshot(s), baseline);
