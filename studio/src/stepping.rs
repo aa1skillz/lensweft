@@ -850,7 +850,7 @@ impl Studio {
 
 impl Active {
     /// The run waits, or it will again after this step.
-    fn shows_stop(&self) -> bool {
+    pub(super) fn shows_stop(&self) -> bool {
         !self.requested_stop
             && !self.disconnected
             && self.stepping.as_ref().is_some_and(Stepping::shows)
