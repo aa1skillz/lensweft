@@ -138,6 +138,21 @@ fn empty(job: &OwnedHandle) -> Result<bool, Uncertain> {
     Ok(stats.ActiveProcesses == 0)
 }
 
+fn stop_launcher(
+    job: &OwnedHandle,
+    task: &thread::JoinHandle<()>,
+    end: Instant,
+) -> Result<(), Uncertain> {
+    super::host::supervise(end, || {
+        terminate(job);
+        if !task.is_finished() {
+            cancel(task);
+            return Ok(false);
+        }
+        empty(job)
+    })
+}
+
 fn prepare() -> io::Result<(Arc<OwnedHandle>, [File; 3], [File; 3])> {
     let (stdin, input) = pipe()?;
     let (output, stdout) = pipe()?;
@@ -207,14 +222,7 @@ impl Process {
         revoked.store(true, Ordering::Release);
         drop((input, output, logs));
         let end = Instant::now() + Duration::from_secs(2);
-        let cleanup = super::host::supervise(end, || {
-            terminate(&job);
-            if !task.is_finished() {
-                cancel(&task);
-                return Ok(false);
-            }
-            empty(&job)
-        });
+        let cleanup = stop_launcher(&job, &task, end);
         if !task.is_finished() {
             super::host::retain(task)?;
             return Err(Uncertain);
@@ -258,7 +266,7 @@ impl Process {
             format!("\" -I -X utf8 -u -c \"{}\"", WORKER.replace('"', "\\\"")).encode_utf16(),
         );
         cmd.push(0);
-        let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+        let root = std::env::var_os("SystemRoot").ok_or(StartFailure::Refused)?;
         let env: Vec<_> = OsStr::new("SystemRoot=")
             .encode_wide()
             .chain(root.encode_wide())
@@ -424,6 +432,46 @@ fn suspended(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires an approved Windows session"]
+    fn supervisor_terminates_parent_even_if_launcher_cannot_return() {
+        let job = Arc::new(job().unwrap());
+        let exe: Vec<_> = std::env::current_exe()
+            .unwrap()
+            .as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let (parent, _primary) = suspended(
+            &exe,
+            &mut exe.clone(),
+            &[0, 0],
+            PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            job.as_raw_handle(),
+            None,
+        )
+        .unwrap();
+        let held = job.clone();
+        let (release, wait) = mpsc::channel::<()>();
+        let task = thread::spawn(move || {
+            let _ = wait.recv_timeout(Duration::from_secs(5));
+            drop(held);
+        });
+        assert!(matches!(
+            stop_launcher(&job, &task, Instant::now()),
+            Err(Uncertain)
+        ));
+        // SAFETY: parent is the suspended fixture and remains open here.
+        assert_eq!(
+            unsafe { WaitForSingleObject(parent.as_raw_handle(), 1500) },
+            WAIT_OBJECT_0
+        );
+        assert!(!task.is_finished());
+        release.send(()).unwrap();
+        task.join().unwrap();
+        assert!(matches!(empty(&job), Ok(true)));
+    }
+
     #[test]
     fn rejects_network_device_relative_and_stream_paths() {
         for p in [
