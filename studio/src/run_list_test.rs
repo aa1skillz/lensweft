@@ -446,6 +446,12 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
             assert!(details);
             inside(cx, "run-details");
         }
+        let rows = inside(cx, "run-list");
+        let next = cx.debug_bounds("run-list-row-1").unwrap();
+        assert!(
+            rows.contains(&next.center()),
+            "{extent:?}: {rows:?} / {next:?}"
+        );
         // The reason of a failed run is there at every size.
         press(cx, "run-list-row-1");
         look(&studio, cx);

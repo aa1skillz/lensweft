@@ -698,10 +698,13 @@ impl Studio {
         let why = chosen.and_then(|&at| where_and_why(&list.runs[at], locale));
         // With the side panels docked, even a large window can have a
         // narrow results column. Keep comparisons available below the list.
+        let comparison = why.is_none();
         let why = why.map(|lines| lines.join(". ")).or_else(|| {
             let counts = list.row_counts(*chosen?, locale);
+            // Lead with output on narrow screens where only one line fits.
             let changes = counts
                 .into_iter()
+                .rev()
                 .filter_map(|(title, rows, delta)| Some(format!("{title}: {rows} ({})", delta?)))
                 .collect::<Vec<_>>();
             (!changes.is_empty()).then(|| changes.join(" · "))
@@ -743,7 +746,11 @@ impl Studio {
             .min_w_0()
             .child(head)
             .when(narrow, |main| {
-                main.child(small(retention.into()).px_2().flex_none())
+                let brief = say(
+                    "Kept by name on this device for 90 days. No row data.",
+                    "Lưu theo tên 90 ngày trên máy này. Không lưu nội dung hàng.",
+                );
+                main.child(small(brief.into()).px_2().flex_none())
             })
             .child(body)
             .children(why.map(|why| {
@@ -751,6 +758,9 @@ impl Studio {
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
                     .role(Role::Status)
+                    .when(narrow && comparison, |line| {
+                        line.truncate().tooltip(commands::tip(theme, &why))
+                    })
                     .aria_label(why)
                     .flex_none()
                     .px_4()
