@@ -460,7 +460,7 @@
   ["UnsavedTitle", "{title}, có thay đổi chưa lưu"],
   ["Unsupported", "Chưa hỗ trợ"],
   ["UpdatedLog", "Đã cập nhật thông báo · Ctrl+Z để hoàn tác"],
-  ["VariableAdd", "Thêm mục dữ liệu"],
+  ["VariableAdd", "Thêm dữ liệu"],
   ["VariableAdded", "Đã thêm mục dữ liệu cục bộ · Ctrl+Z để hoàn tác"],
   ["VariableFailed", "Trình chỉnh sửa không thể thêm mục dữ liệu."],
   ["VariableInputAdd", "Thêm đầu vào"],

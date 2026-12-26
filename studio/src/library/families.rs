@@ -20,8 +20,11 @@ pub(in crate::studio) struct FilterView<'a> {
 
 impl FilterView<'_> {
     fn name(&self, group: Option<Group>) -> &'static str {
-        self.locale
-            .label(group.map_or(Msg::Source("All actions", "Mọi hành động"), Group::labels))
+        self.locale.label(match group {
+            Some(Group::Data) => Msg::Source("Data", "Dữ liệu"),
+            Some(group) => group.labels(),
+            None => Msg::Source("All actions", "Mọi hành động"),
+        })
     }
 
     /// The families that have something to show. A family that would leave the

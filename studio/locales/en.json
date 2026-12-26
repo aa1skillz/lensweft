@@ -460,7 +460,7 @@
   ["UnsavedTitle", "{title}, unsaved changes"],
   ["Unsupported", "Unsupported"],
   ["UpdatedLog", "Updated message · Ctrl+Z to undo"],
-  ["VariableAdd", "Add data item"],
+  ["VariableAdd", "Add data"],
   ["VariableAdded", "Added local data item · Ctrl+Z to undo"],
   ["VariableFailed", "The editor could not add the data item."],
   ["VariableInputAdd", "Add input"],
