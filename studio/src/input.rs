@@ -64,12 +64,14 @@ pub struct TextInput {
     accessible_name: Option<SharedString>,
     path_focus: Option<[gpui::Subscription; 2]>,
     selected_range: Range<usize>,
+    typed_brace: Option<Range<usize>>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
     multiline: bool,
     logical_line_navigation: bool,
     // Up to three lines, as tall as the text. Other hosts always show three.
     fit_lines: bool,
+    inline_slot: bool,
     // The input is the whole white field, with this much room at its right.
     field: Option<f32>,
     lead: f32,
@@ -117,11 +119,13 @@ impl TextInput {
             accessible_name: None,
             path_focus: None,
             selected_range: 0..0,
+            typed_brace: None,
             selection_reversed: false,
             marked_range: None,
             multiline: false,
             logical_line_navigation: false,
             fit_lines: false,
+            inline_slot: false,
             field: None,
             lead: 12.,
             last_layout: Vec::new(),
@@ -521,10 +525,52 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.dismiss_query();
         self.selected_range = offset..offset;
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
+    }
+
+    pub(crate) fn insertion_range(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    pub(crate) fn typed_query(&self) -> Option<(usize, &str)> {
+        let range = self.typed_brace.as_ref()?;
+        if self.caret() != range.end {
+            return None;
+        }
+        let start = range.start;
+        if self.is_composing() || !self.selected_range.is_empty() {
+            return None;
+        }
+        let q = self.value().get(start..self.caret())?.strip_prefix('{')?;
+        (!q.contains(['}', '{', '\n'])).then_some((start, q))
+    }
+
+    pub(crate) fn dismiss_query(&mut self) {
+        self.typed_brace = None;
+    }
+
+    pub(crate) fn set_inline_slot(&mut self, inline: bool) {
+        self.inline_slot = inline;
+        self.fit_lines = inline;
+    }
+
+    pub(crate) fn restore_slot(
+        &mut self,
+        value: &str,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_query();
+        self.restore_value(value, window, cx);
+        self.selected_range = at..at;
+        self.selection_reversed = false;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
     }
 
     /// Where the next letter goes, in bytes.
@@ -574,6 +620,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        self.dismiss_query();
         if self.selection_reversed {
             self.selected_range.start = offset
         } else {
@@ -683,6 +730,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_query();
         self.selected_range = self.range_from_utf16(&range_utf16);
         self.selection_reversed = false;
         window.notify_text_selection_changed(&self.focus_handle);
@@ -728,6 +776,16 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
 
         let new_text = inserted_text(new_text, self.multiline);
+        self.typed_brace = if new_text == "{" {
+            Some(range.start..range.start + 1)
+        } else {
+            self.typed_brace.take().and_then(|query| {
+                (range.end == query.end
+                    && range.start > query.start
+                    && !new_text.contains(['{', '}', '\n']))
+                .then_some(query.start..range.start + new_text.len())
+            })
+        };
         self.content = (self.content[0..range.start].to_owned()
             + new_text.as_ref()
             + &self.content[range.end..])
@@ -748,6 +806,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_query();
         let range = range_utf16
             .as_ref()
             .map(|range_utf16| self.range_from_utf16(range_utf16))
@@ -932,7 +991,7 @@ impl Element for TextElement {
                 .filter(|r| !r.is_empty());
             let height = window.line_height();
             let top = bounds.top() + height * index as f32;
-            let (display_text, text_color) = if content.is_empty() {
+            let (display_text, text_color) = if content.is_empty() && !input.inline_slot {
                 (input.placeholder.clone(), rgb(input.theme.muted).into())
             } else {
                 (SharedString::from(text.to_owned()), style.color)
@@ -1134,7 +1193,11 @@ impl Render for TextInput {
                     .bg(rgb(theme.workspace))
                     .hover(move |style| style.border_color(rgb(theme.ink)))
             })
-            .focus(move |style| theme.focus_ring(style))
+            .when_else(
+                self.inline_slot,
+                |el| el.border_0().px_0().bg(rgb(theme.workspace)),
+                |el| el.focus(move |style| theme.focus_ring(style)),
+            )
             .line_height(px(20.))
             .when_else(
                 summary.is_some(),
