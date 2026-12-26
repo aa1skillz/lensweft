@@ -885,7 +885,9 @@ fn dock_announces_a_fresh_result_until_inspected(app: &mut TestAppContext) {
     click(cx, "lower-data");
     assert!(cx.debug_bounds("results-mark").is_some());
     assert!(says(cx, "New results"));
+    let tabs = cx.debug_bounds("lower-tabs").unwrap();
     click(cx, "lower-results");
+    assert_eq!(cx.debug_bounds("lower-tabs"), Some(tabs));
     assert!(cx.debug_bounds("results-mark").is_none());
     click(cx, "results-tab-steps");
     click(cx, "lower-close");
@@ -910,6 +912,11 @@ fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext
     studio.update_in(cx, |s, w, c| s.follow_step(&id("trim"), w, c));
     settle(cx);
     assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
-    click(cx, "lower-follow");
+    let pin = cx.debug_bounds("lower-follow").unwrap();
+    assert!(pin.bottom() <= cx.debug_bounds("lower-panel").unwrap().bottom());
+    assert!(says(cx, "Unpin to follow the selected step"));
+    studio.update_in(cx, |s, w, c| w.focus(&s.sheet.chip, c));
+    keys(cx, "space");
     assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    assert!(says(cx, "Keep this selection when changing steps"));
 }

@@ -627,6 +627,7 @@ impl Studio {
                 .child(in_memory_run::pressed(rename, cx, move |s, w, c| {
                     s.start_data_name(Some(id.clone()), w, c);
                 }))
+                .children(self.selection_pin(theme, cx))
         });
         div()
             .flex()

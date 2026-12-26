@@ -271,6 +271,7 @@ pub enum Icon {
     Resources,
     Settings,
     Lock,
+    Pin,
     File,
     Actions,
     /// The same with its panel filled in: the panel is open.
@@ -383,6 +384,7 @@ impl Icon {
             Self::Resources => "resources-20.svg",
             Self::Settings => "settings-20.svg",
             Self::Lock => "lock.svg",
+            Self::Pin => "pin.svg",
             Self::File => "file-text.svg",
             Self::Actions => "panel-left.svg",
             Self::ActionsOpen => "panel-left-open.svg",
@@ -537,6 +539,7 @@ assets!(
     "resources-20.svg",
     "settings-20.svg",
     "lock.svg",
+    "pin.svg",
     "file-text.svg",
     "panel-left.svg",
     "panel-left-open.svg",

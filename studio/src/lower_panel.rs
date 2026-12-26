@@ -177,14 +177,17 @@ impl Studio {
                 }),
             };
             let on = open == Some(tab);
-            let teal = theme.tone(crate::style::Family::Table).ink;
-            let ink = if on { teal } else { theme.muted };
+            let ink = if on { theme.ink } else { theme.muted };
             let icon = match tab {
                 Tab::Data => Icon::Table,
-                Tab::Results => Icon::Log,
+                Tab::Results => Icon::File,
             };
-            let face = run_rows::strip_tab(theme, id, on)
-                .h(px(metrics::BUTTON))
+            let face = button_base(theme, id)
+                .relative()
+                .when(on, |face| face.bg(rgb(theme.selection)))
+                .when(!on && !waits, |face| {
+                    face.hover(move |face| face.bg(rgb(theme.hover)))
+                })
                 .px(px(if compact {
                     metrics::SPACE_4
                 } else {
@@ -233,7 +236,9 @@ impl Studio {
                     .debug_selector(|| "results-mark".into())
                     .role(Role::Label)
                     .aria_label(new)
-                    .flex_none()
+                    .absolute()
+                    .right_0()
+                    .top_0()
                     .size(px(metrics::SPACE_8))
                     .rounded_full()
                     .bg(rgb(theme.tone(crate::style::Family::Table).ink)),
@@ -401,13 +406,6 @@ impl Studio {
                         line.child(TabPlace::Below.wrap(self.lower_tabs(width < 350, theme, cx)))
                     })
                     .child(div().flex_1().min_w_0())
-                    .when(
-                        active
-                            && open
-                            && !full
-                            && (width >= 672 || ((stacked || !tools) && width >= 448)),
-                        |line| line.children(self.follows(width >= 936, theme, cx)).gap_2(),
-                    )
                     .children(inline)
                     .when(active, |line| line.child(TabPlace::Below.wrap(controls))),
             )
@@ -423,65 +421,52 @@ impl Studio {
             })
     }
 
-    /// Whether the panel goes along with the chosen step, as a switch.
-    fn follows(&self, with_name: bool, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
-        let locale = self.locale;
-        let draft = self.document.editable()?;
-        let step = draft
-            .selected
-            .as_ref()
-            .filter(|_| draft.additional_steps.is_empty())?;
-        let (list, at) = draft.root().locate(step)?;
-        let node = &list.nodes[at];
-        let tab = self.lower_tab()? as usize;
-        let on = self.sheet.follow[tab];
-        let words = locale.label(match on {
-            true => Msg::Source("Follows", "Theo bước"),
-            false => Msg::Source("Follow", "Theo bước"),
+    /// Choosing a row manually pins this panel. Unpin to resume following
+    /// the selected step, leaving the other panel's preference alone.
+    pub(super) fn selection_pin(&self, theme: Theme, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let tab = self.lower_split()?;
+        if self.in_memory.is_some() || (tab == Tab::Results && self.last_run_is_old()) {
+            return None;
+        }
+        let pinned = !self.sheet.follow[tab as usize];
+        let name = self
+            .locale
+            .label(Msg::Source("Pin selection", "Ghim lựa chọn"));
+        let tip = self.locale.label(if pinned {
+            Msg::Source(
+                "Unpin to follow the selected step",
+                "Bỏ ghim để theo bước đang chọn",
+            )
+        } else {
+            Msg::Source(
+                "Keep this selection when changing steps",
+                "Giữ lựa chọn này khi đổi bước",
+            )
         });
-        let name = draft.localized_title(node, locale).to_owned();
-        let tip = locale.label(match on {
-            true => Msg::Source(
-                "Shows what the chosen step has. Press to keep what is open.",
-                "Hiện dữ liệu của bước đang chọn. Bấm để giữ nguyên phần đang mở.",
-            ),
-            false => Msg::Source(
-                "Keeps what is open. Press to follow the chosen step.",
-                "Đang giữ nguyên phần đang mở. Bấm để đi theo bước đang chọn.",
-            ),
-        });
-        let chip = button_base(theme, "lower-follow")
+        let ink = if pinned { theme.ink } else { theme.muted };
+        let pin = Parts::new(theme, Density::Compact)
+            .action("lower-follow", Button::Icon, name)
             .debug_selector(|| "lower-follow".into())
-            .role(Role::Switch)
-            .aria_label(format!("{words} {name}"))
-            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .aria_toggled(toggled(pinned))
+            .aria_description(tip)
             .tooltip(rail::status_tip(theme, tip))
             .track_focus(&self.sheet.chip)
-            .h(px(28.))
-            .max_w(px(260.))
-            .min_w_0()
-            .px(px(10.))
-            .gap(px(6.))
-            .rounded_full()
-            .when(on, |chip| chip.bg(rgb(theme.hover)))
-            .when(!on, |chip| chip.opacity(0.7))
-            .hover(move |chip| chip.bg(rgb(theme.selection)))
-            .child(div().flex_none().text_color(rgb(theme.muted)).child(words))
-            .when(with_name, |chip| {
-                chip.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(name),
-                )
-            });
-        Some(in_memory_run::pressed(chip, cx, move |s, w, c| {
-            s.sheet.follow[tab] = !s.sheet.follow[tab];
-            if let Some(step) = s
-                .document
-                .editable()
-                .and_then(|draft| draft.selected.clone())
+            .flex_none()
+            .when(pinned, |pin| pin.bg(rgb(theme.selection)))
+            .child(Icon::Pin.glyph(ink).when(!pinned, |glyph| {
+                glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.125)))
+            }));
+        Some(in_memory_run::pressed(pin, cx, move |s, w, c| {
+            if pinned && s.saved_value_holds(w, c) {
+                return;
+            }
+            s.sheet.follow[tab as usize] = pinned;
+            if pinned
+                && let Some(step) = s
+                    .document
+                    .editable()
+                    .filter(|draft| draft.additional_steps.is_empty())
+                    .and_then(|draft| draft.selected.clone())
             {
                 s.follow_step(&step, w, c);
             }
@@ -509,7 +494,23 @@ impl Studio {
                 .border_b_1()
                 .border_color(rgb(theme.border))
                 .when(width < 520., |head| head.flex_col().items_start().py_2())
-                .child(self.run_outcome(results, theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .map(|line| {
+                            if width < 520. {
+                                line.w_full()
+                            } else {
+                                line.flex_1()
+                            }
+                        })
+                        .child(self.run_outcome(results, theme))
+                        .when(results.page == results::Page::Results, |line| {
+                            line.children(self.selection_pin(theme, cx))
+                        }),
+                )
                 .child(self.results_pages(results, theme, cx))
         });
         let body = match self.data_page_view(width, theme, cx) {

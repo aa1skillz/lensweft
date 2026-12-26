@@ -67,29 +67,6 @@ pub(super) fn disc(icon: Icon, tone: u32) -> Div {
         .child(icon.glyph(tone))
 }
 
-/// One text tab of a header strip. The caller adds role, name, focus and keys.
-/// The active indicator sits on the bottom edge of the canvas footer.
-pub(super) fn strip_tab(theme: Theme, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
-    super::button(theme, id)
-        .relative()
-        .h_full()
-        .px_2()
-        .text_color(rgb(if active { theme.accent } else { theme.muted }))
-        .when(active, |tab| tab.child(tab_mark(theme)))
-}
-
-/// The one mark of the active tab. The tab itself must be `relative`.
-pub(super) fn tab_mark(theme: Theme) -> Div {
-    div()
-        .absolute()
-        .left_1()
-        .right_1()
-        .bottom(px(-metrics::SPACE_4))
-        .h(px(metrics::FOCUS))
-        .rounded_full()
-        .bg(rgb(theme.tone(crate::style::Family::Table).ink))
-}
-
 /// A list row whose accessible name is the complete fact, not the visible cut.
 pub(super) fn row(id: impl Into<ElementId>, selector: String, name: String) -> Stateful<Div> {
     div()
