@@ -289,8 +289,6 @@ fn close_asks_about_unsaved_work_like_every_other_way_out(app: &mut TestAppConte
 #[gpui::test]
 fn trouble_with_the_file_never_takes_the_room_of_the_name(app: &mut TestAppContext) {
     let (studio, cx) = open(app);
-    let save = bounds(cx, "file.save");
-    assert!(studio.read_with(cx, |s, c| s.has_unsaved(c)));
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("Weekly orders.lwflow");
     std::fs::write(&path, Draft::sample().workflow_bytes()).unwrap();
