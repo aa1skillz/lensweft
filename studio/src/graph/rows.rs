@@ -57,6 +57,9 @@ const FORK: f32 = 64.;
 /// At 40%, branch_caption's 15 DIP line and 4 DIP offset reach 17.5
 /// units above the card. Leave room for the fixed-width wire as well.
 const FORK_HEADROOM: f32 = 22.;
+/// At 40%, the lower branch caption's 7 DIP offset and 15 DIP line
+/// extend 55 layout units below its anchor.
+const LOWER_CAPTION_DEPTH: f32 = 55.;
 const TAIL: f32 = 8.;
 /// From the body of a loop to its return and completion lines.
 const BACK: f32 = 14.;
@@ -239,7 +242,11 @@ impl<'a> Graph<'a> {
                 at = End {
                     p: join,
                     c: one.c,
-                    bottom: at.bottom.max(under),
+                    bottom: at
+                        .bottom
+                        .max(under)
+                        .max(two.bottom)
+                        .max(low + LOWER_CAPTION_DEPTH),
                     reach: at.reach.max(join),
                     leave,
                 };
@@ -713,6 +720,57 @@ mod tests {
             assert!(rows.size.0 <= width, "{} in {width}", rows.size.0);
             let line = Graph::new(draft.root(), Orientation::Horizontal);
             assert!(rows.size.1 > line.size.1);
+        }
+    }
+
+    #[test]
+    fn loop_return_clears_empty_else_caption_at_minimum_zoom() {
+        let id = |key: &str| Id::new(key).unwrap();
+        let body = vec![
+            split(),
+            Node::ForEach {
+                id: id("each"),
+                items: id("parts"),
+                item: id("part"),
+                cells: vec![],
+                body: vec![check("choice", logs("yes", 1), vec![])],
+            },
+        ];
+        let vars = [("parts", Scalar::List), ("part", Scalar::Text)]
+            .into_iter()
+            .map(|(key, ty)| Variable {
+                id: id(key),
+                name: key.into(),
+                ty,
+                scope: Scope::Local,
+            })
+            .collect();
+        let doc = WorkflowDocument::with_variables(id("loop"), 0, body, vars).unwrap();
+        let draft = Draft::new(WorkflowDraft::new("Rows", EditorSession::new(doc)));
+        for width in [640., 1600.] {
+            let graph = Graph::rows(draft.root(), width, Rc::default());
+            let (x, y) = graph
+                .items
+                .iter()
+                .find(|item| matches!(item.kind, Kind::Branch(Msg::FlowElse)))
+                .unwrap()
+                .origin;
+            let back = graph
+                .segments
+                .iter()
+                .find(|line| {
+                    line.source.is_some_and(|node| node.id().as_str() == "each")
+                        && line.from.1 == line.to.1
+                        && line.from.1 > y
+                        && line.from.0 < x
+                        && x < line.to.0
+                })
+                .unwrap();
+            let wire_top = (back.from.1 - y) * 0.4 - crate::flowchart_paint::WIRE_DIPS / 2.;
+            assert!(
+                wire_top > 7. + 15.,
+                "width {width}: wire starts at {wire_top} DIP"
+            );
         }
     }
 
