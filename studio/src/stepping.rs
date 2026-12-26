@@ -543,7 +543,11 @@ impl Studio {
             .and_then(|panel| panel.active.as_ref())
             .and_then(Active::waits_before)
         {
-            self.show_running_node(node, w);
+            let visible = self
+                .document
+                .editable()
+                .and_then(|draft| draft.put_away_by(node));
+            self.show_running_node(visible.as_ref().unwrap_or(node), w);
         }
     }
 
@@ -738,7 +742,7 @@ impl Studio {
         };
         let empty = match stepping.behind {
             _ if fresh > 0 => None,
-            Behind::Nothing => Some(match locale {
+            Behind::Nothing if stepping.waits_before().is_some() => Some(match locale {
                 Locale::En => format!(
                     "Press Next step to run {0}. Its result will show here.",
                     stepping.title
@@ -751,7 +755,7 @@ impl Studio {
             Behind::Done(_) => {
                 Some(say("It gave no value.", "Bước này không trả về giá trị.").to_owned())
             }
-            Behind::Into(_) | Behind::Failed(_) => None,
+            Behind::Nothing | Behind::Into(_) | Behind::Failed(_) => None,
         };
         let inputs = stepping
             .waits_before()

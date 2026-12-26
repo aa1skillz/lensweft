@@ -291,6 +291,82 @@ fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestApp
 }
 
 #[gpui::test]
+fn stepping_into_a_folded_loop_reveals_the_paused_card(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    // Leave enough canvas after the loop to scroll it out of sight.
+    wire["body"]
+        .as_array_mut()
+        .unwrap()
+        .extend((0..20).map(|at| trim(&format!("tail-{at}"), from("one"), "four")));
+    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    let loop_id = Id::new("every").unwrap();
+    studio.update(cx, |s, c| {
+        s.document
+            .editable_mut()
+            .unwrap()
+            .folded
+            .insert(loop_id.clone());
+        c.notify();
+    });
+    settle(cx);
+    for step in ["first", "split", "every"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+
+    studio.update_in(cx, |s, w, _| {
+        let end = s.scroll.max_offset();
+        s.scroll.set_offset(point(-end.x, -end.y));
+        w.refresh();
+    });
+    settle(cx);
+    studio.read_with(cx, |s, _| {
+        let card = s.canvas_controls.borrow()["node-every"].bounds.get();
+        assert!(!card.intersects(&s.clear_view()), "{card:?}");
+    });
+
+    press(cx, "f10");
+    waits_for(&studio, cx, "each");
+    let paused = cx
+        .debug_bounds("flowchart-next-every")
+        .expect("paused loop");
+    studio.update_in(cx, |s, w, _| {
+        let draft = s.document.editable().unwrap();
+        assert!(draft.folded.contains(&loop_id));
+        let controls = s.canvas_controls.borrow();
+        assert!(
+            !controls
+                .get("node-each")
+                .is_some_and(|card| card.drawn && card.focus.is_rendered(w))
+        );
+        let clear = s.clear_view();
+        assert!(clear.contains(&paused.center()), "{paused:?} {clear:?}");
+    });
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
+fn first_step_hint_is_only_shown_while_held(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    wire["body"] = json!([{
+        "id":"wait","kind":"action","action":"system.wait","version":2,"label":"Wait first",
+        "inputs":{"duration":said("Duration", json!(5_000))},"outputs":{}
+    }]);
+    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    let hint = "Press Next step to run Wait first. Its result will show here.";
+    press(cx, "f10");
+    waits_for(&studio, cx, "wait");
+    assert!(says(cx, hint));
+
+    press(cx, "f10");
+    assert!(says(cx, "Running Wait first. Step 1"));
+    assert!(!says(cx, hint));
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
 fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     let (studio, cx) = mount(app, (1440., 900.), quiet());
     let bytes = |s: &Studio, _: &App| s.document.editable().unwrap().workflow_bytes();
