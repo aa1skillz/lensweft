@@ -608,6 +608,11 @@ fn apply_subflow(parent: &mut WorkflowDraft, child: &WorkflowDraft) -> Result<()
 }
 
 fn map_and_copy_call(parent: &mut WorkflowDraft) -> lensweft_editor::CopiedSteps {
+    map_call(parent);
+    parent.copy_steps(&[], &[id("call")]).unwrap()
+}
+
+fn map_call(parent: &mut WorkflowDraft) {
     parent
         .dispatch(Command::SetCall {
             workflow: id("flow"),
@@ -622,7 +627,6 @@ fn map_and_copy_call(parent: &mut WorkflowDraft) -> lensweft_editor::CopiedSteps
             outputs: [(id("out"), id("dest"))].into(),
         })
         .unwrap();
-    parent.copy_steps(&[], &[id("call")]).unwrap()
 }
 
 fn paste_call(
@@ -1162,4 +1166,143 @@ fn undo_of_an_earlier_replacement_cannot_retarget_a_later_copy() {
     parent.redo().unwrap();
     parent.redo().unwrap();
     paste_call(&mut parent, steps).unwrap();
+}
+
+#[test]
+fn live_mapping_rejects_redeclared_port_without_copy() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child.dispatch(declare_input_x(&child, "Original")).unwrap();
+    apply_subflow(&mut parent, &child).unwrap();
+    map_call(&mut parent);
+    child.dispatch(Command::Undo).unwrap();
+    child
+        .dispatch(declare_input_x(&child, "Replacement"))
+        .unwrap();
+    let before = parent.to_bytes().unwrap();
+    let command = Command::SetSubflows {
+        workflow: id("flow"),
+        revision: parent.editor().document().revision(),
+        subflows: vec![child.as_subflow()],
+    };
+    let preview = parent.would_take(command.clone());
+    assert_eq!(parent.dispatch(command), Err(EditError::InvalidId));
+    assert!(preview.is_err());
+    assert_eq!(parent.to_bytes().unwrap(), before);
+}
+
+fn replace_loop_item() -> WorkflowDraft {
+    let text = |s: &str| json!({"kind":"literal","value":{"type":"Text","value":s}});
+    let wire = json!({
+        "schema_version":1,"workflow_id":"steps","name":"Steps","revision":1,
+        "resources":[],"layout":{"positions":{}},
+        "variables":[{"id":"parts","name":"Parts","type":"List","scope":"local"},
+                     {"id":"input_2","name":"Item","type":"Text","scope":"local"}],
+        "body":[{"kind":"action","id":"split","action":"text.split","version":1,
+                 "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}},
+                {"kind":"for_each","id":"each","items":"parts","item":"input_2","body":[
+                    {"kind":"call","version":1,"id":"call","subflow":"tidy",
+                     "inputs":{"first":{"kind":"variable","id":"input_2"}},"outputs":{}}]}],
+        "subflows":[{"id":"tidy","name":"Tidy","layout":{"positions":{}},
+            "variables":[{"id":"first","name":"First","type":"Text","scope":"input"}],"body":[]}]
+    });
+    let OpenedWorkflow::Editable(mut flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+    else {
+        panic!("editable loop")
+    };
+
+    flow.dispatch_step_edit(Command::DeleteSteps {
+        workflow: id("steps"),
+        revision: 1,
+        scope: vec![],
+        nodes: vec![id("each")],
+    })
+    .unwrap();
+    flow.dispatch(Command::DeclareWorkflowInput {
+        workflow: id("steps"),
+        revision: 2,
+        variable: Variable {
+            id: id("input_2"),
+            name: "Replacement".into(),
+            ty: Scalar::Text,
+            scope: Scope::Input,
+        },
+    })
+    .unwrap();
+    flow
+}
+
+fn reject_stale_call(flow: &mut WorkflowDraft, steps: lensweft_editor::CopiedSteps, inside: bool) {
+    let slot = lensweft_editor::InsertionSlot {
+        workflow: id("steps"),
+        revision: flow.editor().document().revision(),
+        scope: if inside {
+            vec![lensweft_editor::BranchStep {
+                parent: id("each"),
+                branch: lensweft_editor::Branch::Body,
+            }]
+        } else {
+            vec![]
+        },
+        left: Some(id(if inside { "call" } else { "split" })),
+        right: None,
+    };
+    let command = Command::InsertSteps {
+        slot,
+        steps: Box::new(steps),
+        nodes: vec![(id("call"), id("copy"))],
+        locals: vec![],
+    };
+    let before = flow.to_bytes().unwrap();
+    let history = flow.editor().history_state();
+    let preview = flow.would_take(command.clone());
+    let applied = flow.dispatch_step_edit(command);
+    assert_eq!(preview, applied);
+    assert_eq!(
+        applied.map_err(EditError::from),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(flow.to_bytes().unwrap(), before);
+    assert_eq!(flow.editor().history_state(), history);
+}
+
+#[test]
+fn undo_cannot_retarget_copied_argument_to_earlier_loop_item() {
+    let mut flow = replace_loop_item();
+    flow.dispatch(Command::InsertCall {
+        slot: lensweft_editor::InsertionSlot {
+            workflow: id("steps"),
+            revision: 3,
+            scope: vec![],
+            left: Some(id("split")),
+            right: None,
+        },
+        node_id: id("call"),
+        subflow: id("tidy"),
+        inputs: [(id("first"), Input::Variable(id("input_2")))].into(),
+        outputs: [].into(),
+    })
+    .unwrap();
+    let steps = flow.copy_steps(&[], &[id("call")]).unwrap();
+    for _ in 0..3 {
+        flow.dispatch(Command::Undo).unwrap();
+    }
+    reject_stale_call(&mut flow, steps, true);
+    for _ in 0..3 {
+        flow.redo().unwrap();
+    }
+}
+
+#[test]
+fn copy_between_undo_and_redo_preserves_exact_declaration_replay() {
+    let mut flow = replace_loop_item();
+    let replaced = content(&flow);
+    for _ in 0..2 {
+        flow.dispatch(Command::Undo).unwrap();
+    }
+    let steps = flow.copy_steps(&[], &[id("call")]).unwrap();
+    flow.redo().unwrap();
+    flow.redo().unwrap();
+    assert_eq!(content(&flow), replaced);
+    reject_stale_call(&mut flow, steps, false);
 }
