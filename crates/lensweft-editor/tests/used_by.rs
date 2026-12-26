@@ -321,3 +321,34 @@ fn a_same_named_replacement_output_does_not_inherit_a_call_mapping() {
     };
     assert_eq!(content(&back), saved);
 }
+
+#[test]
+fn a_replacement_input_cannot_inherit_a_call_binding_by_reusing_a_removed_id() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    let revision = child.editor().document().revision();
+    child.dispatch(remove("tidy", revision, "second")).unwrap();
+    let replacement = Command::DeclareWorkflowInput {
+        workflow: id("tidy"),
+        revision: child.editor().document().revision(),
+        variable: Variable {
+            id: id("second"),
+            name: "Replacement".into(),
+            ty: Scalar::Text,
+            scope: Scope::Input,
+        },
+    };
+    let result = child.dispatch(replacement);
+    parent
+        .dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: 1,
+            subflows: vec![child.as_subflow()],
+        })
+        .unwrap();
+    assert_eq!(
+        content(&parent)["body"][0]["inputs"],
+        json!({"first":{"kind":"variable","id":"source"}})
+    );
+    assert!(result.is_err());
+}
