@@ -37,12 +37,13 @@ pub(super) enum GapPlace {
 /// Set while a drop on this place would land.
 pub(super) type Lands = Rc<Cell<bool>>;
 
-/// Empty at rest. With the pointer, the keyboard or a drop there, or when an
+/// A small plus at rest. With the pointer, the keyboard or a drop there, or when an
 /// action in the panel aims at it, it is a line
 /// across the list with a plus on the rail.
 fn thin_place(
     (focus, aimed): (FocusHandle, bool),
     lands: Lands,
+    show_add: bool,
     level: Indent,
     theme: Theme,
 ) -> impl IntoElement {
@@ -58,7 +59,7 @@ fn thin_place(
                     |_, _, _| {},
                     move |bounds, (), window, _| {
                         if plus_shows.get() {
-                            paint_plus(bounds.center(), theme, window);
+                            paint_plus(bounds.center(), true, theme, window);
                         }
                     },
                 )
@@ -86,10 +87,13 @@ fn thin_place(
             if near.get() {
                 let start = bounds.left() + px(level.start());
                 let line = Bounds::new(
-                    point(start, bounds.center().y - px(1.)),
-                    size(bounds.right() - start, px(2.)),
+                    point(start, bounds.center().y - px(1.5)),
+                    size(bounds.right() - start, px(3.)),
                 );
                 window.paint_quad(fill(line, rgb(theme.accent)));
+            } else if show_add && !cx.has_active_drag() {
+                let middle = point(bounds.left() + px(level.rail()), bounds.center().y);
+                paint_plus(middle, false, theme, window);
             }
         },
     )
@@ -99,17 +103,21 @@ fn thin_place(
     .inset(px(-1.))
 }
 
-fn paint_plus(middle: Point<Pixels>, theme: Theme, window: &mut Window) {
+fn paint_plus(middle: Point<Pixels>, active: bool, theme: Theme, window: &mut Window) {
     let around = |width: f32, height: f32| {
         Bounds::new(
             middle - point(px(width / 2.), px(height / 2.)),
             size(px(width), px(height)),
         )
     };
-    let ground = fill(around(PLUS, PLUS), rgb(theme.accent)).corner_radii(px(PLUS / 2.));
-    window.paint_quad(ground);
-    window.paint_quad(fill(around(10., 1.5), rgb(theme.workspace)));
-    window.paint_quad(fill(around(1.5, 10.), rgb(theme.workspace)));
+    let (side, bar, ground, ink) = if active {
+        (PLUS, 10., theme.accent, theme.accent_on)
+    } else {
+        (THIN, 8., theme.workspace, theme.muted)
+    };
+    window.paint_quad(fill(around(side, side), rgb(ground)).corner_radii(px(side / 2.)));
+    window.paint_quad(fill(around(bar, 1.5), rgb(ink)));
+    window.paint_quad(fill(around(1.5, bar), rgb(ink)));
 }
 
 /// What stands beside the rails in one row.
@@ -412,7 +420,13 @@ impl Studio {
             .right_0()
             .top(px(-above))
             .h(px(above + THIN + below))
-            .child(thin_place(focus, lands, level, theme))
+            .child(thin_place(
+                focus,
+                lands,
+                self.in_memory.is_none() && self.placing.is_none(),
+                level,
+                theme,
+            ))
     }
 }
 
