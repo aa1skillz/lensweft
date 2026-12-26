@@ -37,6 +37,9 @@ pub(super) fn prior<'a>(
     let editor = draft.editor();
     let (id, v) = (entry.id, entry.version);
     match field.ty {
+        FieldType::Any if (id, v) == ("var.set", 2) => {
+            return saved_scalar_sources(draft, target, field).unwrap_or_default();
+        }
         FieldType::List | FieldType::JSON => {
             editor.prior_produced_structured_sources(target, id, v, field, None)
         }
@@ -51,6 +54,35 @@ pub(super) fn prior<'a>(
         _ => return Vec::new(),
     }
     .unwrap_or_default()
+}
+
+fn saved_scalar_sources<'a>(
+    draft: &'a Draft,
+    target: PriorTextTarget<'_>,
+    field: &Field,
+) -> Option<Vec<&'a Id>> {
+    let [input, output] = lensweft_editor::set_variable_scalar_fields()?;
+    let PriorTextTarget::Saved { node, .. } = target else {
+        return None;
+    };
+    if !std::ptr::eq(input, field) {
+        return None;
+    }
+    let Node::Action {
+        action: Action::Catalog(step),
+        ..
+    } = draft.node(node)?
+    else {
+        return None;
+    };
+    let bindings = step.bindings();
+    let destination = bindings.outputs.get(output.key)?;
+    let kind =
+        lensweft_editor::set_variable_scalar_type(bindings, draft.document().variables()).ok()?;
+    draft
+        .editor()
+        .prior_produced_scalar_sources(target, kind, destination)
+        .ok()
 }
 
 impl Row {

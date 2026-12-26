@@ -1606,6 +1606,24 @@ fn binding_display(
         None
     };
     if let Some(id) = reference {
+        // Set v2's two Any rows share a key. A produced input still needs
+        // the earlier-step proof in saved_source, even when its type matches.
+        if field.ty == FieldType::Any
+            && let Some([input, output]) = lensweft_editor::set_variable_scalar_fields()
+            && (std::ptr::eq(field, input) || std::ptr::eq(field, output))
+            && let Ok(kind) = lensweft_editor::set_variable_scalar_type(bindings, variables)
+            && let Some(variable) = variables.iter().find(|v| v.id == *id)
+            && let Some(scope) = (match (&field.role, variable.scope) {
+                (FieldRole::Input, Scope::Input) => Some(locale.label(Msg::BindingFromInput)),
+                (FieldRole::Output, scope) => field_anatomy::scope_label(scope, locale),
+                _ => None,
+            })
+        {
+            return (
+                format!("{{{}}}", variable_label(variable, names)),
+                Some(format!("{kind:?} · {scope}")),
+            );
+        }
         if let Some(variable) = variables.iter().find(|v| v.id == *id)
             && let Some(scope) = binding_relationship(variable, field, locale)
         {

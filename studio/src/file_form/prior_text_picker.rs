@@ -249,5 +249,9 @@ pub(super) fn saved_source(
     } else {
         locale.label(RESULT).to_owned()
     };
-    Some(format!("{:?} · {scope} · {origin}", field.ty))
+    if field.ty == FieldType::Any {
+        Some(format!("{:?} · {scope} · {origin}", variable.ty))
+    } else {
+        Some(format!("{:?} · {scope} · {origin}", field.ty))
+    }
 }

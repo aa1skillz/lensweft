@@ -133,6 +133,58 @@ fn log_message_source_uses_saved_input_without_asking_and_undoes_once(app: &mut 
 }
 
 #[gpui::test]
+fn saved_set_scalar_shows_only_proven_integer_sources(app: &mut TestAppContext) {
+    use crate::studio::onboarding::Example;
+    let (studio, cx) = mount(app);
+    let bill = Draft::new(Example::Bill.draft().unwrap());
+    let mut wire: Value = serde_json::from_slice(&bill.workflow_bytes()).unwrap();
+    wire["body"][1] = json!({
+        "kind":"action","id":"copy","action":"var.set","version":2,
+        "inputs":{"value":{"kind":"variable","id":"goods"}},"outputs":{"value":"total"}
+    });
+    wire["variables"].as_array_mut().unwrap().push(json!({
+        "id":"unused","name":"Unused","type":"Integer","scope":"local"
+    }));
+    for locale in [Locale::En, Locale::Vi] {
+        let OpenedWorkflow::Editable(flow) = decode(&serde_json::to_vec(&wire).unwrap()).unwrap()
+        else {
+            panic!("editable scalar assignment");
+        };
+        let mut draft = Draft::new(flow);
+        draft.selected = Some(Id::new("copy").unwrap());
+        let Some(Node::Action {
+            action: action @ Action::Catalog(step),
+            ..
+        }) = draft.selected_node()
+        else {
+            panic!("saved assignment");
+        };
+        let entry = binding_entry(action).unwrap();
+        let [input, _] = lensweft_editor::set_variable_scalar_fields().unwrap();
+        let vars = draft.document().variables();
+        for variable in vars.iter().filter(|v| v.id.as_str() != "goods") {
+            assert!(
+                prior_text_picker::saved_source(&draft, entry, input, variable, locale).is_none()
+            );
+        }
+        // Without an earlier writer, a matching type alone must not hide the warning.
+        let mut invalid = step.bindings().clone();
+        invalid
+            .inputs
+            .insert("value".into(), Input::Variable(Id::new("unused").unwrap()));
+        assert_eq!(
+            binding_display(input, &invalid, vars, &name_counts(vars), locale),
+            (locale.label(Msg::BindingUnavailable).to_owned(), None)
+        );
+        show(&studio, cx, draft, locale);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("{Goods} · Integer · "));
+        assert!(tree.contains("{Total} · Integer · "));
+        assert!(!tree.contains(locale.label(Msg::BindingUnavailable)));
+    }
+}
+
+#[gpui::test]
 fn template_properties_show_only_proven_earlier_sources(app: &mut TestAppContext) {
     use crate::studio::onboarding::Example;
     let (studio, cx) = mount(app);
