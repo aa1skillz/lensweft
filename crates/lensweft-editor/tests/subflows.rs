@@ -174,6 +174,9 @@ fn a_value_that_not_every_way_makes_cannot_be_read_after_the_call() {
         document
     };
     assert!(open(&choice(json!([]))).is_none());
+    // The subflow has an output on every path that returns to the caller.
+    let stopping = choice(json!([{"kind":"stop","version":1,"id":"finish"}]));
+    assert!(open(&stopping).is_some());
     let both = choice(json!([trim("two", text("b"), "tidy-out")]));
     assert!(open(&both).is_some());
     // Without a step that reads it there is nothing to refuse.
@@ -598,4 +601,36 @@ fn a_number_in_a_subflow_that_cannot_be_kept_is_not_opened_for_editing() {
     };
     assert_eq!(extract("{\"a\":1000}"), [true, true]);
     assert_eq!(extract("{\"a\":1E3}"), [false, false]);
+}
+
+#[test]
+fn a_jump_carries_revocations_before_it_but_never_a_write_after_it() {
+    // A call that returns no value removes its destination. The final write
+    // in the body would restore that value only if it could be reached.
+    let mut doc = good();
+    doc["subflows"][0]["body"] = json!([]);
+    doc["variables"]
+        .as_array_mut()
+        .unwrap()
+        .extend([var("parts", "List", "local"), var("word", "Text", "local")]);
+    let split = json!({"id":"split","kind":"action","action":"text.split","version":1,
+        "inputs":{"text":text("a,b"),"delimiter":text(",")},"outputs":{"parts":"parts"}});
+    let before = trim("before", text("a"), "name");
+    let revoke = doc["body"][0].clone();
+    let restore = trim("restore", text("b"), "name");
+    let read = doc["body"][1].clone();
+    for kind in ["break", "continue", "stop"] {
+        let jump = json!({"id":"jump","kind":kind,"version":1});
+        let each = json!({"id":"each","kind":"for_each","items":"parts","item":"word","body":[revoke,jump,restore]});
+        doc["body"] = json!([before, split, each, read]);
+        assert_eq!(open(&doc).is_some(), kind == "stop", "after {kind}");
+        // Only Continue can reach the read on the following round.
+        doc["body"] = json!([before, split, each]);
+        doc["body"][2]["body"] = json!([read, revoke, jump, restore]);
+        assert_eq!(
+            open(&doc).is_some(),
+            kind != "continue",
+            "next round after {kind}"
+        );
+    }
 }

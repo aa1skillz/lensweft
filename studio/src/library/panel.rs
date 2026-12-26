@@ -48,14 +48,16 @@ impl Studio {
         // rows do not show their plus and a place on the canvas would be a lie.
         let shown =
             !self.blocked(cx) && !self.is_covered() && self.show_panel(Panel::Actions, window);
-        self.library_held = self
+        let focused = self
             .library_rows
             .iter()
             .find(|(_, row)| shown && row.is_focused(window))
             .map(|(id, _)| *id);
-        if self.library_held.is_some() {
-            self.library_selected = self.library_held;
+        if focused.is_some() {
+            self.library_selected = focused;
         }
+        let keyboard = window.last_input_was_keyboard();
+        self.library_held = focused.filter(|_| keyboard);
         // The plus reports when the pointer leaves it. It cannot once its row
         // is gone, so a row that is not painted aims at nothing.
         if let Some(id) = self.library_aim {
@@ -67,11 +69,10 @@ impl Studio {
                 self.library_aim = None;
             }
         }
-        let keyboard = window.last_input_was_keyboard();
-        let aims = if keyboard {
-            self.library_held.is_some()
+        let aim = if keyboard {
+            self.library_held
         } else {
-            self.library_aim.is_some()
+            self.library_aim
         };
         self.library_goes = match &self.picker {
             // The popup stands beside its place, which keeps its outline.
@@ -79,8 +80,13 @@ impl Studio {
             None => self
                 .document
                 .editable()
-                .filter(|_| shown && aims)
-                .map(|draft| draft.target_after_selection().key()),
+                .filter(|_| shown)
+                .and_then(|draft| {
+                    let (id, version) = aim?;
+                    let entry = crate::catalog::registered_entry(id, version)?;
+                    let target = draft.target_after_selection();
+                    (!entry.needs_loop() || target.in_loop()).then(|| target.key())
+                }),
         };
     }
 
@@ -136,7 +142,18 @@ impl Studio {
         let id = (entry.id, entry.version);
         let revision = draft.document().revision();
         let fields = picker_action_preview::ActionPreview::supports(entry);
-        let help = locale.label(if fields {
+        let outside = entry.needs_loop() && !draft.target_after_selection().in_loop();
+        let place = if outside {
+            locale.label(CHOOSE_LOOP)
+        } else {
+            place
+        };
+        let help = locale.label(if outside {
+            Msg::Source(
+                "Open a + inside a loop or drag this step there. Ctrl+Up returns to Search.",
+                "Mở dấu + trong vòng lặp hoặc kéo bước này đến đó. Ctrl+Mũi tên lên để quay lại ô tìm kiếm.",
+            )
+        } else if fields {
             Msg::Source(
                 "Enter adds it. F1 or Ctrl+Enter: inspect fields; Ctrl+Up: return to Search",
                 "Enter để thêm. F1 hoặc Ctrl+Enter: xem các trường; Ctrl+Mũi tên lên: quay lại ô tìm kiếm",
@@ -150,8 +167,16 @@ impl Studio {
         let support = RunSupport::of(entry);
         // What an action does on a run is worth a word only when it does not run.
         let limit = (!support.runs()).then(|| locale.label(support.sentence()));
-        let description = match limit {
-            Some(limit) => format!("{limit}. {help}"),
+        let detail = if outside {
+            Some(LOOP_ONLY)
+        } else {
+            limit.map(|_| EDIT_ONLY)
+        };
+        let meaning = entry
+            .control_leaf()
+            .map(|kind| locale.label(control_description(kind)));
+        let description = match meaning.or(limit) {
+            Some(sentence) => format!("{sentence} {help}"),
             None => help.to_owned(),
         };
         let focus = &self.library_rows[&id];
@@ -187,8 +212,10 @@ impl Studio {
                 theme.control_outline
             }))
             .bg(rgb(theme.workspace))
+            // Keep the hit target and the row width steady while the pointer moves.
+            .when(self.library_held != Some(id), |plus| plus.opacity(0.))
             .group_hover(hover.clone(), move |style| {
-                style.border_color(rgb(theme.accent))
+                style.opacity(1.).border_color(rgb(theme.accent))
             })
             .hover(move |style| style.bg(rgb(theme.hover)))
             .child(Icon::Plus.glyph(theme.ink).size(px(14.)))
@@ -219,7 +246,7 @@ impl Studio {
                     s.open_library_row_fields(entry, event, w, c);
                 }))
             })
-            .h(px(if limit.is_some() || self.comfortable {
+            .h(px(if detail.is_some() || self.comfortable {
                 TALL
             } else {
                 ROW
@@ -230,16 +257,12 @@ impl Studio {
             .when(present, |row| row.bg(rgb(theme.selection)))
             .child(action_tile(entry, false, theme))
             .child(
-                row_text(
-                    theme,
-                    title,
-                    limit.is_some().then(|| locale.label(EDIT_ONLY)),
-                )
-                // A narrow panel cuts long names.
-                .id(("library-name", entry.version as usize))
-                .tooltip(super::super::commands::tip(theme, title)),
+                row_text(theme, title, detail.map(|msg| locale.label(msg)))
+                    // A narrow panel cuts long names.
+                    .id(("library-name", entry.version as usize))
+                    .tooltip(super::super::commands::tip(theme, meaning.unwrap_or(title))),
             )
-            .child(plus)
+            .when(!outside, |row| row.child(plus))
             .on_action(cx.listener(move |this, _: &ActivateChoice, w, cx| add(this, w, cx)))
             // Without this GPUI turns the press of a screen reader into one
             // click of the pointer, which only chooses the row. A press of the

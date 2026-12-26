@@ -107,8 +107,7 @@ mod review7 {
             studio.update_in(cx, |s, w, c| s.start_in_memory(w, c));
             finish(cx);
             studio.read_with(cx, |s, _| {
-                let report = s.last_report()
-                    .unwrap();
+                let report = s.last_report().unwrap();
                 assert_eq!(report.terminal, runtime_v1::Terminal::Succeeded);
                 assert_eq!(report.log.entries.len(), 1);
             });
@@ -201,8 +200,14 @@ mod review7 {
                     .unwrap()
                     .caption()
             });
-            assert!(caption.contains("orders.csv"), "the file is known by its name");
-            assert!(!caption.contains("lensweft-missing"), "its folder is not told");
+            assert!(
+                caption.contains("orders.csv"),
+                "the file is known by its name"
+            );
+            assert!(
+                !caption.contains("lensweft-missing"),
+                "its folder is not told"
+            );
             assert!(
                 !caption.contains(chosen),
                 "the card says {caption:?} while Run setup says {not_chosen:?}"
@@ -256,7 +261,7 @@ mod review7 {
             keys(cx, "delete");
             if !low {
                 let close = cx.debug_bounds("lower-close").unwrap();
-                assert!(close.bottom() <= area.top() && close.right() <= area.right());
+                assert!(close.top() >= area.bottom() && close.right() <= area.right());
                 cx.simulate_click(close.center(), Modifiers::default());
                 settle(cx);
                 assert!(cx.debug_bounds(shown).is_none());

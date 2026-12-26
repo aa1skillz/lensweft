@@ -438,7 +438,12 @@ impl Studio {
         let locale = picker.filter.locale;
         let title = locale.label(entry.title);
         let group = locale.label(entry.group.labels());
-        let limit = (!library::runs(entry)).then(|| locale.label(library::EDIT_ONLY));
+        let outside = entry.needs_loop() && !picker.target.in_loop();
+        let limit = if outside {
+            Some(locale.label(library::LOOP_ONLY))
+        } else {
+            (!library::runs(entry)).then(|| locale.label(library::EDIT_ONLY))
+        };
         let hover = SharedString::from(library::row_selector("picker-row", entry));
         let focus = picker.result_focus(entry);
         let mut choice = button(theme, (entry.id, entry.version * 2))
@@ -460,6 +465,17 @@ impl Studio {
                 cx.listener(move |this, _: &ActivateChoice, w, cx| this.choose_entry(entry, w, cx)),
             )
             .on_click(cx.listener(move |this, _, w, cx| this.choose_entry(entry, w, cx)));
+        if let Some(kind) = entry.control_leaf() {
+            let meaning = locale.label(library::control_description(kind));
+            let help = if outside {
+                format!("{meaning} {}", locale.label(library::CHOOSE_LOOP))
+            } else {
+                meaning.to_owned()
+            };
+            choice = choice
+                .tooltip(commands::tip(theme, &help))
+                .aria_description(help);
+        }
         let mut row = div()
             .id(hover.clone())
             .group(hover.clone())

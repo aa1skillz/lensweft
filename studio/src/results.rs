@@ -1,6 +1,6 @@
 //! What a finished run gave. It stays while the user goes on editing, until the
-//! next run starts or another workflow opens. After a run from the flowchart a
-//! sheet lies over the lower part of it; the view Results has the whole width.
+//! next report arrives or another workflow opens. Both the sheet and its
+//! expanded view stay within the workflow column.
 use super::*;
 use crate::studio::choices::Separator;
 use crate::ui::rows::{Cells, RowsView};
@@ -108,8 +108,8 @@ pub(super) struct Results {
     until: Option<Until>,
     ended: Instant,
     summary: Summary,
-    /// What a loop made last, so that the run kept its last round only.
-    last_round: HashSet<Id>,
+    /// Which loop values survived the run.
+    rounds: HashMap<Id, Round>,
     /// The names of the results and of the tables of the steps.
     names: HashMap<Id, String>,
     pub(super) page: Page,
@@ -153,35 +153,75 @@ pub(super) fn made_by(node: &Node) -> Vec<&Id> {
     }
 }
 
-/// The variables whose value at the end of the run is from a step in a loop. The
-/// workflow can change after the run, so this is known only while it ends.
-fn last_round(draft: &Draft, report: &RunReport) -> HashSet<Id> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Round {
+    Last,
+    Earlier,
+}
+
+/// Capture provenance before the workflow can change. An iteration that began
+/// after the write makes it earlier, even if a jump ended the loop early.
+fn rounds(draft: &Draft, report: &RunReport) -> HashMap<Id, Round> {
     let mut steps = HashMap::new();
     let mut pending: Vec<_> = { draft.document().body().iter() }
-        .map(|node| (node, false))
+        .map(|node| (node, Vec::new()))
         .collect();
-    while let Some((node, repeated)) = pending.pop() {
-        let made = made_by(node);
-        let repeated = repeated || matches!(node, Node::ForEach { .. });
-        steps.insert(node.id(), (repeated, made));
+    while let Some((node, mut loops)) = pending.pop() {
+        if matches!(node, Node::ForEach { .. }) {
+            loops.push(node.id());
+        }
         let arms = node.arms().flat_map(|(_, nodes)| nodes);
-        pending.extend(arms.map(|node| (node, repeated)));
+        pending.extend(arms.map(|node| (node, loops.clone())));
+        steps.insert(node.id(), (loops, made_by(node)));
     }
+    let mut later = HashSet::new();
     let mut last = HashMap::new();
-    for event in &report.events {
+    let mut events = report.events.iter().rev();
+    while let Some(event) = events.next() {
+        // Catch and retry roll back all preceding attempts of this Try.
+        // Skip their writes and iterations, including those in nested steps.
+        if matches!(event.phase, Phase::Selected(lensweft_editor::Branch::Catch))
+            || matches!(event.phase, Phase::Attempt { number, .. } if number > 1)
+        {
+            let _ = events.find(|start| {
+                start.node == event.node && matches!(start.phase, Phase::Attempt { number: 1, .. })
+            });
+            continue;
+        }
         let wrote = matches!(event.phase, Phase::Completed | Phase::Iteration { .. });
-        if let Some((repeated, made)) = steps.get(&event.node).filter(|_| wrote) {
-            last.extend(made.iter().map(|id| (*id, *repeated)));
+        if let Some((loops, made)) = steps.get(&event.node).filter(|_| wrote) {
+            let earlier = loops.iter().any(|id| later.contains(*id));
+            let round = if earlier { Round::Earlier } else { Round::Last };
+            for id in made {
+                last.entry(*id)
+                    .or_insert((!loops.is_empty()).then_some(round));
+            }
+        }
+        if matches!(event.phase, Phase::Iteration { .. }) {
+            later.insert(&event.node);
         }
     }
-    // An attempt that failed took back its tables, and these are the ones left.
+    // Failed attempts leave events, but their tables have been taken back.
     for table in &report.tables {
-        if let Some((repeated, _)) = steps.get(&table.node) {
-            last.insert(&table.output, *repeated);
-        }
+        let Some((loops, _)) = steps.get(&table.node) else {
+            continue;
+        };
+        let round = if table.overwritten_in_loop {
+            Some(Round::Earlier)
+        } else {
+            (!loops.is_empty()).then_some(Round::Last)
+        };
+        last.insert(&table.output, round);
     }
-    let last = last.into_iter().filter(|(_, repeated)| *repeated);
-    last.map(|(id, _)| id.clone()).collect()
+    last.into_iter()
+        .filter_map(|(id, round)| Some((id.clone(), round?)))
+        .collect()
+}
+
+/// A retained step can still offer its own preview after losing the variable.
+pub(super) fn current_table<'a>(report: &'a RunReport, id: &Id) -> Option<&'a StepTable> {
+    let table = report.tables.iter().rfind(|table| table.output == *id)?;
+    (!table.overwritten_in_loop).then_some(table)
 }
 
 impl Results {
@@ -203,7 +243,12 @@ impl Results {
             until,
         } = ended;
         // A stopped run gives nothing, not even by its steps. The log stays.
-        if stopped || report.terminal == Terminal::Stopped {
+        if stopped
+            || matches!(
+                report.terminal,
+                Terminal::Stopped | Terminal::WorkflowStopped
+            )
+        {
             report.outputs.clear();
             report.tables.clear();
             report.first_rows = Default::default();
@@ -237,7 +282,7 @@ impl Results {
             let made = report
                 .tables
                 .iter()
-                .rfind(|one| one.output == report.outputs[*at].0)?;
+                .rfind(|one| one.output == report.outputs[*at].0 && !one.overwritten_in_loop)?;
             let step = report.tables.iter().position(|one| one.node == made.node)?;
             Some((step, std::cmp::Reverse(*at)))
         };
@@ -261,7 +306,7 @@ impl Results {
             until,
             names: names(draft),
             summary,
-            last_round: last_round(draft, &report),
+            rounds: rounds(draft, &report),
             report: Arc::new(report),
             stopped,
             sent_inputs,
@@ -298,7 +343,10 @@ impl Results {
     pub(super) fn last_table(&self) -> Option<Id> {
         let whole = self.report.outputs.iter().rev();
         let whole = whole.filter(|(_, value)| matches!(value, Value::Table(_)));
-        let counted = self.report.tables.iter().rev().map(|table| &table.output);
+        let counted = self.report.tables.iter().rev();
+        let counted = counted
+            .filter(|table| !table.overwritten_in_loop)
+            .map(|table| &table.output);
         whole.map(|(id, _)| id).chain(counted).next().cloned()
     }
 
@@ -517,7 +565,8 @@ fn item_at(report: &RunReport, at: usize) -> Option<Item> {
     let id = &table.output;
     // Another step can have written the same variable after this one.
     let mut writers = report.tables.iter();
-    let last = writers.rposition(|table| table.output == *id) == Some(at);
+    let last =
+        !table.overwritten_in_loop && writers.rposition(|table| table.output == *id) == Some(at);
     let whole = |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
     match report.outputs.iter().position(whole).filter(|_| last) {
         Some(at) => Some(Item::Output(at)),
@@ -543,8 +592,7 @@ fn few_cells(report: &RunReport, table: &StepTable) -> Option<Cells> {
 
 /// The first rows that the last step gave to this variable.
 pub(super) fn first_cells(report: &RunReport, id: &Id) -> Option<Cells> {
-    let mut tables = report.tables.iter().rev();
-    few_cells(report, tables.find(|table| table.output == *id)?)
+    few_cells(report, current_table(report, id)?)
 }
 
 /// Names can repeat. Only then the place that a name has in the workflow says
@@ -583,6 +631,8 @@ impl Studio {
         self.sheet.low = !Self::sheet_fits(window);
         self.close_data();
         self.sheet.results = true;
+        self.sheet.unread = true;
+        self.sheet.follow[lower_panel::Tab::Results as usize] = true;
         if !self.lower_is_full() {
             results.page = Page::Results;
         }
@@ -650,10 +700,8 @@ impl Studio {
         self.results.is_some() && self.current_results().is_none()
     }
 
-    /// Whether a loop made what the last run kept of this one.
-    pub(super) fn is_of_the_last_round(&self, id: &Id) -> bool {
-        let results = self.results.as_ref();
-        results.is_some_and(|results| results.last_round.contains(id))
+    pub(super) fn result_round(&self, id: &Id) -> Option<Round> {
+        self.results.as_ref()?.rounds.get(id).copied()
     }
 
     /// The run that filled this table, and where the whole table is. A table
@@ -663,7 +711,7 @@ impl Studio {
         let table =
             |(output, value): &(Id, Value)| output == id && matches!(value, Value::Table(_));
         let whole = report.outputs.iter().position(table);
-        let counted = report.tables.iter().any(|table| table.output == *id);
+        let counted = current_table(&report, id).is_some();
         (whole.is_some() || counted).then_some((report, whole))
     }
 
@@ -675,10 +723,14 @@ impl Studio {
     /// The open results go along with the step that is chosen in the workflow.
     pub(super) fn follow_step(&mut self, step: &Id, window: &mut Window, cx: &mut Context<Self>) {
         let locale = self.locale;
-        if !self.sheet.follow {
+        if !self
+            .lower_tab()
+            .is_some_and(|tab| self.sheet.follow[tab as usize])
+        {
             return;
         }
         if self.results_sheet().is_some()
+            && !self.last_run_is_old()
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
@@ -763,6 +815,7 @@ impl Studio {
         }
         self.close_data();
         self.sheet.results = true;
+        self.sheet.unread = false;
         self.workbench.drawer = None;
         if let Some(results) = &self.results {
             results.show_item();
@@ -806,6 +859,7 @@ impl Studio {
         let Some(focus) = results.item_focus(item).cloned() else {
             return;
         };
+        self.sheet.follow[lower_panel::Tab::Results as usize] = false;
         if results.item != Some(item) {
             results.item = Some(item);
             results.open_rows(locale, window, cx);

@@ -148,6 +148,7 @@ fn ended(run: &Run, locale: Locale, theme: Theme) -> (Icon, u32, String) {
     let status = match run.end {
         End::Finished | End::FinishedAfterErrors => Status::Succeeded,
         End::Failed => Status::Failed,
+        End::WorkflowStopped => Status::WorkflowStopped,
         End::Stopped => Status::Stopped,
         End::BusinessReason => Status::BusinessException,
     };
@@ -337,6 +338,35 @@ impl RunList {
             run.end,
             End::Failed | End::BusinessReason | End::FinishedAfterErrors
         )
+    }
+
+    // Compare against the last complete success in the unfiltered history.
+    fn row_counts(
+        &self,
+        place: usize,
+        locale: Locale,
+    ) -> Vec<(&'static str, String, Option<String>)> {
+        let run = &self.runs[place];
+        let before = self.runs[place + 1..]
+            .iter()
+            .find(|run| run.end == End::Finished);
+        let say = |en, vi| locale.label(Msg::Source(en, vi));
+        let counts = [
+            (
+                say("Rows read", "Số hàng đọc"),
+                run.rows_read,
+                before.and_then(|run| run.rows_read),
+            ),
+            (
+                say("Rows made", "Số hàng tạo ra"),
+                run.rows_made,
+                before.and_then(|run| run.rows_made),
+            ),
+        ];
+        let counts = counts.into_iter().filter_map(|(title, now, before)| {
+            Some((title, rows_words(now, locale)?, change(now, before, locale)))
+        });
+        counts.collect()
     }
 
     /// The places in `runs` of those that are shown.
@@ -623,6 +653,11 @@ impl Studio {
                     }))
                     .on_click(cx.listener(move |s, _, w, c| s.show_problem_runs(only, w, c)))
             });
+        let narrow = width < WITH_ROWS;
+        let retention = say(
+            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
+            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
+        );
         let head = div()
             .flex()
             .flex_none()
@@ -632,10 +667,11 @@ impl Studio {
             .gap_y_2()
             .px_4()
             .py_3()
+            .when(narrow, |head| head.py_1().px_2())
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(220.))
+                    .min_w(px(if narrow { 0. } else { 220. }))
                     .child(
                         div()
                             .id("run-list-title")
@@ -646,13 +682,7 @@ impl Studio {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .child(small(
-                        say(
-                            "Kept by name for 90 days on this computer. The rows themselves are not kept.",
-                            "Được giữ theo tên trong 90 ngày trên máy này. Nội dung các hàng không được lưu.",
-                        )
-                        .into(),
-                    )),
+                    .when(!narrow, |column| column.child(small(retention.into()))),
             )
             .when(!list.runs.is_empty(), |head| {
                 head.child(
@@ -666,7 +696,19 @@ impl Studio {
         // Without room for the details, at least why the chosen run failed.
         let chosen = shown.get(list.chosen).filter(|_| !beside);
         let why = chosen.and_then(|&at| where_and_why(&list.runs[at], locale));
-        let why = why.map(|lines| lines.join(". "));
+        // With the side panels docked, even a large window can have a
+        // narrow results column. Keep comparisons available below the list.
+        let comparison = why.is_none();
+        let why = why.map(|lines| lines.join(". ")).or_else(|| {
+            let counts = list.row_counts(*chosen?, locale);
+            // Lead with output on narrow screens where only one line fits.
+            let changes = counts
+                .into_iter()
+                .rev()
+                .filter_map(|(title, rows, delta)| Some(format!("{title}: {rows} ({})", delta?)))
+                .collect::<Vec<_>>();
+            (!changes.is_empty()).then(|| changes.join(" · "))
+        });
         let room = if beside { width - DETAILS } else { width };
         let body = if shown.is_empty() {
             // The keyboard has a place here before the first run is listed.
@@ -703,20 +745,34 @@ impl Studio {
             .min_h_0()
             .min_w_0()
             .child(head)
+            .when(narrow, |main| {
+                let brief = say(
+                    "Kept by name on this device for 90 days. No row data.",
+                    "Lưu theo tên 90 ngày trên máy này. Không lưu nội dung hàng.",
+                );
+                main.child(small(brief.into()).px_2().flex_none())
+            })
             .child(body)
             .children(why.map(|why| {
                 small(why.clone().into())
                     .id("run-list-why")
                     .debug_selector(|| "run-list-why".into())
                     .role(Role::Status)
+                    .when(narrow && comparison, |line| {
+                        line.truncate().tooltip(commands::tip(theme, &why))
+                    })
                     .aria_label(why)
                     .flex_none()
                     .px_4()
                     .py_2()
+                    .when(narrow, |line| line.px_2().py_1())
                     .border_t_1()
                     .border_color(rgb(theme.border))
             }))
-            .child(self.run_list_foot(list, theme, cx));
+            .child(
+                self.run_list_foot(list, theme, cx)
+                    .when(narrow, |foot| foot.px_2().py_1()),
+            );
         page.child(main)
             .when(beside, |page| {
                 page.child(self.run_details(list, &shown, &clock, theme))
@@ -1004,11 +1060,6 @@ impl Studio {
         let parts = Parts::new(theme, Density::Compact);
         let place = shown.get(list.chosen).copied().unwrap_or_default();
         let run = &list.runs[place];
-        // Rows are known of a run that came to its end, so ask the last such one
-        // that did all of its work.
-        let before = list.runs[place + 1..]
-            .iter()
-            .find(|run| run.end == End::Finished);
         let (day, time) = clock.words(run.started, locale);
         let (icon, tone, words) = ended(run, locale, theme);
         let took = took_words(run.duration, locale);
@@ -1023,22 +1074,7 @@ impl Studio {
                 .gap_1()
                 .child(parts.caption(title).font_weight(FontWeight::SEMIBOLD))
         };
-        let counts = [
-            (
-                say("Rows read", "Số hàng đọc"),
-                run.rows_read,
-                before.and_then(|run| run.rows_read),
-            ),
-            (
-                say("Rows made", "Số hàng tạo ra"),
-                run.rows_made,
-                before.and_then(|run| run.rows_made),
-            ),
-        ];
-        let counts = counts.into_iter().filter_map(|(title, now, before)| {
-            Some((title, rows_words(now, locale)?, change(now, before, locale)))
-        });
-        let counts: Vec<_> = counts.collect();
+        let counts = list.row_counts(place, locale);
         let files = &run.files;
         let more = (files.more > 0).then(|| {
             let more = locale.quantity(files.more as usize);

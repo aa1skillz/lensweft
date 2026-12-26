@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod action;
+mod control;
+pub use control::Control;
 mod date;
 mod edit_fields;
 pub use edit_fields::{DirectedFieldRole, FieldEdit, MAX_SHARED_FIELD_EDITS};
@@ -105,6 +107,10 @@ impl Action {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Node {
+    Control {
+        id: Id,
+        kind: Control,
+    },
     Action {
         id: Id,
         action: Action,
@@ -212,6 +218,7 @@ impl Node {
     pub fn id(&self) -> &Id {
         match self {
             Self::Action { id, .. }
+            | Self::Control { id, .. }
             | Self::If { id, .. }
             | Self::IfV2 { id, .. }
             | Self::ForEach { id, .. }
@@ -224,9 +231,11 @@ impl Node {
     /// Callers that evaluate conditions must still distinguish the versions.
     pub fn if_branches(&self) -> Option<(&[Node], &[Node])> {
         match self {
-            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } | Self::Call { .. } => {
-                None
-            }
+            Self::Control { .. }
+            | Self::Action { .. }
+            | Self::ForEach { .. }
+            | Self::Try { .. }
+            | Self::Call { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -242,9 +251,11 @@ impl Node {
 
     fn if_branches_mut(&mut self) -> Option<(&mut Vec<Node>, &mut Vec<Node>)> {
         match self {
-            Self::Action { .. } | Self::ForEach { .. } | Self::Try { .. } | Self::Call { .. } => {
-                None
-            }
+            Self::Control { .. }
+            | Self::Action { .. }
+            | Self::ForEach { .. }
+            | Self::Try { .. }
+            | Self::Call { .. } => None,
             Self::If {
                 then_body,
                 else_body,
@@ -354,6 +365,11 @@ pub enum Binding {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
+    InsertControl {
+        slot: InsertionSlot,
+        node_id: Id,
+        kind: Control,
+    },
     AddVariable {
         workflow: Id,
         revision: u64,
@@ -654,6 +670,7 @@ impl Command {
             Self::InsertAction { slot, .. }
             | Self::InsertIf { slot, .. }
             | Self::InsertForEach { slot, .. }
+            | Self::InsertControl { slot, .. }
             | Self::InsertTry { slot, .. }
             | Self::InsertCall { slot, .. }
             | Self::MoveTry { slot, .. }
@@ -825,6 +842,7 @@ impl WorkflowDocument {
             }
             Callees::Before(callable) => (Vec::new(), callable),
         };
+        control::validate(&body)?;
         let mut seen = HashSet::new();
         for node in all_nodes(&body) {
             if let Node::Call {
@@ -1142,7 +1160,8 @@ impl EditorSession {
             if workflow::word_session::is_profile(action.id(),action.version())))
             && !matches!(&command, Command::Undo | Command::SetOrientation(_));
         let check_wire = match &command {
-            Command::EditFields { .. }
+            Command::InsertControl { .. }
+            | Command::EditFields { .. }
             | Command::DuplicateIfV2 { .. }
             | Command::RenameStep { .. }
             | Command::RenameVariable { .. }
@@ -1428,6 +1447,7 @@ impl EditorSession {
         }
         // This path is also used by proof-gated authoring transactions.
         // Check before exposing new bytes, history, or an allocated revision.
+        control::validate(candidate.document.body())?;
         prior_text::validate(&candidate.document)?;
         if_v2::validate(&candidate.document)?;
         validate_wire(&candidate)?;
@@ -1648,6 +1668,16 @@ impl EditorSession {
                 scope,
                 node_id,
             } => self.delete_container(&workflow, revision, scope, &node_id, for_each_index),
+            Command::InsertControl {
+                slot,
+                node_id,
+                kind,
+            } => {
+                if node_id == self.document.id || self.document.uses_id(&node_id) {
+                    return Err(EditError::DuplicateNode(node_id));
+                }
+                self.insert_container(slot, Node::Control { id: node_id, kind }, vec![])
+            }
             Command::InsertTry {
                 slot,
                 node_id,
@@ -2013,7 +2043,11 @@ impl EditorSession {
         if !slot.scope.is_empty()
             && !matches!(
                 node,
-                Node::IfV2 { .. } | Node::ForEach { .. } | Node::Try { .. } | Node::Call { .. }
+                Node::Control { .. }
+                    | Node::IfV2 { .. }
+                    | Node::ForEach { .. }
+                    | Node::Try { .. }
+                    | Node::Call { .. }
             )
         {
             return Err(EditError::InvalidScope);
@@ -2424,7 +2458,7 @@ impl InsertionSlot {
 fn action_index(body: &[Node], node_id: &Id) -> Result<usize, EditError> {
     body.iter()
         .position(
-            |node| matches!(node, Node::Action { id, .. } | Node::Call { id, .. } if id == node_id),
+            |node| matches!(node, Node::Control { id, .. } | Node::Action { id, .. } | Node::Call { id, .. } if id == node_id),
         )
         .ok_or(EditError::InvalidScope)
 }

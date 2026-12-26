@@ -13,6 +13,7 @@ fn run(workflow: &str, ago: Duration, end: End) -> Run {
         started: SystemTime::now() - ago,
         duration: Duration::from_millis(400),
         end,
+        stop_id: None,
         step: failed.then(|| Step {
             number: 2,
             name: "Read the orders".into(),
@@ -405,7 +406,7 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
     open(&studio, cx);
     // The widths on each side of every column that comes or goes.
     let widths = [
-        1440., 1200., 1116., 1100., 950., 940., 760., 720., 700., 640., 616., 600.,
+        1920., 1440., 1200., 1116., 1100., 950., 940., 760., 720., 700., 640., 616., 600.,
     ];
     let extents = widths.map(|width| (width, 430.));
     for extent in extents.into_iter().chain([(1440., 900.), (420., 400.)]) {
@@ -435,7 +436,22 @@ fn the_list_fits_every_window(app: &mut TestAppContext) {
         let ended = inside(cx, "run-list-ended-0").size.width;
         assert!(ended >= px(150.), "{extent:?}: {ended:?}");
         let details = cx.debug_bounds("run-details").is_some();
-        assert_eq!(details, extent.0 >= WITH_DETAILS, "{extent:?}");
+        let panel = inside(cx, "results-earlier");
+        assert_eq!(
+            details,
+            panel.size.width >= px(WITH_DETAILS),
+            "{extent:?}: {panel:?}"
+        );
+        if extent.0 == 1920. {
+            assert!(details);
+            inside(cx, "run-details");
+        }
+        let rows = inside(cx, "run-list");
+        let next = cx.debug_bounds("run-list-row-1").unwrap();
+        assert!(
+            rows.contains(&next.center()),
+            "{extent:?}: {rows:?} / {next:?}"
+        );
         // The reason of a failed run is there at every size.
         press(cx, "run-list-row-1");
         look(&studio, cx);

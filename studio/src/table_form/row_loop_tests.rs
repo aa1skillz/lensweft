@@ -96,6 +96,10 @@ fn a_table_that_is_ready_gives_the_steps_inside_its_columns(app: &mut TestAppCon
         picker(cx);
         cx.simulate_input(words);
         settle(cx);
+        studio.read_with(cx, |s, c| {
+            let entries = s.picker.as_ref().unwrap().search_results(c);
+            assert_eq!(entries[0].id, crate::catalog::LOOP_ID, "{words}");
+        });
         cx.simulate_keystrokes("enter");
         settle(cx);
         assert!(cx.debug_bounds("table-form").is_some());

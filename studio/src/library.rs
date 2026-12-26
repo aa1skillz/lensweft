@@ -28,6 +28,44 @@ pub(super) use test_presses::{double_click, toggle_every_action};
 mod discovery;
 pub(super) use discovery::*;
 
+pub(super) const LOOP_ONLY: Msg = Msg::Source("Inside a loop only", "Chỉ trong vòng lặp");
+pub(super) const CHOOSE_LOOP: Msg = Msg::Source(
+    "Choose a + inside a For each loop.",
+    "Chọn dấu + bên trong vòng lặp Lặp từng phần tử.",
+);
+
+pub(super) fn control_description(kind: Control) -> Msg {
+    match kind {
+        Control::Stop => Msg::Source(
+            "When this step runs, it ends the entire workflow, even from a subflow.",
+            "Khi chạy đến bước này, toàn bộ quy trình kết thúc, kể cả khi bước này ở trong quy trình con.",
+        ),
+        Control::Break => Msg::Source(
+            "Leave the innermost loop and run the step after it.",
+            "Thoát vòng lặp trong cùng và chạy bước sau vòng lặp đó.",
+        ),
+        Control::Continue => Msg::Source(
+            "Skip the rest of this item and move to the next item in the innermost loop.",
+            "Bỏ qua các bước còn lại của phần tử này và chuyển sang phần tử tiếp theo trong vòng lặp trong cùng.",
+        ),
+    }
+}
+
+impl Entry {
+    pub(super) fn control_leaf(&self) -> Option<Control> {
+        [Control::Stop, Control::Break, Control::Continue]
+            .into_iter()
+            .find(|kind| self.version == 1 && self.id == kind.catalog_id())
+    }
+
+    pub(super) fn needs_loop(&self) -> bool {
+        matches!(
+            self.control_leaf(),
+            Some(Control::Break | Control::Continue)
+        )
+    }
+}
+
 /// Preserve the original selector when only one profile has a row.
 pub(super) fn row_selector(prefix: &str, entry: &Entry) -> String {
     if entry.version > 1 && crate::catalog::registered_entry(entry.id, 1).is_some() {
@@ -839,8 +877,7 @@ impl Studio {
         self.stage_entry(entry, target, window, cx);
     }
 
-    /// Both pointer and keyboard paths stage the existing form. Only Submit
-    /// dispatches InsertAction, after validation against the captured slot.
+    /// Validate the actual destination for both the pointer and keyboard paths.
     pub(super) fn stage_entry(
         &mut self,
         entry: &'static Entry,
@@ -848,6 +885,11 @@ impl Studio {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if entry.needs_loop() && !target.in_loop() {
+            self.set_notice(CHOOSE_LOOP, true);
+            cx.notify();
+            return;
+        }
         self.open_picker(
             target,
             window.focused(cx),
@@ -860,6 +902,7 @@ impl Studio {
             self.retain_refused_library_action(entry, cx);
         } else if entry.is_control() {
             self.configure_control(entry, window, cx);
+            self.retain_refused_library_action(entry, cx);
         }
     }
 
@@ -892,6 +935,7 @@ impl Studio {
         if self.blocked(cx) {
             return element;
         }
+        let in_loop = target.in_loop();
         let workflow = target.slot.workflow.clone();
         let revision = target.slot.revision;
         // GPUI hitboxes already include canvas zoom, pan and clipping.
@@ -900,6 +944,7 @@ impl Studio {
                 if !window.is_window_active()
                     || drag.workflow != workflow
                     || drag.revision != revision
+                    || (drag.entry.needs_loop() && !in_loop)
                 {
                     return style;
                 }
@@ -1119,7 +1164,7 @@ mod tests {
             assert!(svg.contains(r#"stroke-width="1.95""#), "{path}");
             checked += 1;
         }
-        assert_eq!(checked, 97); // 91 insertable and 6 view-only.
+        assert_eq!(checked, 100); // 94 insertable and 6 view-only.
     }
 
     #[test]
@@ -1244,14 +1289,14 @@ mod tests {
                     (Group::Pdf, 3),
                     (Group::Text, 25),
                     (Group::Data, 29),
-                    (Group::Flow, 3),
+                    (Group::Flow, 6),
                     (Group::Clipboard, 2),
                 ]
             );
             let ids: Vec<_> = entries.iter().map(|e| (e.id, e.version)).collect();
             assert_eq!(
                 ids.iter().collect::<std::collections::HashSet<_>>().len(),
-                97
+                100
             );
             if !keys.is_empty() {
                 assert_eq!(ids, keys);
@@ -1333,7 +1378,7 @@ mod tests {
                     (crate::catalog::CLIPBOARD_WRITE_ID, 1),
                 ]
             );
-            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 91);
+            assert_eq!(entries.iter().filter(|e| e.can_insert()).count(), 94);
             assert!(entries.iter().skip(1).all(|e| e.bind("sample").is_err()));
         }
     }

@@ -179,7 +179,10 @@ pub(super) fn has_limited_options(id: &str, version: u32) -> bool {
 
 /// Whether the run plan interprets this control itself. The same limits apply.
 pub fn is_supported_control(id: &str) -> bool {
-    matches!(id, "control.if" | "control.for_each")
+    matches!(
+        id,
+        "control.if" | "control.for_each" | "control.break" | "control.continue" | "control.stop"
+    )
 }
 
 #[test]
@@ -191,7 +194,16 @@ fn supported_controls_are_exact_catalog_controls_and_never_actions() {
         .inspect(|entry| assert!(matches!(entry.kind, Kind::Control(_))))
         .map(|entry| entry.id)
         .collect();
-    assert_eq!(supported, ["control.for_each", "control.if"]);
+    assert_eq!(
+        supported,
+        [
+            "control.break",
+            "control.continue",
+            "control.for_each",
+            "control.if",
+            "control.stop"
+        ]
+    );
     assert!(!supported.iter().any(|id| is_supported(id, 1)));
 }
 

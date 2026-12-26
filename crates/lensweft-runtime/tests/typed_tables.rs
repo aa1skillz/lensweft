@@ -965,3 +965,48 @@ fn a_damaged_configuration_never_runs() {
     let report = run(&[], HashMap::new(), "amount\n1\n", vec![twins]);
     assert_eq!(report.terminal, Terminal::Rejected(Failure::InvalidBinding));
 }
+
+#[test]
+fn a_jump_on_the_last_round_does_not_give_an_earlier_step_the_final_table() {
+    for jump in ["break", "continue"] {
+        let parts = step(
+            "split",
+            "text.split",
+            json!({"text":literal("Text",json!("a,b")),"delimiter":literal("Text",json!(","))}),
+            json!({"parts":"parts"}),
+        );
+        let branch = json!({"id":"choose","kind":"if","version":2,
+            "condition":{"kind":"rules","match":"all","rules":[{"source":"item",
+                "compare":text(false),"op":"eq","values":[{"kind":"literal","value":"b"}]}]},
+            "then":[{"kind":jump,"id":"jump","version":1}],"else":[]});
+        let keep = |node, word| {
+            let rules = [rule("raw", "word", &text(false), "eq", &[typed(word)])];
+            typed_filter(node, "raw", ["all", "keep"], &rules, "out")
+        };
+        let body = vec![branch, keep("later", "b")];
+        let report = run(
+            &[("parts", "List", "local"), ("item", "Text", "local")],
+            HashMap::new(),
+            "word,id\na,1\nb,2\n",
+            vec![
+                keep("early", "a"),
+                parts,
+                each("each", "parts", "item", body),
+            ],
+        );
+        assert_eq!(ids(&report), [2]);
+        let out = id("out");
+        let early = report
+            .tables
+            .iter()
+            .find(|table| table.node == id("early"))
+            .unwrap();
+        assert!(early.overwritten_in_loop);
+        assert_eq!(
+            report.first_rows.get(&early.node, &out).unwrap().rows[0][0].text,
+            "a"
+        );
+        assert!(report.tables.iter().all(|table| table.node != id("later")));
+        assert!(report.first_rows.get(&id("later"), &out).is_none());
+    }
+}

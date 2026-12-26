@@ -209,6 +209,7 @@ fn a_run_without_a_result_says_so_and_results_wait_for_a_run(app: &mut TestAppCo
     });
     studio.update(cx, |s, c| {
         s.results = None;
+        s.sheet.results = false;
         c.notify();
     });
     settle(cx);
@@ -604,6 +605,45 @@ fn a_long_list_keeps_the_chosen_result_in_sight(app: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_workflow_stop_hides_this_runs_rows_but_keeps_the_log_and_previous_table(
+    app: &mut TestAppContext,
+) {
+    use serde_json::json;
+    let (studio, cx) = ran(app, (1440., 900.));
+    give(&studio, cx, vec![("first", table(3, 2))]);
+    let log = json!({"kind":"action","id":"say","action":"system.log","version":1,
+        "inputs":{"message":{"kind":"literal","value":{"type":"Text","value":"Read"}}},"outputs":{}});
+    let stop = json!({"kind":"stop","id":"finish","version":1});
+    let mut report = result_export::tests::read_report(b"Item\nTea\nInk\n", vec![log, stop]);
+    let (reader, output) = (id("reader"), id("table"));
+    assert_eq!(report.terminal, Terminal::WorkflowStopped);
+    assert_eq!(
+        report.first_rows.get(&reader, &output).unwrap().rows[1][0].text,
+        "Ink"
+    );
+    assert_eq!(report.tables[0].rows, 2);
+    studio.update_in(cx, |s, w, c| {
+        let old = s.last_report().unwrap();
+        report.workflow_id = old.workflow_id.clone();
+        report.revision = old.revision;
+        report.generation = old.generation;
+        s.replace_report(report, w, c);
+        let results = s.results.as_ref().unwrap();
+        assert_eq!(results.status(), ExecutionStatus::WorkflowStopped);
+        assert_eq!(results.report.events.last().unwrap().node, id("finish"));
+        assert_eq!(results.report.log.entries.len(), 1);
+        assert!(results.report.outputs.is_empty() && results.report.tables.is_empty());
+        assert!(results.report.first_rows.get(&reader, &output).is_none());
+        assert!(!s.run_has_rows_of(&reader) && s.kept_table(&output).is_none());
+        let items: Vec<_> = results.items.iter().map(|(item, _)| *item).collect();
+        assert_eq!(items, [Item::Log, Item::Previous(0)]);
+    });
+    settle(cx);
+    click(cx, "result-previous-first");
+    assert!(says(cx, "Previous run, 3 rows"));
+}
+
+#[gpui::test]
 fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
     use lensweft_runtime::runtime_v1::StepTable;
     let (studio, cx) = ran(app, (1440., 900.));
@@ -635,6 +675,7 @@ fn a_stopped_run_gives_nothing_by_its_steps_either(app: &mut TestAppContext) {
                 columns: 2,
                 source_rows: vec![],
                 right_alone: None,
+                overwritten_in_loop: false,
             }],
             first_rows: Default::default(),
             events: Vec::new(),
@@ -702,4 +743,177 @@ fn a_check_from_the_results_goes_back_to_the_workflow(app: &mut TestAppContext) 
     settle(cx);
     studio.read_with(cx, |s, _| assert!(s.check_open() && !s.results_full()));
     assert!(cx.debug_bounds("results-page").is_none());
+}
+
+#[test]
+fn an_output_from_an_earlier_loop_round_is_not_the_first_writers_result() {
+    let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+    assert_eq!(item_at(&report, 0), Some(Item::Output(0)));
+    report.tables[0].overwritten_in_loop = true;
+    report.outputs[0].1 = table(3, 2);
+    assert_eq!(item_at(&report, 0), Some(Item::Rows(0)));
+    assert!(first_cells(&report, &id("table")).is_none());
+    assert!(run_results::shared_table(&report.tables, &id("table")));
+    report.first_rows = Default::default();
+    assert_eq!(item_at(&report, 0), None);
+}
+
+#[gpui::test]
+fn an_earlier_loop_round_cannot_supply_local_table_counts(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+        report.tables[0].overwritten_in_loop = true;
+        report.outputs.clear();
+        s.replace_report(report, w, c);
+        assert!(s.kept_table(&id("table")).is_none());
+    });
+}
+
+#[gpui::test]
+fn an_earlier_loop_round_is_not_labelled_as_the_last_round(app: &mut TestAppContext) {
+    let (studio, cx) = ran(app, (1440., 900.));
+    studio.update_in(cx, |s, w, c| {
+        let mut report = result_export::tests::read_report(b"Item\nTea\n", vec![]);
+        report.tables[0].node = id("trim");
+        report.tables[0].overwritten_in_loop = true;
+        report.outputs[0].1 = table(3, 2);
+        s.replace_report(report, w, c);
+        assert_eq!(s.result_round(&id("table")), Some(Round::Earlier));
+        assert!(s.kept_table(&id("table")).unwrap().1.is_some());
+    });
+}
+
+#[test]
+fn a_call_in_an_earlier_loop_round_owns_the_result_even_without_a_preview() {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::json;
+
+    let read = |node: &str, output: &str| {
+        json!({
+            "id":node,"kind":"action","action":"csv.read","version":1,
+            "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}}},
+            "outputs":{"table":output}
+        })
+    };
+    for (jump, previous) in [("break", true), ("continue", false)] {
+        let mut body = vec![];
+        if previous {
+            body.push(read("early", "table"));
+        }
+        body.push(
+            json!({"id":"split","kind":"action","action":"text.split","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a,b"}},
+                "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},
+            "outputs":{"parts":"parts"}}),
+        );
+        body.push(
+            json!({"id":"each","kind":"for_each","items":"parts","item":"item","body":[
+                {"id":"choose","kind":"if","version":2,
+                    "condition":{"kind":"rules","match":"all","rules":[{"source":"item",
+                        "compare":{"kind":"text","ignore_case":false},"op":"eq",
+                        "values":[{"kind":"literal","value":"b"}]}]},
+                    "then":[{"kind":jump,"id":"jump","version":1}],"else":[]},
+                {"id":"later","kind":"call","version":1,"subflow":"child",
+                    "inputs":{},"outputs":{"inside":"table"}}
+            ]}),
+        );
+        let wire = serde_json::to_vec(&json!({
+            "schema_version":1,"workflow_id":"export","name":"Export","revision":1,
+            "resources":[],"layout":{"positions":{}},"body":body,
+            "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"},
+                {"id":"parts","name":"Parts","type":"List","scope":"local"},
+                {"id":"item","name":"Item","type":"Text","scope":"local"}],
+            "subflows":[{"id":"child","name":"Child","layout":{"positions":{}},
+                "variables":[{"id":"inside","name":"Inside","type":"DataTable","scope":"output"}],
+                "body":[read("reader", "inside")]}]
+        }))
+        .unwrap();
+        let OpenedWorkflow::Editable(flow) = decode(&wire).unwrap() else {
+            panic!("editable workflow")
+        };
+        let report = result_export::tests::run_fixture(b"Item\nTea\n", &wire);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        assert_eq!(report.outputs[0].0, id("table"));
+        if previous {
+            assert_eq!(item_at(&report, 0), Some(Item::Rows(0)));
+        }
+        assert!(current_table(&report, &id("table")).is_none());
+        assert_eq!(
+            rounds(&Draft::new(flow), &report)[&id("table")],
+            Round::Earlier
+        );
+    }
+}
+
+#[test]
+fn catch_break_keeps_the_table_from_the_earlier_round() {
+    caught_table_round("break", false);
+}
+
+#[test]
+fn catch_continue_keeps_the_table_from_the_earlier_round() {
+    caught_table_round("continue", false);
+}
+
+#[test]
+fn outer_rollback_discards_nested_writes_from_every_attempt() {
+    caught_table_round("continue", true);
+}
+
+fn caught_table_round(jump: &str, nested: bool) {
+    use lensweft_editor::workflow::{OpenedWorkflow, decode};
+    use serde_json::json;
+
+    let read = json!({"id":"read","kind":"action","action":"csv.read","version":1,
+        "inputs":{"path":{"kind":"literal","value":{"type":"FilePath","value":"fixture.csv"}}},
+        "outputs":{"table":"table"}});
+    let write = if nested {
+        json!({"id":"inner","kind":"try","version":1,"attempts":1,"wait_seconds":0,
+            "body":[read],"catch":[]})
+    } else {
+        read
+    };
+    // Only the second item grows beyond the text limit, after the table was written.
+    let attempts = if nested { 2 } else { 1 };
+    let wire = serde_json::to_vec(&json!({
+        "schema_version":1,"workflow_id":"export","name":"Export","revision":1,
+        "resources":[],"layout":{"positions":{}},"subflows":[],
+        "variables":[{"id":"table","name":"Table","type":"DataTable","scope":"output"},
+            {"id":"parts","name":"Parts","type":"List","scope":"local"},
+            {"id":"item","name":"Item","type":"Text","scope":"local"},
+            {"id":"text","name":"Text","type":"Text","scope":"local"}],
+        "body":[{"id":"split","kind":"action","action":"text.split","version":1,
+            "inputs":{"text":{"kind":"literal","value":{"type":"Text","value":"a,bbbbbbbbbbbb"}},
+                "delimiter":{"kind":"literal","value":{"type":"Text","value":","}}},
+            "outputs":{"parts":"parts"}},
+            {"id":"each","kind":"for_each","items":"parts","item":"item","body":[
+                {"id":"outer","kind":"try","version":1,"attempts":attempts,"wait_seconds":0,
+                    "body":[write,{"id":"grow","kind":"action","action":"text.replace","version":1,
+                        "inputs":{"text":{"kind":"variable","id":"item"},
+                            "from":{"kind":"literal","value":{"type":"Text","value":"b"}},
+                            "to":{"kind":"literal","value":{"type":"Text","value":"x".repeat(2000)}}},
+                        "outputs":{"text":"text"}}],
+                    "catch":[{"kind":jump,"id":"jump","version":1}]}]}]
+    }))
+    .unwrap();
+    let OpenedWorkflow::Editable(flow) = decode(&wire).unwrap() else {
+        panic!("editable workflow")
+    };
+    let report = result_export::tests::run_fixture(b"Item\nTea\n", &wire);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.outputs[0].0, id("table"));
+    assert!(report.tables.is_empty());
+    assert_eq!(
+        report
+            .events
+            .iter()
+            .filter(|event| event.node == id("read") && event.phase == Phase::Completed)
+            .count(),
+        attempts + 1
+    );
+    assert_eq!(
+        rounds(&Draft::new(flow), &report)[&id("table")],
+        Round::Earlier
+    );
 }

@@ -205,3 +205,32 @@ fn the_cells_count_as_data_of_the_run() {
     let over = matches!(report.terminal, Terminal::Failed(Failure::OverLimit(_)));
     assert!(over, "{:?}", report.terminal);
 }
+
+#[test]
+fn jumps_through_an_if_only_affect_the_inner_row_loop() {
+    for (kind, expected) in [
+        ("break", vec!["1", "An", "1", "Bo"]),
+        ("continue", vec!["1", "2", "An", "1", "2", "Bo"]),
+    ] {
+        let branch = json!({"id":"choose","kind":"if","version":2,
+            "condition":literal("Boolean",json!(true)),
+            "then":[{"id":"jump","kind":kind,"version":1}],"else":[]});
+        let inner = rows(
+            "innerLoop",
+            "raw",
+            "inner",
+            &[],
+            vec![log("visit", "inner"), branch, log("skip", "inner")],
+        );
+        let outer = rows(
+            "outerLoop",
+            "raw",
+            "row",
+            &[("Customer", "who")],
+            vec![inner, log("kept", "who")],
+        );
+        let report = run("Customer\nAn\nBo\n", vec![outer]);
+        assert_eq!(report.terminal, Terminal::Succeeded);
+        assert_eq!(said(&report), expected);
+    }
+}

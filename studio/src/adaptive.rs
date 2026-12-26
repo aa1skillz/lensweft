@@ -846,7 +846,12 @@ impl Studio {
         };
         let strong = |text| shape_with_weight(text, font, FontWeight::SEMIBOLD).0;
         let views = strong(Flowchart.label(self.locale)) + strong(Steps.label(self.locale));
-        let save = shape(self.locale.label(shell_bar::SAVE), font).0 + metrics::GLYPH + 8.;
+        let save = [shell_bar::SAVE, shell_bar::SAVED]
+            .into_iter()
+            .map(|label| shape(self.locale.label(label), font).0)
+            .fold(0., f32::max)
+            + metrics::GLYPH
+            + 6.;
         let bar_end = self.bar_end(window);
         let captions = shell_bar::Captions {
             views,
@@ -1042,6 +1047,9 @@ mod tests {
         for (id, version) in [
             (crate::catalog::CLIPBOARD_WRITE_ID, 1),
             (crate::catalog::CLIPBOARD_READ_ID, 1),
+            ("control.continue", 1),
+            ("control.break", 1),
+            ("control.stop", 1),
             (crate::catalog::TRY_ID, 1),
             (crate::catalog::LOOP_ID, 1),
             (crate::catalog::IF_ID, 1),
@@ -1168,11 +1176,14 @@ mod tests {
                     .into_iter()
                     .find(|e| (e.id, e.version) == (id, version))
                     .unwrap();
-                let name = format!(
-                    "{}. {}",
-                    locale.label(entry.title),
-                    s.library_place(s.document.editable().unwrap())
-                );
+                let place = match id {
+                    "control.break" | "control.continue" => {
+                        assert!(s.library_goes.is_none());
+                        locale.label(library::CHOOSE_LOOP).to_owned()
+                    }
+                    _ => s.library_place(s.document.editable().unwrap()),
+                };
+                let name = format!("{}. {place}", locale.label(entry.title));
                 let tree: serde_json::Value =
                     serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                 assert!(
@@ -1304,12 +1315,29 @@ mod tests {
             "library-clipboard.read",
         );
         for (id, selector) in [
+            ("control.continue", "library-control.continue"),
+            ("control.break", "library-control.break"),
+            ("control.stop", "library-control.stop"),
             (crate::catalog::TRY_ID, "library-control.try"),
             (crate::catalog::LOOP_ID, "library-control.for_each"),
             (crate::catalog::IF_ID, "library-control.if"),
         ] {
             cx.simulate_keystrokes("up");
             check(cx, id, selector);
+            if matches!(id, "control.break" | "control.continue") {
+                let add = if id == "control.break" {
+                    "library-add-control.break"
+                } else {
+                    "library-add-control.continue"
+                };
+                assert!(cx.debug_bounds(add).is_none());
+                cx.simulate_keystrokes("enter");
+                check(cx, id, selector);
+                studio.read_with(cx, |s, _| {
+                    assert!(s.picker.is_none());
+                    assert_eq!(s.document.editable().unwrap().workflow_bytes(), before);
+                });
+            }
         }
         cx.simulate_keystrokes("up");
         check_versioned(

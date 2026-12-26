@@ -215,6 +215,13 @@ pub struct Target {
 }
 
 impl Target {
+    pub(crate) fn in_loop(&self) -> bool {
+        self.slot
+            .scope
+            .iter()
+            .any(|step| step.branch == Branch::Body)
+    }
+
     // Key by structural path and left anchor, so focus can return to the same
     // location after an insertion adds a new gap to its right.
     pub fn key(&self) -> String {
@@ -478,6 +485,10 @@ impl Draft {
                     false => crate::catalog::LOOP_TITLE,
                 }
             }
+            Node::Control { kind, .. } => lensweft_catalog::resolve(kind.catalog_id(), None)
+                .map_or(Msg::Source(kind.catalog_id(), ""), |entry| {
+                    Msg::Source(entry.title.en, entry.title.vi)
+                }),
             Node::Try { .. } => Msg::Source("Try", "Thử"),
             Node::Call { .. } => Msg::Source("Run a subflow", "Chạy quy trình con"),
             Node::If { .. } | Node::IfV2 { .. } => Msg::ConditionTitle,
@@ -2780,6 +2791,7 @@ pub fn node_detail(node: &Node) -> &str {
         } => "Condition · True",
         Node::ForEach { .. } => "control.for_each",
         Node::Try { .. } => "control.try",
+        Node::Control { kind, .. } => kind.catalog_id(),
         Node::Call { .. } => "control.call",
         Node::If { .. } => "Condition · False",
         Node::IfV2 {

@@ -143,6 +143,7 @@ pub(super) enum ExecutionStatus {
     Rejected,
     BusinessException,
     Failed,
+    WorkflowStopped,
     Stopped,
     Cancelled,
     TimedOut,
@@ -158,6 +159,7 @@ impl ExecutionStatus {
                 Self::BusinessException
             }
             runtime_v1::Terminal::Failed(_) => Self::Failed,
+            runtime_v1::Terminal::WorkflowStopped => Self::WorkflowStopped,
             runtime_v1::Terminal::Stopped => Self::Stopped,
             runtime_v1::Terminal::Cancelled => Self::Cancelled,
             runtime_v1::Terminal::TimedOut => Self::TimedOut,
@@ -180,6 +182,7 @@ impl ExecutionStatus {
                 ("Ended: business exception", "Kết thúc: ngoại lệ nghiệp vụ")
             }
             Self::Failed => ("Failed", "Thất bại"),
+            Self::WorkflowStopped => ("Stopped by workflow", "Quy trình tự dừng"),
             Self::Stopped => ("Stopped", "Đã dừng"),
             Self::Cancelled => ("Cancelled", "Đã hủy"),
             Self::TimedOut => ("Timed out", "Hết thời gian"),
@@ -195,7 +198,7 @@ impl ExecutionStatus {
             | Self::Disconnected
             | Self::BusinessException => theme.warning,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => theme.accent,
-            Self::Setup | Self::Stopped | Self::Cancelled => theme.muted,
+            Self::Setup | Self::WorkflowStopped | Self::Stopped | Self::Cancelled => theme.muted,
         }
     }
     pub(super) fn icon(self) -> Icon {
@@ -206,7 +209,7 @@ impl ExecutionStatus {
             | Self::Stopping
             | Self::Disconnected
             | Self::BusinessException => Icon::Warning,
-            Self::Stopped | Self::Cancelled => Icon::Stop,
+            Self::WorkflowStopped | Self::Stopped | Self::Cancelled => Icon::Stop,
             Self::Setup => Icon::Start,
             Self::Checking | Self::Running | Self::Waiting | Self::AwaitingReport => Icon::Clock,
         }
@@ -406,7 +409,9 @@ pub(super) fn reads(node: &Node) -> Vec<Id> {
             });
             read.collect()
         }
-        Node::Action { .. } | Node::If { .. } | Node::Try { .. } => Vec::new(),
+        Node::Control { .. } | Node::Action { .. } | Node::If { .. } | Node::Try { .. } => {
+            Vec::new()
+        }
     }
 }
 
@@ -440,6 +445,13 @@ impl Studio {
             return;
         }
         self.stop_in_memory(w, c);
+    }
+
+    /// Share the progress clock, including its delay for very short runs.
+    pub(super) fn toolbar_run_time(&self) -> Option<String> {
+        let panel = self.in_memory.as_ref().filter(|p| p.current(self))?;
+        let active = panel.active.as_ref()?;
+        (active.progress.shown && !active.disconnected).then(|| active.progress.time())
     }
 
     pub(super) fn toolbar_stop_control(
@@ -590,11 +602,7 @@ impl Studio {
         theme: Theme,
         c: &Context<Self>,
     ) -> Div {
-        if self.run_on_page() || self.results_sheet().is_some() {
-            return self.workbench_body(shell.clone(), window, theme, c);
-        }
-        let body = div().relative().flex().flex_col().flex_1().min_h_0();
-        body.child(self.editor_body_above(shell, theme, reserve, c))
+        self.workbench_body(shell.clone(), reserve, window, theme, c)
     }
 
     pub(super) fn run_terminal_mark(&self, node: &Id) -> Option<run_summary::TerminalMark> {
@@ -1147,6 +1155,11 @@ impl Studio {
             disconnected: false,
             started: c.background_executor().now(),
         });
+        // A step needs the flowchart, even when Results filled the window.
+        // Keep the report and enlargement preference. show_ended_run reopens it.
+        if reach == Reach::StepByStep {
+            self.sheet.results = false;
+        }
         // The last results stay to be read until the new ones are there.
         if let Some(results) = &mut self.results {
             results.older = true;
@@ -1329,6 +1342,15 @@ impl Studio {
             && finished.generation == generation.get()
             && active.visit.finish(self, receipt, generation)
         {
+            // Keep the exact Stop ID before inner events give way to their call.
+            let stop_id = finished
+                .events
+                .last()
+                .filter(|event| {
+                    finished.terminal == runtime_v1::Terminal::WorkflowStopped
+                        && event.phase == Phase::Completed
+                })
+                .map(|event| event.node.clone());
             let finished = match self.document.editable() {
                 Some(draft) => subflow_steps::seen(draft, finished),
                 None => finished,
@@ -1336,6 +1358,7 @@ impl Studio {
             active.entry.finish(
                 self.document.editable(),
                 &finished,
+                stop_id,
                 active.requested_stop,
                 self.locale,
             );
@@ -2463,6 +2486,13 @@ mod tests {
                 if low {
                     let tab = test.debug_bounds("lower-results").unwrap();
                     assert!(tab.right() <= px(width));
+                    // Shrinking an open sheet promotes it to a page. The
+                    // active tab toggles it closed and opens it again.
+                    if test.debug_bounds("results-page").is_some() {
+                        test.simulate_click(tab.center(), Modifiers::default());
+                        draw(test);
+                        assert!(test.debug_bounds("results-page").is_none());
+                    }
                     test.simulate_click(tab.center(), Modifiers::default());
                     draw(test);
                     let page = test.debug_bounds("results-page").expect("the view");
@@ -2508,7 +2538,19 @@ mod tests {
             studio.update(test, |s, _| {
                 s.document.editable_mut().unwrap().selected = Some(id("trim_order"));
             });
-            // What the run before gave keeps its place under the workflow.
+            // Revealing a step restores the sheet without leaving its log.
+            // Return to Output before checking that a rerun keeps it visible.
+            assert!(
+                test.debug_bounds("run-summary-step-replace_order")
+                    .is_some()
+            );
+            let output = test.debug_bounds("results-tab-results").unwrap();
+            test.simulate_click(output.center(), Modifiers::default());
+            draw(test);
+            assert!(
+                test.debug_bounds("run-results-output-normalized_label")
+                    .is_some()
+            );
             open_run_setup(&studio, test);
             draw(test);
             // The run that was stopped above is the first.

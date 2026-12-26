@@ -67,28 +67,6 @@ pub(super) fn disc(icon: Icon, tone: u32) -> Div {
         .child(icon.glyph(tone))
 }
 
-/// One text tab of a header strip. The caller adds role, name, focus and keys.
-/// Consumers: Properties / Variables, Run / Problems / Data Lens.
-pub(super) fn strip_tab(theme: Theme, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
-    super::button(theme, id)
-        .relative()
-        .h_full()
-        .px_2()
-        .text_color(rgb(if active { theme.accent } else { theme.muted }))
-        .when(active, |tab| tab.child(tab_mark(theme)))
-}
-
-/// The one mark of the active tab. The tab itself must be `relative`.
-pub(super) fn tab_mark(theme: Theme) -> Div {
-    div()
-        .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(px(2.))
-        .bg(rgb(theme.accent))
-}
-
 /// A list row whose accessible name is the complete fact, not the visible cut.
 pub(super) fn row(id: impl Into<ElementId>, selector: String, name: String) -> Stateful<Div> {
     div()

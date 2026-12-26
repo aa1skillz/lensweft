@@ -103,6 +103,7 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
         };
         tick(test, 3);
         assert!(test.debug_bounds("run-progress").is_none(), "it would blink");
+        assert!(test.debug_bounds("toolbar-run-time").is_none());
         // Two steps ended and the third began.
         limit.set(1);
         for _ in 0..20 {
@@ -149,6 +150,12 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
             active.progress.time()
         });
         assert_eq!(time, "1:01");
+        if bounds.0 >= 1024. {
+            let clock = test.debug_bounds("toolbar-run-time").unwrap();
+            let stop = test.debug_bounds("runtime-v1-toolbar-stop").unwrap();
+            assert!(clock.right() <= stop.left());
+            assert_eq!(studio.read_with(test, |s, _| s.toolbar_run_time()), Some(time));
+        }
         // Escape is no way to lose a run. Nor is a key of the workbench.
         test.simulate_keystrokes("escape delete");
         test.run_until_parked();
@@ -156,6 +163,7 @@ fn the_steps_of_a_run_show_what_it_has_reported(app: &mut TestAppContext) {
         limit.set(16);
         hold.set(false);
         wait_for(test, "run-results-status");
+        assert!(test.debug_bounds("toolbar-run-time").is_none());
         assert!(test.debug_bounds("run-progress").is_none());
         test.simulate_keystrokes("escape");
         test.run_until_parked();

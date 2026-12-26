@@ -1065,7 +1065,19 @@ fn exercise_settings(studio: &Entity<Studio>, window: &mut Window, cx: &mut App)
                     let mut heights = Vec::new();
                     for group in entries.chunk_by(|a, b| a.group == b.group) {
                         heights.push(32.); // heading
-                        heights.extend(group.iter().map(|_| if comfortable { 44. } else { 36. }));
+                        // A second line explains unavailable actions and loop-only controls.
+                        let in_loop = state
+                            .document
+                            .editable()
+                            .unwrap()
+                            .target_after_selection()
+                            .in_loop();
+                        heights.extend(group.iter().map(|entry| {
+                            let detail = !entry.can_insert()
+                                || !super::library::RunSupport::of(entry).runs()
+                                || (entry.needs_loop() && !in_loop);
+                            if comfortable || detail { 44. } else { 36. }
+                        }));
                     }
                     let rows: Vec<_> = (0..heights.len())
                         .map(|i| list.bounds_for_item(i).unwrap())

@@ -328,12 +328,6 @@ impl Studio {
             Some(Room::Line) => LINE,
             _ => 0.,
         };
-        let reserve = if below > 0. && sheet.is_none() {
-            below + gap as f32
-        } else {
-            0.
-        };
-        shell.layout.canvas.h = (shell.layout.canvas.h - reserve as i32).max(0);
         let canvas = shell.layout.canvas;
         let right = shell.layout.panel(Side::Right).size as f32;
         let actions = shell.layout.panel(Side::Left);
@@ -352,6 +346,7 @@ impl Studio {
                 .right(px(shell.layout.gutter as f32))
                 .w(px(right)),
             _ => place
+                .bottom(px(gap as f32 + self.footer_height(&shell)))
                 .left(px(canvas.x as f32))
                 .w(px(canvas.w as f32))
                 .h(px(below)),
@@ -397,7 +392,7 @@ impl Studio {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(self.run_body(&shell, reserve, window, theme, c))
+                    .child(self.run_body(&shell, below, window, theme, c))
                     .child(
                         div()
                             .id("runtime-v1-readonly-designer-scrim")

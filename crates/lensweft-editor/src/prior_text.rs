@@ -1033,7 +1033,7 @@ fn validate_loop_declarations(document: &WorkflowDocument) -> Result<(), EditErr
 }
 
 /// Apply what one Catalog step proves, or revokes, about its destinations.
-fn publish_outputs<'a>(
+pub(super) fn publish_outputs<'a>(
     document: &WorkflowDocument,
     action: &'a super::CatalogAction,
     available: &mut HashSet<&'a Id>,
@@ -1092,54 +1092,7 @@ fn publish_outputs<'a>(
 
 /// The variables that have a value after every way through the document.
 pub(super) fn facts_at_end(document: &WorkflowDocument) -> Result<HashSet<&Id>, EditError> {
-    let mut available = HashSet::new();
-    facts_after(document, document.body(), &mut available, 0)?;
-    Ok(available)
-}
-
-/// The facts left after `nodes`, without checking their reads. Every node is
-/// visited once, so checking nested loops stays bounded by the control depth.
-fn facts_after<'a>(
-    document: &WorkflowDocument,
-    nodes: &'a [Node],
-    available: &mut HashSet<&'a Id>,
-    depth: usize,
-) -> Result<(), EditError> {
-    if depth > crate::workflow::MAX_JSON_DEPTH {
-        return Err(EditError::InvalidScope);
-    }
-    for node in nodes {
-        if let Node::Action {
-            action: Action::Catalog(action),
-            ..
-        } = node
-        {
-            publish_outputs(document, action, available)?;
-        } else if let Node::Call {
-            subflow, outputs, ..
-        } = node
-        {
-            publish_call(document, subflow, outputs, available, Walk::Reads);
-        } else if let Node::ForEach { body, .. } = node {
-            let mut inside = available.clone();
-            facts_after(document, body, &mut inside, depth + 1)?;
-            available.retain(|id| inside.contains(id));
-        } else if let Node::Try {
-            body, catch_body, ..
-        } = node
-        {
-            let mut caught = available.clone();
-            facts_after(document, body, available, depth + 1)?;
-            facts_after(document, catch_body, &mut caught, depth + 1)?;
-            available.retain(|id| caught.contains(id));
-        } else if let Some((then_body, else_body)) = node.if_branches() {
-            let mut other = available.clone();
-            facts_after(document, then_body, available, depth + 1)?;
-            facts_after(document, else_body, &mut other, depth + 1)?;
-            available.retain(|id| other.contains(id));
-        }
-    }
-    Ok(())
+    Walk::Reads.at_end(document)
 }
 
 fn validate_sequence<'a>(
@@ -1158,6 +1111,7 @@ fn validate_sequence<'a>(
     for node in nodes {
         observe(Cursor::Before(node.id()), available);
         match node {
+            Node::Control { .. } => {}
             Node::Action {
                 action: Action::Catalog(action),
                 ..
@@ -1268,10 +1222,8 @@ fn validate_sequence<'a>(
                     });
                 }
                 // A later round starts with what the previous one left behind.
-                let mut after = available.clone();
-                facts_after(document, body, &mut after, depth + 1)?;
-                let mut inside = available.clone();
-                inside.retain(|id| after.contains(id));
+                let rounds = Walk::Reads.loop_facts(document, body, available, depth + 1)?;
+                let mut inside = rounds.next;
                 inside.extend(node.loop_locals());
                 validate_sequence(
                     document,
@@ -1286,7 +1238,7 @@ fn validate_sequence<'a>(
                 )?;
                 // The body may execute zero times. Retain only facts also
                 // true on the empty path, including revocation by a writer.
-                available.retain(|id| inside.contains(id));
+                *available = rounds.after;
             }
             Node::Try {
                 id,
@@ -1307,7 +1259,7 @@ fn validate_sequence<'a>(
                     let location = Sequence::Branch { parent: id, branch };
                     validate_sequence(document, nodes, facts, location, depth + 1, observe)?;
                 }
-                available.retain(|id| caught.contains(id));
+                document.join_arms(body, catch_body, available, caught);
             }
             Node::If {
                 id,
@@ -1361,9 +1313,7 @@ fn validate_sequence<'a>(
                     depth + 1,
                     observe,
                 )?;
-                // Both paths must prove assignment; the literal condition
-                // does not make an untaken branch exempt from validation.
-                then_available.retain(|id| else_available.contains(id));
+                document.join_arms(then_body, else_body, &mut then_available, else_available);
                 *available = then_available;
             }
         }

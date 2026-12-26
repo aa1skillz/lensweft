@@ -271,6 +271,7 @@ pub enum Icon {
     Resources,
     Settings,
     Lock,
+    Pin,
     File,
     Actions,
     /// The same with its panel filled in: the panel is open.
@@ -279,6 +280,7 @@ pub enum Icon {
     PropertiesOpen,
     Steps,
     Canvas,
+    FitWorkflow,
     TidyLayout,
     PreviewLayout,
     Focus,
@@ -383,6 +385,7 @@ impl Icon {
             Self::Resources => "resources-20.svg",
             Self::Settings => "settings-20.svg",
             Self::Lock => "lock.svg",
+            Self::Pin => "pin.svg",
             Self::File => "file-text.svg",
             Self::Actions => "panel-left.svg",
             Self::ActionsOpen => "panel-left-open.svg",
@@ -390,6 +393,7 @@ impl Icon {
             Self::PropertiesOpen => "panel-right-open.svg",
             Self::Steps => "checklist.svg",
             Self::Canvas => "canvas.svg",
+            Self::FitWorkflow => "fit-workflow.svg",
             // Unmodified Lucide 1.43.0 masks from the pinned Kit assets, covered
             // by Studio's existing Lucide notice (`about.hbs`). One meaning each.
             Self::TidyLayout => "tidy-layout.svg",
@@ -537,6 +541,7 @@ assets!(
     "resources-20.svg",
     "settings-20.svg",
     "lock.svg",
+    "pin.svg",
     "file-text.svg",
     "panel-left.svg",
     "panel-left-open.svg",
@@ -544,6 +549,7 @@ assets!(
     "panel-right-open.svg",
     "checklist.svg",
     "canvas.svg",
+    "fit-workflow.svg",
     "tidy-layout.svg",
     "preview-layout.svg",
     "focus-mode.svg",
@@ -753,8 +759,11 @@ mod tests {
     fn u1_layout_commands_do_not_share_a_glyph() {
         let mut seen = std::collections::HashMap::new();
         for icon in [
+            Icon::Home,
+            Icon::Workflow,
             Icon::Workflows,
             Icon::Canvas,
+            Icon::FitWorkflow,
             Icon::TidyLayout,
             Icon::PreviewLayout,
             Icon::Focus,

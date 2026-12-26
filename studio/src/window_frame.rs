@@ -26,7 +26,7 @@ const STRIP: f32 = 32.;
 /// Below this height a run shows no bar.
 const BAR_MIN_HEIGHT: f32 = 430.;
 /// Corners of the drawn glyphs.
-const CORNER: f32 = 1.;
+const CORNER: f32 = 2.;
 
 #[derive(Clone, Copy, Default)]
 struct Taken {
@@ -325,17 +325,31 @@ impl Studio {
                 .justify_center()
                 .w(px(BUTTON_WIDTH))
                 .h(px(height))
-                .when(hovered, |d| {
-                    d.hover(move |d| d.bg(rgb(if close { WINDOW_CLOSE } else { theme.hover })))
-                })
-                .active(move |d| {
-                    d.bg(rgb(if close {
-                        WINDOW_CLOSE_PRESSED
-                    } else {
-                        theme.selection
-                    }))
-                })
-                .child(glyph)
+                // Keep the whole native caption hit area. Only the feedback
+                // is inset, leaving space between adjacent targets.
+                .child(
+                    div()
+                        .id("window-button-face")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(px(metrics::FIELD))
+                        .h(px(metrics::BUTTON.min(height - 4.)))
+                        .rounded(px(metrics::CONTROL_RADIUS))
+                        .when(hovered, |face| {
+                            face.group_hover(id, move |d| {
+                                d.bg(rgb(if close { WINDOW_CLOSE } else { theme.hover }))
+                            })
+                        })
+                        .group_active(id, move |d| {
+                            d.bg(rgb(if close {
+                                WINDOW_CLOSE_PRESSED
+                            } else {
+                                theme.selection
+                            }))
+                        })
+                        .child(glyph),
+                )
                 // The platform acts on the pointer, so a press by a screen
                 // reader is the only one that is answered here.
                 .on_a11y_action(gpui::accesskit::Action::Click, move |_, w, c| {
@@ -352,15 +366,15 @@ impl Studio {
             // Two sheets: the one behind shows only its upper right corner.
             div()
                 .relative()
-                .size(px(11.))
+                .size(px(12.))
                 .child(
                     line(
                         div()
                             .absolute()
                             .top_0()
                             .right_0()
-                            .size(px(8.))
-                            .rounded(px(2. * CORNER)),
+                            .size(px(9.))
+                            .rounded(px(CORNER)),
                     )
                     .border_b_0()
                     .border_l_0(),
@@ -370,11 +384,11 @@ impl Studio {
                         .absolute()
                         .bottom_0()
                         .left_0()
-                        .size(px(8.))
+                        .size(px(9.))
                         .rounded(px(CORNER)),
                 ))
         } else {
-            line(div().size(px(10.)).rounded(px(CORNER)))
+            line(div().size(px(11.)).rounded(px(CORNER)))
         };
         div()
             .debug_selector(|| "window-buttons".into())
@@ -384,7 +398,7 @@ impl Studio {
                 "window-minimize",
                 Msg::Source("Minimize", "Thu nhỏ"),
                 WindowControlArea::Min,
-                div().w(px(10.)).h(px(1.)).bg(rgb(ink)),
+                div().w(px(11.)).h(px(1.)).rounded_full().bg(rgb(ink)),
             ))
             .child(button(
                 if maximized {
