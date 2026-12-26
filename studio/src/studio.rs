@@ -4238,6 +4238,38 @@ impl Studio {
         passed
     }
 
+    fn literal_conditions(nodes: &[Node], conditions: &mut HashMap<Id, bool>) {
+        for node in nodes {
+            match node {
+                Node::If {
+                    id,
+                    condition,
+                    then_body,
+                    else_body,
+                } => {
+                    conditions.insert(id.clone(), *condition);
+                    Self::literal_conditions(then_body, conditions);
+                    Self::literal_conditions(else_body, conditions);
+                }
+                Node::IfV2 {
+                    id,
+                    condition: lensweft_editor::IfV2Condition::Literal(value),
+                    then_body,
+                    else_body,
+                } => {
+                    conditions.insert(id.clone(), *value);
+                    Self::literal_conditions(then_body, conditions);
+                    Self::literal_conditions(else_body, conditions);
+                }
+                _ => {
+                    for (_, children) in node.arms() {
+                        Self::literal_conditions(children, conditions);
+                    }
+                }
+            }
+        }
+    }
+
     fn flowchart(
         &self,
         draft: &Draft,
@@ -4268,22 +4300,18 @@ impl Studio {
             .collect();
         // A literal condition is known before a run. Only quiet its wire,
         // without claiming execution or disabling authoring in either arm.
+        let mut literal_conditions = HashMap::new();
+        Self::literal_conditions(draft.root().nodes, &mut literal_conditions);
         let mut skipped = Vec::with_capacity(graph.arms.len());
         for arm in &graph.arms {
-            let literal = arm.steps.scope.last().is_some_and(|step| {
-                let value = match draft.node(&step.parent) {
-                    Some(Node::If { condition, .. }) => *condition,
-                    Some(Node::IfV2 {
-                        condition: lensweft_editor::IfV2Condition::Literal(value),
-                        ..
-                    }) => *value,
-                    _ => return false,
-                };
-                matches!(
-                    (value, step.branch),
-                    (true, Branch::Else) | (false, Branch::Then)
-                )
-            });
+            let literal = arm.steps.scope.last().and_then(|step| {
+                literal_conditions.get(&step.parent).copied().map(|value| {
+                    matches!(
+                        (value, step.branch),
+                        (true, Branch::Else) | (false, Branch::Then)
+                    )
+                })
+            }) == Some(true);
             skipped.push(literal || arm.outer.is_some_and(|outer| skipped[outer]));
         }
         let ink = |_source: crate::graph::Source<'_>, arm: Option<usize>| {
@@ -6050,5 +6078,38 @@ fn node_family(node: &Node) -> crate::style::Family {
         | Node::Try { .. } => crate::style::Family::Logic,
         Node::Call { .. } => crate::style::Family::Neutral,
         Node::Action { action, .. } => library::icons::family(action.id()),
+    }
+}
+
+#[cfg(test)]
+mod literal_condition_tests {
+    use super::*;
+
+    #[test]
+    fn literal_conditions_are_collected_once_across_nested_arms() {
+        let id = |key: &str| Id::new(key).unwrap();
+        let nested = Node::If {
+            id: id("nested"),
+            condition: false,
+            then_body: vec![],
+            else_body: vec![],
+        };
+        let dynamic = Node::IfV2 {
+            id: id("dynamic"),
+            condition: lensweft_editor::IfV2Condition::Variable(id("flag")),
+            then_body: vec![nested],
+            else_body: vec![],
+        };
+        let root = Node::If {
+            id: id("root"),
+            condition: true,
+            then_body: vec![dynamic],
+            else_body: vec![],
+        };
+        let mut conditions = HashMap::new();
+        Studio::literal_conditions(&[root], &mut conditions);
+        assert_eq!(conditions.get(&id("root")), Some(&true));
+        assert_eq!(conditions.get(&id("nested")), Some(&false));
+        assert!(!conditions.contains_key(&id("dynamic")));
     }
 }

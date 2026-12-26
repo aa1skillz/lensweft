@@ -50,6 +50,10 @@ const TAIL: f32 = 8.;
 const BACK: f32 = 14.;
 /// From a loop to the line that leaves it downwards.
 const ASIDE: f32 = 20.;
+/// Nested loops use separate return and completion tracks. Keeping a track
+/// per loop depth prevents their horizontal wires and captions from sharing a
+/// row when the whole body fits on one line.
+const LOOP_TRACK: f32 = 24.;
 
 impl<'a> Graph<'a> {
     /// `width` is the canvas at 100 %. Zooming keeps every step in its row.
@@ -237,7 +241,9 @@ impl<'a> Graph<'a> {
                     lengths,
                 );
                 let turn = inner.reach + TAIL;
-                let back = inner.bottom + BACK;
+                let depth = self.loop_depth();
+                let track = depth as f32 * LOOP_TRACK;
+                let back = inner.bottom + BACK + track;
                 self.line(inner.p, inner.c, turn, inner.c);
                 self.source = Some(node);
                 // Back under the body, and up into the card of the loop.
@@ -254,17 +260,17 @@ impl<'a> Graph<'a> {
                 let under = self.frame(ground, Under::Inside(node));
                 // Above the body to leave, below it to repeat.
                 let exit = turn + ASIDE;
-                let above = at.c - HALF - BACK;
+                let above = at.c - HALF - BACK - track;
                 // The line from the preceding row enters the top centre.
                 let out = middle + CARD / 4.;
                 self.line(out, at.c - HALF, out, above);
                 self.line(out, above, exit, above);
                 self.line(exit, above, exit, inner.c);
-                self.branch_label(exit, inner.c, LOOP_EXIT_CAPTION);
+                self.branch_label(exit, above, LOOP_EXIT_CAPTION);
                 at = End {
                     p: exit,
                     c: inner.c,
-                    bottom: at.bottom.max(under),
+                    bottom: at.bottom.max(under).max(back),
                     reach: at.reach.max(exit),
                     leave: Leave::Loop,
                 };
@@ -343,6 +349,23 @@ impl<'a> Graph<'a> {
             Leave::Loop => at.p + ASIDE,
             Leave::Fork { .. } => at.p,
         }
+    }
+
+    fn loop_depth(&self) -> usize {
+        let mut depth = 0;
+        let mut arm = self.arm;
+        while let Some(at) = arm {
+            if self.arms[at]
+                .steps
+                .scope
+                .last()
+                .is_some_and(|step| step.branch == Branch::Body)
+            {
+                depth += 1;
+            }
+            arm = self.arms[at].outer;
+        }
+        depth
     }
 
     /// Down from the last step and across to the middle of the first card of
@@ -653,6 +676,78 @@ mod tests {
             assert!(rows.size.0 <= width, "{} in {width}", rows.size.0);
             let line = Graph::new(draft.root(), Orientation::Horizontal);
             assert!(rows.size.1 > line.size.1);
+        }
+    }
+
+    #[test]
+    fn nested_loops_use_distinct_completion_tracks_on_one_row() {
+        let id = |key: &str| Id::new(key).unwrap();
+        let nested = Node::ForEach {
+            id: id("inner"),
+            items: id("items"),
+            item: id("item"),
+            cells: vec![],
+            body: logs("inner-step", 1),
+        };
+        let outer = Node::ForEach {
+            id: id("outer"),
+            items: id("items"),
+            item: id("item"),
+            cells: vec![],
+            body: vec![nested],
+        };
+        let draft = draft(vec![outer]);
+        for width in [640., 2000.] {
+            let graph = Graph::rows(draft.root(), width, Rc::default());
+            let exits: Vec<_> = graph
+                .items
+                .iter()
+                .filter(|item| matches!(item.kind, Kind::Branch(LOOP_EXIT_CAPTION)))
+                .collect();
+            assert_eq!(exits.len(), 2, "width {width}");
+            assert_ne!(exits[0].origin.1, exits[1].origin.1, "width {width}");
+
+            for (index, first) in exits.iter().enumerate() {
+                for second in exits.iter().skip(index + 1) {
+                    let first_y = first.origin.1;
+                    let second_y = second.origin.1;
+                    assert_ne!(first_y, second_y, "width {width}");
+                    let first_lines: Vec<_> = graph
+                        .segments
+                        .iter()
+                        .filter(|line| {
+                            (line.from.1 - line.to.1).abs() < f32::EPSILON
+                                && (line.from.1 - first_y).abs() < f32::EPSILON
+                        })
+                        .collect();
+                    let second_lines: Vec<_> = graph
+                        .segments
+                        .iter()
+                        .filter(|line| {
+                            (line.from.1 - line.to.1).abs() < f32::EPSILON
+                                && (line.from.1 - second_y).abs() < f32::EPSILON
+                        })
+                        .collect();
+                    assert!(
+                        !first_lines.is_empty() && !second_lines.is_empty(),
+                        "width {width}"
+                    );
+                    for lines in [first_lines, second_lines] {
+                        for (index, one) in lines.iter().enumerate() {
+                            let one_left = one.from.0.min(one.to.0);
+                            let one_right = one.from.0.max(one.to.0);
+                            for two in lines.iter().skip(index + 1) {
+                                let two_left = two.from.0.min(two.to.0);
+                                let two_right = two.from.0.max(two.to.0);
+                                assert!(
+                                    one_right <= two_left || two_right <= one_left,
+                                    "completion track has overlapping horizontal segments"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
