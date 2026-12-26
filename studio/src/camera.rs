@@ -466,8 +466,7 @@ impl Studio {
 }
 
 impl Studio {
-    /// Where a step has to be to be seen: the canvas without the part behind
-    /// its floating buttons, or the list.
+    /// Where a step has to be to be seen, clear of the footer.
     pub(super) fn clear_view(&self) -> Bounds<Pixels> {
         let mut bounds = self.scroll.bounds();
         bounds.size.height = (bounds.size.height - px(self.navigation.under.get())).max(px(0.));
@@ -2177,7 +2176,6 @@ impl Studio {
             cx,
         );
         let layout = self.locale.label(Msg::Layout);
-        let measured = self.navigation.buttons.clone();
         div()
             .id("camera-footer")
             .debug_selector(|| "camera-footer".into())
@@ -2185,14 +2183,6 @@ impl Studio {
             .track_focus(&self.camera_focus)
             // Nothing between the two groups reaches the canvas either.
             .occlude()
-            .child(
-                canvas(
-                    move |bounds, _, _| measured.set(Some(bounds)),
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
             .child(Self::pinch_events(cx))
             .child(self.restore_retired_camera_focus(scale, cx))
             .flex()

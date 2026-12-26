@@ -893,3 +893,23 @@ fn dock_announces_a_fresh_result_until_inspected(app: &mut TestAppContext) {
     click(cx, "lower-reopen");
     assert!(cx.debug_bounds("run-summary-step-trim").is_some());
 }
+
+#[gpui::test]
+fn choosing_data_pauses_follow_until_explicitly_resumed(app: &mut TestAppContext) {
+    let (studio, cx) = mount(app, (1440., 900.));
+    studio.update(cx, |s, c| {
+        s.document.editable_mut().unwrap().selected = Some(id("trim"));
+        c.notify();
+    });
+    settle(cx);
+    click(cx, "lower-data");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+    click(cx, "data-item-orders");
+    click(cx, "lower-results");
+    click(cx, "lower-data");
+    studio.update_in(cx, |s, w, c| s.follow_step(&id("trim"), w, c));
+    settle(cx);
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("orders"));
+    click(cx, "lower-follow");
+    assert_eq!(chosen(&studio, cx).as_deref(), Some("footer"));
+}

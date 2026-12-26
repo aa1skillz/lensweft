@@ -307,6 +307,9 @@ impl Studio {
             div()
                 .id("designer-camera-strip")
                 .debug_selector(|| "designer-camera-strip".into())
+                .flex()
+                .items_center()
+                .h_full()
                 .flex_none()
                 .child(self.canvas_layout(Some(zoom), shell, theme, cx))
         });
@@ -354,6 +357,9 @@ impl Studio {
         } else {
             (camera, None)
         };
+        // The whole footer excludes canvas gestures, including the space
+        // between the tabs, camera controls and the edges of the bar.
+        let measured = self.navigation.buttons.clone();
         div()
             .id("lower-bar")
             .debug_selector(|| "lower-bar".into())
@@ -367,6 +373,14 @@ impl Studio {
             .px_2()
             .rounded_b(px(metrics::CARD_RADIUS))
             .bg(rgb(theme.workspace))
+            .child(
+                canvas(
+                    move |bounds, _, _| measured.set(Some(bounds)),
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 div()
                     .absolute()
