@@ -12,7 +12,7 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "text.trim" => Icon::Trim,
         "text.replace" => Icon::Replace,
         "text.regex" => Icon::Regex,
-        "text.index_of" => Icon::Search,
+        "text.index_of" => Icon::TextIndex,
         "text.length" => Icon::Hash,
         "text.count" => Icon::Calculator,
         "text.repeat" => Icon::Refresh,
