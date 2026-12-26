@@ -928,6 +928,91 @@ fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
     );
 }
 
+fn declare_text(draft: &WorkflowDraft, key: &str) -> Command {
+    Command::DeclareWorkflowInput {
+        workflow: id("flow"),
+        revision: draft.editor().document().revision(),
+        variable: Variable {
+            id: id(key),
+            name: key.into(),
+            ty: Scalar::Text,
+            scope: Scope::Input,
+        },
+    }
+}
+
+#[test]
+fn remapped_call_rejects_a_replacement_even_with_identical_fields() {
+    let mut draft = call_draft();
+    draft.dispatch(declare_text(&draft, "b")).unwrap();
+    let steps = draft.copy_steps(&[], &[id("call")]).unwrap();
+    let mapped = steps.reading(&id("source"), &id("b")).unwrap();
+    let before = content(&draft);
+    paste_call(&mut draft, mapped.clone()).unwrap();
+    for port in ["first", "second"] {
+        assert_eq!(content(&draft)["body"][1]["inputs"][port]["id"], "b");
+    }
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+
+    let revision = draft.editor().document().revision();
+    draft.dispatch(remove("flow", revision, "b")).unwrap();
+    assert_eq!(
+        draft.dispatch(declare_text(&draft, "b")),
+        Err(EditError::InvalidId)
+    );
+    draft.dispatch(Command::Undo).unwrap();
+    // Undo the declaration itself. Unlike explicit removal this frees the ID.
+    draft.dispatch(Command::Undo).unwrap();
+    draft.dispatch(declare_text(&draft, "b")).unwrap();
+    assert_eq!(content(&draft), before);
+    let bytes = draft.to_bytes().unwrap();
+    let history = draft.editor().history_state();
+    assert_eq!(
+        paste_call(&mut draft, mapped),
+        Err(EditError::InvalidBinding)
+    );
+    assert_eq!(draft.to_bytes().unwrap(), bytes);
+    assert_eq!(draft.editor().history_state(), history);
+    paste_call(&mut draft, steps).unwrap();
+}
+
+#[test]
+fn remapped_call_only_depends_on_the_final_argument() {
+    let mut draft = call_draft();
+    draft.dispatch(declare_text(&draft, "b")).unwrap();
+    draft.dispatch(declare_text(&draft, "a")).unwrap();
+    draft
+        .dispatch(Command::SetCall {
+            workflow: id("flow"),
+            revision: draft.editor().document().revision(),
+            node_id: id("call"),
+            inputs: [
+                (id("first"), Input::Variable(id("a"))),
+                (id("second"), Input::Variable(id("a"))),
+            ]
+            .into(),
+            outputs: [(id("out"), id("dest"))].into(),
+        })
+        .unwrap();
+    let steps = draft.copy_steps(&[], &[id("call")]).unwrap();
+    let mapped = steps.reading(&id("a"), &id("b")).unwrap();
+    let again = mapped.reading(&id("b"), &id("source")).unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    draft.dispatch(Command::Undo).unwrap();
+    let before = content(&draft);
+    paste_call(&mut draft, mapped).unwrap();
+    assert_eq!(content(&draft)["body"][1]["inputs"]["first"]["id"], "b");
+    draft.dispatch(Command::Undo).unwrap();
+    assert_eq!(content(&draft), before);
+    draft.dispatch(Command::Undo).unwrap();
+    paste_call(&mut draft, again).unwrap();
+    assert_eq!(
+        content(&draft)["body"][1]["inputs"]["first"]["id"],
+        "source"
+    );
+}
+
 #[test]
 fn copied_call_keeps_its_caller_input_only_on_redo() {
     let mut draft = call_draft();
