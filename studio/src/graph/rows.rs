@@ -500,9 +500,25 @@ mod tests {
 
     #[test]
     fn loop_completion_bypasses_the_body_and_keeps_the_next_slot_outside() {
-        use lensweft_editor::{Retry, Scalar, Scope, Variable};
+        use lensweft_editor::{Bindings, Input, Retry, Scalar, Scope, Variable};
         let id = |key: &str| Id::new(key).unwrap();
         let body = vec![
+            Node::Action {
+                id: id("split"),
+                action: Action::catalog(
+                    "text.split",
+                    1,
+                    Bindings {
+                        inputs: [
+                            ("text".into(), Input::Text("a,b".into())),
+                            ("delimiter".into(), Input::Text(",".into())),
+                        ]
+                        .into(),
+                        outputs: [("parts".into(), id("parts"))].into(),
+                    },
+                )
+                .unwrap(),
+            },
             Node::ForEach {
                 id: id("each"),
                 items: id("parts"),
@@ -518,7 +534,7 @@ mod tests {
             logs("after", 1).remove(0),
         ];
         let vars = [
-            ("parts", Scalar::List, Scope::Input),
+            ("parts", Scalar::List, Scope::Local),
             ("part", Scalar::Text, Scope::Local),
         ]
         .into_iter()
