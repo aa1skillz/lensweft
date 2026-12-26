@@ -4,11 +4,9 @@ use crate::ui::parts::{Button, Density, Parts};
 use lensweft_editor::{Date, Input, Scalar};
 use std::collections::BTreeMap;
 
-pub(super) const EDIT: Msg = Msg::Source("Edit inputs", "Sửa đầu vào");
 pub(super) const TITLE: Msg = Msg::Source("Edit subflow inputs", "Sửa đầu vào quy trình con");
 const FIXED: Msg = Msg::Source("Fixed value", "Giá trị cố định");
 const VARIABLE: Msg = Msg::Source("Choose variable", "Chọn biến");
-const DEFAULT: Msg = Msg::Source("Use default", "Dùng mặc định");
 const UNSET: Msg = Msg::Source("No value", "Chưa có giá trị");
 const MIXED: Msg = Msg::Source("Saved text with variables", "Văn bản đã lưu có biến");
 
@@ -37,7 +35,6 @@ struct Port {
     id: Id,
     name: String,
     ty: Scalar,
-    default: bool,
     original: Option<Input>,
     source: Source,
     unset: FocusHandle,
@@ -213,7 +210,6 @@ impl CallForm {
                 id: port.id.clone(),
                 name: port.name.clone(),
                 ty: port.ty,
-                default: callee.is_some_and(|flow| flow.document.saved_value(&port.id).is_some()),
                 boolean: matches!(original, Some(Input::Boolean(true))),
                 original,
                 source,
@@ -372,13 +368,8 @@ impl Studio {
         let focus = self.edit_all_focus.clone();
         let node_id = node.id().clone();
         let pin = DraftPin::for_draft(&self.document_session, draft);
-        let button = in_memory_run::pressed(
-            button(theme, "edit-call-inputs")
-                .debug_selector(|| "edit-call-inputs".into())
-                .track_focus(&focus)
-                .child(self.locale.label(EDIT)),
-            cx,
-            move |studio, window, cx| {
+        let open = Rc::new(
+            move |studio: &mut Studio, window: &mut Window, cx: &mut Context<Studio>| {
                 if pin.matches(studio)
                     && focus.is_rendered(window)
                     && studio
@@ -400,7 +391,9 @@ impl Studio {
                 &crate::model::call_words(draft, node, self.locale),
                 theme,
             ))
-            .when(draft.additional_steps.is_empty(), |pane| pane.child(button))
+            .when(draft.additional_steps.is_empty(), |pane| {
+                pane.child(self.edit_step_button("edit-call-inputs", open, theme, cx))
+            })
             .into_any_element()
     }
 
@@ -450,7 +443,7 @@ impl Studio {
                 cx,
             )
         };
-        let unset = locale.label(if port.default { DEFAULT } else { UNSET });
+        let unset = locale.label(UNSET);
         let variable = match &port.source {
             Source::Variable(id) => port
                 .choices

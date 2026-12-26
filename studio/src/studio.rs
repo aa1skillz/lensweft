@@ -1251,8 +1251,10 @@ impl Studio {
         self.leave_inline(window, cx);
         let refused = !self.keep_saved_value(window, cx);
         let pending_input = self.picker.as_ref().is_some_and(|picker| {
-            matches!(picker.phase, Phase::Bindings(_) | Phase::Loop(_))
-                || picker.predicate.is_some()
+            matches!(
+                picker.phase,
+                Phase::Bindings(_) | Phase::Loop(_) | Phase::Call(_)
+            ) || picker.predicate.is_some()
                 || picker.grouping.is_some()
                 || picker.table_form.is_some()
                 || !picker.searching() && (picker.is_composing(cx) || !picker.value(cx).is_empty())

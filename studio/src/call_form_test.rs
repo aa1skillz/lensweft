@@ -13,7 +13,11 @@ fn fixture() -> Draft {
         "layout":{"positions":{}},"resources":[],
         "variables":[
             {"id":"team","name":"Team","type":"Text","scope":"input"},
-            {"id":"count","name":"Count","type":"Integer","scope":"input"},
+            {"id":"backup","name":"Backup team","type":"Text","scope":"input"},
+            {"id":"count","name":"Count","type":"Integer","scope":"input",
+                "default":{"type":"Integer","value":7}},
+            {"id":"flag","name":"Flag","type":"Boolean","scope":"input",
+                "default":{"type":"Boolean","value":true}},
             {"id":"result","name":"Result","type":"Text","scope":"local"}
         ],
         "subflows":[{
@@ -21,10 +25,8 @@ fn fixture() -> Draft {
             "variables":[
                 {"id":"in-mixed","name":"Message","type":"Text","scope":"input"},
                 {"id":"in-text","name":"Note","type":"Text","scope":"input"},
-                {"id":"in-count","name":"Limit","type":"Integer","scope":"input",
-                    "default":{"type":"Integer","value":7}},
-                {"id":"in-flag","name":"Enabled","type":"Boolean","scope":"input",
-                    "default":{"type":"Boolean","value":true}},
+                {"id":"in-count","name":"Limit","type":"Integer","scope":"input"},
+                {"id":"in-flag","name":"Enabled","type":"Boolean","scope":"input"},
                 {"id":"out-text","name":"Output","type":"Text","scope":"output"}
             ],
             "body":[]
@@ -34,7 +36,9 @@ fn fixture() -> Draft {
                 "in-mixed":{"kind":"text_parts","parts":[
                     {"kind":"text","id":"team"},{"kind":"literal","value":"{Team}"},
                     {"kind":"text","id":"team"}]},
-                "in-text":{"kind":"variable","id":"team"}
+                "in-text":{"kind":"variable","id":"team"},
+                "in-count":{"kind":"variable","id":"count"},
+                "in-flag":{"kind":"variable","id":"flag"}
             },"outputs":{"out-text":"result"}},
             {"id":"other","kind":"call","version":1,"subflow":"review","inputs":{},"outputs":{}}
         ]
@@ -135,7 +139,7 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
     click(cx, "call-control-in-text-variable");
     assert!(cx.debug_bounds("call-choice-in-text-team").is_some());
     assert!(cx.debug_bounds("call-choice-in-text-count").is_none());
-    click(cx, "call-control-in-text-fixed");
+    click(cx, "call-choice-in-text-backup");
     click(cx, "cancel-insert");
     studio.read_with(cx, |studio, _| {
         assert!(studio.picker.is_none());
@@ -169,6 +173,15 @@ fn call_form_edits_existing_call_through_native_properties(app: &mut TestAppCont
         assert_eq!(outputs, original.1);
         assert_eq!(draft.editor().undo_depth(), 1);
         let saved: Value = serde_json::from_slice(&draft.workflow_bytes()).unwrap();
-        assert_eq!(saved["subflows"][0]["variables"][2]["default"]["value"], 7);
+        assert_eq!(saved["variables"][2]["default"]["value"], 7);
+    });
+
+    click(cx, "edit-call-inputs");
+    click(cx, "call-control-in-text-variable");
+    click(cx, "call-choice-in-text-backup");
+    click(cx, "commit-insert");
+    studio.read_with(cx, |studio, _| {
+        let (inputs, _) = call(studio.document.editable().unwrap());
+        assert_eq!(inputs[&id("in-text")], Input::Variable(id("backup")));
     });
 }
