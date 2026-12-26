@@ -15,7 +15,7 @@ pub(in crate::studio) fn glyph(id: &str) -> Option<Icon> {
         "control.if" => Icon::Branch,
         "control.try" => Icon::Shield,
         "control.for_each" => Icon::Refresh,
-        "script.javascript" => Icon::Code,
+        "script.javascript" | "script.python" => Icon::Code,
         _ if id.starts_with("number.") => Icon::Calculator,
         _ if id.starts_with("list.") => Icon::List,
         _ if id.starts_with("boolean.") => Icon::Toggle,

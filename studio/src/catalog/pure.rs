@@ -9,8 +9,8 @@ impl Entry {
     }
 
     /// Code of the user. It has a form of its own.
-    pub(crate) fn runs_script(&self) -> bool {
-        (self.id, self.version) == lensweft_editor::script::SCRIPT_STEP
+    pub(crate) fn has_script_form(&self) -> bool {
+        lensweft_editor::script::is_script_step((self.id, self.version))
     }
 
     /// One line as in Excel. It has a form of its own.
@@ -19,7 +19,7 @@ impl Entry {
     }
 
     pub(crate) fn has_own_form(&self) -> bool {
-        self.composes_text() || self.calculates_value() || self.runs_script()
+        self.composes_text() || self.calculates_value() || self.has_script_form()
     }
 
     pub(crate) fn typed_pure_form(&self) -> bool {

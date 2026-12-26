@@ -239,7 +239,7 @@ impl Kind {
             Self::Read(_) => read::ID,
             Self::Compose(_) => compose::ID,
             Self::Formula(_) => formula::ID,
-            Self::Script(_) => script::ID,
+            Self::Script(script) => script.entry.id,
             Self::If(_) => condition::ID,
             Self::Rows(_) => row_loop::ID,
         }
@@ -255,7 +255,7 @@ impl Kind {
             Self::Read(_) => read::NAME,
             Self::Compose(_) => compose::NAME,
             Self::Formula(_) => formula::NAME,
-            Self::Script(_) => script::NAME,
+            Self::Script(script) => script.entry.title,
             Self::If(_) => condition::NAME,
             Self::Rows(_) => row_loop::NAME,
         }
@@ -595,7 +595,7 @@ impl Studio {
         // The code is what the user came for.
         let shows_rows = matches!(kind, Kind::Script(_));
         let mut preview = Preview::new(window, cx);
-        preview.script = shows_rows;
+        preview.script = matches!(&kind, Kind::Script(script) if script.can_try());
         let source = cx.focus_handle().tab_stop(true);
         let result = names.iter().enumerate().map(|(at, name)| {
             let table = saved.as_ref().and_then(|tables| tables.get(at)?.clone());
