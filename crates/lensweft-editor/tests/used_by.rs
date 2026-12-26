@@ -568,8 +568,7 @@ fn copied_call_cannot_bind_a_replacement_input_after_reopening_the_subflow() {
     );
 }
 
-#[test]
-fn undoing_subflow_apply_reserves_ports_before_reopening_for_a_paste() {
+fn copied_call_with_new_port() -> (WorkflowDraft, WorkflowDraft, lensweft_editor::CopiedSteps) {
     let mut parent = call_draft();
     let mut child = parent.open_subflow(&id("tidy")).unwrap();
     child
@@ -606,16 +605,14 @@ fn undoing_subflow_apply_reserves_ports_before_reopening_for_a_paste() {
         })
         .unwrap();
     let steps = parent.copy_steps(&[], &[id("call")]).unwrap();
-    parent.dispatch(Command::Undo).unwrap();
-    parent.dispatch(Command::Undo).unwrap();
+    (parent, child, steps)
+}
 
-    let reopened = parent.open_subflow(&id("tidy")).unwrap();
-    assert!(
-        !reopened.editor().can_allocate_declaration_id(&id("x")),
-        "Undo of Apply must keep the copied call's retired port reserved",
-    );
-    assert!(reopened.editor().can_allocate_declaration_id(&id("fresh")));
-    let paste = parent.dispatch(Command::InsertSteps {
+fn paste_call(
+    parent: &mut WorkflowDraft,
+    steps: lensweft_editor::CopiedSteps,
+) -> Result<(), EditError> {
+    parent.dispatch(Command::InsertSteps {
         slot: lensweft_editor::InsertionSlot {
             workflow: id("flow"),
             revision: parent.editor().document().revision(),
@@ -634,8 +631,64 @@ fn undoing_subflow_apply_reserves_ports_before_reopening_for_a_paste() {
                 scope: Scope::Local,
             },
         )],
-    });
-    assert!(paste.is_err());
+    })
+}
+
+#[test]
+fn undoing_subflow_apply_reserves_ports_before_reopening_for_a_paste() {
+    let (mut parent, _, steps) = copied_call_with_new_port();
+    parent.dispatch(Command::Undo).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+
+    let reopened = parent.open_subflow(&id("tidy")).unwrap();
+    assert!(
+        !reopened.editor().can_allocate_declaration_id(&id("x")),
+        "Undo of Apply must keep the copied call's retired port reserved",
+    );
+    assert!(reopened.editor().can_allocate_declaration_id(&id("fresh")));
+    assert!(paste_call(&mut parent, steps).is_err());
+}
+
+#[test]
+fn retained_child_cannot_replace_an_undone_port_but_redo_can_restore_it() {
+    let (mut parent, mut child, steps) = copied_call_with_new_port();
+    let mapped = content(&parent);
+    parent.dispatch(Command::Undo).unwrap();
+    parent.dispatch(Command::Undo).unwrap();
+    child.dispatch(Command::Undo).unwrap();
+    child
+        .dispatch(Command::DeclareWorkflowInput {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: Variable {
+                id: id("x"),
+                name: "Replacement".into(),
+                ty: Scalar::Text,
+                scope: Scope::Input,
+            },
+        })
+        .unwrap();
+
+    for round in 0..2 {
+        if round > 0 {
+            parent.dispatch(Command::Undo).unwrap();
+            parent.dispatch(Command::Undo).unwrap();
+        }
+        let before = parent.to_bytes().unwrap();
+        let apply = parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            subflows: vec![child.as_subflow()],
+        });
+        let paste = paste_call(&mut parent, steps.clone());
+        assert!(paste.is_err(), "copied Call bound to the replacement input");
+        assert_eq!(apply, Err(EditError::InvalidId));
+        assert_eq!(parent.to_bytes().unwrap(), before);
+        parent.redo().unwrap();
+        parent.redo().unwrap();
+        assert_eq!(content(&parent), mapped);
+    }
+    paste_call(&mut parent, steps).unwrap();
 }
 
 #[test]
