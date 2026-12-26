@@ -208,7 +208,7 @@ impl WorkflowDocument {
     fn rebuilt(&self, callees: Callees) -> Result<Self, EditError> {
         let variables = self.variables.ordered.clone();
         // The table forms in it were admitted when it was opened or edited.
-        Self::from_projected(
+        let mut rebuilt = Self::from_projected(
             self.id.clone(),
             self.revision,
             self.body.clone(),
@@ -216,7 +216,12 @@ impl WorkflowDocument {
             callees,
             true,
         )?
-        .with_saved_values(self.variables.saved.clone())
+        .with_saved_values(self.variables.saved.clone())?;
+        rebuilt
+            .variables
+            .port_tokens
+            .clone_from(&self.variables.port_tokens);
+        Ok(rebuilt)
     }
 
     pub(crate) fn signature(&self, id: &Id) -> Option<&Signature> {

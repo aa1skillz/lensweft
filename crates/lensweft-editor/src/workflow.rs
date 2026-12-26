@@ -301,6 +301,7 @@ struct RedoEdit {
     command: Command,
     // Only this replay can reclaim IDs retired by its own Undo.
     reservations: Vec<Id>,
+    port: Option<(Id, std::sync::Arc<()>)>,
 }
 
 pub struct WorkflowDraft {
@@ -531,6 +532,17 @@ impl WorkflowDraft {
             return Ok(());
         }
         let undo = matches!(command, Command::Undo).then(|| self.editor.history_state());
+        // Capture the exact port being undone before VariableAdded pops it.
+        let port = undo.and_then(|state| {
+            let (edited, command) = self.history.applied_edits.last()?;
+            let (Command::DeclareWorkflowInput { variable, .. }
+            | Command::DeclareWorkflowOutput { variable, .. }) = command
+            else {
+                return None;
+            };
+            let tokens = &self.editor.document.variables.port_tokens;
+            (*edited == state).then(|| (variable.id.clone(), tokens[&variable.id].clone()))
+        });
         let reserved_before = undo.map(|_| self.editor.removed_declarations.clone());
         let metadata = projected_metadata
             .as_ref()
@@ -630,6 +642,7 @@ impl WorkflowDraft {
                 self.history.redo_edits.push(RedoEdit {
                     command,
                     reservations,
+                    port,
                 });
                 self.history.redo_base = Some(after);
             } else {
@@ -695,6 +708,9 @@ impl WorkflowDraft {
             pending.push(edit);
             self.history.redo_edits = pending;
             return Err(error);
+        }
+        if let Some((id, token)) = edit.port {
+            self.editor.document.variables.port_tokens.insert(id, token);
         }
         self.history.redo_base = Some(self.editor.history_state());
         self.history.redo_edits = pending;

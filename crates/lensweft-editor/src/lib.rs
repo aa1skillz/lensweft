@@ -775,12 +775,22 @@ impl EditError {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq)]
 struct Variables {
+    // A clone (including a retained child draft) keeps each port's identity.
+    // An independent declaration gets a new token even with identical fields.
+    port_tokens: HashMap<Id, Arc<()>>,
     ordered: Vec<Variable>,
     by_id: HashMap<Id, usize>,
     /// What the file keeps for its inputs.
     saved: BTreeMap<Id, SavedValue>,
+}
+
+// Tokens belong to the edit session, never to wire or document equality.
+impl PartialEq for Variables {
+    fn eq(&self, other: &Self) -> bool {
+        self.ordered == other.ordered && self.by_id == other.by_id && self.saved == other.saved
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -849,6 +859,11 @@ impl WorkflowDocument {
             return Err(EditError::InvalidScope);
         }
         let variables = Box::new(Variables {
+            port_tokens: variables
+                .iter()
+                .filter(|v| matches!(v.scope, Scope::Input | Scope::Output))
+                .map(|v| (v.id.clone(), Arc::new(())))
+                .collect(),
             ordered: variables,
             by_id,
             saved: BTreeMap::new(),
@@ -1970,6 +1985,7 @@ impl EditorSession {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
+        variables.port_tokens.remove(&variable.id);
         Ok(())
     }
 
@@ -2235,14 +2251,22 @@ impl EditorSession {
         for subflow in &subflows {
             let current = self.document.subflow(subflow.document.id());
             for variable in subflow.document.variables() {
-                // Undo may have restored a Local under a copied port's ID.
-                // Only the original edit can replay that scope transition.
                 let previous = scope(current, &variable.id);
+                // A retained draft can Undo and redeclare the same port
+                // while the parent still has the original. Only Redo can
+                // replay a transition from a different declaration or scope.
                 if (previous.is_none() && self.removed_declarations.contains(&variable.id))
                     || (origin != EditOrigin::Redo
                         && matches!(variable.scope, Scope::Input | Scope::Output)
-                        && previous.is_some_and(|old| old != variable.scope)
-                        && copied.ports.contains(&variable.id))
+                        && copied.ports.contains(&variable.id)
+                        && current.is_some_and(|old| {
+                            previous.is_some()
+                                && (previous != Some(variable.scope)
+                                    || !Arc::ptr_eq(
+                                        &old.document.variables.port_tokens[&variable.id],
+                                        &subflow.document.variables.port_tokens[&variable.id],
+                                    ))
+                        }))
                 {
                     return Err(EditError::InvalidId);
                 }
@@ -2568,6 +2592,9 @@ impl EditorSession {
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
         let variables = &mut self.document.variables;
+        variables
+            .port_tokens
+            .insert(variable.id.clone(), Arc::new(()));
         variables
             .by_id
             .insert(variable.id.clone(), variables.ordered.len());
