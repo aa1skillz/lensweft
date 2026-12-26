@@ -703,6 +703,63 @@ fn retained_child_cannot_replace_an_undone_port_but_redo_can_restore_it() {
 }
 
 #[test]
+fn subflow_local_survives_repeated_parent_undo_and_redo() {
+    let mut parent = call_draft();
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    let apply = |parent: &mut WorkflowDraft, child: &WorkflowDraft| {
+        parent
+            .dispatch(Command::SetSubflows {
+                workflow: id("flow"),
+                revision: parent.editor().document().revision(),
+                subflows: vec![child.as_subflow()],
+            })
+            .unwrap();
+        content(parent)
+    };
+    let initial = content(&parent);
+    child
+        .dispatch(Command::AddVariable {
+            workflow: id("tidy"),
+            revision: child.editor().document().revision(),
+            variable: Variable {
+                id: id("x"),
+                name: "X".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            },
+        })
+        .unwrap();
+    let added = apply(&mut parent, &child);
+    assert_eq!(
+        added["subflows"][0]["variables"][3],
+        json!({"id":"x","name":"X","type":"Text","scope":"local"})
+    );
+    child.dispatch(Command::Undo).unwrap();
+    assert_eq!(apply(&mut parent, &child), initial);
+    child.redo().unwrap();
+    assert_eq!(apply(&mut parent, &child), added);
+
+    let assert_bytes = |draft: &WorkflowDraft, expected: &serde_json::Value| {
+        let mut expected = expected.clone();
+        expected["revision"] = json!(draft.editor().document().revision());
+        let mut bytes = serde_json::to_vec_pretty(&expected).unwrap();
+        bytes.push(b'\n');
+        assert_eq!(draft.to_bytes().unwrap(), bytes);
+    };
+    for _ in 0..2 {
+        for expected in [&initial, &added, &initial] {
+            parent.dispatch(Command::Undo).unwrap();
+            assert_bytes(&parent, expected);
+        }
+        for expected in [&added, &initial, &added] {
+            parent.redo().unwrap();
+            assert_bytes(&parent, expected);
+        }
+        assert!(!parent.can_redo());
+    }
+}
+
+#[test]
 fn copied_call_keeps_its_caller_input_only_on_redo() {
     let mut draft = call_draft();
     let declare = |revision, name: &str| Command::DeclareWorkflowInput {
