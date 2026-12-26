@@ -230,7 +230,15 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     press(cx, "f10");
     waits_for(&studio, cx, "first");
     assert!(says(cx, "Waiting before Trim first. Step 1"));
-    assert!(says(cx, "No step has run yet") || cx.debug_bounds("run-step-values").is_some());
+    assert!(says(cx, "Inputs: Typed text"));
+    assert!(cx.debug_bounds("library-add-text.trim").is_none());
+    assert!(says(cx, "Paused"));
+    assert!(studio.read_with(cx, |s, _| s.toolbar_run_time()).is_none());
+    assert!(cx.debug_bounds("toolbar-paused").is_some());
+    assert!(says(
+        cx,
+        "Press Next step to run Trim first. Its result will show here."
+    ));
     studio.update_in(cx, |s, w, _| {
         let stepping = active(s).unwrap().stepping.as_ref().unwrap();
         assert!(stepping.next.is_focused(w), "Enter goes on");
@@ -247,6 +255,8 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
 
     press(cx, "f10");
     waits_for(&studio, cx, "split");
+    assert!(says(cx, "Paused"));
+    assert!(cx.debug_bounds("toolbar-paused").is_some());
     let gave = |name: &str, now: &str, old: Option<&str>| {
         vec![(name.to_owned(), now.to_owned(), old.map(str::to_owned))]
     };
@@ -271,6 +281,15 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
         Some("each".into())
     );
     assert!(says(cx, "item 2 of 2"));
+    assert!(cx.debug_bounds("flowchart-next-each").is_some());
+    cx.simulate_resize(size(px(520.), px(430.)));
+    settle(cx);
+    let visible = |cx: &mut VisualTestContext, id: &'static str| {
+        let card = cx.debug_bounds(id).unwrap();
+        let clear = studio.read_with(cx, |s, _| s.clear_view());
+        assert!(clear.contains(&card.center()), "{id} {card:?} {clear:?}");
+    };
+    visible(cx, "flowchart-next-each");
     let now = studio.read_with(cx, |s, _| fresh(s));
     assert!(now.contains(&("Two".into(), "x".into(), None)), "{now:?}");
     press(cx, "f10");
@@ -282,6 +301,7 @@ fn every_press_goes_one_step_and_shows_what_it_gave(app: &mut TestAppContext) {
     );
     press(cx, "f10");
     waits_for(&studio, cx, "yes");
+    visible(cx, "flowchart-next-yes");
     press(cx, "f10");
     assert_eq!(ends(&studio, cx), Terminal::Succeeded);
     assert_eq!(studio.read_with(cx, bytes), before);
@@ -428,10 +448,11 @@ fn the_buttons_are_in_sight_in_every_window(app: &mut TestAppContext) {
         (1024., 700.),
         (800., 600.),
         (640., 480.),
+        (520., 430.),
     ] {
         cx.simulate_resize(size(px(wide), px(high)));
         settle(cx);
-        for button in ["run-next-step", "run-go-on"] {
+        for button in ["toolbar-paused", "run-next-step", "run-go-on"] {
             let at = cx
                 .debug_bounds(button)
                 .unwrap_or_else(|| panic!("{button} {wide}"));

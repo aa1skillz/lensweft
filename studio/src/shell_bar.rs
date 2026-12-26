@@ -604,7 +604,7 @@ impl Studio {
             } else {
                 self.page_open()
             };
-            let selected = !page && view == Some(own);
+            let selected = (!page || self.results_full()) && view == Some(own);
             let back = running && self.can_leave_run();
             let reason = if running {
                 (!back).then(|| locale.label(STOP_FIRST))
@@ -827,7 +827,7 @@ impl Studio {
             .flex_none()
             .justify_center()
             .bg(rgb(theme.selection))
-            .child(Icon::Close.glyph(theme.ink))
+            .child(Icon::Reduce.glyph(theme.ink))
             .when(named, |d| {
                 d.px(px(10.)).gap(px(6.)).child(
                     div()
@@ -948,38 +948,60 @@ impl Studio {
                 // Keep Search and Check's measured space so a tick never
                 // moves the view tabs or Stop. These commands are locked.
                 let clock = self.toolbar_run_time().filter(|_| detail > Detail::Tiny);
-                tools.child(cover("runtime-v1-toolbar-authoring-scrim").when_some(
-                    clock,
-                    |cover, time| {
-                        let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
-                        let status = self
-                            .in_memory
-                            .as_ref()
-                            .and_then(|p| p.execution_status(self));
+                let cover = cover("runtime-v1-toolbar-authoring-scrim");
+                let status = self
+                    .in_memory
+                    .as_ref()
+                    .and_then(|p| p.execution_status(self));
+                if let Some(paused @ in_memory_run::ExecutionStatus::Paused) = status {
+                    let label = paused.label(locale);
+                    let tone = paused.tone(theme);
+                    return tools.child(
                         cover
-                            .debug_selector(|| "toolbar-run-time".into())
-                            .role(Role::Label)
-                            .aria_label(format!("{label} {time}"))
+                            .debug_selector(|| "toolbar-paused".into())
+                            .role(Role::Status)
+                            .aria_label(label)
                             .bg(rgb(theme.titlebar))
                             .flex()
                             .items_center()
-                            .justify_end()
-                            .gap(px(6.))
-                            .pr_1()
+                            .justify_center()
+                            .gap_1()
                             .text_size(px(shell.caption))
-                            .text_color(rgb(theme.muted))
-                            .when_some(status.filter(|_| full), |d, status| {
-                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            .text_color(rgb(tone))
+                            .when(detail > Detail::Tiny, |d| {
+                                d.child(paused.icon().glyph(tone))
                             })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(theme.ink))
-                                    .child(time),
-                            )
-                    },
-                ))
+                            .child(label),
+                    );
+                }
+                tools.child(cover.when_some(clock, |cover, time| {
+                    let label = locale.label(Msg::Source("Time so far", "Đã chạy"));
+                    cover
+                        .debug_selector(|| "toolbar-run-time".into())
+                        .role(Role::Label)
+                        .aria_label(format!("{label} {time}"))
+                        .bg(rgb(theme.titlebar))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.))
+                        .pr_1()
+                        .text_size(px(shell.caption))
+                        .text_color(rgb(theme.muted))
+                        .when_some(
+                            status.filter(|_| full && self.run_on_page()),
+                            |d, status| {
+                                d.child(div().min_w_0().truncate().child(status.label(locale)))
+                            },
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.ink))
+                                .child(time),
+                        )
+                }))
             });
         let stop = self.toolbar_stop_control((shell.control(), detail == Detail::Tiny), theme, cx);
         div()

@@ -229,7 +229,13 @@ impl<'a> Graph<'a> {
                 self.enter(steps.branch(id, Branch::Body, body.nodes));
                 self.branch_label(start, at.c, LOOP_CAPTION);
                 let top = at.c + HALF;
-                let inner = self.lane(&body, start, right - Self::GAP - TAIL, at.c, lengths);
+                let inner = self.lane(
+                    &body,
+                    start,
+                    right - Self::GAP - TAIL - ASIDE,
+                    at.c,
+                    lengths,
+                );
                 let turn = inner.reach + TAIL;
                 let back = inner.bottom + BACK;
                 self.line(inner.p, inner.c, turn, inner.c);
@@ -245,13 +251,21 @@ impl<'a> Graph<'a> {
                     arm: self.arm,
                 });
                 self.arm = outer;
-                self.push(turn - 4., inner.c, 8., 8., Kind::Join);
                 let under = self.frame(ground, Under::Inside(node));
+                // Above the body to leave, below it to repeat.
+                let exit = turn + ASIDE;
+                let above = at.c - HALF - BACK;
+                // The line from the preceding row enters the top centre.
+                let out = middle + CARD / 4.;
+                self.line(out, at.c - HALF, out, above);
+                self.line(out, above, exit, above);
+                self.line(exit, above, exit, inner.c);
+                self.branch_label(exit, inner.c, LOOP_EXIT_CAPTION);
                 at = End {
-                    p: turn,
+                    p: exit,
                     c: inner.c,
                     bottom: at.bottom.max(under),
-                    reach: at.reach.max(turn),
+                    reach: at.reach.max(exit),
                     leave: Leave::Loop,
                 };
             }
@@ -391,7 +405,7 @@ impl<'a> Graph<'a> {
                     let first = self.natural(first.nodes, lengths);
                     FORK + first.max(self.natural(second.nodes, lengths)) + TAIL
                 } else if let Node::ForEach { body, .. } = node {
-                    self.loop_lead() + self.natural(body, lengths) + TAIL
+                    self.loop_lead() + self.natural(body, lengths) + TAIL + ASIDE
                 } else {
                     0.
                 };
@@ -481,6 +495,101 @@ mod tests {
             }
             assert!(a.0 >= 0. && a.1 >= 0. && a.0 + size.0 <= graph.size.0);
             assert!(a.1 + size.1 <= graph.size.1, "{name}: {a:?} is below");
+        }
+    }
+
+    #[test]
+    fn loop_completion_bypasses_the_body_and_keeps_the_next_slot_outside() {
+        use lensweft_editor::{Bindings, Input, Retry, Scalar, Scope, Variable};
+        let id = |key: &str| Id::new(key).unwrap();
+        let body = vec![
+            Node::Action {
+                id: id("split"),
+                action: Action::catalog(
+                    "text.split",
+                    1,
+                    Bindings {
+                        inputs: [
+                            ("text".into(), Input::Text("a,b".into())),
+                            ("delimiter".into(), Input::Text(",".into())),
+                        ]
+                        .into(),
+                        outputs: [("parts".into(), id("parts"))].into(),
+                    },
+                )
+                .unwrap(),
+            },
+            Node::ForEach {
+                id: id("each"),
+                items: id("parts"),
+                item: id("part"),
+                cells: vec![],
+                body: vec![Node::Try {
+                    id: id("attempt"),
+                    retry: Retry::ONCE,
+                    body: vec![check("if", logs("yes", 3), logs("no", 2))],
+                    catch_body: logs("catch", 1),
+                }],
+            },
+            logs("after", 1).remove(0),
+        ];
+        let vars = [
+            ("parts", Scalar::List, Scope::Local),
+            ("part", Scalar::Text, Scope::Local),
+        ]
+        .into_iter()
+        .map(|(key, ty, scope)| Variable {
+            id: id(key),
+            name: key.into(),
+            ty,
+            scope,
+        })
+        .collect();
+        let doc = WorkflowDocument::with_variables(id("loop"), 0, body, vars).unwrap();
+        let draft = Draft::new(WorkflowDraft::new(
+            "Monthly report",
+            EditorSession::new(doc),
+        ));
+        let down = Graph::new(draft.root(), Orientation::Vertical);
+        for graph in [
+            Graph::new(draft.root(), Orientation::Horizontal),
+            Graph::rows(draft.root(), 640., Rc::default()),
+            Graph::rows(draft.root(), 1600., Rc::default()),
+            Graph::new(draft.root(), Orientation::Vertical),
+        ] {
+            assert_eq!(order(&graph), order(&down));
+            assert_clear("nested loop", &graph);
+            let caption = |name| {
+                graph
+                    .items
+                    .iter()
+                    .find(|i| matches!(i.kind, Kind::Branch(label) if label == name))
+                    .unwrap()
+            };
+            assert!(caption(LOOP_CAPTION).arm.is_some());
+            assert!(caption(LOOP_EXIT_CAPTION).arm.is_none());
+            // In wrapped rows, returns also contains downward row entries.
+            // Only the arrow from this loop's own body may return to its card.
+            let tips: Vec<_> = graph
+                .returns
+                .iter()
+                .chain(&graph.rises)
+                .filter(|tip| {
+                    tip.source.is_some_and(|n| n.id().as_str() == "each")
+                        && tip.arm == caption(LOOP_CAPTION).arm
+                })
+                .collect();
+            assert_eq!(tips.len(), 1);
+            let card = graph
+                .items
+                .iter()
+                .find(
+                    |item| matches!(item.kind, Kind::Node(node, _) if node.id().as_str() == "each"),
+                )
+                .unwrap();
+            let ((x, y), (w, h)) = (card.origin, card.size);
+            let (tx, ty) = tips[0].tip;
+            assert!((x - 1. ..=x + w + 1.).contains(&tx) && (y - 1. ..=y + h + 1.).contains(&ty));
         }
     }
 

@@ -17,7 +17,7 @@ const LINE_LETTERS: usize = 80;
 const WHOLE_LETTERS: usize = 24;
 
 const NEXT: Msg = Msg::Source("Next step", "Bước tiếp");
-const GO_ON: Msg = Msg::Source("Go on", "Chạy tiếp");
+const GO_ON: Msg = Msg::Source("Run the rest", "Chạy phần còn lại");
 
 /// The start of a value. Workflow data, intentionally without Debug.
 #[derive(Clone, PartialEq)]
@@ -328,9 +328,12 @@ impl Stepping {
         let gave = { stop.done.as_ref() }.filter(|_| done);
         let gave = gave.and_then(|id| draft.node(id)).map(results::made_by);
         let gave = gave.unwrap_or_default();
+        // Retain the snapshot for the next comparison, but never present
+        // pre-existing inputs as results before the first operation.
         let mut rows: Vec<_> = stop
             .values
             .iter()
+            .filter(|_| !matches!(self.behind, Behind::Nothing))
             .map(|(id, seen)| {
                 let old = before(id);
                 let new = gave.contains(&id) || old != Some(seen);
@@ -443,10 +446,7 @@ impl Studio {
         if first {
             w.focus(&stepping.next, c);
         }
-        let node = stepping.stop.as_ref().map(|stop| stop.node.clone());
-        if let Some(node) = node {
-            c.on_next_frame(w, move |s, w, _| s.show_running_node(&node, w));
-        }
+        camera::after_designer_layout(w, c, |s, w, _| s.reveal_held_step(w));
         true
     }
 
@@ -468,7 +468,20 @@ impl Studio {
         }
     }
 
-    pub(super) fn stepping_shows(&self) -> bool {
+    /// Read the current gate again after layout. Stop or advance may have
+    /// retired the previous card while the viewport was changing.
+    pub(in crate::studio) fn reveal_held_step(&self, w: &mut Window) {
+        if let Some(node) = self
+            .in_memory
+            .as_ref()
+            .and_then(|panel| panel.active.as_ref())
+            .and_then(Active::waits_before)
+        {
+            self.show_running_node(node, w);
+        }
+    }
+
+    pub(in crate::studio) fn stepping_shows(&self) -> bool {
         let active = self.in_memory.as_ref().and_then(|p| p.active.as_ref());
         active.is_some_and(Active::shows_stop)
     }
@@ -514,7 +527,7 @@ impl Studio {
         let locale = self.locale;
         let say = |words: Msg| locale.label(words);
         let parts = Parts::new(theme, Density::Compact);
-        let waits = !stepping.slow;
+        let waits = stepping.waits_before().is_some();
         let words = match (waits, locale) {
             (true, Locale::En) => format!("Waiting before {}", stepping.title),
             (true, Locale::Vi) => format!("Đang chờ trước {}", stepping.title),
@@ -583,7 +596,7 @@ impl Studio {
         // Beside the flowchart there is a row for the buttons. Elsewhere the
         // height is short and the width is not.
         let (above, below) = match tall {
-            true => (None, Some(buttons.px_4().pb_3())),
+            true => (None, Some(buttons.px_3().pb_3())),
             false => (Some(buttons), None),
         };
         let head = div()
@@ -592,8 +605,8 @@ impl Studio {
             .items_center()
             .gap_2()
             .min_w_0()
-            .min_h(px(44.))
-            .px_4()
+            .min_h(px(adaptive::PANEL_HEAD))
+            .px_3()
             .py_1()
             .child(disc)
             .child(
@@ -609,7 +622,11 @@ impl Studio {
                             .truncate()
                             .text_size(px(metrics::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(words),
+                            .child(if waits && !tall {
+                                stepping.title.clone()
+                            } else {
+                                words
+                            }),
                     )
                     .when(!line, |status| status.child(parts.caption(place))),
             )
@@ -655,13 +672,39 @@ impl Studio {
         };
         let empty = match stepping.behind {
             _ if fresh > 0 => None,
-            Behind::Nothing => Some(say(
-                "No step has run yet, so there is nothing to see here.",
-                "Chưa có bước nào chạy nên ở đây chưa có gì.",
-            )),
-            Behind::Done(_) => Some(say("It gave no value.", "Bước này không trả về giá trị.")),
+            Behind::Nothing => Some(match locale {
+                Locale::En => format!(
+                    "Press Next step to run {0}. Its result will show here.",
+                    stepping.title
+                ),
+                Locale::Vi => format!(
+                    "Nhấn Bước tiếp để chạy {0}. Kết quả sẽ hiện ở đây.",
+                    stepping.title
+                ),
+            }),
+            Behind::Done(_) => {
+                Some(say("It gave no value.", "Bước này không trả về giá trị.").to_owned())
+            }
             Behind::Into(_) | Behind::Failed(_) => None,
         };
+        let inputs = stepping
+            .waits_before()
+            .filter(|_| matches!(stepping.behind, Behind::Nothing))
+            .and_then(|id| {
+                let draft = self.document.editable()?;
+                let node = draft.node(id)?;
+                // Use the spoken form, which omits even the file name.
+                let names = flowchart_node_output::uses(draft, node, locale)
+                    .map(|(_, spoken)| spoken)
+                    .unwrap_or_else(|| {
+                        reads(node)
+                            .iter()
+                            .filter_map(|id| stepping.names.get(id).map(String::as_str))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                (!names.is_empty()).then(|| format!("{}: {names}", say("Inputs", "Đầu vào")))
+            });
         let heading = |words: String| {
             div()
                 .flex()
@@ -709,8 +752,23 @@ impl Studio {
                     c.stop_propagation();
                 }
             }))
+            .children(inputs.map(|words| {
+                heading(words.clone())
+                    .id("run-step-inputs")
+                    .role(Role::Label)
+                    .aria_label(words)
+            }))
             .children(behind.map(heading))
-            .children(empty.map(|empty| parts.note(empty).flex_none().px_2().pb_2()))
+            .children(empty.map(|empty| {
+                parts
+                    .note(empty.clone())
+                    .id("run-step-guidance")
+                    .role(Role::Label)
+                    .aria_label(empty)
+                    .flex_none()
+                    .px_2()
+                    .pb_2()
+            }))
             .children(new)
             .children(rest)
             .children(rows)
@@ -850,7 +908,7 @@ impl Studio {
 
 impl Active {
     /// The run waits, or it will again after this step.
-    fn shows_stop(&self) -> bool {
+    pub(super) fn shows_stop(&self) -> bool {
         !self.requested_stop
             && !self.disconnected
             && self.stepping.as_ref().is_some_and(Stepping::shows)

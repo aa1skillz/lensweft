@@ -123,7 +123,7 @@ mod log_and_wait {
             assert!(tree.contains(waiting) && tree.contains(&shown), "{shown}");
 
             // Focus Mode and an undocked Properties panel both put progress
-            // above the footer. The camera gets a second row at narrow widths.
+            // above the footer. The compact tabs share one row with the camera.
             for (width, height) in [extent, (520., 430.), (520., 360.)] {
                 cx.simulate_resize(size(px(width), px(height)));
                 loop_draw(cx);
@@ -135,6 +135,7 @@ mod log_and_wait {
                 assert!(progress.bottom() <= footer.top(), "{progress:?} {footer:?}");
                 assert!(footer.bottom() <= px(height));
                 assert!(!tabs.intersects(&camera));
+                assert!(tabs.top() < camera.bottom() && camera.top() < tabs.bottom());
                 assert!(camera.right() <= px(width) && camera.bottom() <= px(height));
                 studio.read_with(cx, |s, _| assert!(s.clear_view().bottom() <= progress.top()));
             }

@@ -4,7 +4,8 @@ use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 
 /// Below this width the camera takes its own row under the tabs.
-const BESIDE_BUTTONS: i32 = 576;
+const BESIDE_BUTTONS: i32 = 432;
+const NAMED_TABS: i32 = 576;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -201,7 +202,7 @@ impl Studio {
                 .aria_label(name)
                 .aria_selected(on)
                 .aria_expanded(on)
-                .tooltip(rail::status_tip(theme, &words))
+                .tooltip(rail::status_tip(theme, &format!("{name} · {words}")))
                 .aria_description(words)
                 .flex_none()
                 .gap(px(if compact {
@@ -210,7 +211,8 @@ impl Studio {
                     metrics::SPACE_8
                 }))
                 .child(icon.glyph(ink))
-                .child(name)
+                .when(!compact, |tab| tab.child(name))
+                .when(compact, |tab| tab.w(px(34.)).justify_center())
                 .when(waits, |tab| {
                     tab.cursor_default().tab_stop(false).opacity(0.65)
                 })
@@ -258,6 +260,14 @@ impl Studio {
             .child(results)
     }
 
+    pub(super) fn footer_controls_width(&self, shell: &Shell) -> f32 {
+        if shell.layout.canvas.w < NAMED_TABS {
+            176.
+        } else {
+            292.
+        }
+    }
+
     pub(super) fn stacked_footer(&self, shell: &Shell) -> bool {
         shell.layout.canvas.w < BESIDE_BUTTONS
             && self
@@ -295,7 +305,12 @@ impl Studio {
             true => (say("Restore panel", "Khôi phục khung"), Icon::Reduce),
             false => (say("Enlarge", "Phóng to"), Icon::Enlarge),
         };
-        let toggle = if open {
+        let toggle = if full {
+            match draft.view {
+                View::Flowchart => say("Return to Flowchart", "Quay lại Lưu đồ"),
+                View::Steps => say("Return to Steps", "Quay lại Các bước"),
+            }
+        } else if open {
             say("Collapse panel", "Thu gọn khung")
         } else {
             match self.sheet.last {
@@ -403,7 +418,11 @@ impl Studio {
                     .h(px(bar))
                     .items_center()
                     .when(active || self.run_goes_on(), |line| {
-                        line.child(TabPlace::Below.wrap(self.lower_tabs(width < 350, theme, cx)))
+                        line.child(TabPlace::Below.wrap(self.lower_tabs(
+                            width < NAMED_TABS,
+                            theme,
+                            cx,
+                        )))
                     })
                     .child(div().flex_1().min_w_0())
                     .children(inline)
