@@ -112,7 +112,7 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
     for words in [
         "Tables",
         "Asked when it runs",
-        "Variables",
+        "Data",
         "Orders, Table",
         "Note, Text",
     ] {

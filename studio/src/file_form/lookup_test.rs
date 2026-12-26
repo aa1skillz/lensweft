@@ -19,7 +19,7 @@ fn apply_saved_lookup_by_keyboard(studio: &Entity<Studio>, cx: &mut gpui::Visual
         controls.extend(
             form.saved_local
                 .as_ref()
-                .map(|local| (local.toggle.clone(), "Create local variable")),
+                .map(|local| (local.toggle.clone(), "Create local data item")),
         );
         controls.extend([
             (picker.cancel.clone(), "Cancel"),
@@ -124,8 +124,8 @@ fn lookup_keyboard_edit_save_reopen_and_undo(cx: &mut TestAppContext) {
         assert_eq!(
             picker.error,
             Some(s.locale.label(Msg::Source(
-                "Table: add a DataTable in Variables → Workflow input (Esc to close).",
-                "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+                "Table: add a DataTable in Data → Workflow input (Esc to close).",
+                "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
             )))
         );
     });
@@ -388,12 +388,12 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
     }
     let expected = locale.label(match case {
         LookupGuidanceCase::Blank => Msg::Source(
-            "Table: add a DataTable in Variables → Workflow input (Esc to close).",
-            "Bảng: thêm DataTable trong Biến → Đầu vào quy trình (Esc để đóng).",
+            "Table: add a DataTable in Data → Workflow input (Esc to close).",
+            "Bảng: thêm DataTable trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
         ),
         LookupGuidanceCase::MissingKey => Msg::Source(
-            "Key: add a Record in Variables → Workflow input (Esc to close).",
-            "Khóa: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+            "Key: add a Record in Data → Workflow input (Esc to close).",
+            "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
         ),
         LookupGuidanceCase::UnselectedEligibleKey => Msg::FormVariable,
     });
@@ -456,7 +456,7 @@ fn mounted_lookup_guidance(cx: &mut TestAppContext, locale: Locale, case: Lookup
                 .expect("missing input reason exposed by picker alert")
         }),
         LookupGuidanceCase::MissingKey => {
-            // Before the eligible table is selected, use existing "choose a variable".
+            // Before the eligible table is selected, use existing "choose a data item".
             cx.simulate_keystrokes("shift-tab enter");
             cx.update(|window, app| {
                 let s = studio.read(app);
@@ -724,8 +724,8 @@ fn compact_lookup_apply_reveals_the_explanatory_record_row_without_stealing_focu
                 panic!()
             };
             let message = locale.label(Msg::Source(
-                "Key: add a Record in Variables → Workflow input (Esc to close).",
-                "Khóa: thêm Record trong Biến → Đầu vào quy trình (Esc để đóng).",
+                "Key: add a Record in Data → Workflow input (Esc to close).",
+                "Khóa: thêm Record trong Dữ liệu → Đầu vào quy trình (Esc để đóng).",
             ));
             assert_eq!(picker.error, Some(message));
             assert!(submit.is_focused(w) && submit.is_rendered(w));

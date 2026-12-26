@@ -29,7 +29,7 @@ fn exact_declaration<'a>(
 }
 
 pub(super) const OUTPUT_LABEL: Msg =
-    Msg::Source("Result FilePath variable", "Biến FilePath kết quả");
+    Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả");
 
 pub(super) fn output_field_for_entry(entry: &Entry) -> Option<&'static Field> {
     if !std::ptr::eq(entry, &*ENTRY) {

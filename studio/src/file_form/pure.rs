@@ -8,8 +8,8 @@ use lensweft_editor::{
 };
 
 pub(super) const NO_SCALAR: Msg = Msg::Source(
-    "No writable scalar variable",
-    "Không có biến vô hướng có thể ghi",
+    "No writable scalar data item",
+    "Không có mục dữ liệu vô hướng có thể ghi",
 );
 pub(super) const INTEGER_ERROR: Msg = Msg::Source(
     "Enter a signed 64-bit integer without spaces or leading zeros.",
@@ -206,7 +206,10 @@ impl BindingForm {
             return Err(locale.label(if row.choices.is_empty() {
                 NO_SCALAR
             } else {
-                Msg::Source("Choose a scalar destination", "Chọn biến vô hướng đích")
+                Msg::Source(
+                    "Choose a scalar destination",
+                    "Chọn mục dữ liệu vô hướng đích",
+                )
             }));
         }
         let change = row.change(locale, cx)?;
@@ -242,8 +245,8 @@ impl BindingForm {
                 bindings.outputs.insert("value".into(), output.clone());
                 lensweft_editor::set_variable_scalar_type(&bindings, variables).map_err(|_| {
                     locale.label(Msg::Source(
-                        "Choose a different variable of the destination type.",
-                        "Chọn một biến khác có cùng kiểu với biến đích.",
+                        "Choose a different data item of the destination type.",
+                        "Chọn mục dữ liệu khác cùng kiểu với mục dữ liệu đích.",
                     ))
                 })?;
                 return Ok(change);

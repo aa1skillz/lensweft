@@ -259,7 +259,11 @@ impl Studio {
                 Some(Icon::Plus),
             )
             .debug_selector(|| "data-new".into())
-            .aria_label(say(locale, "New table or variable", "Thêm bảng hoặc biến"))
+            .aria_label(say(
+                locale,
+                "New table or data item",
+                "Thêm bảng hoặc mục dữ liệu",
+            ))
             .flex_none()
             .track_focus(&page.new);
         let new = in_memory_run::pressed(new, cx, |s, w, c| s.start_data_name(None, w, c));
@@ -307,8 +311,8 @@ impl Studio {
             .role(Role::List)
             .aria_label(say(
                 locale,
-                "Tables and variables of the workflow",
-                "Bảng và biến của quy trình",
+                "Tables and data items in the workflow",
+                "Bảng và mục dữ liệu của quy trình",
             ))
             .flex_1()
             .gap(px(2.))
@@ -350,7 +354,7 @@ impl Studio {
                     Part::Config => {
                         say(locale, "Config: saved values", "Cấu hình: giá trị lưu sẵn")
                     }
-                    Part::Variables => say(locale, "Variables", "Biến"),
+                    Part::Variables => say(locale, "Data", "Dữ liệu"),
                 };
                 list = list.child(heading(words, theme).px_2().pt_3());
             }

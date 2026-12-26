@@ -351,7 +351,11 @@ impl Studio {
                 .id("data-new-line")
                 .debug_selector(|| "data-new-line".into())
                 .role(Role::Group)
-                .aria_label(say(locale, "New table or variable", "Bảng hoặc biến mới"))
+                .aria_label(say(
+                    locale,
+                    "New table or data item",
+                    "Bảng hoặc mục dữ liệu mới",
+                ))
                 .flex()
                 .flex_none()
                 .flex_col()

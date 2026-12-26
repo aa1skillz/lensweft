@@ -189,7 +189,7 @@ pub(super) fn duplicate_recent_folder(path: &Path, recents: &[PathBuf]) -> Optio
 fn template_declaration_line(variable: &Variable, locale: super::Locale) -> String {
     let role = locale.label(match variable.scope {
         Scope::Input => Msg::Source("Input", "Đầu vào"),
-        Scope::Local => Msg::Source("Local", "Biến cục bộ"),
+        Scope::Local => Msg::Source("Local", "Mục dữ liệu cục bộ"),
         Scope::Output => Msg::Source("Output", "Đầu ra"),
     });
     let family = if variable.ty == Scalar::Json {
@@ -2925,7 +2925,7 @@ impl Studio {
             shape.steps,
             label(Msg::Source("Inputs", "Đầu vào")),
             shape.inputs,
-            label(Msg::Source("Locals", "Biến cục bộ")),
+            label(Msg::Source("Locals", "Mục dữ liệu cục bộ")),
             shape.locals,
             label(Msg::Source("Outputs", "Đầu ra")),
             shape.outputs
@@ -2957,8 +2957,8 @@ impl Studio {
             declarations.push(format!(
                 "{}: {remaining}",
                 label(Msg::Source(
-                    "More variables in the example",
-                    "Biến khác trong mẫu",
+                    "More data items in the example",
+                    "Mục dữ liệu khác trong mẫu",
                 ))
             ));
         }
@@ -3253,8 +3253,8 @@ impl Studio {
             .when(details_expanded, |d| {
                 let hint = if page == Page::Resources {
                     Msg::Source(
-                        "Look at the steps and variables before you open an example.",
-                        "Xem các bước và biến của mẫu trước khi mở.",
+                        "Look at the steps and data before you open an example.",
+                        "Xem các bước và dữ liệu của mẫu trước khi mở.",
                     )
                 } else {
                     Msg::StartTemplatesHint

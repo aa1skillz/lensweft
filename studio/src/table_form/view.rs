@@ -468,9 +468,9 @@ impl Studio {
             .is_some_and(|p| p.saved_table.is_some());
         let (button, gone, again, icon) = match form.kind {
             Kind::Compose(_) | Kind::Formula(_) => (
-                say("Use a variable that is there", "Dùng biến đã có"),
-                say("Variable not found", "Không tìm thấy biến"),
-                say("Make a new variable", "Tạo biến mới"),
+                say("Use a data item that is there", "Dùng mục dữ liệu đã có"),
+                say("Data item not found", "Không tìm thấy mục dữ liệu"),
+                say("Make a new data item", "Tạo mục dữ liệu mới"),
                 Icon::Variable,
             ),
             _ => (

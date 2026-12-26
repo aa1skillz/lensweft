@@ -16,22 +16,22 @@ use lensweft_editor::{
 };
 
 pub(in crate::studio) const RESELECT: Msg = Msg::Source(
-    "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Variables first.",
-    "Không tìm thấy một cột của bước này, hoặc tên của nó khớp nhiều cột. Hãy bỏ cột đó ở đây rồi chọn lại, hoặc sửa danh sách cột trong Biến trước.",
+    "A column of this step was not found, or its name fits more than one. Remove it here and choose again, or correct the columns in Data first.",
+    "Không tìm thấy một cột của bước này, hoặc tên của nó khớp nhiều cột. Hãy bỏ cột đó ở đây rồi chọn lại, hoặc sửa danh sách cột trong Dữ liệu trước.",
 );
 pub(in crate::studio) const MISSING: Msg = Msg::Source("Unresolved column", "Cột chưa xác định");
 const AMBIGUOUS: Msg = Msg::Source("Name fits more than one column", "Tên khớp nhiều cột");
 pub(in crate::studio) const FROM_WORKFLOW: Msg = Msg::Source(
-    "Column names come from the steps of this workflow, not from a file. Add more in Variables with Define columns.",
-    "Tên cột lấy từ các bước của quy trình này, không phải từ tệp. Thêm cột khác trong Biến bằng Định nghĩa cột.",
+    "Column names come from the steps of this workflow, not from a file. Add more in Data with Define columns.",
+    "Tên cột lấy từ các bước của quy trình này, không phải từ tệp. Thêm cột khác trong Dữ liệu bằng Định nghĩa cột.",
 );
 pub(in crate::studio) const STALE: Msg = Msg::Source(
     "The draft, selection or schema changed. Nothing was saved. Close and reopen this form.",
     "Bản nháp, lựa chọn hoặc lược đồ đã đổi. Chưa lưu thay đổi. Hãy đóng và mở lại biểu mẫu.",
 );
 pub(in crate::studio) const DEFINE: Msg = Msg::Source(
-    "Define the source columns in Variables before editing this step.",
-    "Khai báo cột nguồn trong Biến trước khi sửa bước này.",
+    "Define the source columns in Data before editing this step.",
+    "Khai báo cột nguồn trong Dữ liệu trước khi sửa bước này.",
 );
 const WITHOUT_NAMES: Msg = Msg::Source(
     "This step is saved without its column names. They are too long or there was no room for them. Define the columns again after reopening.",

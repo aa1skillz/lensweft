@@ -387,7 +387,7 @@ fn unavailable_destination_keeps_focus_on_a_rendered_control(cx: &mut TestAppCon
             };
             assert_eq!(form.entry.id, id);
             assert!(form.rows.last().unwrap().new_local.is_none());
-            assert_eq!(picker.error, Some("Thiếu biến Text có thể ghi"));
+            assert_eq!(picker.error, Some("Thiếu mục dữ liệu Text có thể ghi"));
             let input = picker.phase.focus_handle(app);
             assert!(input.is_rendered(w) && input.is_focused(w));
         });
@@ -512,8 +512,8 @@ fn compact_date_parse_reveals_unavailable_output_without_stealing_focus(cx: &mut
             assert_eq!(
                 picker.error,
                 Some(locale.label(Msg::Source(
-                    "No writable Date variable",
-                    "Không có biến Date có thể ghi",
+                    "No writable Date data item",
+                    "Không có mục dữ liệu Date có thể ghi",
                 )))
             );
             assert!(submit.is_focused(w) && submit.is_rendered(w));
@@ -604,8 +604,8 @@ fn stage_list_create_local(studio: &Entity<Studio>, cx: &mut VisualTestContext) 
         assert!(focus.is_rendered(w) && focus.is_focused(w));
         let tree: Value = serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
         let caption = match s.locale {
-            Locale::En => "· Create local List variable",
-            Locale::Vi => "· Tạo biến List cục bộ",
+            Locale::En => "· Create local List data item",
+            Locale::Vi => "· Tạo mục dữ liệu List cục bộ",
         };
         assert!(
             tree["nodes"].as_object().unwrap().values().any(|node| {
@@ -625,11 +625,11 @@ fn list_opt_in_local_destination_is_atomic_and_reopens(cx: &mut TestAppContext) 
     for (locale, invalid_name) in [
         (
             Locale::En,
-            "Enter a unique local variable name without control characters.",
+            "Enter a unique local data item name without control characters.",
         ),
         (
             Locale::Vi,
-            "Nhập tên biến cục bộ duy nhất và không chứa ký tự điều khiển.",
+            "Nhập tên mục dữ liệu cục bộ duy nhất và không chứa ký tự điều khiển.",
         ),
     ] {
         list_without_writable_destination(&studio, cx, locale);
@@ -739,8 +739,8 @@ fn validation_reveals_create_local_as_the_only_destination(cx: &mut TestAppConte
         ),
         (
             Locale::Vi,
-            "Chọn biến đích kiểu Text.",
-            "Văn bản kết quả · Chưa có biến đích · chọn để tạo biến",
+            "Chọn mục dữ liệu đích kiểu Text.",
+            "Văn bản kết quả · Chưa có mục dữ liệu đích · chọn để tạo mục dữ liệu",
         ),
     ] {
         let OpenedWorkflow::Editable(workflow) =
@@ -1668,13 +1668,13 @@ fn stored_binding_labels_keep_direction_and_scope_in_both_languages() {
         (
             Locale::En,
             "From workflow input",
-            "Saves to a workflow variable",
+            "Saves to workflow data",
             "Saves to a workflow result",
         ),
         (
             Locale::Vi,
             "Từ đầu vào quy trình",
-            "Lưu vào biến của quy trình",
+            "Lưu vào dữ liệu quy trình",
             "Lưu vào kết quả của quy trình",
         ),
     ] {
@@ -1736,7 +1736,7 @@ fn same_key_output_never_inherits_input_literal() {
         .insert("text".into(), Id::new("missing_target").unwrap());
     assert_eq!(
         binding_display(field(FieldRole::Output), &bindings, &[], &names, Locale::En),
-        ("Variable not found".into(), None)
+        ("Data item not found".into(), None)
     );
 }
 
@@ -4490,7 +4490,7 @@ fn r4_configuration_fields_disclose_exact_descriptor_role_type_and_requirement(
         // collapse both rows into one common label or change binding target.
         cx.simulate_keystrokes("alt-pagedown");
         frame(cx);
-        check(cx, 1, Msg::Source("Output destination", "Biến đích"));
+        check(cx, 1, Msg::Source("Output destination", "Mục dữ liệu đích"));
         dv21_click(cx, "cancel-insert");
         assert_eq!(snapshot(&studio, cx), before);
         studio.update_in(cx, |s, w, app| {

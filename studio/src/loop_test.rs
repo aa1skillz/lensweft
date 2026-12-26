@@ -179,7 +179,7 @@ fn add_trim(studio: &Entity<Studio>, cx: &mut VisualTestContext, source: &str, o
     tab_to(studio, cx, "source mode", |s, _| choice(s, 0, false));
     keys(cx, "space");
     for _ in 0..8 {
-        tab_to(studio, cx, "source variable", |s, _| choice(s, 0, true));
+        tab_to(studio, cx, "source data item", |s, _| choice(s, 0, true));
         let chosen = studio.read_with(cx, |s, _| match &s.picker.as_ref().unwrap().phase {
             Phase::Bindings(form) => form.test_choice(0),
             _ => None,

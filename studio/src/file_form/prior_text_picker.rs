@@ -4,7 +4,7 @@ use lensweft_editor::PriorTextTarget;
 pub(super) const RESULT: Msg = Msg::Source("Earlier step result", "Kết quả bước trước");
 pub(super) const CHANGED: Msg = Msg::Source(
     "Choose an earlier Text result that is different from the destination.",
-    "Chọn kết quả Text của bước trước khác với biến đích.",
+    "Chọn kết quả Text của bước trước khác với mục dữ liệu đích.",
 );
 pub(super) fn action(entry: &Entry) -> bool {
     matches!((entry.id, entry.version), ("text.trim" | "text.replace", 1))

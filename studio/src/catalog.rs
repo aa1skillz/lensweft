@@ -298,7 +298,7 @@ pub(crate) fn form_entry(id: &'static str, group: Group, binding_form: bool) -> 
                     || id.starts_with("number.")
                     || id.starts_with("boolean.") =>
             {
-                "Logic & data data Variables"
+                "Logic & data"
             }
             Group::Data => "Logic & data data Data tables & JSON",
             Group::Clipboard => "Applications Mouse & keyboard Chuột và bàn phím Input Clipboard",
@@ -494,8 +494,8 @@ static ENTRIES: std::sync::LazyLock<[Entry; 96]> = std::sync::LazyLock::new(|| {
         pure::v2(
             SET_VARIABLE_ID,
             Msg::Source(
-                "Set variable · Text, Boolean or Integer",
-                "Đặt biến · Text, Boolean hoặc Integer",
+                "Set data item · Text, Boolean or Integer",
+                "Đặt mục dữ liệu · Text, Boolean hoặc Integer",
             ),
         ),
         Entry {
@@ -1501,7 +1501,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             ),
             (
                 result,
-                Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+                Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
             ),
         ] {
             if std::ptr::eq(canonical, field) {
@@ -1587,7 +1587,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             ),
             (
                 output,
-                Msg::Source("FilePath result variable", "Biến kết quả FilePath"),
+                Msg::Source("FilePath result data item", "Mục dữ liệu kết quả FilePath"),
             ),
         ] {
             if std::ptr::eq(field, canonical) {
@@ -1631,8 +1631,8 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         }
         if std::ptr::eq(field, file) {
             return Some(Msg::Source(
-                "Result FilePath variable",
-                "Biến FilePath kết quả",
+                "Result FilePath data item",
+                "Mục dữ liệu FilePath kết quả",
             ));
         }
     }
@@ -1663,13 +1663,13 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             (
                 Msg::Source("Destination folder path", "Đường dẫn thư mục đích"),
                 Msg::Source("If an output file exists", "Nếu tệp kết quả đã tồn tại"),
-                Msg::Source("Result List variable", "Biến List kết quả"),
+                Msg::Source("Result List data item", "Mục dữ liệu List kết quả"),
             )
         } else {
             (
                 Msg::Source("Destination PDF path", "Đường dẫn PDF đích"),
                 Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-                Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+                Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
             )
         };
         for (canonical, label) in fields.into_iter().zip([
@@ -1703,7 +1703,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
             ),
             target,
             Msg::Source("If the destination exists", "Nếu tệp đích đã tồn tại"),
-            Msg::Source("Result FilePath variable", "Biến FilePath kết quả"),
+            Msg::Source("Result FilePath data item", "Mục dữ liệu FilePath kết quả"),
         ]) {
             if std::ptr::eq(field, canonical) {
                 return Some(label);
@@ -1718,7 +1718,10 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
                 "Tên tệp mới (không kèm thư mục)",
             ),
             Msg::Source("If the name exists", "Nếu tên đã tồn tại"),
-            Msg::Source("Result FilePath destination", "Biến đích FilePath kết quả"),
+            Msg::Source(
+                "Result FilePath destination",
+                "Mục dữ liệu đích FilePath kết quả",
+            ),
         ]) {
             if std::ptr::eq(field, canonical) {
                 return Some(label);
@@ -1735,7 +1738,7 @@ pub fn binding_label(field: &Field) -> Option<Msg> {
         if std::ptr::eq(field, output) {
             return Some(Msg::Source(
                 "Approval destination",
-                "Biến đích lưu kết quả xác nhận",
+                "Mục dữ liệu đích lưu kết quả xác nhận",
             ));
         }
     }

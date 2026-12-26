@@ -602,7 +602,7 @@ impl Studio {
         let click_paint = Rc::clone(&paint);
         let back = self
             .locale
-            .label(Msg::Source("Back to the variable", "Quay lại biến"));
+            .label(Msg::Source("Back to Data", "Quay lại Dữ liệu"));
         Some(
             button(theme, &offer.focus)
                 .debug_selector(|| "binding-lens-return-declaration".into())
@@ -1573,7 +1573,7 @@ impl Studio {
                     })
                     .when(table.show_source, |dialog| {
                         let variable = &panel.lens.variable;
-                        let label = self.locale.label(Msg::Source("Variable details", "Chi tiết biến"));
+                        let label = self.locale.label(Msg::Source("Data item details", "Chi tiết mục dữ liệu"));
                         let scope = self.locale.label(match variable.scope {
                             Scope::Local => Msg::Source("Local", "Cục bộ"),
                             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
@@ -2230,9 +2230,9 @@ impl Studio {
                 Some(draft.localized_title(node, locale).to_owned())
             });
             let how = locale.label(match (step.reads, step.writes) {
-                (true, true) => Msg::Source("uses it and fills it", "dùng và điền biến này"),
-                (true, false) => Msg::Source("uses it", "dùng biến này"),
-                _ => Msg::Source("fills it", "điền biến này"),
+                (true, true) => Msg::Source("uses it and fills it", "dùng và điền mục dữ liệu này"),
+                (true, false) => Msg::Source("uses it", "dùng mục dữ liệu này"),
+                _ => Msg::Source("fills it", "điền mục dữ liệu này"),
             });
             let words = format!("#{} · {}: {how}", step.ordinal, title.unwrap_or_default());
             div()
@@ -2418,7 +2418,7 @@ impl Studio {
     fn lens_authored_summary(&self, panel: &Panel, theme: Theme, compact: bool) -> AnyElement {
         let variable = &panel.lens.variable;
         let scope = self.locale.label(match variable.scope {
-            Scope::Local => Msg::Source("Local variable", "Biến cục bộ"),
+            Scope::Local => Msg::Source("Local data item", "Mục dữ liệu cục bộ"),
             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
             Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
         });
@@ -2527,8 +2527,8 @@ impl Studio {
         cx: &Context<Self>,
     ) -> AnyElement {
         let title = self.locale.label(Msg::Source(
-            "Variable in the workflow",
-            "Biến trong quy trình",
+            "Data item in the workflow",
+            "Mục dữ liệu trong quy trình",
         ));
         let back_label = self
             .locale
@@ -2536,11 +2536,13 @@ impl Studio {
         let current = self.binding_lens_current(panel);
         let variable = &panel.lens.variable;
         let scope = self.locale.label(match variable.scope {
-            Scope::Local => Msg::Source("Local variable", "Biến cục bộ"),
+            Scope::Local => Msg::Source("Local data item", "Mục dữ liệu cục bộ"),
             Scope::Input => Msg::Source("Workflow input", "Đầu vào quy trình"),
             Scope::Output => Msg::Source("Workflow output", "Đầu ra quy trình"),
         });
-        let field = self.locale.label(Msg::Source("Variable ID", "ID biến"));
+        let field = self
+            .locale
+            .label(Msg::Source("Data item ID", "ID mục dữ liệu"));
         let back = &details.uses;
         let origin = &details.origin;
         let back_click = back.clone();
@@ -2803,10 +2805,10 @@ impl Studio {
         let scope = match lens.variable.scope {
             Scope::Input if vi => "Đầu vào quy trình",
             Scope::Output if vi => "Đầu ra quy trình",
-            Scope::Local if vi => "Biến cục bộ",
+            Scope::Local if vi => "Mục dữ liệu cục bộ",
             Scope::Input => "Workflow input",
             Scope::Output => "Workflow output",
-            Scope::Local => "Local variable",
+            Scope::Local => "Local data item",
         };
         let declaration =
             current.then(|| format!("{scope} · {:?} · {}", lens.variable.ty, panel.declaration));
@@ -3187,7 +3189,7 @@ impl Studio {
             .when(current && lens.calls > 0, |dialog| {
                 let caption = self.locale.label(Msg::Source(
                     "Steps that call a subflow with it",
-                    "Số bước gọi quy trình con có dùng biến này",
+                    "Số bước gọi quy trình con có dùng mục dữ liệu này",
                 ));
                 let label = format!("{caption}: {}", lens.calls);
                 dialog.child(
@@ -3295,7 +3297,7 @@ impl Studio {
                         )
                     })
                     .when(current && panel.field_visit.is_some(), |footer| {
-                        let label = self.locale.label(Msg::Source("Variable details", "Chi tiết biến"));
+                        let label = self.locale.label(Msg::Source("Data item details", "Chi tiết mục dữ liệu"));
                         let painted = panel.declaration_button.clone();
                         footer.child(
                             button(theme, &panel.declaration_button)

@@ -49,7 +49,7 @@ const TYPES: [(Scalar, Made); 7] = [
 ];
 
 const CHOOSE_VALUE: Msg = Msg::Source("Choose a value", "Chọn giá trị");
-const GONE: Msg = Msg::Source("Variable not found", "Không tìm thấy biến");
+const GONE: Msg = Msg::Source("Data item not found", "Không tìm thấy mục dữ liệu");
 const NO_VALUES: Msg = Msg::Source(
     "No step before this one makes a value yet.",
     "Phía trước chưa có bước nào tạo ra giá trị.",
@@ -1288,10 +1288,10 @@ impl Studio {
                 place: Open::Rule(key, Part::Value(0)),
                 id: format!("script-{key}-to").into(),
                 label: format!("{name}, {label}").into(),
-                button: say("Use a variable that is there", "Dùng biến đã có"),
+                button: say("Use a data item that is there", "Dùng mục dữ liệu đã có"),
                 gone: locale.label(GONE),
                 icon: Icon::Variable,
-                type_again: Some(say("Make a new variable", "Tạo biến mới")),
+                type_again: Some(say("Make a new data item", "Tạo mục dữ liệu mới")),
                 kind: ty,
                 items: items.unwrap_or_default(),
             },

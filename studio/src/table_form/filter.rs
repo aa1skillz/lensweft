@@ -246,8 +246,8 @@ pub(super) fn config_problem(
             "Giá trị đầu lớn hơn giá trị cuối.",
         ),
         E::Variable => Msg::Source(
-            "This variable is gone or holds something else. Choose another one.",
-            "Biến này không còn hoặc chứa kiểu khác. Hãy chọn biến khác.",
+            "This data item is unavailable or holds another type. Choose another one.",
+            "Mục dữ liệu này không còn hoặc chứa kiểu khác. Hãy chọn mục khác.",
         ),
         E::Column(_) | E::MixedSnapshot | E::Operator => Msg::Source(
             "This column cannot be read like that. Choose the column again.",
@@ -680,8 +680,8 @@ impl Studio {
                 place: Open::Rule(key, Part::Value(value)),
                 id: format!("rule-{key}-value-{value}").into(),
                 label: label.into(),
-                button: say("Use a variable", "Dùng biến"),
-                gone: say("Variable not found", "Không tìm thấy biến"),
+                button: say("Use a data item", "Dùng mục dữ liệu"),
+                gone: say("Data item not found", "Không tìm thấy mục dữ liệu"),
                 icon: Icon::Variable,
                 type_again: Some(say("Type a value", "Nhập giá trị")),
                 kind: rule.compare.variable_type(),

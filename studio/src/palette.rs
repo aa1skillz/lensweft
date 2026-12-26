@@ -358,13 +358,13 @@ const COMMANDS: &[(Command, &str, Msg, &str)] = &[
         Data,
         "view.data",
         super::data_page::TITLE,
-        "table column variable value rows bảng cột biến giá trị hàng",
+        "table column data item value rows bảng cột mục dữ liệu giá trị hàng",
     ),
     (
         Variables,
         "view.variables",
         Msg::Variables,
-        "local add variable output thêm biến đầu ra",
+        "local add data item output thêm mục dữ liệu đầu ra",
     ),
     (
         LiveExecution,

@@ -1934,7 +1934,7 @@ impl Studio {
         let title = locale.label(if form.scope == Scope::Input {
             Msg::Source("Find workflow inputs", "Tìm đầu vào quy trình")
         } else {
-            Msg::Source("Find Local variables", "Tìm biến cục bộ")
+            Msg::Source("Find Local data items", "Tìm mục dữ liệu cục bộ")
         });
         let field = find.query.read(cx);
         let search = field.value();
@@ -2192,8 +2192,8 @@ impl Studio {
                                 .debug_selector(|| "variables-find-empty".into())
                                 .p_2()
                                 .child(locale.label(Msg::Source(
-                                    "No matching variable",
-                                    "Không có biến phù hợp",
+                                    "No matching data item",
+                                    "Không có mục dữ liệu phù hợp",
                                 ))),
                         )
                     }),
@@ -2216,8 +2216,8 @@ impl Studio {
                     } else {
                         (
                             locale.label(Msg::Source(
-                                "Search local variables",
-                                "Tìm trong biến cục bộ",
+                                "Search local data items",
+                                "Tìm trong mục dữ liệu cục bộ",
                             )),
                             "variables-find-search-local",
                         )
@@ -3051,7 +3051,7 @@ impl Studio {
                 )
             })
             .when_some(duplicate, |footer, (focus, target)| {
-                let label = locale.label(Msg::Source("Select existing", "Chọn biến có sẵn"));
+                let label = locale.label(Msg::Source("Select existing", "Chọn mục dữ liệu có sẵn"));
                 footer.child(
                     button(theme, &focus)
                         .debug_selector(|| "variable-select-existing".into())
@@ -3231,8 +3231,8 @@ impl Studio {
                         .debug_selector(|| "format-record-variables-review".into())
                         .child(div().text_size(px(metrics::CAPTION)).child(locale.label(
                             Msg::Source(
-                                "Review this variable. No value is read or changed.",
-                                "Xem biến này. Không đọc hoặc thay đổi giá trị.",
+                                "Review this data item. No value is read or changed.",
+                                "Xem mục dữ liệu này. Không đọc hoặc thay đổi giá trị.",
                             ),
                         )))
                 })
@@ -5478,7 +5478,7 @@ mod tests {
                         serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap();
                     tree["gpui_focus"].as_str().is_some_and(|focused| {
                         tree["nodes"][focused]["aria"]["label"]
-                            == locale.label(Msg::Source("Back to the variable", "Quay lại biến"))
+                            == locale.label(Msg::Source("Back to Data", "Quay lại Dữ liệu"))
                     })
                 })
             };
@@ -6541,7 +6541,7 @@ mod tests {
         studio.read_with(cx, |studio, _| {
             assert_eq!(
                 studio.variables.as_ref().unwrap().error,
-                Some("Nhập tên biến.")
+                Some("Nhập tên mục dữ liệu.")
             );
             assert!(!studio.document.editable().unwrap().is_dirty());
         });

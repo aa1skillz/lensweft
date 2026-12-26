@@ -657,7 +657,7 @@ mod tests {
         assert!(filter.right() <= px(640.) && filter.bottom() <= px(400.));
         cx.update(|w, _| {
             let tree = w.debug_a11y_tree_json().unwrap();
-            assert!(tree.contains("Filter actions: Variables & data"), "{tree}");
+            assert!(tree.contains("Filter actions: Data"), "{tree}");
         });
     }
 }
