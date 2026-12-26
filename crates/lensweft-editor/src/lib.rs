@@ -2249,6 +2249,9 @@ impl EditorSession {
                 .get(id)
                 .map(|at| variables.ordered[*at].scope)
         };
+        // Preserve binding diagnostics for missing or incompatible ports
+        // before testing the identity of otherwise valid declarations.
+        let changed = self.document.with_subflows(subflows)?;
         // Port IDs are unique across the workflow. Live and copied Calls
         // both depend on the declaration behind each mapped key.
         let mut mapped = HashSet::new();
@@ -2265,7 +2268,7 @@ impl EditorSession {
             }
         }
         let copied = self.copied_call_variables.lock().unwrap();
-        for subflow in &subflows {
+        for subflow in changed.subflows() {
             let current = self.document.subflow(subflow.document.id());
             for variable in subflow.document.variables() {
                 let previous = scope(current, &variable.id);
@@ -2290,7 +2293,6 @@ impl EditorSession {
                 }
             }
         }
-        let changed = self.document.with_subflows(subflows)?;
         if changed == self.document {
             return Ok(());
         }
