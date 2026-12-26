@@ -309,7 +309,7 @@ impl Studio {
             .ml(px(TOGGLE_INSET))
             .justify_center()
             .aria_label(name)
-            .child(bird(metrics::SPACE_24, theme));
+            .child(Icon::Home.glyph(theme.ink).size(px(20.)));
         if self.in_memory.is_some() && !self.can_leave_run() {
             let reason = self.locale.label(STOP_FIRST);
             return home
@@ -658,7 +658,7 @@ impl Studio {
                 tabs.child(design(
                     Cmd::Flowchart,
                     View::Flowchart,
-                    Icon::Canvas,
+                    Icon::Workflow,
                     "designer-canvas-flowchart",
                 ))
                 .child(design(
