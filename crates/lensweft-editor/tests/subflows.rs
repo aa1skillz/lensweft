@@ -247,6 +247,70 @@ fn a_subflow_calls_only_one_that_stands_before_it() {
 }
 
 #[test]
+fn changing_a_mapped_input_type_with_the_same_id_is_rejected_atomically() {
+    let mut parent = open(&good()).unwrap();
+    let before = parent.to_bytes().unwrap();
+
+    let mut changed = tidy();
+    changed["variables"][0]["type"] = json!("Integer");
+    changed["body"] = json!([]);
+    let standalone = flow(json!([changed]), json!([]), json!([]));
+    let child = open(&standalone)
+        .unwrap()
+        .open_subflow(&id("tidy"))
+        .unwrap();
+
+    assert_eq!(
+        parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: 1,
+            subflows: vec![child.as_subflow()],
+        }),
+        Err(lensweft_editor::EditError::InvalidBinding)
+    );
+    assert_eq!(parent.to_bytes().unwrap(), before);
+}
+
+#[test]
+fn deleting_a_target_port_rejects_a_mapping_kept_by_a_sibling_call() {
+    let shout = json!({"id": "shout", "name": "Shout", "layout": {"positions": {}},
+        "variables": [var("shout-out", "Text", "output")],
+        "body": [call("inner", "tidy", json!({"tidy-in": text("a")}),
+            json!({"tidy-out": "shout-out"}))]});
+    let parent_value = flow(
+        json!([tidy(), shout]),
+        json!([var("name", "Text", "local")]),
+        json!([call(
+            "call",
+            "shout",
+            json!({}),
+            json!({"shout-out": "name"})
+        )]),
+    );
+    let mut parent = open(&parent_value).unwrap();
+    let mut target = parent.open_subflow(&id("tidy")).unwrap();
+    target
+        .dispatch(Command::RemoveWorkflowInput {
+            workflow: id("tidy"),
+            revision: target.editor().document().revision(),
+            variable: id("tidy-in"),
+        })
+        .unwrap();
+    let sibling = parent.open_subflow(&id("shout")).unwrap();
+    let before = parent.to_bytes().unwrap();
+
+    assert_eq!(
+        parent.dispatch(Command::SetSubflows {
+            workflow: id("flow"),
+            revision: 1,
+            subflows: vec![target.as_subflow(), sibling.as_subflow()],
+        }),
+        Err(lensweft_editor::EditError::InvalidBinding)
+    );
+    assert_eq!(parent.to_bytes().unwrap(), before);
+}
+
+#[test]
 fn a_workflow_has_a_most_of_subflows() {
     let many = |count: usize| {
         let subflows = (0..count).map(|at| {
