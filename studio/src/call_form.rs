@@ -197,7 +197,7 @@ impl CallForm {
                         .with_accessible_name(format!("{} · {label}", port.name))
                 })
             });
-            let mut focus = || cx.focus_handle().tab_stop(true);
+            let focus = || cx.focus_handle().tab_stop(true);
             let choices = choices_by_type
                 .entry(variables::type_label(port.ty))
                 .or_insert_with(|| {
