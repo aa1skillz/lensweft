@@ -404,3 +404,67 @@ fn removed_port_ids_stay_reserved_across_redo_and_allow_fresh_declarations() {
         draft.dispatch(declare("fresh", revision)).unwrap();
     }
 }
+
+#[test]
+fn copied_call_cannot_bind_a_replacement_input_after_reopening_the_subflow() {
+    let mut parent = call_draft();
+    let steps = parent.copy_steps(&[], &[id("call")]).unwrap();
+    let apply = |parent: &mut WorkflowDraft, child: &WorkflowDraft| {
+        parent
+            .dispatch(Command::SetSubflows {
+                workflow: id("flow"),
+                revision: parent.editor().document().revision(),
+                subflows: vec![child.as_subflow()],
+            })
+            .unwrap();
+    };
+    let mut child = parent.open_subflow(&id("tidy")).unwrap();
+    child
+        .dispatch(remove(
+            "tidy",
+            child.editor().document().revision(),
+            "second",
+        ))
+        .unwrap();
+    apply(&mut parent, &child);
+
+    let mut reopened = parent.open_subflow(&id("tidy")).unwrap();
+    let replacement = reopened.dispatch(Command::DeclareWorkflowInput {
+        workflow: id("tidy"),
+        revision: reopened.editor().document().revision(),
+        variable: Variable {
+            id: id("second"),
+            name: "Replacement".into(),
+            ty: Scalar::Text,
+            scope: Scope::Input,
+        },
+    });
+    if replacement == Err(EditError::InvalidId) {
+        return;
+    }
+    replacement.unwrap();
+    apply(&mut parent, &reopened);
+    let before = content(&parent);
+    let paste = parent.dispatch(Command::InsertSteps {
+        slot: lensweft_editor::InsertionSlot {
+            workflow: id("flow"),
+            revision: parent.editor().document().revision(),
+            scope: vec![],
+            left: Some(id("call")),
+            right: None,
+        },
+        steps: Box::new(steps),
+        nodes: vec![(id("call"), id("copy"))],
+        locals: vec![(
+            id("dest"),
+            Variable {
+                id: id("copy_dest"),
+                name: "Copy result".into(),
+                ty: Scalar::Text,
+                scope: Scope::Local,
+            },
+        )],
+    });
+    assert_eq!(content(&parent), before);
+    assert!(paste.is_err());
+}
