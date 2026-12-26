@@ -50,7 +50,6 @@ mod windows {
     }
 
     #[test]
-    #[ignore = "requires an approved Windows session and LENSWEFT_TEST_PYTHON"]
     fn normal_exit_timeout_and_stop_end_descendants() {
         for mode in 0..3 {
             let mut s=script("import subprocess,sys\np=subprocess.Popen([sys.executable,'-I','-c','import time; time.sleep(60)'],close_fds=False)\nprint(p.pid)");
@@ -126,7 +125,6 @@ mod windows {
     }
 
     #[test]
-    #[ignore = "requires an approved Windows session and LENSWEFT_TEST_PYTHON"]
     fn job_caps_commit() {
         assert_eq!(
             runner()

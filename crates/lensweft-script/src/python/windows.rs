@@ -475,7 +475,6 @@ fn suspended(
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires an approved Windows session"]
     fn supervisor_terminates_parent_even_if_launcher_cannot_return() {
         let job = Arc::new(job().unwrap());
         let exe: Vec<_> = std::env::current_exe()
@@ -525,7 +524,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires an approved Windows session"]
     fn native_exit_waits_for_thread_local_destruction() {
         static ENTERED: AtomicBool = AtomicBool::new(false);
         static RELEASE: AtomicBool = AtomicBool::new(false);
