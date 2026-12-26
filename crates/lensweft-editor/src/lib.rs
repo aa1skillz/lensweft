@@ -953,7 +953,7 @@ pub struct EditorSession {
     // A caller can still bind these IDs until the edited subflow is applied.
     // Keep reservations out of the wire document and its equality checks.
     removed_declarations: HashSet<Id>,
-    // Copies can outlive a binding edit. Track caller IDs without changing
+    // Copies can outlive a binding edit. Track caller and port IDs without changing
     // the document or history, including when Undo runs on a detached draft.
     copied_call_variables: Arc<Mutex<HashSet<Id>>>,
     undo: Vec<(HistoryStateId, UndoEntry)>,
@@ -2213,16 +2213,21 @@ impl EditorSession {
         }
         let revision = self.next_revision()?;
         let state = self.last_issued.next()?;
-        // Keep retired ports on the parent for both detached previews and
-        // newly opened drafts, even when the child was edited elsewhere.
+        // Undo can restore an older Local with the same ID as a copied port.
+        // Retire it again on removal, but allow reuse of unrelated locals.
+        let copied = self.copied_call_variables.lock().unwrap();
         for subflow in self.document.subflows() {
             let next = changed.subflow(subflow.document.id());
             for port in subflow.document.variables() {
-                if matches!(port.scope, Scope::Input | Scope::Output) && !declared(next, &port.id) {
+                if !declared(next, &port.id)
+                    && (matches!(port.scope, Scope::Input | Scope::Output)
+                        || copied.contains(&port.id))
+                {
                     self.removed_declarations.insert(port.id.clone());
                 }
             }
         }
+        drop(copied);
         let before = std::mem::replace(&mut self.document, changed);
         self.record_edit(revision, state, UndoEntry::Document(Box::new(before)));
         Ok(())

@@ -193,11 +193,18 @@ impl EditorSession {
         let document = self.document();
         let body = super::if_structure::sequence_at(document.body(), scope)?;
         let nodes: Vec<_> = topmost(body, nodes)?.into_iter().cloned().collect();
-        let calls = all_nodes(&nodes).filter(|node| matches!(node, Node::Call { .. }));
-        self.copied_call_variables
-            .lock()
-            .unwrap()
-            .extend(calls.flat_map(|node| node.used().into_iter().chain(node.written().cloned())));
+        {
+            let mut copied = self.copied_call_variables.lock().unwrap();
+            for node in all_nodes(&nodes) {
+                if let Node::Call {
+                    inputs, outputs, ..
+                } = node
+                {
+                    copied.extend(node.used().into_iter().chain(node.written().cloned()));
+                    copied.extend(inputs.keys().chain(outputs.keys()).cloned());
+                }
+            }
+        }
         let known: HashSet<_> = all_nodes(&nodes)
             .flat_map(|node| node.loop_locals().chain(node.written()))
             .collect();

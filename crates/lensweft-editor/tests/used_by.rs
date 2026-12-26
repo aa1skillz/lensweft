@@ -760,7 +760,7 @@ fn subflow_local_survives_repeated_parent_undo_and_redo() {
 }
 
 #[test]
-fn copied_call_rebinds_to_replacement_port_after_redo_of_local_removal() {
+fn copied_call_rejects_replacement_port_after_redo_of_local_removal() {
     let mut parent = call_draft();
     let mut child = parent.open_subflow(&id("tidy")).unwrap();
     child
@@ -791,26 +791,40 @@ fn copied_call_rebinds_to_replacement_port_after_redo_of_local_removal() {
             scope: Scope::Input,
         },
     };
+    let mut retained = parent.open_subflow(&id("tidy")).unwrap();
+    retained.dispatch(input(&retained, "Replacement")).unwrap();
     child.dispatch(input(&child, "Original")).unwrap();
     apply_subflow(&mut parent, &child).unwrap();
     let steps = map_and_copy_call(&mut parent);
+    let mapped = content(&parent);
 
-    for _ in 0..3 {
-        parent.dispatch(Command::Undo).unwrap();
+    for _ in 0..2 {
+        for _ in 0..3 {
+            parent.dispatch(Command::Undo).unwrap();
+        }
+        assert_eq!(content(&parent), local);
+        parent.redo().unwrap();
+        assert_eq!(content(&parent), removed);
+
+        let before = parent.to_bytes().unwrap();
+        let mut reopened = parent.open_subflow(&id("tidy")).unwrap();
+        let child_before = reopened.to_bytes().unwrap();
+        assert_eq!(
+            reopened.dispatch(input(&reopened, "Replacement")),
+            Err(EditError::InvalidId)
+        );
+        assert_eq!(reopened.to_bytes().unwrap(), child_before);
+        assert_eq!(
+            apply_subflow(&mut parent, &retained),
+            Err(EditError::InvalidId)
+        );
+        assert!(paste_call(&mut parent, steps.clone()).is_err());
+        assert_eq!(parent.to_bytes().unwrap(), before);
+
+        parent.redo().unwrap();
+        parent.redo().unwrap();
+        assert_eq!(content(&parent), mapped);
     }
-    assert_eq!(content(&parent), local);
-    parent.redo().unwrap();
-    assert_eq!(content(&parent), removed);
-
-    let mut replacement = parent.open_subflow(&id("tidy")).unwrap();
-    replacement
-        .dispatch(input(&replacement, "Replacement"))
-        .unwrap();
-    apply_subflow(&mut parent, &replacement).unwrap();
-    assert!(!parent.can_redo());
-
-    // Characterize the stale binding: the replacement was introduced by a
-    // new edit, but the pasted Call still maps the original port's ID.
     paste_call(&mut parent, steps).unwrap();
     assert_eq!(
         content(&parent)["body"][1]["inputs"]["x"],
