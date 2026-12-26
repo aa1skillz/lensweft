@@ -498,7 +498,11 @@ mod invoices {
             status: 200,
             content_type: Some("application/json".into()),
             redirect: None,
-            bytes: connection.hide(secret, body.to_string().into_bytes()),
+            // Deliberately return an unmasked UTF-16 echo from the fake.
+            bytes: [0xff, 0xfe]
+                .into_iter()
+                .chain(body.to_string().encode_utf16().flat_map(u16::to_le_bytes))
+                .collect(),
         })
     }
 

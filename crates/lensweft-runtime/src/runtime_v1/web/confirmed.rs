@@ -4,7 +4,10 @@ use lensweft_connections::{Connection, Secret, SecretStore};
 
 /// Trusted GET implementation with the contract of lensweft_web::get. It must
 /// check the header against the final address, never redirect and hide echoes
-/// of the secret before returning. Tests supply a local function instead.
+/// of the secret before returning. Byte masking alone misses UTF-16 and
+/// can corrupt multibyte text. Before enabling a live transport, move masking
+/// to a single strict decode boundary shared with that transport. Never log
+/// raw bodies, headers or addresses. Tests supply a local function instead.
 pub type WebGet = fn(
     &Address,
     Option<(&Connection, &Secret)>,
@@ -100,6 +103,24 @@ impl WebHost for ConfirmedWeb<'_> {
         let pair = credentials
             .as_ref()
             .map(|(connection, secret)| (*connection, secret));
-        (self.send)(read.address, pair, Limits { time, ..limits }, stopped).map_err(Into::into)
+        let mut answer = (self.send)(read.address, pair, Limits { time, ..limits }, stopped)?;
+        if let Some((connection, secret)) = pair {
+            // Never expose response headers or error bodies to the workflow.
+            answer.redirect = None;
+            if (200..300).contains(&answer.status) {
+                if answer.bytes.len() > limits.bytes {
+                    return Err(WebError::TooLarge.into());
+                }
+                let text = decode(&answer).ok_or(WebProblem::NotText)?;
+                answer.bytes = connection.hide(secret, text.into_bytes());
+                if answer.bytes.len() > limits.bytes {
+                    return Err(WebError::TooLarge.into());
+                }
+            } else {
+                answer.bytes.clear();
+            }
+            answer.content_type = None;
+        }
+        Ok(answer)
     }
 }
