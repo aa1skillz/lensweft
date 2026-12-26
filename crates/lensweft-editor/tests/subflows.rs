@@ -288,13 +288,12 @@ fn deleting_a_target_port_rejects_a_mapping_kept_by_a_sibling_call() {
         )]),
     );
     let mut parent = open(&parent_value).unwrap();
-    let mut target = parent.open_subflow(&id("tidy")).unwrap();
-    target
-        .dispatch(Command::RemoveWorkflowInput {
-            workflow: id("tidy"),
-            revision: target.editor().document().revision(),
-            variable: id("tidy-in"),
-        })
+    let mut changed_target = tidy();
+    changed_target["variables"] = json!([var("tidy-out", "Text", "output")]);
+    changed_target["body"] = json!([]);
+    let target = open(&flow(json!([changed_target]), json!([]), json!([])))
+        .unwrap()
+        .open_subflow(&id("tidy"))
         .unwrap();
     let sibling = parent.open_subflow(&id("shout")).unwrap();
     let before = parent.to_bytes().unwrap();
