@@ -57,6 +57,7 @@ struct Web {
     /// connection.
     sent: RefCell<Vec<String>>,
     asked: RefCell<Vec<String>>,
+    deadlines: RefCell<Vec<Deadline>>,
     limits: RefCell<Vec<Limits>>,
     refuses: Option<WebRefusal>,
     takes: Duration,
@@ -75,6 +76,7 @@ impl WebHost for Web {
         let key = claim.connection.map(|id| id.as_str());
         let asked = format!("{place} {} {key:?} {:?}", claim.server, claim.path);
         self.asked.borrow_mut().push(asked);
+        self.deadlines.borrow_mut().push(claim.deadline);
         self.refuses.map_or(Ok(()), Err)
     }
 
@@ -425,6 +427,36 @@ fn two_calls(options: Json) -> Vec<u8> {
     let mut document: Json = serde_json::from_slice(&wire(&VARIABLES, body)).unwrap();
     document["subflows"] = json!([subflow]);
     serde_json::to_vec(&document).unwrap()
+}
+
+#[test]
+fn nested_grants_receive_one_absolute_deadline_capped_at_thirty_seconds() {
+    let wire = two_calls(json!({}));
+    for work in [20_000, 60_000] {
+        let web = Web::new(&[Ok((200, "a")), Ok((200, "b"))]);
+        request(&wire, None, work, |req| {
+            let requested = req.deadline;
+            let cap = Duration::from_secs(30);
+            let before = Instant::now();
+            let report = run_with_waits(
+                req,
+                Host {
+                    web: Some(&web),
+                    ..Host::default()
+                },
+                &|_| {},
+            );
+            assert_eq!(report.terminal, Terminal::Succeeded);
+            let deadlines = web.deadlines.borrow();
+            let expected = deadlines[0];
+            assert_eq!(*deadlines, [expected, expected]);
+            if work < 30_000 {
+                assert_eq!(expected, requested);
+            } else {
+                assert!((before + cap..=Instant::now() + cap).contains(&expected.expires_at()));
+            }
+        });
+    }
 }
 
 #[test]
