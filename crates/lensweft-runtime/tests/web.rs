@@ -405,8 +405,7 @@ fn the_wait_for_an_answer_is_no_working_time_and_stop_ends_it() {
     assert!(began.elapsed() < Duration::from_secs(5));
 }
 
-#[test]
-fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
+fn two_calls(options: Json) -> Vec<u8> {
     let variables = |list: &[(&str, &str, &str)]| -> Json {
         let one = |(id, ty, scope): &(&str, &str, &str)| json!({"id":id,"name":id,"type":ty,"scope":scope});
         list.iter().map(one).collect()
@@ -414,7 +413,7 @@ fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
     let subflow = json!({
         "id":"ask","name":"ask","layout":{"positions":{}},
         "variables":variables(&[("where", "Text", "input"), ("said", "Text", "output")]),
-        "body":[get("get", from("where"), json!({}), "said")]
+        "body":[get("get", from("where"), options, "said")]
     });
     let call = |node: &str, path: &str, to: &str| {
         json!({
@@ -425,8 +424,12 @@ fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
     let body = vec![call("one", "/1", "got"), call("two", "/2", "more")];
     let mut document: Json = serde_json::from_slice(&wire(&VARIABLES, body)).unwrap();
     document["subflows"] = json!([subflow]);
-    let wire = serde_json::to_vec(&document).unwrap();
+    serde_json::to_vec(&document).unwrap()
+}
 
+#[test]
+fn each_call_of_a_subflow_is_asked_for_and_sent_by_its_own_name() {
+    let wire = two_calls(json!({}));
     let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
         panic!("the test workflow must open")
     };
@@ -590,46 +593,112 @@ mod invoices {
         assert_eq!(missing, ["INV-01"]);
     }
 
+    use lensweft_connections::{ConnectionId, StoreError};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Mutex,
+    };
+
+    struct Blocked {
+        reads: AtomicUsize,
+        delay_first: bool,
+        stop: Option<StopSignal>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl SecretStore for Blocked {
+        fn read(&self, _: &Connection) -> Result<Secret, StoreError> {
+            let index = self.reads.fetch_add(1, Ordering::AcqRel);
+            if self.delay_first && index == 0 {
+                std::thread::sleep(Duration::from_millis(40));
+                return Ok(Secret::new(KEY.to_owned().into()).unwrap());
+            }
+            if let Some(stop) = &self.stop {
+                stop.stop();
+            }
+            let _ = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3));
+            Ok(Secret::new(KEY.to_owned().into()).unwrap())
+        }
+        fn write(&self, _: &Connection, _: &Secret) -> Result<(), StoreError> {
+            unreachable!()
+        }
+        fn remove(&self, _: &ConnectionId) -> Result<(), StoreError> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn nested_claims_share_the_run_deadline_and_stop_before_transport() {
+        let wire = two_calls(json!({"connection":text("invoices")}));
+        let Ok(OpenedWorkflow::Editable(draft)) = decode(&wire) else {
+            panic!("the test workflow must open")
+        };
+        let needs = web_needs(draft.editor().document());
+        let (_, _, connection) = workflow();
+        for cancel in [false, true] {
+            let stop = StopSignal::default();
+            let (release, receive) = mpsc::channel();
+            let store = Arc::new(Blocked {
+                reads: AtomicUsize::new(0),
+                delay_first: true,
+                stop: cancel.then(|| stop.clone()),
+                release: Mutex::new(receive),
+            });
+            let web = ConfirmedWeb {
+                run: &run_key(&wire),
+                confirmed: &needs,
+                connections: std::slice::from_ref(&connection),
+                store: store.clone(),
+                preflight_stopped: &|| false,
+                send: |_, _, _, _| panic!("no request allowed"),
+            };
+            let start = Instant::now();
+            let report = request(&wire, None, if cancel { 20_000 } else { 300 }, |req| {
+                run_with_waits(
+                    Request {
+                        control: &stop.control(),
+                        ..req
+                    },
+                    Host {
+                        web: Some(&web),
+                        ..Host::default()
+                    },
+                    &|_| {},
+                )
+            });
+            release.send(()).unwrap();
+            assert!(start.elapsed() < Duration::from_secs(2));
+            assert_eq!(store.reads.load(Ordering::Acquire), 2);
+            assert_eq!(
+                report.terminal,
+                if cancel {
+                    Terminal::Stopped
+                } else {
+                    Terminal::TimedOut
+                }
+            );
+            assert_eq!(report.rejected_node, Some(id("get")));
+            assert!(report.events.is_empty());
+        }
+    }
+
     #[test]
     fn a_blocked_store_cannot_hold_stop_or_send_a_late_request() {
-        use lensweft_connections::{ConnectionId, StoreError};
-        use std::sync::{
-            atomic::{AtomicBool, Ordering},
-            mpsc, Mutex,
-        };
-
-        struct Blocked {
-            started: AtomicBool,
-            release: Mutex<mpsc::Receiver<()>>,
-        }
-        impl SecretStore for Blocked {
-            fn read(&self, _: &Connection) -> Result<Secret, StoreError> {
-                self.started.store(true, Ordering::Release);
-                let _ = self
-                    .release
-                    .lock()
-                    .unwrap()
-                    .recv_timeout(Duration::from_secs(3));
-                Ok(Secret::new(KEY.to_owned().into()).unwrap())
-            }
-            fn write(&self, _: &Connection, _: &Secret) -> Result<(), StoreError> {
-                unreachable!()
-            }
-            fn remove(&self, _: &ConnectionId) -> Result<(), StoreError> {
-                unreachable!()
-            }
-        }
-
         let (wire, needs, connection) = workflow();
         let need = &needs[0];
         let address = Address::read(&format!("https://api.example.com{PATH}")).unwrap();
         for case in ["preflight", "stop", "timeout"] {
             let (release, receive) = mpsc::channel();
             let store = Arc::new(Blocked {
-                started: AtomicBool::new(false),
+                reads: AtomicUsize::new(0),
+                delay_first: false,
+                stop: None,
                 release: Mutex::new(receive),
             });
-            let stopped = || case != "timeout" && store.started.load(Ordering::Acquire);
+            let stopped = || case != "timeout" && store.reads.load(Ordering::Acquire) > 0;
             let web = ConfirmedWeb {
                 run: &run_key(&wire),
                 confirmed: &needs,
