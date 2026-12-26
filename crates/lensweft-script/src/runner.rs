@@ -130,7 +130,7 @@ impl Runner {
     }
 }
 
-fn check(script: &Script) -> Result<(), Problem> {
+pub(crate) fn check(script: &Script) -> Result<(), Problem> {
     if script.code.len() > MAX_CODE_BYTES {
         return Err(Problem::TooMuchCode);
     }
