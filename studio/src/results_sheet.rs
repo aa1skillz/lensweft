@@ -2,8 +2,8 @@
 //! need, or as high as the user made them.
 use super::*;
 
-/// The line with the tabs.
-pub(super) const HEAD: f32 = 52.;
+/// The run outcome and page switcher.
+pub(super) const HEAD: f32 = metrics::BAR;
 const VIEWER_BAR: f32 = 48.;
 const LEAST: f32 = 168.;
 /// What the workflow above keeps, and what it keeps in a low window.
@@ -20,6 +20,9 @@ struct Drag {
 pub(super) struct Sheet {
     /// The tab Results is open. Data knows by itself.
     pub(super) results: bool,
+    pub(super) last: lower_panel::Tab,
+    /// A newly delivered run has not yet been inspected.
+    pub(super) unread: bool,
     /// The user gave it the room of the workflow too.
     pub(super) full: bool,
     /// The window is too low for both.
@@ -40,6 +43,8 @@ impl Sheet {
         let stop = || cx.focus_handle().tab_stop(true);
         Self {
             results: false,
+            last: lower_panel::Tab::Data,
+            unread: false,
             full: false,
             low: false,
             follow: true,
@@ -108,7 +113,7 @@ impl Studio {
         const HIT: f32 = 9.;
         const GROUP: &str = "sheet-splitter";
         let theme = self.theme();
-        let gap = crate::workbench::m::GUTTER as f32;
+
         let most = most(f32::from(window_frame::screen_size(window).height));
         let active = self.sheet.drag.is_some();
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
@@ -119,24 +124,23 @@ impl Studio {
             .absolute()
             .left_0()
             .right_0()
-            .top(px(-(gap + HIT) / 2.))
+            .top(px(-HIT / 2.))
+            .flex()
+            .items_center()
+            .justify_center()
             .h(px(HIT))
             .child(
                 div()
-                    .absolute()
-                    .top(px(HIT / 2. - 1.))
-                    .h(px(2.))
-                    .left_4()
-                    .right_4()
+                    .w(px(metrics::TOOLBAR))
+                    .h(px(metrics::SPACE_4))
                     .rounded_full()
-                    .map(|line| {
-                        if active {
-                            line.bg(rgb(theme.accent))
-                        } else {
-                            line.group_hover(GROUP, move |s| {
-                                s.bg(gpui::rgba((theme.accent << 8) | 0x80))
-                            })
-                        }
+                    .bg(rgb(if active {
+                        theme.tone(crate::style::Family::Table).ink
+                    } else {
+                        theme.meaningful_edge
+                    }))
+                    .group_hover(GROUP, move |s| {
+                        s.bg(rgb(theme.tone(crate::style::Family::Table).ink))
                     }),
             )
             .occlude()

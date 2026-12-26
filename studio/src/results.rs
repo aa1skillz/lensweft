@@ -583,6 +583,7 @@ impl Studio {
         self.sheet.low = !Self::sheet_fits(window);
         self.close_data();
         self.sheet.results = true;
+        self.sheet.unread = true;
         if !self.lower_is_full() {
             results.page = Page::Results;
         }
@@ -679,6 +680,7 @@ impl Studio {
             return;
         }
         if self.results_sheet().is_some()
+            && !self.last_run_is_old()
             && let Some(results) = &mut self.results
         {
             results.follow(step, locale, window, cx);
@@ -763,6 +765,7 @@ impl Studio {
         }
         self.close_data();
         self.sheet.results = true;
+        self.sheet.unread = false;
         self.workbench.drawer = None;
         if let Some(results) = &self.results {
             results.show_item();

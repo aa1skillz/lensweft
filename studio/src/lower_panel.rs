@@ -1,16 +1,10 @@
 //! Data and Results: two tabs of one panel under the workflow. Closed, both
-//! names stay in the corner of the flowchart. Enlarged, the panel lies over it.
+//! names stay on the bottom bar. Enlarged, the panel fills the centre column.
 use super::*;
 use crate::ui::parts::{Button, Density, Parts};
 
-/// The names of the pages of Results stand in the line of the tabs from here.
-const PAGES: f32 = 820.;
-/// A canvas from this width has room for both names beside its own buttons.
-pub(super) const BESIDE_BUTTONS: i32 = 560;
-const CHIP: f32 = 1100.;
-const CORNER_HEIGHT: f32 = metrics::BUTTON;
-/// The corner, its inset from the canvas edge and clearance above it.
-const CORNER: f32 = CORNER_HEIGHT + 2. * metrics::SPACE_8;
+/// Below this width the camera takes its own row under the tabs.
+const BESIDE_BUTTONS: i32 = 576;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -57,12 +51,19 @@ impl Studio {
         self.page_open()
             || (self.lower_split().is_some()
                 && (self.sheet.panel.contains_focused(window, cx)
-                    || self.sheet.edge.is_focused(window)))
+                    || self.sheet.edge.is_focused(window)
+                    || self.sheet.enlarge.is_focused(window)
+                    || self.sheet.close.is_focused(window)
+                    || self.sheet.chip.is_focused(window)
+                    || self.sheet.tabs.iter().any(|tab| tab.is_focused(window))))
     }
 
     pub(super) fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saved_value_holds(window, cx) {
             return;
+        }
+        if let Some(tab) = self.lower_tab() {
+            self.sheet.last = tab;
         }
         if self.close_data() | std::mem::take(&mut self.sheet.results) {
             self.sheet.full = false;
@@ -132,23 +133,31 @@ impl Studio {
         }
         match tab {
             _ if self.in_memory.is_some() => {}
-            Tab::Data if self.data_open() => self.workbench.drawer = None,
+            _ if self.lower_tab() == Some(tab) && self.workbench.drawer.is_none() => {
+                self.close_lower(window, cx)
+            }
             Tab::Data => self.toggle_data(window, cx),
             Tab::Results => self.open_results(window, cx),
         }
         cx.notify();
     }
 
-    fn lower_tabs(&self, in_corner: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
+    fn lower_tabs(&self, compact: bool, theme: Theme, cx: &Context<Self>) -> Stateful<Div> {
         let locale = self.locale;
         let open = { self.lower_tab() }
             .filter(|_| self.lower_is_full() || self.workbench.drawer.is_none());
         let waits = self.in_memory.is_some() && !self.can_leave_run();
         let mark = { self.results.as_ref() }.filter(|_| self.in_memory.is_none());
         let mark = mark.map(|last| (last.status().tone(theme), last.heading(locale)));
+        let unread = self.sheet.unread && open != Some(Tab::Results) && mark.is_some();
         let last = mark.as_ref().map(|(_, words)| {
             let last = locale.label(Msg::Source("Last run", "Lượt chạy gần nhất"));
-            format!("{last}: {words}")
+            if unread {
+                let new = locale.label(Msg::Source("New results", "Kết quả mới"));
+                format!("{new} · {last}: {words}")
+            } else {
+                format!("{last}: {words}")
+            }
         });
         let tab = |tab: Tab, id: &'static str| {
             let name = locale.label(NAMES[tab as usize]);
@@ -168,46 +177,64 @@ impl Studio {
                 }),
             };
             let on = open == Some(tab);
-            let face = if in_corner {
-                button_base(theme, id)
-                    .h_full()
-                    .px_2()
-                    .text_color(rgb(theme.ink))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .hover(move |style| style.bg(rgb(theme.selection)))
-            } else {
-                run_rows::strip_tab(theme, id, on)
+            let teal = theme.tone(crate::style::Family::Table).ink;
+            let ink = if on { teal } else { theme.muted };
+            let icon = match tab {
+                Tab::Data => Icon::Table,
+                Tab::Results => Icon::Log,
             };
+            let face = run_rows::strip_tab(theme, id, on)
+                .h(px(metrics::BUTTON))
+                .px(px(if compact {
+                    metrics::SPACE_4
+                } else {
+                    metrics::SPACE_12
+                }))
+                .text_color(rgb(ink))
+                .font_weight(FontWeight::SEMIBOLD);
             face.debug_selector(move || id.into())
                 .track_focus(&self.sheet.tabs[tab as usize])
                 .role(Role::Tab)
                 .aria_label(name)
                 .aria_selected(on)
+                .aria_expanded(on)
                 .tooltip(rail::status_tip(theme, &words))
                 .aria_description(words)
                 .flex_none()
-                .gap(px(8.))
+                .gap(px(if compact {
+                    metrics::SPACE_4
+                } else {
+                    metrics::SPACE_8
+                }))
+                .child(icon.glyph(ink))
                 .child(name)
                 .when(waits, |tab| tab.cursor_default())
                 .when(!waits, |face| {
-                    face.key_context("ActivateChoice")
-                        .on_action(cx.listener(move |s, _: &ActivateChoice, w, c| {
-                            s.show_tab(tab, w, c);
-                        }))
-                        .on_click(cx.listener(move |s, _, w, c| s.show_tab(tab, w, c)))
+                    let other = self.sheet.tabs[1 - tab as usize].clone();
+                    let face = face.on_key_down(cx.listener(move |_, e: &KeyDownEvent, w, c| {
+                        if e.keystroke.modifiers == gpui::Modifiers::default()
+                            && matches!(&*e.keystroke.key, "left" | "right")
+                        {
+                            w.focus(&other, c);
+                            w.prevent_default();
+                            c.stop_propagation();
+                        }
+                    }));
+                    in_memory_run::pressed(face, cx, move |s, w, c| s.show_tab(tab, w, c))
                 })
         };
-        let results = tab(Tab::Results, "lower-results").when_some(mark, |tab, (tone, words)| {
+        let results = tab(Tab::Results, "lower-results").when(unread, |tab| {
+            let new = locale.label(Msg::Source("New results", "Kết quả mới"));
             tab.child(
                 div()
                     .id("results-mark")
                     .debug_selector(|| "results-mark".into())
                     .role(Role::Label)
-                    .aria_label(words)
+                    .aria_label(new)
                     .flex_none()
-                    .size(px(7.))
+                    .size(px(metrics::SPACE_8))
                     .rounded_full()
-                    .bg(rgb(tone)),
+                    .bg(rgb(theme.tone(crate::style::Family::Table).ink)),
             )
         });
         div()
@@ -215,53 +242,165 @@ impl Studio {
             .debug_selector(|| "lower-tabs".into())
             .role(Role::TabList)
             .aria_label(locale.label(Msg::Source("Data and results", "Dữ liệu và kết quả")))
+            .key_context("PanelHeader")
             .flex()
             .flex_none()
-            .h_full()
-            .when(in_corner, |tabs| tabs.items_center())
+            .items_center()
+            .gap_1()
             .child(tab(Tab::Data, "lower-data"))
-            .when(in_corner, |tabs| {
-                tabs.child(
+            .child(results)
+    }
+
+    pub(super) fn stacked_footer(&self, shell: &Shell) -> bool {
+        shell.layout.canvas.w < BESIDE_BUTTONS
+            && self
+                .document
+                .editable()
+                .is_some_and(|d| d.view == View::Flowchart)
+    }
+
+    pub(super) fn lower_bar(
+        &self,
+        draft: &Draft,
+        shell: &Shell,
+        theme: Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let width = shell.layout.canvas.w;
+        let bar = shell.canvas_bar();
+        let full = self.page_open();
+        let stacked = self.stacked_footer(shell);
+        let open = self.lower_tab().is_some();
+        let tools = draft.view == View::Flowchart && !full;
+        let active = self.in_memory.is_none() && self.workbench.drawer.is_none();
+        let say = |en, vi| self.locale.label(Msg::Source(en, vi));
+        let parts = Parts::new(theme, Density::Compact);
+        let push = |id: &'static str, words: &'static str, icon, focus: &FocusHandle| {
+            parts
+                .button(id, Button::Icon, words, Some(icon))
+                .debug_selector(move || id.into())
+                .key_context("PanelHeader")
+                .flex_none()
+                .track_focus(focus)
+                .tooltip(commands::tip(theme, words))
+        };
+        let (larger, icon) = match full {
+            true => (say("Restore panel", "Khôi phục khung"), Icon::Reduce),
+            false => (say("Enlarge", "Phóng to"), Icon::Enlarge),
+        };
+        let (toggle, chevron) = if open {
+            (say("Collapse panel", "Thu gọn khung"), Icon::Expanded)
+        } else {
+            (
+                match self.sheet.last {
+                    Tab::Data => say("Open Data", "Mở Dữ liệu"),
+                    Tab::Results => say("Open Results", "Mở Kết quả"),
+                },
+                Icon::Collapsed,
+            )
+        };
+        let camera = tools.then(|| {
+            let zoom = self.camera.scale(
+                self.navigation.extent.get(),
+                self.graph_viewport_with_overview(shell),
+            );
+            div()
+                .id("designer-camera-strip")
+                .debug_selector(|| "designer-camera-strip".into())
+                .flex_none()
+                .child(self.canvas_layout(Some(zoom), shell, theme, cx))
+        });
+        let controls = div()
+            .relative()
+            .flex()
+            .items_center()
+            .flex_none()
+            .when(!stacked && tools, |d| {
+                d.ml_2().pl_2().child(
                     div()
-                        .flex_none()
+                        .absolute()
+                        .left_0()
                         .w(px(1.))
                         .h(px(metrics::GLYPH))
                         .bg(rgb(theme.border)),
                 )
             })
-            .child(results)
-    }
-
-    /// The room below the last row of Steps, where the closed panel's pill
-    /// would otherwise cover it.
-    pub(super) fn under_steps(&self) -> f32 {
-        match self.lower_split() {
-            Some(_) => 12.,
-            None => CORNER,
-        }
-    }
-
-    /// Both names, where the panel opens.
-    pub(super) fn lower_corner(&self, theme: Theme, cx: &Context<Self>) -> Option<Div> {
-        let there = self.document.editable().is_some()
-            && self.in_memory.is_none()
-            // It would lie over a drawer and take its clicks and its wheel.
-            && self.workbench.drawer.is_none()
-            && self.lower_split().is_none();
-        there.then(|| {
-            div()
-                // Delete and the like are for the steps, not for these names.
-                .key_context("PanelHeader")
-                .occlude()
-                .h(px(CORNER_HEIGHT))
-                .px_1()
-                .rounded(px(metrics::CARD_RADIUS))
-                .border_1()
-                .border_color(rgb(theme.control_outline))
-                .bg(rgb(theme.workspace))
-                .shadow_sm()
-                .child(self.lower_tabs(true, theme, cx))
-        })
+            .when(open && !self.sheet.low, |buttons| {
+                buttons.child(in_memory_run::pressed(
+                    push("lower-enlarge", larger, icon, &self.sheet.enlarge),
+                    cx,
+                    |s, w, c| s.enlarge_lower(w, c),
+                ))
+            })
+            .child(in_memory_run::pressed(
+                push(
+                    if open { "lower-close" } else { "lower-reopen" },
+                    toggle,
+                    chevron,
+                    &self.sheet.close,
+                ),
+                cx,
+                |s, w, c| {
+                    if s.lower_tab().is_some() {
+                        s.close_lower(w, c)
+                    } else {
+                        s.show_tab(s.sheet.last, w, c)
+                    }
+                },
+            ));
+        let (inline, below) = if stacked {
+            (None, camera)
+        } else {
+            (camera, None)
+        };
+        div()
+            .id("lower-bar")
+            .debug_selector(|| "lower-bar".into())
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .occlude()
+            .flex()
+            .flex_col()
+            .px_2()
+            .rounded_b(px(metrics::CARD_RADIUS))
+            .bg(rgb(theme.workspace))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(1.))
+                    .bg(rgb(theme.border)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .h(px(bar))
+                    .items_center()
+                    .when(active, |line| {
+                        line.child(TabPlace::Below.wrap(self.lower_tabs(width < 350, theme, cx)))
+                    })
+                    .child(div().flex_1().min_w_0())
+                    .when(
+                        active && open && !full && (width >= 900 || (!tools && width >= 580)),
+                        |line| line.children(self.follows(theme, cx)).gap_2(),
+                    )
+                    .children(inline)
+                    .when(active, |line| line.child(TabPlace::Below.wrap(controls))),
+            )
+            .when(stacked, |footer| {
+                footer.child(
+                    div()
+                        .flex()
+                        .h(px(bar))
+                        .justify_end()
+                        .items_center()
+                        .children(below),
+                )
+            })
     }
 
     /// Whether the panel goes along with the chosen step, as a switch.
@@ -327,7 +466,7 @@ impl Studio {
         }))
     }
 
-    /// The panel with its line of tabs, `width` wide.
+    /// The sheet above the footer, in the same column as the workflow.
     pub(super) fn lower_view(
         &self,
         tab: Tab,
@@ -335,78 +474,30 @@ impl Studio {
         theme: Theme,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let locale = self.locale;
-        let say = |en, vi| locale.label(Msg::Source(en, vi));
-        let parts = Parts::new(theme, Density::Compact);
-        let full = self.lower_is_full();
         let results = self.results.as_ref().filter(|_| tab == Tab::Results);
-        let pages = results.map(|results| self.results_pages(results, theme, cx));
-        let (pages, below) = match width >= PAGES {
-            true => (pages, None),
-            false => (None, pages.filter(|_| full)),
-        };
-        let (larger, icon) = match full {
-            true => (
-                say("Back under the workflow", "Về dưới quy trình"),
-                Icon::Reduce,
-            ),
-            false => (say("Enlarge", "Phóng to"), Icon::Enlarge),
-        };
-        let close = say("Close", "Đóng");
-        let push = |id: &'static str, words: &'static str, icon, focus: &FocusHandle| {
-            parts
-                .button(id, Button::Icon, words, Some(icon))
-                .debug_selector(move || id.into())
+        let head = results.map(|results| {
+            div()
+                .flex()
                 .flex_none()
-                .track_focus(focus)
-                .tooltip(commands::tip(theme, words))
-        };
-        let head = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .h(px(results_sheet::HEAD))
-            .pl_2()
-            .pr_2()
-            .border_b_1()
-            .border_color(rgb(theme.border))
-            .child(self.lower_tabs(false, theme, cx))
-            .child(match results {
-                Some(results) => self.run_outcome(results, theme),
-                None => div().flex_1().min_w_0(),
-            })
-            .children(pages)
-            .when(
-                !full && (width >= CHIP || (tab == Tab::Data && width >= 560.)),
-                |head| head.children(self.follows(theme, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .when(!self.sheet.low, |head| {
-                        head.child(in_memory_run::pressed(
-                            push("lower-enlarge", larger, icon, &self.sheet.enlarge),
-                            cx,
-                            |s, w, c| s.enlarge_lower(w, c),
-                        ))
-                    })
-                    .child(in_memory_run::pressed(
-                        push("lower-close", close, Icon::Close, &self.sheet.close),
-                        cx,
-                        |s, w, c| s.close_lower(w, c),
-                    )),
-            );
+                .items_center()
+                .px_4()
+                .gap_2()
+                .min_h(px(results_sheet::HEAD))
+                .border_b_1()
+                .border_color(rgb(theme.border))
+                .when(width < 520., |head| head.flex_col().items_start().py_2())
+                .child(self.run_outcome(results, theme))
+                .child(self.results_pages(results, theme, cx))
+        });
         let body = match self.data_page_view(width, theme, cx) {
             Some(data) => data,
-            None => self.results_body(width >= PAGES || full, width, theme, cx),
+            None => self.results_body(true, width, theme, cx),
         };
         div()
             .id("lower-panel")
             .debug_selector(|| "lower-panel".into())
-            .role(if full { Role::Main } else { Role::Group })
-            .aria_label(locale.label(NAMES[tab as usize]))
+            .role(Role::Group)
+            .aria_label(self.locale.label(NAMES[tab as usize]))
             .track_focus(&self.sheet.panel)
             .occlude()
             .flex()
@@ -418,18 +509,16 @@ impl Studio {
             .overflow_hidden()
             .bg(rgb(theme.workspace))
             .text_color(rgb(theme.ink))
-            .rounded(px(metrics::CARD_RADIUS))
-            .child(head)
-            .children(below.map(|pages| {
-                div()
-                    .flex()
-                    .flex_none()
-                    .px_4()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(rgb(theme.border))
-                    .child(pages)
-            }))
+            .border_t_1()
+            .border_color(rgb(theme.border))
+            .when(tab == Tab::Results && self.sheet.unread, |sheet| {
+                sheet
+                    .capture_any_mouse_down(cx.listener(|s, _, _, _| s.sheet.unread = false))
+                    .capture_key_down(
+                        cx.listener(|s, _: &KeyDownEvent, _, _| s.sheet.unread = false),
+                    )
+            })
+            .children(head)
             .child(body)
     }
 }

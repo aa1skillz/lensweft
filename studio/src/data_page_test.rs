@@ -232,8 +232,10 @@ fn everything_the_workflow_works_with_is_listed_before_a_run(app: &mut TestAppCo
         assert_eq!(draft.selected, Some(id("trim")));
         assert_eq!(draft.editor().undo_depth(), 0);
     });
-    // Escape closes it.
+    // The active tab collapses it. Reopen and close with Escape.
     click(cx, "lower-data");
+    assert!(cx.debug_bounds("data-page").is_none());
+    click(cx, "lower-reopen");
     assert!(cx.debug_bounds("data-page").is_some());
     keys(cx, "escape");
     assert!(cx.debug_bounds("data-page").is_none());

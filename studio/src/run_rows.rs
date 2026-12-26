@@ -68,7 +68,7 @@ pub(super) fn disc(icon: Icon, tone: u32) -> Div {
 }
 
 /// One text tab of a header strip. The caller adds role, name, focus and keys.
-/// Consumers: Properties / Variables, Run / Problems / Data Lens.
+/// The active indicator sits on the bottom edge of the canvas footer.
 pub(super) fn strip_tab(theme: Theme, id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     super::button(theme, id)
         .relative()
@@ -82,11 +82,12 @@ pub(super) fn strip_tab(theme: Theme, id: impl Into<ElementId>, active: bool) ->
 pub(super) fn tab_mark(theme: Theme) -> Div {
     div()
         .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
-        .h(px(2.))
-        .bg(rgb(theme.accent))
+        .left_1()
+        .right_1()
+        .bottom(px(-metrics::SPACE_4))
+        .h(px(metrics::FOCUS))
+        .rounded_full()
+        .bg(rgb(theme.tone(crate::style::Family::Table).ink))
 }
 
 /// A list row whose accessible name is the complete fact, not the visible cut.

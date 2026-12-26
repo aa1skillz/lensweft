@@ -320,7 +320,16 @@ struct Page {
 }
 
 #[derive(Default)]
-pub(super) struct DataPage(Option<Box<Page>>);
+pub(super) struct DataPage(Option<Box<Page>>, Option<Bookmark>);
+
+/// Keep only navigation state while hidden. Drop the table, background
+/// counts, editor and subscriptions with the page.
+struct Bookmark {
+    chosen: Option<Id>,
+    find: Entity<TextInput>,
+    cells: bool,
+    detail: bool,
+}
 
 /// The parts of the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -431,7 +440,16 @@ impl Studio {
     }
 
     pub(super) fn close_data(&mut self) -> bool {
-        self.data.0.take().is_some()
+        let Some(page) = self.data.0.take() else {
+            return false;
+        };
+        self.data.1 = Some(Bookmark {
+            chosen: page.chosen,
+            find: page.find,
+            cells: page.cells,
+            detail: page.detail,
+        });
+        true
     }
 
     /// Opens Data and closes it again.
@@ -448,23 +466,26 @@ impl Studio {
         };
         self.sheet.results = false;
         self.workbench.drawer = None;
-        let (find, watch) = search(self.theme(), self.locale, "", cx);
+        let bookmark = self.data.1.take();
+        let filter = bookmark.as_ref().map_or("", |b| b.find.read(cx).value());
+        let (find, watch) = search(self.theme(), self.locale, filter, cx);
+        let narrow = self.data_is_narrow(window, cx);
         let stop = || cx.focus_handle().tab_stop(true);
         self.data.0 = Some(Box::new(Page {
             pin,
             run: None,
             locale: self.locale,
             items: Vec::new(),
-            chosen: None,
+            chosen: bookmark.as_ref().and_then(|b| b.chosen.clone()),
             _find: watch,
             find,
-            cells: true,
+            cells: bookmark.as_ref().is_none_or(|b| b.cells),
             rows: None,
             look: Look::none(Vec::new()),
             columns: Vec::new(),
             column: None,
-            narrow: self.data_is_narrow(window, cx),
-            detail: false,
+            narrow,
+            detail: narrow && bookmark.is_some_and(|b| b.detail),
             new: stop(),
             back: stop(),
             close: stop(),
@@ -653,13 +674,8 @@ impl Studio {
     }
 
     fn data_is_narrow(&self, window: &Window, cx: &App) -> bool {
-        let width = if self.lower_is_full() {
-            window_frame::screen_size(window).width.into()
-        } else {
-            let shell = self.measure_shell(window, cx.text_scale_factor());
-            shell.layout.canvas.w as f32
-        };
-        width < NARROW
+        let shell = self.measure_shell(window, cx.text_scale_factor());
+        (shell.layout.canvas.w as f32) < NARROW
     }
 
     /// The step gives this one, or works with it.
@@ -667,6 +683,9 @@ impl Studio {
         let (Some(page), Some(draft)) = (&self.data.0, self.document.editable()) else {
             return;
         };
+        if !page.find.read(cx).value().is_empty() || page.naming.is_some() {
+            return;
+        }
         let uses = uses(draft.document());
         let of = |node: &&Node| node.id() == step;
         let listed = || page.items.iter().map(|(id, _)| id);

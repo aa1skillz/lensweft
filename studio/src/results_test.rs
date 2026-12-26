@@ -209,6 +209,7 @@ fn a_run_without_a_result_says_so_and_results_wait_for_a_run(app: &mut TestAppCo
     });
     studio.update(cx, |s, c| {
         s.results = None;
+        s.sheet.results = false;
         c.notify();
     });
     settle(cx);
