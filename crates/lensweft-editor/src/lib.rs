@@ -3,6 +3,7 @@
 //! Models ordered root, if/else and loop sequences, with catalog-checked action bindings.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 mod action;
 mod control;
@@ -952,6 +953,9 @@ pub struct EditorSession {
     // A caller can still bind these IDs until the edited subflow is applied.
     // Keep reservations out of the wire document and its equality checks.
     removed_declarations: HashSet<Id>,
+    // Copies can outlive a binding edit. Track caller IDs without changing
+    // the document or history, including when Undo runs on a detached draft.
+    copied_call_variables: Arc<Mutex<HashSet<Id>>>,
     undo: Vec<(HistoryStateId, UndoEntry)>,
 }
 
@@ -1049,6 +1053,7 @@ impl EditorSession {
             orientation: Orientation::default(),
             last_issued: HistoryStateId::ROOT,
             removed_declarations: HashSet::new(),
+            copied_call_variables: Default::default(),
             undo: Vec::new(),
         }
     }
@@ -1449,6 +1454,7 @@ impl EditorSession {
             orientation: self.orientation,
             last_issued: self.last_issued,
             removed_declarations: self.removed_declarations.clone(),
+            copied_call_variables: self.copied_call_variables.clone(),
             undo: Vec::new(),
         }
     }
@@ -1926,11 +1932,19 @@ impl EditorSession {
         variables.ordered.push(variable);
     }
 
-    fn pop_local(&mut self) -> Result<Id, EditError> {
+    fn pop_local(&mut self) -> Result<(), EditError> {
         let variables = &mut self.document.variables;
         let variable = variables.ordered.pop().ok_or(EditError::InvalidScope)?;
         variables.by_id.remove(&variable.id);
-        Ok(variable.id)
+        if self
+            .copied_call_variables
+            .lock()
+            .unwrap()
+            .contains(&variable.id)
+        {
+            self.removed_declarations.insert(variable.id);
+        }
+        Ok(())
     }
 
     fn add_variable(&mut self, variable: Variable) -> Result<(), EditError> {
@@ -2313,9 +2327,7 @@ impl EditorSession {
                 variables.keep(&variable.id, saved.clone());
             }
             UndoEntry::VariableAdded => {
-                // A copied Call may still reference this declaration.
-                let id = self.pop_local()?;
-                self.removed_declarations.insert(id);
+                self.pop_local()?;
             }
             UndoEntry::Insertion {
                 scope,
@@ -2376,7 +2388,13 @@ impl EditorSession {
                     )
                     .map(|variable| &variable.id)
                     .collect();
-                for variable in self.document.variables().iter().chain(
+                let copied = self.copied_call_variables.lock().unwrap();
+                let caller = self
+                    .document
+                    .variables()
+                    .iter()
+                    .filter(|variable| copied.contains(&variable.id));
+                for variable in caller.chain(
                     self.document
                         .subflows()
                         .iter()
