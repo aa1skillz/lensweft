@@ -297,7 +297,7 @@ struct EditHistory {
 }
 
 pub struct WorkflowDraft {
-    editor: EditorSession,
+    editor: Box<EditorSession>,
     metadata: Box<v1::Metadata>,
     source: Option<Source>,
     history: Box<EditHistory>,
@@ -316,7 +316,7 @@ impl WorkflowDraft {
             metadata.set_orientation(editor.orientation());
         }
         Self {
-            editor,
+            editor: Box::new(editor),
             metadata: Box::new(metadata),
             source: None,
             history: Box::default(),
@@ -337,7 +337,7 @@ impl WorkflowDraft {
         let mut editor = EditorSession::new(opened);
         editor.orientation = v1::orientation(&subflow.look.layout);
         Some(Self {
-            editor,
+            editor: Box::new(editor),
             metadata: Box::new(v1::Metadata::of_subflow(subflow)),
             source: None,
             history: Box::default(),
@@ -358,7 +358,7 @@ impl WorkflowDraft {
     /// and no live columns.
     fn detached(&self) -> Self {
         Self {
-            editor: self.editor.detached(),
+            editor: Box::new(self.editor.detached()),
             metadata: self.metadata.clone(),
             source: None,
             history: Box::default(),
@@ -868,7 +868,7 @@ fn decode_owned(
             Ok(_) if respelled => ReadOnlyReason::UnsupportedV1("number literal spelling"),
             Ok((editor, metadata)) => {
                 return Ok(OpenedWorkflow::Editable(WorkflowDraft {
-                    editor,
+                    editor: Box::new(editor),
                     metadata: Box::new(metadata),
                     source: path.map(|path| Source { path, bytes }),
                     history: Box::default(),
