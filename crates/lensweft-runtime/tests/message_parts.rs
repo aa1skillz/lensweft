@@ -186,3 +186,42 @@ fn utf8_output_overflow_never_logs_a_partial_message() {
         }
     }
 }
+
+#[test]
+fn a_renamed_result_must_be_available_on_both_paths() {
+    let write = |node: &str| {
+        step(
+            node,
+            "var.set",
+            json!({"value":literal("Text",json!(node))}),
+            json!({"value":"result"}),
+        )
+    };
+    let workflow = |other: Vec<Json>| {
+        let branch = json!({"kind":"if","id":"choice","condition":literal("Boolean",json!(true)),
+            "then":[write("left")],"else":other});
+        wire(
+            &[("result", "Text", "local")],
+            vec![branch, mixed(json!([{"kind":"text","id":"result"}]))],
+        )
+    };
+    assert!(!matches!(
+        decode(&workflow(vec![])),
+        Ok(OpenedWorkflow::Editable(_))
+    ));
+    let OpenedWorkflow::Editable(mut draft) = decode(&workflow(vec![write("right")])).unwrap()
+    else {
+        panic!()
+    };
+    draft
+        .dispatch(Command::RenameVariable {
+            workflow: id("demo"),
+            revision: 7,
+            variable: id("result"),
+            name: "Renamed".into(),
+        })
+        .unwrap();
+    let report = run(&draft.to_bytes().unwrap(), vec![]);
+    assert_eq!(report.terminal, Terminal::Succeeded);
+    assert_eq!(report.log.entries[0].text, "left");
+}
