@@ -6,6 +6,7 @@ use gpui::{TestAppContext, VisualTestContext};
 use lensweft_editor::workflow::{OpenedWorkflow, decode};
 use lensweft_runtime::runtime_v1::Terminal;
 use serde_json::{Value as Json, json};
+use std::collections::HashSet;
 
 fn said(kind: &str, value: Json) -> Json {
     json!({"kind":"literal","value":{"type":kind,"value":value}})
@@ -58,6 +59,15 @@ fn quiet() -> Vec<u8> {
     serde_json::to_vec(&wire).unwrap()
 }
 
+fn with_tail() -> Json {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    wire["body"]
+        .as_array_mut()
+        .unwrap()
+        .extend((0..20).map(|at| trim(&format!("tail-{at}"), from("one"), "four")));
+    wire
+}
+
 fn settle(cx: &mut VisualTestContext) {
     for _ in 0..3 {
         cx.executor().advance_clock(Duration::from_millis(20));
@@ -107,6 +117,15 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
 fn click(cx: &mut VisualTestContext, selector: &'static str) {
     let at = cx.debug_bounds(selector).expect(selector).center();
     cx.simulate_click(at, Default::default());
+    settle(cx);
+}
+
+fn scroll_to_end(studio: &Entity<Studio>, cx: &mut VisualTestContext) {
+    studio.update_in(cx, |s, w, _| {
+        let end = s.scroll.max_offset();
+        s.scroll.set_offset(point(-end.x, -end.y));
+        w.refresh();
+    });
     settle(cx);
 }
 
@@ -292,13 +311,12 @@ fn stepping_from_enlarged_results_reveals_the_node_and_returns(app: &mut TestApp
 
 #[gpui::test]
 fn stepping_into_a_folded_loop_reveals_the_paused_card(app: &mut TestAppContext) {
-    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
     // Leave enough canvas after the loop to scroll it out of sight.
-    wire["body"]
-        .as_array_mut()
-        .unwrap()
-        .extend((0..20).map(|at| trim(&format!("tail-{at}"), from("one"), "four")));
-    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    let (studio, cx) = mount(
+        app,
+        (1440., 900.),
+        serde_json::to_vec(&with_tail()).unwrap(),
+    );
     let loop_id = Id::new("every").unwrap();
     studio.update(cx, |s, c| {
         s.document
@@ -314,12 +332,7 @@ fn stepping_into_a_folded_loop_reveals_the_paused_card(app: &mut TestAppContext)
         waits_for(&studio, cx, step);
     }
 
-    studio.update_in(cx, |s, w, _| {
-        let end = s.scroll.max_offset();
-        s.scroll.set_offset(point(-end.x, -end.y));
-        w.refresh();
-    });
-    settle(cx);
+    scroll_to_end(&studio, cx);
     studio.read_with(cx, |s, _| {
         let card = s.canvas_controls.borrow()["node-every"].bounds.get();
         assert!(!card.intersects(&s.clear_view()), "{card:?}");
@@ -339,6 +352,103 @@ fn stepping_into_a_folded_loop_reveals_the_paused_card(app: &mut TestAppContext)
                 .get("node-each")
                 .is_some_and(|card| card.drawn && card.focus.is_rendered(w))
         );
+        let clear = s.clear_view();
+        assert!(clear.contains(&paused.center()), "{paused:?} {clear:?}");
+    });
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
+fn stepping_in_steps_reveals_the_child_of_a_folded_loop(app: &mut TestAppContext) {
+    let mut wire: Json = serde_json::from_slice(&quiet()).unwrap();
+    // The untaken arm puts the next executable row far below the loop header
+    // and makes Steps use indexed row layout.
+    let body = wire["body"].as_array_mut().unwrap();
+    let mut gate = body.pop().unwrap();
+    gate["condition"] = said("Boolean", json!(false));
+    gate["then"] = Json::Array(
+        (0..48)
+            .map(|at| trim(&format!("skipped-{at}"), from("part"), "two"))
+            .collect(),
+    );
+    gate["else"] = body[2]["body"].take();
+    body[2]["body"] = json!([gate]);
+
+    let (studio, cx) = mount(app, (1440., 520.), serde_json::to_vec(&wire).unwrap());
+    let loop_id = Id::new("every").unwrap();
+    let selected = Id::new("first").unwrap();
+    let also_selected = Id::new("split").unwrap();
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        draft.select_view(View::Steps);
+        draft.folded.insert(loop_id.clone());
+        draft.selected = Some(selected.clone());
+        draft.additional_steps.insert(also_selected.clone());
+        c.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("steps-row-node-each").is_none());
+    for step in ["first", "split", "every", "gate"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+    let child = cx.debug_bounds("steps-row-node-each").expect("open row");
+    assert!(studio.read_with(cx, |s, _| child.top() >= s.scroll.bounds().bottom()));
+
+    press(cx, "f10");
+    waits_for(&studio, cx, "each");
+    let child = cx.debug_bounds("steps-row-node-each").expect("paused row");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(&selected));
+        assert_eq!(draft.additional_steps, HashSet::from([also_selected]));
+        assert_eq!(draft.folded, HashSet::from([loop_id]));
+        let viewport = s.scroll.bounds();
+        assert!(viewport.contains(&child.center()), "{child:?} {viewport:?}");
+    });
+    press(cx, "shift-f5");
+    assert_eq!(ends(&studio, cx), Terminal::Stopped);
+}
+
+#[gpui::test]
+fn stepping_inside_the_first_if_of_a_folded_block_reveals_its_card(app: &mut TestAppContext) {
+    let mut wire = with_tail();
+    wire["layout"]["groups"] = json!([{
+        "id": "checks", "name": "Checks", "members": ["gate", "tail-0"]
+    }]);
+    let (studio, cx) = mount(app, (1440., 900.), serde_json::to_vec(&wire).unwrap());
+    let block = Id::new("checks").unwrap();
+    let selected = Id::new("first").unwrap();
+    studio.update(cx, |s, c| {
+        let draft = s.document.editable_mut().unwrap();
+        assert_eq!(draft.folded_blocks, HashSet::from([block.clone()]));
+        draft.selected = Some(selected.clone());
+        c.notify();
+    });
+    settle(cx);
+    for step in ["first", "split", "every", "each", "each", "gate"] {
+        press(cx, "f10");
+        waits_for(&studio, cx, step);
+    }
+
+    scroll_to_end(&studio, cx);
+    studio.read_with(cx, |s, _| {
+        let card = s.canvas_controls.borrow()["node-gate"].bounds.get();
+        assert!(!card.intersects(&s.clear_view()), "{card:?}");
+    });
+
+    press(cx, "f10");
+    waits_for(&studio, cx, "yes");
+    let paused = cx
+        .debug_bounds("flowchart-next-gate")
+        .expect("paused block card");
+    studio.read_with(cx, |s, _| {
+        let draft = s.document.editable().unwrap();
+        assert_eq!(draft.selected.as_ref(), Some(&selected));
+        assert!(draft.additional_steps.is_empty());
+        assert!(draft.folded.is_empty());
+        assert_eq!(draft.folded_blocks, HashSet::from([block]));
         let clear = s.clear_view();
         assert!(clear.contains(&paused.center()), "{paused:?} {clear:?}");
     });

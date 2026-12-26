@@ -546,8 +546,12 @@ impl Studio {
             let visible = self
                 .document
                 .editable()
+                .filter(|draft| !self.folds_open(draft))
                 .and_then(|draft| draft.put_away_by(node));
-            self.show_running_node(visible.as_ref().unwrap_or(node), w);
+            let target = visible.as_ref().unwrap_or(node);
+            if !self.reveal_indexed_steps_row(target, w) {
+                self.show_running_node(target, w);
+            }
         }
     }
 
