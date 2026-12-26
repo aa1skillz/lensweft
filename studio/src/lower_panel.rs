@@ -275,9 +275,9 @@ impl Studio {
         let active = self.in_memory.is_none() && self.workbench.drawer.is_none();
         let say = |en, vi| self.locale.label(Msg::Source(en, vi));
         let parts = Parts::new(theme, Density::Compact);
-        let push = |id: &'static str, words: &'static str, icon, focus: &FocusHandle| {
+        let push = |id: &'static str, words: &'static str, focus: &FocusHandle| {
             parts
-                .button(id, Button::Icon, words, Some(icon))
+                .action(id, Button::Icon, words)
                 .debug_selector(move || id.into())
                 .key_context("PanelHeader")
                 .flex_none()
@@ -288,17 +288,17 @@ impl Studio {
             true => (say("Restore panel", "Khôi phục khung"), Icon::Reduce),
             false => (say("Enlarge", "Phóng to"), Icon::Enlarge),
         };
-        let (toggle, chevron) = if open {
-            (say("Collapse panel", "Thu gọn khung"), Icon::Expanded)
+        let toggle = if open {
+            say("Collapse panel", "Thu gọn khung")
         } else {
-            (
-                match self.sheet.last {
-                    Tab::Data => say("Open Data", "Mở Dữ liệu"),
-                    Tab::Results => say("Open Results", "Mở Kết quả"),
-                },
-                Icon::Collapsed,
-            )
+            match self.sheet.last {
+                Tab::Data => say("Open Data", "Mở Dữ liệu"),
+                Tab::Results => say("Open Results", "Mở Kết quả"),
+            }
         };
+        let chevron = Icon::Expanded.glyph(theme.ink).when(!open, |glyph| {
+            glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(0.5)))
+        });
         let camera = tools.then(|| {
             let zoom = self.camera.scale(
                 self.navigation.extent.get(),
@@ -327,7 +327,7 @@ impl Studio {
             })
             .when(open && !self.sheet.low, |buttons| {
                 buttons.child(in_memory_run::pressed(
-                    push("lower-enlarge", larger, icon, &self.sheet.enlarge),
+                    push("lower-enlarge", larger, &self.sheet.enlarge).child(icon.glyph(theme.ink)),
                     cx,
                     |s, w, c| s.enlarge_lower(w, c),
                 ))
@@ -336,9 +336,10 @@ impl Studio {
                 push(
                     if open { "lower-close" } else { "lower-reopen" },
                     toggle,
-                    chevron,
                     &self.sheet.close,
-                ),
+                )
+                .aria_expanded(open)
+                .child(chevron),
                 cx,
                 |s, w, c| {
                     if s.lower_tab().is_some() {

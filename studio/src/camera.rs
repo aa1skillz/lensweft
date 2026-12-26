@@ -2219,7 +2219,9 @@ impl Studio {
                                 .h(height)
                                 .w(px(footer.cell))
                                 .justify_center()
-                                .child(Icon::Focus.glyph(theme.muted));
+                                .text_size(px(metrics::BODY))
+                                .text_color(rgb(theme.muted))
+                                .child(self.locale.label(Msg::Source("Fit", "Vừa")));
                             bar.child(in_memory_run::pressed(fit, cx, |s, w, c| {
                                 s.execute(palette::Command::Fit, w, c)
                             }))

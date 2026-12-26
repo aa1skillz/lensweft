@@ -9,7 +9,7 @@ const LIST: f32 = 248.;
 const SIDE: f32 = 300.;
 /// All three parts stand beside each other from here on.
 const WIDE: f32 = 1000.;
-const ITEM: f32 = metrics::ROW_COMFORTABLE;
+const ITEM: f32 = metrics::BUTTON;
 pub(super) const COLUMN: f32 = 52.;
 /// How wide the bar of a column stands, with its heading above it.
 const FILLED: f32 = 130.;
@@ -354,7 +354,6 @@ impl Studio {
                 "Bảng và mục dữ liệu của quy trình",
             ))
             .flex_1()
-            .gap(px(2.))
             .px_2()
             .pb_3();
         if all.is_empty() {
@@ -636,8 +635,6 @@ impl Studio {
             .gap_1()
             .px_4()
             .py(px(10.))
-            .border_b_1()
-            .border_color(rgb(theme.border))
             .children(back)
             .children(comes)
             .child(
@@ -672,7 +669,7 @@ impl Studio {
             )
     }
 
-    /// "Orders 1,284 → Keep overdue →" before the name of a table that one step
+    /// "Orders · 1,284 rows → Keep overdue" before the name of a table that one step
     /// makes out of another one.
     fn data_comes(&self, variable: &Variable, theme: Theme, cx: &Context<Self>) -> Option<Div> {
         let locale = self.locale;
@@ -693,24 +690,33 @@ impl Studio {
                 .debug_selector(move || id.into())
                 .aria_label(says)
                 .px_2()
-                .max_w(px(170.))
+                .max_w(px(200.))
+                .min_w_0()
+                .flex_initial()
                 .rounded(px(metrics::CHIP_RADIUS))
-                .bg(rgb(theme.hover))
+                .bg(rgb(theme.panel))
+                .hover(move |link| link.bg(rgb(theme.selection)))
                 .text_size(px(metrics::CAPTION))
                 .child(div().min_w_0().truncate().child(words))
         };
         let table = match self.data_rows(&from.id) {
-            Some(rows) => format!("{} {}", from.name, locale.quantity(rows)),
+            Some(rows) => format!("{} · {}", from.name, results::row_words(rows, locale)),
             None => from.name.clone(),
         };
         let title = draft.localized_title(step, locale).to_owned();
         let (from, step) = (from.id.clone(), step.id().clone());
         let arrow = || Icon::Right.glyph(theme.muted).flex_none();
         let show = |words: &str| format!("{}: {words}", say(locale, "Show", "Hiện"));
-        let table = link("data-comes-table", show(&table), table)
-            .on_click(cx.listener(move |s, _, w, c| s.choose_data(&from, w, c)));
-        let step = link("data-comes-step", show(&title), title)
-            .on_click(cx.listener(move |s, _, w, c| s.show_run_step(&step, w, c)));
+        let table = in_memory_run::pressed(
+            link("data-comes-table", show(&table), table),
+            cx,
+            move |s, w, c| s.choose_data(&from, w, c),
+        );
+        let step = in_memory_run::pressed(
+            link("data-comes-step", show(&title), title),
+            cx,
+            move |s, w, c| s.show_run_step(&step, w, c),
+        );
         Some(
             div()
                 .flex()
@@ -719,8 +725,7 @@ impl Studio {
                 .gap_1()
                 .child(table)
                 .child(arrow())
-                .child(step)
-                .child(arrow()),
+                .child(step),
         )
     }
 
@@ -921,7 +926,9 @@ impl Studio {
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h(px(metrics::ROW_COMPACT * 7.))
+                .min_h(px(metrics::ROW_COMPACT * 5.))
+                .px_3()
+                .pb_3()
                 .children(few)
                 .child(
                     div()
