@@ -31,7 +31,7 @@ fn mixed(parts: Json) -> Json {
     log(json!({"kind":"text_parts","parts":parts}))
 }
 
-fn run(bytes: &[u8], inputs: Vec<(&str, Value)>) -> RunReport {
+fn run(bytes: &[u8], revision: u64, inputs: Vec<(&str, Value)>) -> RunReport {
     Run {
         wire: bytes,
         columns: &[],
@@ -42,7 +42,13 @@ fn run(bytes: &[u8], inputs: Vec<(&str, Value)>) -> RunReport {
             .map(|(name, value)| (id(name), value))
             .collect(),
     }
-    .report()
+    .watched_with_key(
+        RunKey {
+            revision,
+            ..run_key(bytes)
+        },
+        &|_| {},
+    )
 }
 
 #[test]
@@ -76,6 +82,7 @@ fn ordered_typed_parts_round_trip_and_only_count_rows() {
     );
     let report = run(
         &saved,
+        7,
         vec![
             ("name", Value::Text("Huế {day} ".into())),
             ("amount", Value::Integer(-25)),
@@ -118,7 +125,11 @@ fn old_bindings_keep_their_shape_and_one_undo_restores_them() {
             })
             .unwrap();
         let saved = draft.to_bytes().unwrap();
-        let report = run(&saved, vec![("name", Value::Text("Ada".into()))]);
+        let report = run(
+            &saved,
+            draft.editor().document().revision(),
+            vec![("name", Value::Text("Ada".into()))],
+        );
         assert_eq!(report.terminal, Terminal::Succeeded);
         assert_eq!(report.log.entries[0].text, "Hi Ada");
         draft.dispatch(Command::Undo).unwrap();
@@ -161,7 +172,7 @@ fn invalid_references_or_shapes_are_refused_before_any_step() {
             !matches!(decode(&bytes), Ok(OpenedWorkflow::Editable(_))),
             "{parts}"
         );
-        let report = run(&bytes, vec![("name", Value::Text("test".into()))]);
+        let report = run(&bytes, 7, vec![("name", Value::Text("test".into()))]);
         assert!(matches!(report.terminal, Terminal::Rejected(_)), "{parts}");
         assert!(report.log.entries.is_empty());
     }
@@ -176,7 +187,7 @@ fn utf8_output_overflow_never_logs_a_partial_message() {
         ]))],
     );
     for n in [2048, 2049] {
-        let report = run(&bytes, vec![("name", Value::Text("é".repeat(n)))]);
+        let report = run(&bytes, 7, vec![("name", Value::Text("é".repeat(n)))]);
         if n == 2048 {
             assert_eq!(report.terminal, Terminal::Succeeded);
             assert_eq!(report.log.entries[0].text.len(), 8192);
@@ -221,7 +232,11 @@ fn a_renamed_result_must_be_available_on_both_paths() {
             name: "Renamed".into(),
         })
         .unwrap();
-    let report = run(&draft.to_bytes().unwrap(), vec![]);
+    let report = run(
+        &draft.to_bytes().unwrap(),
+        draft.editor().document().revision(),
+        vec![],
+    );
     assert_eq!(report.terminal, Terminal::Succeeded);
     assert_eq!(report.log.entries[0].text, "left");
 }
